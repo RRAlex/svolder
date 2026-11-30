@@ -238,20 +238,32 @@ fn unequal_channels_mix_by_power() {
 }
 
 #[test]
-fn waterfall_steps_two_frames_newest_first() {
+fn waterfall_steps_one_per_frame_newest_first() {
     let now = Instant::now();
     let mut s = Signal::new();
     assert!(s.waterfall(4, 10).is_empty());
-    for (i, byte) in [10u8, 200, 100, 50, 30].into_iter().enumerate() {
+    for (i, byte) in [10u8, 200, 100].into_iter().enumerate() {
         s.fold(&frame(byte, i as u64 * 33), false, now);
     }
-    // Five frames make two steps; the fifth waits for its pair.
     let rows = s.waterfall(3, 10);
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].len(), 3);
     assert!((rows[0][0] - 100.0 / 255.0).abs() < 1e-6);
     assert!((rows[1][0] - 200.0 / 255.0).abs() < 1e-6);
+    assert!((rows[2][0] - 10.0 / 255.0).abs() < 1e-6);
     assert_eq!(s.waterfall(3, 1).len(), 1);
+    assert_eq!(s.steps_seen(), 3);
+}
+
+#[test]
+fn two_consecutive_frames_give_two_steps() {
+    let now = Instant::now();
+    let mut s = Signal::new();
+    s.fold(&frame(40, 0), false, now);
+    assert_eq!(s.steps_seen(), 1);
+    s.fold(&frame(60, 33), false, now);
+    assert_eq!(s.steps_seen(), 2);
+    assert_eq!(s.waterfall(2, 10).len(), 2);
 }
 
 #[test]

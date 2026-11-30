@@ -289,6 +289,26 @@ async fn bars_floor_and_hz_row_stay_text() {
     );
 }
 
+/// Bars on a tall terminal: the picture covers the segment rows of the centred block, and the
+/// floor row and the Hz row stay text right under it.
+#[tokio::test]
+async fn bars_picture_follows_the_centred_block() {
+    let mut app = playing(VisualizerMode::Bars);
+    let mut panes = PicturePanes::default();
+    build(&mut app, &mut panes, (120, 60), 0).await;
+    let rect = only(&slots(&app, 120, 60), PaneId::Main);
+    assert_eq!(rect.height, 30, "the 30-segment cap");
+    let buf = shown(&app, 120, 60);
+    assert_eq!(
+        placeholders(&buf, rect),
+        usize::from(rect.width * rect.height)
+    );
+    let rows = text(&buf);
+    let (floor, hz) = (usize::from(rect.bottom()), usize::from(rect.bottom()) + 1);
+    assert!(rows[floor].contains("────"), "{}", rows[floor]);
+    assert!(rows[hz].contains("125"), "{}", rows[hz]);
+}
+
 /// Meters: the picture covers exactly the faces' rows between the boxes' top and bottom edges,
 /// side edges included; the edges, the lamp row and the reference row stay text.
 #[tokio::test]

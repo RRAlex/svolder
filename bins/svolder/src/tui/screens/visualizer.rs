@@ -147,15 +147,17 @@ pub(crate) struct Slot {
 }
 
 /// The cells of the mode pane `pane` that a picture replaces: the text's own drawing area less
-/// what stays text. Scope and Waterfall take the whole interior; Bars all but the floor and Hz
-/// rows; Meters the faces (side edges included) between the boxes' top and bottom edges.
+/// what stays text. Scope and Waterfall take the whole interior; Bars the segment rows of the
+/// centred block, not the spare rows or the floor and Hz rows; Meters the faces (side edges
+/// included) between the boxes' top and bottom edges.
 fn main_cells(mode: VisualizerMode, inner: Rect) -> Option<Rect> {
     match mode {
         VisualizerMode::Scope | VisualizerMode::Waterfall => Some(inner),
         VisualizerMode::Bars => {
-            let rows = inner.height.checked_sub(bars::FOOTER_ROWS as u16)?;
+            let (top, segs) = bars::segment_rows(usize::from(inner.height))?;
             Some(Rect {
-                height: rows,
+                y: inner.y + top as u16,
+                height: segs as u16,
                 ..inner
             })
         }
@@ -212,6 +214,25 @@ pub(crate) fn picture_slots(area: Rect, app: &App, pal: &VisPalette) -> Vec<Slot
         .filter(|(_, cells)| !cells.is_empty())
         .map(|(pane, cells)| Slot { pane, cells })
         .collect()
+}
+
+/// The cells the text Waterfall fills on a screen of `area`, when that is what the mode pane
+/// shows with nothing over it: the Visualizer tab with music to draw, the Waterfall in force,
+/// no box open and no picture in its place.
+pub(crate) fn waterfall_text(area: Rect, app: &App, theme: &Theme) -> Option<Rect> {
+    let shown = app.visualizer_shown()
+        && app.vis_mode() == VisualizerMode::Waterfall
+        && crate::tui::render::fits(area)
+        && missing(app).is_none()
+        && (!app.vis_pictures.enabled()
+            || picture_slots(area, app, &VisPalette::of(theme)).is_empty());
+    if !shown {
+        return None;
+    }
+    let (tier, [_, body]) = layout_tier::split(area);
+    let (pane, _) = panes(body, tier);
+    let cells = pane_block(app, theme, &mode_title(app), tier).inner(pane);
+    (!cells.is_empty()).then_some(cells)
 }
 
 /// What the pictures held are of: the mode in force, and in Meters the glow. A picture drawn for
@@ -495,3 +516,5 @@ fn draw_now_playing(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
 mod pictures_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod waterfall_tests;

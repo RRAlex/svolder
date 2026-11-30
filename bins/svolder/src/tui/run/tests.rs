@@ -48,6 +48,8 @@ mod divider;
 mod toasts;
 // waiting for a device
 mod waiting;
+// the text Waterfall scrolled from frame to frame
+mod waterfall;
 // the daemon dying under the loop
 mod daemon_loss;
 

@@ -1873,8 +1873,9 @@ The modes, in the order `←` and `→` step through them (the order wraps from 
 - **Scope**: the two traces large in braille, the left in the top half and the right in the bottom, an odd
   row left blank between them. Without the sample window the pane says `needs svolderd 0.42.0`.
 - **Bars**: 26 bars from 25 Hz to 20 kHz spaced evenly in log frequency, each the loudest band inside
-  it. A bar is a stack of thin segments (up to 30 rows, whatever the pane has spare under a floor line
-  and a row of Hz labels), with a peak marker `▁▁` that holds 0.6 s and then falls:
+  it. A bar is a stack of thin segments (up to 30 rows, whatever the pane has spare; with a floor line
+  and a row of Hz labels under them, the whole block is centred vertically in a tall pane), with a peak
+  marker `▁▁` that holds 0.6 s and then falls:
 ```
  svolder  Gungnir 2  ● connected                                      mouse:on  
 ─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
@@ -1904,8 +1905,10 @@ The modes, in the order `←` and `→` step through them (the order wraps from 
   An unlit segment is a ghost at colour depths and blank without colour, which is why the frame above
   shows only the lit ones.
 - **Waterfall**: the spectrum falling, the newest line at the top. Each row holds two steps, a step
-  being the larger of two frames, about 15 steps a second. A cell is a `▀` in two colours at colour
-  depths, and a shade (`░ ▒ ▓ █`) at 16 colours and without colour.
+  being one analyser frame, 30 steps a second: a new row comes in at the top with its
+  first step and takes its second in place, and the rows fall one at a time. A cell is a `▀` in two
+  colours at colour depths, and a shade (`░ ▒ ▓ █`) at 16 colours and without colour. The rows move
+  with the terminal's own scroll, so each step sends only the new row (except inside tmux).
 - **Meters**: two VU faces, left and right, the needles those of the device screen's VU rows (the
   same engine, the same ballistics, [the VU meter](../design/vu-meter.md)), a lamp for each channel that
   lights at full scale and stays lit for 1.2 s, the reading in VU, and a row naming the reference and
@@ -2234,7 +2237,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.42.0 │
+│                          v0.42.1 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2254,7 +2257,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.42.0 │
+│                          v0.42.1 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

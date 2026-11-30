@@ -2394,6 +2394,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "numtoa"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aa2c4e539b869820a2b82e1aef6ff40aa85e65decdd5185e83fb4b1249cd00f"
+
+[[package]]
 name = "objc2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2926,6 +2932,7 @@ dependencies = [
  "ratatui-crossterm",
  "ratatui-macros",
  "ratatui-termina",
+ "ratatui-termion",
  "ratatui-termwiz",
  "ratatui-widgets",
  "serde",
@@ -3002,6 +3009,17 @@ dependencies = [
  "instability",
  "ratatui-core",
  "termina",
+]
+
+[[package]]
+name = "ratatui-termion"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "87c732202fa5a71a9da0991013f0853e53f87048f45198e3a1ca3ee722accc2f"
+dependencies = [
+ "instability",
+ "ratatui-core",
+ "termion",
 ]
 
 [[package]]
@@ -3802,7 +3820,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svolder"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -3836,7 +3854,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-autoeq"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -3847,7 +3865,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-ble"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -3863,7 +3881,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-fake"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "svolder-profiles",
  "svolder-proto",
@@ -3871,7 +3889,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-host"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "async-trait",
  "dbus",
@@ -3889,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-ipc"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "async-trait",
  "dbus",
@@ -3908,7 +3926,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-mqtt"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "rumqttc",
  "rumqttd",
@@ -3921,7 +3939,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-profiles"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "levenberg-marquardt",
  "nalgebra",
@@ -3934,7 +3952,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-proto"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "hex",
  "serde",
@@ -3943,7 +3961,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-sim"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "bluer",
  "clap",
@@ -3959,7 +3977,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-speakers"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "ring",
  "rustls",
@@ -3977,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-walk"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3989,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "svolderd"
-version = "0.42.0"
+version = "0.42.1"
 dependencies = [
  "askama",
  "async-trait",
@@ -4117,6 +4135,16 @@ dependencies = [
  "nom",
  "phf",
  "phf_codegen",
+]
+
+[[package]]
+name = "termion"
+version = "4.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f44138a9ae08f0f502f24104d82517ef4da7330c35acd638f1f29d3cd5475ecb"
+dependencies = [
+ "libc",
+ "numtoa",
 ]
 
 [[package]]

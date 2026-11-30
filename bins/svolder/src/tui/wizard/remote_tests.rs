@@ -83,6 +83,22 @@ impl Backend for Spy {
         self.inner.window_size()
     }
 
+    fn scroll_region_up(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        self.inner.scroll_region_up(region, count)
+    }
+
+    fn scroll_region_down(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        self.inner.scroll_region_down(region, count)
+    }
+
     fn flush(&mut self) -> Result<(), Infallible> {
         self.inner.flush()?;
         let buffer = self.inner.buffer();

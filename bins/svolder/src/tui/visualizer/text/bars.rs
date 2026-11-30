@@ -20,6 +20,18 @@ const MIN_PITCH: usize = 3;
 /// The rows under the segments: the floor and the Hz labels.
 pub const FOOTER_ROWS: usize = 2;
 
+/// The segment rows of a pane `rows` tall: where the topmost starts (rows blank above it) and how
+/// many there are, or `None` when the pane has no room for a segment above the footer. The block
+/// of segments, floor and Hz rows is centred, the odd spare row above.
+pub fn segment_rows(rows: usize) -> Option<(usize, usize)> {
+    let segs = rows.saturating_sub(FOOTER_ROWS).min(MAX_SEGMENTS);
+    if segs == 0 {
+        return None;
+    }
+    let spare = rows - FOOTER_ROWS - segs;
+    Some((spare - spare / 2, segs))
+}
+
 /// The Hz labels and where they sit.
 const LABELS: [(&str, f32); 6] = [
     ("31", 31.0),
@@ -31,18 +43,20 @@ const LABELS: [(&str, f32); 6] = [
 ];
 
 /// Draw the bars into `area`: [`BARS`] bars of lit and ghost segments with a held peak line,
-/// centred, a floor row and a row of Hz labels at the bottom; spare rows stay blank above.
+/// centred, a floor row and a row of Hz labels under them; the whole block is centred vertically
+/// and the spare rows stay blank, the odd one above.
 pub fn draw(buf: &mut Buffer, area: Rect, signal: &Signal, pal: &VisPalette) {
     let rows = usize::from(area.height);
-    if rows <= FOOTER_ROWS || area.width == 0 {
+    let Some((top, segs)) = segment_rows(rows) else {
+        return;
+    };
+    if area.width == 0 {
         return;
     }
     let cols = usize::from(area.width);
-    let segs = (rows - FOOTER_ROWS).min(MAX_SEGMENTS);
     let pitch = (cols / BARS).max(MIN_PITCH);
     let width = pitch - 1;
     let left = cols.saturating_sub(BARS * pitch) / 2;
-    let top = rows - FOOTER_ROWS - segs;
     let bars = signal.bars();
 
     for (i, bar) in bars.iter().enumerate() {
@@ -66,7 +80,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, signal: &Signal, pal: &VisPalette) {
     }
 
     let dim = dim_style(pal);
-    let floor_y = area.y + (rows - FOOTER_ROWS) as u16;
+    let floor_y = area.y + (top + segs) as u16;
     for x in 0..cols {
         put(buf, area, x, floor_y, '─', dim);
     }

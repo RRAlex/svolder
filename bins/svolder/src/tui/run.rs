@@ -62,6 +62,7 @@ use super::mouse::{self, HitMap, MouseAction};
 use super::render;
 use super::render::FrameAreas;
 use super::terminal::{MouseCapture, SyncEdge};
+use super::visualizer::text::waterfall;
 use super::widgets::hyperlink;
 
 mod adapters;
@@ -331,6 +332,8 @@ struct Turns {
     found_under_box: bool,
     /// Whether the Connect category showed on the turn before, so it is read once as it comes up.
     connect_was_shown: bool,
+    /// The text Waterfall as the last frame drew it, which the next frame scrolls on from.
+    waterfall: Option<waterfall::Shown>,
 }
 
 impl Turns {
@@ -343,6 +346,7 @@ impl Turns {
             quiet: false,
             found_under_box: false,
             connect_was_shown: false,
+            waterfall: None,
         }
     }
 }
@@ -523,6 +527,7 @@ where
     }
     // A sixel picture that went or changed is cleared by a repaint of every cell: the terminal
     // keeps its pixels under cells that read the same.
+    let mut repainted = false;
     if let Ok(size) = seams.terminal.size()
         && watching
             .host
@@ -530,11 +535,25 @@ where
             .clears_before(&watching.app, Rect::new(0, 0, size.width, size.height))
     {
         repaint(seams.terminal);
+        repainted = true;
     }
     let area = seams
         .terminal
         .size()
         .map(|size| Rect::new(0, 0, size.width, size.height));
+    // The text Waterfall this frame draws: its rows move down with the terminal's own scroll
+    // from where the last frame left them, so the frame sends only the rows that are new. Never
+    // through tmux, which keeps its own copy of the screen and redraws it.
+    let pairs = waterfall::pairs(watching.app.vis_signal.steps_seen());
+    let falling = area.as_ref().ok().and_then(|area| {
+        crate::tui::screens::visualizer::waterfall_text(*area, &watching.app, &look.theme)
+            .filter(|_| (look.env)("TMUX").is_none())
+    });
+    let mut kept = turns.waterfall.take();
+    if let (Some(shown), Some(cells), false) = (kept.as_mut(), falling, repainted) {
+        // A scroll that fails to write leaves the frame to send every row, as without it.
+        let _ = waterfall::scroll(seams.terminal, shown, cells, pairs);
+    }
     // The pictures that finished since the last frame are drawn by this one.
     watching.app.vis_pictures.fold();
     let cost = Instant::now();
@@ -566,6 +585,10 @@ where
     match drawn {
         // What the terminal shows now is the old screen the next screen change melts.
         Ok(shown) => {
+            turns.waterfall = falling.map(|cells| match kept {
+                Some(old) => old.again(cells, pairs, &shown),
+                None => waterfall::Shown::of(cells, pairs, &shown),
+            });
             // A frame that carried a picture's first transmission and was slow to flush counts
             // against pictures.
             let carried = watching.app.vis_pictures.settle_frame(shown.buffer);

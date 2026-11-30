@@ -72,6 +72,36 @@ fresh and a frame with either channel's RMS above -55 dBFS heard in the last 3.5
 peak holds and falls). Otherwise the loop keeps its idle tick (250 ms): a stale signal or a stretch of
 silence is drawn still and costs nothing.
 
+### The text Waterfall on the wire
+
+A Waterfall step moves every row, so a frame that sends the rows again sends the whole pane in two
+true colours a cell: about 110 KB a step at 120 by 40, 1.7 MB a second, which a terminal that shows
+what it has read part-way (VTE: Ptyxis, GNOME Terminal; no synchronized output) shows torn. Instead
+the loop moves the rows with the terminal's own scroll and sends only the new top row, about 2.7 KB
+a step:
+
+- Before a frame that draws the text Waterfall (`screens::visualizer::waterfall_text`: the tab
+  shown, the Waterfall in force, music to draw, no box and no picture over it) into the cells the
+  last frame drew it in, `waterfall::scroll` scrolls those rows of the whole width down by the pairs
+  begun since (`ESC [ top ; bottom r`, `ESC [ top ; 1 H`, `ESC [ n L`, `ESC [ r`: insert-line, which the
+  Linux console has where it has no scroll-down).
+- ratatui's last frame is made to read as the moved screen, so its diff sends only what changed: the
+  loop keeps the screen of the frame that drew the Waterfall (`waterfall::Shown`), moves its rows the
+  same way, blank rows in at the top, and puts it behind the buffer the next frame draws into with
+  two `Terminal::swap_buffers` (the buffer that comes back is the one the next `Shown` is copied
+  into, so a frame allocates no screen).
+- Nothing moves unless the last frame drawn is that frame (`Frame::count`), the screen is the same
+  size, the cells are the same and fewer rows moved than they hold; inside tmux (`TMUX` set), which
+  keeps its own copy of the screen, it never does.
+- `terminal::FrameBackend` is crossterm's backend with the scroll written into the frame's buffer
+  rather than flushed on its own, so the scroll and the rows drawn after it reach the terminal in
+  one write.
+
+The tests replay the bytes through a terminal model (`vt100`) and check every frame against a whole
+draw, through skipped frames, another mode, a box over the pane, a frame drawn in between and a
+resize (`bins/svolder/src/tui/visualizer/tests/text_waterfall.rs`), and through the loop
+(`bins/svolder/src/tui/run/tests/waterfall.rs`).
+
 ## Layout and geometry
 
 `screens/visualizer.rs` lays the screen out with the tiers of [the terminal UI](tui.md#the-look)'s
@@ -84,12 +114,15 @@ pane); with nothing to draw the pane says why in its middle and draws no mode.
   trace is a joined braille line, 15/17 of half its height at full scale.
 - **Bars**: always 26 bars, log-spaced from 25 Hz to 20 kHz, each the loudest band that falls in it
   (a narrow slice takes the band nearest its middle). The pitch is `max(3, cols / 26)` and a bar is
-  `pitch - 1` wide, the block centred; the segments are `min(rows - 2, 30)` with the spare rows blank
-  above, a floor row and the Hz labels (31, 125, 500, 2k, 8k, 16k) below. A lit segment is `▃`, a ghost
+  `pitch - 1` wide, the block centred; the segments are `min(rows - 2, 30)` with a floor row and the Hz labels (31, 125, 500, 2k, 8k, 16k)
+  under them; the block of segments, floor and labels is centred vertically, the spare rows blank
+  above and below it (the odd one above), and a picture covers only the segment rows. A lit segment is `▃`, a ghost
   the same glyph dimmer, a held peak `▁▁` in the text colour. A peak holds 600 ms, then falls 0.35 of
   full scale a second.
-- **Waterfall**: every interior row holds two steps, a step being the larger of two frames band by
-  band (about 15 a second), the newest at the top; 256 steps are kept.
+- **Waterfall**: every interior row holds a pair of steps, a step being one analyser frame's bands (30 a
+  second), the newer in the upper half, the newest pair at the top; 256 steps are kept. Rows hold whole pairs counted from the first step, so a row keeps its pair as it falls: a
+  step that starts a pair fills both halves of a new top row, the next completes it in place, and
+  the rows move down one at a time, 15 a second.
 - **Meters**: a face is a braille dial in a rounded box, an arc over a 100 degree span with the 0 to +3
   VU zone doubled in the alert colour, ticks and labels, a baseline and the needle at the engine's
   deflection (pivot at 1.28 of the face's height, radius 1.056 of it). A box is
@@ -116,7 +149,10 @@ and monochrome keeps glyphs only (shades for the waterfall, `L` and `R` marks on
 unlit lamp, no ghost segments).
 
 - The **ramp** is the preset's tone curve, else the spectrum stops the theme draws with
-  (`[tui.spectrum]`). The **heat** of a waterfall cell is the pane grey and then the ramp.
+  (`[tui.spectrum]`). The **heat** of a waterfall cell is the pane grey and then the ramp; at true
+  colour a level takes the nearest of 32 (`HEAT_LEVELS`), so neighbouring cells often share their
+  colours and a run of them goes out with one colour change (no banding shows at 32). 256 colours
+  keep the cube's own entries.
 - **Bars**: amber uses the toned classic analyzer colours by height (green `#3f8a4e` at 0, yellow-green
   `#8aa545` at 0.12, amber `#c4a042` at 0.32, orange `#c4763c` at 0.62, red `#b44a3c` at 1); ice, red and
   neon use the ramp at `min(1, 0.7 h + 0.15)` with the top two segments of every bar in the preset's

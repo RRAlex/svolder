@@ -134,26 +134,44 @@ fn bars_peak_line_above_lit() {
 
 #[test]
 fn bars_wide_tier_pitch_and_30_segment_cap() {
-    // 118x39: pitch 4, bar width 3, block 104 wide centred at 7, 30 segments, 7 blank rows above.
+    // 118x39: pitch 4, bar width 3, block 104 wide centred at 7, 30 segments; 7 spare rows, the
+    // odd one above: 4 blank rows, the segments on rows 4..34, the floor on 34, the Hz row on 35,
+    // 3 blank rows.
     let buf = draw_bars(&signal_at(255), &full("amber"), 118, 39);
-    for y in 0..7 {
+    for y in (0..4).chain(36..39) {
         assert!(row_text(&buf, y).trim().is_empty(), "spare row {y}");
     }
-    assert_eq!(buf[(7, 7)].symbol(), "▃");
-    assert_eq!(buf[(9, 7)].symbol(), "▃");
-    assert_eq!(buf[(10, 7)].symbol(), " ");
-    assert_eq!(buf[(6, 7)].symbol(), " ");
+    assert_eq!(buf[(7, 4)].symbol(), "▃");
+    assert_eq!(buf[(9, 4)].symbol(), "▃");
+    assert_eq!(buf[(10, 4)].symbol(), " ");
+    assert_eq!(buf[(6, 4)].symbol(), " ");
     assert_eq!(
-        buf[(7 + 25 * 4 + 2, 36)].symbol(),
+        buf[(7 + 25 * 4 + 2, 33)].symbol(),
         "▃",
         "last bar's right edge"
     );
-    assert_eq!(buf[(7 + 25 * 4 + 3, 36)].symbol(), " ");
-    assert_eq!(row_text(&buf, 37), "─".repeat(118));
-    // a taller terminal gives the same 30 segments
-    let tall = draw_bars(&signal_at(255), &full("amber"), 118, 50);
-    assert!(row_text(&tall, 17).trim().is_empty());
-    assert_eq!(tall[(7, 18)].symbol(), "▃");
+    assert_eq!(buf[(7 + 25 * 4 + 3, 33)].symbol(), " ");
+    assert_eq!(row_text(&buf, 34), "─".repeat(118));
+    assert!(row_text(&buf, 35).contains("125"));
+    // a taller terminal gives the same 30 segments, centred
+    let tall = draw_bars(&signal_at(255), &full("amber"), 120, 60);
+    // 60 rows: 28 spare, 14 above: segments 14..44, floor 44, Hz 45
+    assert!(row_text(&tall, 13).trim().is_empty());
+    assert_eq!(tall[(8, 14)].symbol(), "▃");
+    assert_eq!(tall[(8, 43)].symbol(), "▃");
+    assert!(row_text(&tall, 44).starts_with('─'));
+    assert!(row_text(&tall, 45).contains("125"));
+    assert!(row_text(&tall, 46).trim().is_empty());
+    assert!(row_text(&tall, 59).trim().is_empty());
+}
+
+#[test]
+fn bars_without_spare_rows_do_not_move() {
+    // 80x24 pane interior 78x19 is not tall enough for 30 segments: 17 segments, floor 17, Hz 18.
+    let buf = draw_bars(&signal_at(255), &full("amber"), 78, 19);
+    assert_eq!(buf[(1, 0)].symbol(), "▃");
+    assert_eq!(row_text(&buf, 17), "─".repeat(78));
+    assert!(row_text(&buf, 18).contains("125"));
 }
 
 #[test]
@@ -179,14 +197,14 @@ fn waterfall_newest_on_top_half_cell() {
     let pal = full("amber");
     let mut signal = Signal::new();
     let now = Instant::now();
-    // two frames make one step: quiet, then loud
-    for (i, byte) in [0u8, 0, 255, 255, 0, 0].into_iter().enumerate() {
+    // each frame is a step: quiet, quiet, loud, quiet (a whole number of pairs)
+    for (i, byte) in [0u8, 0, 255, 0].into_iter().enumerate() {
         signal.fold(&frame(byte, i as u64 * 10), false, now);
     }
     let area = rect(20, 4);
     let mut buf = Buffer::empty(area);
     waterfall::draw(&mut buf, area, &signal, &pal);
-    // steps newest first: silent, loud, silent, nothing
+    // steps newest first: silent, loud, silent, silent
     let top = &buf[(3, 0)];
     assert_eq!(top.symbol(), "▀");
     assert_eq!(top.fg, rgb(pal.heat(0.0)), "newest step is the upper half");
@@ -201,7 +219,7 @@ fn waterfall_at_16_colours_uses_shades() {
     let pal = palette("amber", ColorDepth::Ansi16, false);
     let mut signal = Signal::new();
     let now = Instant::now();
-    for (i, byte) in [255u8, 255, 0, 0].into_iter().enumerate() {
+    for (i, byte) in [255u8, 0].into_iter().enumerate() {
         signal.fold(&frame(byte, i as u64 * 10), false, now);
     }
     let area = rect(10, 3);

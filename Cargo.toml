@@ -6,7 +6,7 @@ resolver = "3"
 members = ["crates/*", "bins/*"]
 
 [workspace.package]
-version = "0.42.0"
+version = "0.42.1"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -83,7 +83,9 @@ dbus = "0.9"
 dbus-tokio = "0.7"
 uuid = "1"
 bluer = { version = "0.17", features = ["bluetoothd"] }
-ratatui = "0.30"
+# Scrolling regions: the text Waterfall moves its rows down with the terminal's own scroll and
+# sends only the rows that are new.
+ratatui = { version = "0.30", features = ["scrolling-regions"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 tachyonfx = "0.25"
 # Cover art in the TUI: ratatui-image probes the terminal (kitty graphics, sixel, half-blocks)

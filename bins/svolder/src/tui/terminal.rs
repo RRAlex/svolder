@@ -3,7 +3,7 @@
 
 //! Raw-mode terminal setup and teardown, undone on every exit path including a panic.
 
-use std::io::{BufWriter, IsTerminal};
+use std::io::{BufWriter, IsTerminal, Write as _};
 use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
@@ -208,13 +208,133 @@ fn frame_writer<W: std::io::Write>(out: W) -> BufWriter<W> {
 
 /// The terminal a run draws on: raw mode, the alternate screen, and frames written through
 /// [`frame_writer`] to the standard output.
-pub type FrameTerminal = ratatui::Terminal<CrosstermBackend<BufWriter<std::io::Stdout>>>;
+pub type FrameTerminal = ratatui::Terminal<FrameBackend<BufWriter<std::io::Stdout>>>;
 
 /// Enter raw mode and the alternate screen, and answer with the terminal frames are drawn on.
 fn open_terminal() -> std::io::Result<FrameTerminal> {
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)?;
-    ratatui::Terminal::new(CrosstermBackend::new(frame_writer(std::io::stdout())))
+    ratatui::Terminal::new(FrameBackend::new(frame_writer(std::io::stdout())))
+}
+
+/// The backend frames are drawn through: crossterm's, except that a scroll of a band of rows
+/// is written into the frame's buffer rather than sent on its own, so the rows it moves and the
+/// rows the frame then draws reach the terminal in one write, which it reads together rather
+/// than showing the band moved before its new rows are drawn.
+pub struct FrameBackend<W: std::io::Write> {
+    inner: CrosstermBackend<W>,
+}
+
+impl<W: std::io::Write> FrameBackend<W> {
+    /// The backend writing to `out`.
+    pub fn new(out: W) -> Self {
+        Self {
+            inner: CrosstermBackend::new(out),
+        }
+    }
+
+    /// Scroll rows `region` (a band of the whole width) by `count`, `verb` being `M` (delete
+    /// lines, up) or `L` (insert lines, down): the band set as the scrolling region, the cursor
+    /// put on its first row, the lines inserted or deleted there, and the region put back to the
+    /// whole screen. Insert and delete line are used rather than scroll up and down, which the
+    /// Linux console does not have. Putting the region back homes the cursor to the top left;
+    /// every draw starts with a move, so nothing relies on where it is left.
+    fn scroll(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+        verb: char,
+    ) -> std::io::Result<()> {
+        if count == 0 || region.is_empty() {
+            return Ok(());
+        }
+        write!(
+            self.inner,
+            "\x1b[{top};{}r\x1b[{top};1H\x1b[{count}{verb}\x1b[r",
+            region.end,
+            top = region.start.saturating_add(1),
+        )
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for FrameBackend<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        std::io::Write::flush(&mut self.inner)
+    }
+}
+
+impl<W: std::io::Write> ratatui::backend::Backend for FrameBackend<W> {
+    type Error = std::io::Error;
+
+    fn draw<'a, I>(&mut self, content: I) -> std::io::Result<()>
+    where
+        I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+    {
+        self.inner.draw(content)
+    }
+
+    fn append_lines(&mut self, n: u16) -> std::io::Result<()> {
+        self.inner.append_lines(n)
+    }
+
+    fn hide_cursor(&mut self) -> std::io::Result<()> {
+        self.inner.hide_cursor()
+    }
+
+    fn show_cursor(&mut self) -> std::io::Result<()> {
+        self.inner.show_cursor()
+    }
+
+    fn get_cursor_position(&mut self) -> std::io::Result<ratatui::layout::Position> {
+        self.inner.get_cursor_position()
+    }
+
+    fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        &mut self,
+        position: P,
+    ) -> std::io::Result<()> {
+        self.inner.set_cursor_position(position)
+    }
+
+    fn clear(&mut self) -> std::io::Result<()> {
+        self.inner.clear()
+    }
+
+    fn clear_region(&mut self, clear_type: ratatui::backend::ClearType) -> std::io::Result<()> {
+        self.inner.clear_region(clear_type)
+    }
+
+    fn size(&self) -> std::io::Result<ratatui::layout::Size> {
+        self.inner.size()
+    }
+
+    fn window_size(&mut self) -> std::io::Result<ratatui::backend::WindowSize> {
+        self.inner.window_size()
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        ratatui::backend::Backend::flush(&mut self.inner)
+    }
+
+    fn scroll_region_up(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> std::io::Result<()> {
+        self.scroll(region, count, 'M')
+    }
+
+    fn scroll_region_down(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> std::io::Result<()> {
+        self.scroll(region, count, 'L')
+    }
 }
 
 /// Puts the terminal into TUI mode and guarantees it comes back, even on panic.

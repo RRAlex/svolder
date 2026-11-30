@@ -154,6 +154,12 @@ impl Art {
         }
     }
 
+    /// Make the next [`Art::clears_before`] owe a repaint, as a sixel picture just drawn does.
+    #[cfg(test)]
+    pub(in crate::tui) fn owe_repaint(&mut self) {
+        self.drawn = Some((String::new(), Rect::default()));
+    }
+
     /// Say whether the daemon lists `host_cover`; a daemon that does not is never asked.
     pub(in crate::tui) fn daemon_serves(&mut self, serves: bool) {
         self.daemon_serves = Some(serves);

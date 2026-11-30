@@ -71,6 +71,22 @@ impl Backend for Recording {
         self.inner.window_size()
     }
 
+    fn scroll_region_up(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        self.inner.scroll_region_up(region, count)
+    }
+
+    fn scroll_region_down(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        self.inner.scroll_region_down(region, count)
+    }
+
     fn flush(&mut self) -> Result<(), Self::Error> {
         self.inner.flush()?;
         self.frames

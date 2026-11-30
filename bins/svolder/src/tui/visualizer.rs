@@ -47,4 +47,5 @@ mod tests {
     mod text_bars_waterfall;
     mod text_meters;
     mod text_scope_studio;
+    mod text_waterfall;
 }

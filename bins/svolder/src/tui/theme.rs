@@ -981,6 +981,23 @@ impl Theme {
         })
     }
 
+    /// `color` as it reads under a box: its hue desaturated to a third and darkened to no brighter
+    /// than the preset's dim grey (one [`soften`] blend of its own luma, so the colours keep their
+    /// order), drawn at this theme's depth. `None` at 16 colours and in monochrome, which have no
+    /// muted shade to draw it in.
+    pub fn dimmed_colour(&self, color: Color) -> Option<Color> {
+        if self.monochrome || matches!(self.depth, ColorDepth::Ansi16 | ColorDepth::Auto) {
+            return None;
+        }
+        let rgb = palette::rgb_of(color);
+        let ceiling = luma(self.preset.dim);
+        let darken = match luma(rgb) {
+            own if own > 0.0 => MUTE_DARKEN.min(ceiling / own),
+            _ => MUTE_DARKEN,
+        };
+        Some(quantise(soften(rgb, MUTE_SATURATION, darken), self.depth))
+    }
+
     /// [`Dim`](Role::Dim) and the roles that hold a reading back: a plain dim attribute at 16
     /// colours and wherever the theme is monochrome, which has no colour to dim with, and the
     /// preset's own grey (drawn instead of dimming, which many terminals render no differently

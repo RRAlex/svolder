@@ -8,6 +8,17 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.42.1
+
+- **The Visualizer tab's Bars sit in the middle of a tall pane**: the bars stop at 30 rows, so on a taller
+  terminal the bars, the floor line and the Hz labels are now centred vertically instead of leaving the spare
+  rows above.
+- **A box over the Waterfall dims it evenly**: the quit menu, help and the other boxes no longer leave grey
+  lines across the moving picture; both halves of each of its cells are muted together.
+- **The text Waterfall is about 40 times lighter on the terminal**: it moves its rows with the terminal's own
+  scroll and sends one new row a step instead of the whole pane, so VTE terminals such as Ptyxis draw it
+  without tearing, and it moves 30 times a second; at true colour its heat runs in 32 steps.
+
 ## 0.42.0
 
 A release of the terminal UI's Visualizer tab: what the computer plays, drawn in the palette's colours.

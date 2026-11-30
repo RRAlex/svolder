@@ -28,6 +28,12 @@ use crate::tui::theme::{Role, Surface, Theme};
 /// grey, or the terminal's own), so the box is the one thing on the terminal at full strength.
 /// That's the preset's own grey at 256 and true colour; at 16 colours and in monochrome, which
 /// have no grey of their own, it's the terminal's dim attribute over its default colour.
+///
+/// A half-block cell (`▀` or `▄`) over a coloured background is two pictures in one cell, as the
+/// text Waterfall draws; a grey over one half would leave the other half's colour as stripes. At
+/// 256 and true colour both its foreground and its background become [`Theme::dimmed_colour`] of
+/// themselves, so the picture behind the box reads as one evenly muted image; at 16 colours and
+/// in monochrome it is dimmed to the ground like any other cell.
 pub fn dim_around(buffer: &mut Buffer, keep: &[Rect], theme: &Theme) {
     let dim = theme.style(Role::Dim);
     let area = buffer.area;
@@ -37,7 +43,34 @@ pub fn dim_around(buffer: &mut Buffer, keep: &[Rect], theme: &Theme) {
                 continue;
             }
             if let Some(cell) = buffer.cell_mut((x, y)) {
-                cell.fg = dim.fg.unwrap_or(Color::Reset);
+                let half_block = matches!(cell.symbol(), "▀" | "▄");
+                let dimmed = match (half_block, cell.bg) {
+                    (true, bg) if bg != Color::Reset => {
+                        // A theme surface behind a half block is ground, not picture: it stays.
+                        let surface = [Surface::Ground, Surface::Pane, Surface::Raised]
+                            .into_iter()
+                            .any(|s| theme.surface(s) == Some(bg));
+                        let bg = if surface {
+                            Some(bg)
+                        } else {
+                            theme.dimmed_colour(bg)
+                        };
+                        theme.dimmed_colour(cell.fg).zip(bg)
+                    }
+                    _ => None,
+                };
+                match dimmed {
+                    Some((fg, bg)) => {
+                        cell.fg = fg;
+                        cell.bg = bg;
+                    }
+                    None => {
+                        cell.fg = dim.fg.unwrap_or(Color::Reset);
+                        if half_block {
+                            cell.bg = Color::Reset;
+                        }
+                    }
+                }
                 cell.modifier = dim.add_modifier;
             }
         }

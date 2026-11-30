@@ -63,8 +63,8 @@ pub struct Signal {
     bands: [f32; BANDS],
     bars: [Bar; BARS],
     held_ms: [u64; BARS],
-    pending: Option<[f32; BANDS]>,
     steps: VecDeque<[f32; BANDS]>,
+    steps_seen: u64,
 }
 
 impl Default for Signal {
@@ -86,8 +86,8 @@ impl Signal {
             bands: [0.0; BANDS],
             bars: [Bar::default(); BARS],
             held_ms: [0; BARS],
-            pending: None,
             steps: VecDeque::new(),
+            steps_seen: 0,
         }
     }
 
@@ -151,19 +151,11 @@ impl Signal {
         }
     }
 
-    /// Fold every second frame into a waterfall step: the larger of the pair, band by band.
+    /// Take the frame's bands as a waterfall step.
     fn fold_step(&mut self) {
-        match self.pending.take() {
-            Some(first) => {
-                let mut step = self.bands;
-                for (s, f) in step.iter_mut().zip(first) {
-                    *s = s.max(f);
-                }
-                self.steps.push_front(step);
-                self.steps.truncate(STEPS_KEPT);
-            }
-            None => self.pending = Some(self.bands),
-        }
+        self.steps.push_front(self.bands);
+        self.steps.truncate(STEPS_KEPT);
+        self.steps_seen += 1;
     }
 
     /// Whether a frame came in under [`STALE`] before `now`.
@@ -204,6 +196,11 @@ impl Signal {
     /// The [`BARS`] bars.
     pub fn bars(&self) -> [Bar; BARS] {
         self.bars
+    }
+
+    /// How many waterfall steps have been folded in since the signal was new.
+    pub fn steps_seen(&self) -> u64 {
+        self.steps_seen
     }
 
     /// The waterfall, newest step first, at most `steps` rows of `cols` columns each (as

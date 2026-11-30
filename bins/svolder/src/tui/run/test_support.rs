@@ -62,6 +62,8 @@ pub(super) struct Recorder {
     /// How big the terminal is, which a case can change while the loop runs, as a window being
     /// resized does: the next frame is drawn at the new size.
     size: TerminalSize,
+    /// The rows the loop has scrolled down, all told.
+    scrolled: u32,
 }
 
 impl Recorder {
@@ -80,8 +82,19 @@ impl Recorder {
             inner: TestBackend::new(width, height),
             frames: Arc::clone(&frames),
             size: Arc::clone(&size),
+            scrolled: 0,
         };
         (recorder, frames, size)
+    }
+
+    /// What the terminal shows now.
+    pub(super) fn screen(&self) -> &ratatui::buffer::Buffer {
+        self.inner.buffer()
+    }
+
+    /// The rows the loop has scrolled down, all told.
+    pub(super) fn scrolled(&self) -> u32 {
+        self.scrolled
     }
 
     /// Take the size the case last set, before the terminal clears for a frame at it or draws
@@ -148,6 +161,23 @@ impl ratatui::backend::Backend for Recorder {
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
         kept(self.inner.window_size())
+    }
+
+    fn scroll_region_up(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        kept(self.inner.scroll_region_up(region, count))
+    }
+
+    fn scroll_region_down(
+        &mut self,
+        region: std::ops::Range<u16>,
+        count: u16,
+    ) -> Result<(), Self::Error> {
+        self.scrolled += u32::from(count);
+        kept(self.inner.scroll_region_down(region, count))
     }
 
     /// Record the frame ratatui has just finished, and refuse to draw once a case has had

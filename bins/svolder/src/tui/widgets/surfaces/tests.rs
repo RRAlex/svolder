@@ -170,3 +170,143 @@ fn fade_list_stays_off_outside_the_effects_layer() {
     );
     assert!(all_plain(faded_column(true, &mono, 0, 0, 20)));
 }
+
+/// A buffer of the Waterfall's half-block cells (`▀` with a newer step as the foreground over
+/// an older one as the background), a few plain text cells and one bare-ground half block.
+fn waterfall_like() -> Buffer {
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 6, 2));
+    let steps = [
+        (Color::Rgb(240, 200, 40), Color::Rgb(20, 90, 200)),
+        (Color::Rgb(250, 240, 180), Color::Rgb(200, 30, 30)),
+        (Color::Rgb(60, 10, 90), Color::Rgb(30, 220, 60)),
+    ];
+    for y in 0..2 {
+        for x in 0..3 {
+            let (fg, bg) = steps[x as usize];
+            let symbol = if y == 0 { "▀" } else { "▄" };
+            buffer
+                .cell_mut((x, y))
+                .expect("a cell")
+                .set_symbol(symbol)
+                .set_fg(fg)
+                .set_bg(bg);
+        }
+        buffer
+            .cell_mut((3, y))
+            .expect("a cell")
+            .set_symbol("t")
+            .set_fg(Color::Rgb(250, 250, 250))
+            .set_bg(Color::Rgb(20, 90, 200));
+        buffer
+            .cell_mut((4, y))
+            .expect("a cell")
+            .set_symbol("▀")
+            .set_fg(Color::Rgb(250, 250, 250));
+    }
+    buffer
+}
+
+fn luma_of(color: Color) -> f32 {
+    let Color::Rgb(r, g, b) = color else {
+        panic!("not a true colour: {color:?}");
+    };
+    0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
+}
+
+/// Under a box at true colour, a half-block cell over a coloured background has both halves
+/// dimmed to a luminance at or below the Dim grey's, not the grey over the old colour (grey
+/// lines); a plain text cell and a half block over the bare ground keep today's rule.
+#[test]
+fn a_box_dims_both_halves_of_a_half_block_cell_at_true_colour() {
+    use svolder_ipc::TuiConfig;
+    let theme = Theme::from_config(&TuiConfig::default(), false, ColorDepth::TrueColor);
+    let grey = theme.style(Role::Dim).fg.expect("a grey at true colour");
+    let mut buffer = waterfall_like();
+    let before = waterfall_like();
+    dim_around(&mut buffer, &[Rect::new(5, 0, 1, 1)], &theme);
+    for y in 0..2 {
+        for x in 0..3 {
+            let cell = buffer.cell((x, y)).expect("a cell");
+            assert_ne!(cell.fg, grey, "({x}, {y}): a grey line over a colour");
+            assert_ne!(
+                cell.fg,
+                before.cell((x, y)).expect("a cell").fg,
+                "({x}, {y})"
+            );
+            assert_ne!(
+                cell.bg,
+                before.cell((x, y)).expect("a cell").bg,
+                "({x}, {y})"
+            );
+            for half in [cell.fg, cell.bg] {
+                assert!(
+                    luma_of(half) <= luma_of(grey) + 1.0,
+                    "({x}, {y}): {half:?} is brighter than the grey"
+                );
+            }
+        }
+        let text = buffer.cell((3, y)).expect("a cell");
+        assert_eq!((text.fg, text.bg), (grey, Color::Rgb(20, 90, 200)));
+        let bare = buffer.cell((4, y)).expect("a cell");
+        assert_eq!((bare.fg, bare.bg), (grey, Color::Reset));
+    }
+}
+
+/// At 256 colours both halves are dimmed too, to indexed colours no brighter than the grey.
+#[test]
+fn a_box_dims_both_halves_of_a_half_block_cell_at_256_colours() {
+    use svolder_ipc::TuiConfig;
+    let theme = Theme::from_config(&TuiConfig::default(), false, ColorDepth::Ansi256);
+    let grey = theme.style(Role::Dim).fg.expect("a grey at 256 colours");
+    let mut buffer = waterfall_like();
+    dim_around(&mut buffer, &[Rect::new(5, 0, 1, 1)], &theme);
+    let cell = buffer.cell((0, 0)).expect("a cell");
+    assert!(matches!(cell.fg, Color::Indexed(_)) && matches!(cell.bg, Color::Indexed(_)));
+    assert_ne!(cell.fg, grey);
+    assert_ne!(cell.bg, Color::Rgb(20, 90, 200));
+}
+
+/// At 16 colours and in monochrome a half-block cell is the Dim style over the ground, as any
+/// other cell: no colour of its own survives.
+#[test]
+fn a_box_dims_a_half_block_cell_to_the_ground_at_16_colours_and_in_monochrome() {
+    for theme in [Theme::new(false), Theme::new(true)] {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buffer
+            .cell_mut((0, 0))
+            .expect("a cell")
+            .set_symbol("▀")
+            .set_fg(Color::Yellow)
+            .set_bg(Color::Blue);
+        dim_around(&mut buffer, &[Rect::new(2, 0, 1, 1)], &theme);
+        let cell = buffer.cell((0, 0)).expect("a cell");
+        assert_eq!((cell.fg, cell.bg), (Color::Reset, Color::Reset));
+        assert!(cell.modifier.contains(Modifier::DIM));
+    }
+}
+
+/// A half block over a theme surface (a sprite's pixel above bare pane, say) has its colour
+/// dimmed but keeps the surface behind it, so no darker patch shows around the picture.
+#[test]
+fn a_half_block_over_a_surface_keeps_the_surface() {
+    use svolder_ipc::TuiConfig;
+    let theme = Theme::from_config(&TuiConfig::default(), false, ColorDepth::TrueColor);
+    let pane = theme
+        .surface(Surface::Pane)
+        .expect("a pane grey at true colour");
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+    buffer
+        .cell_mut((0, 0))
+        .expect("a cell")
+        .set_symbol("▀")
+        .set_fg(Color::Rgb(240, 200, 40))
+        .set_bg(pane);
+    dim_around(&mut buffer, &[Rect::new(1, 0, 1, 1)], &theme);
+    let cell = buffer.cell((0, 0)).expect("a cell");
+    assert_eq!(cell.bg, pane, "the surface behind the half block");
+    assert_ne!(
+        cell.fg,
+        Color::Rgb(240, 200, 40),
+        "the picture half is dimmed"
+    );
+}
