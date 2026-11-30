@@ -19,7 +19,7 @@ LLD := $(if $(or $(CI),$(NO_LLD)),,$(shell for l in ld.lld ld.lld-22 ld.lld-21 l
 LLD_DIR = $(CURDIR)/target/lld-bin
 DEV_TARGETS = test check check-no-bluez check-tests-private clippy build docs-env tui-harness \
   tui-hangup-check speakers-fixtures demo demo-dac demo-amp demo-computer demo-computer-amp \
-  demo-safe sim-app screenshots mascot-shots vu-shots web-icons vu-golden vu-golden-check \
+  demo-safe sim-app screenshots screenshots-kitty mascot-shots vu-shots web-icons vu-golden vu-golden-check \
   paper-shots signal-shots nightdrive-shots voidgarden-shots web-checks web-checks-cold web-checks-quick \
   web-checks-task web-checks-affected e2e host-e2e host-e2e-bits web-shots ha-shots \
   speakers-catalogue-check
@@ -617,6 +617,13 @@ sim-app-test:
 #: Needs ffmpeg, fonts-ubuntu and fonts-dejavu-core; downloads one AutoEq file once.
 screenshots: deps-build ## Draw the README's TUI pictures into docs/images
 	@bash scripts/screenshots.sh
+
+#: The README's two Visualizer pictures as a kitty-graphics terminal draws them: a nested Xephyr
+#: display, a throwaway Ghostty (X11, 120x40 cells) on the release TUI joined to a fake daemon in
+#: scoped homes; writes docs/images/visualizer-{studio,meters}.webp. Needs xserver-xephyr,
+#: imagemagick, ffmpeg and ghostty; shows an Xephyr window for about a minute.
+screenshots-kitty: ## README Visualizer pictures in kitty-picture mode
+	@bash scripts/screenshots-kitty.sh
 
 #: Writes target/screenshots/mascot/<entrance>-{in,landed,out}.png, one trio for each of the seven
 #: entrances; needs ffmpeg, fonts-ubuntu and fonts-dejavu-core, no network.

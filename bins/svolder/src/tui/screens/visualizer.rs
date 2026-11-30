@@ -165,7 +165,7 @@ fn main_cells(mode: VisualizerMode, inner: Rect) -> Option<Rect> {
             let l = meters::layout(inner);
             (l.box_width != 0).then_some(Rect {
                 x: inner.x + l.left,
-                y: inner.y + 1,
+                y: inner.y + l.top + 1,
                 width: 2 * l.box_width + 2,
                 height: l.face_rows,
             })

@@ -128,7 +128,8 @@ pane); with nothing to draw the pane says why in its middle and draws no mode.
   deflection (pivot at 1.28 of the face's height, radius 1.056 of it). A box is
   `min(74, ((cols - 2) / 2) & !1)` wide (36 interior at 80 columns), its interior `w / 4` rows,
   shrunk until the face, its two edge rows, the lamp row, a blank and the reference row fit; under
-  12 cells wide it draws nothing. The lamp is the engine's over lamp and the reading its needle's
+  12 cells wide it draws nothing. The block of faces, lamp row, blank and reference row is centred
+  vertically, the odd spare row above, and a picture covers only the faces' rows. The lamp is the engine's over lamp and the reading its needle's
   VU (`host.vu`), `< -20` below the scale; `[ − ]`, `[ + ]` and the glow word are hit areas whose
   columns come from `text::meters::layout` for the reference's width.
 - **Studio**: the Scope pane takes 40 % of the rows (at least 9, leaving at least 10), Spectrum and

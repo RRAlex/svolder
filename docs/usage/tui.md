@@ -1912,11 +1912,13 @@ The modes, in the order `←` and `→` step through them (the order wraps from 
 - **Meters**: two VU faces, left and right, the needles those of the device screen's VU rows (the
   same engine, the same ballistics, [the VU meter](../design/vu-meter.md)), a lamp for each channel that
   lights at full scale and stays lit for 1.2 s, the reading in VU, and a row naming the reference and
-  the glow. With no capture running the needles rest on the left stop. The frame, with music:
+  the glow. In a tall pane the whole block is centred vertically, the odd spare row above. With no capture running the needles rest on the left stop. The frame, with music:
 ```
  svolder  Gungnir 2  ● connected                                      mouse:on  
 ─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
 ┌ Visualizer · Meters ──────────────────────────────────────────────── ←→ mode ┐
+│                                                                              │
+│                                                                              │
 │╭────────────────────────────────────╮  ╭────────────────────────────────────╮│
 ││                                    │  │                                    ││
 ││        -7 -5   -3       0          │  │        -7 -5   -3       0          ││
@@ -1931,8 +1933,6 @@ The modes, in the order `←` and `→` step through them (the order wraps from 
 │ L  ○ PEAK                      +1.1     R  ○ PEAK                      -0.9  │
 │                                                                              │
 │ 0 VU = −18 dBFS  [ − ] [ + ]      g  glow: subtle                            │
-│                                                                              │
-│                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────────────┘
 ┌ Now playing ─────────────────────────────────────────────────────────────────┐
@@ -2237,7 +2237,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.42.1 │
+│                          v0.42.2 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2257,7 +2257,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.42.1 │
+│                          v0.42.2 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

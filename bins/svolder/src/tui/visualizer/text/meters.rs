@@ -232,6 +232,8 @@ pub struct MetersLayout {
     pub box_width: u16,
     /// The braille rows of a face (the box has two more).
     pub face_rows: u16,
+    /// The blank rows above the block: it is centred vertically, the odd spare row above.
+    pub top: u16,
     /// The column of the left box's left edge.
     pub left: u16,
     /// The row of the lamps and readings.
@@ -276,6 +278,7 @@ pub fn layout(area: Rect) -> MetersLayout {
         return MetersLayout {
             box_width: 0,
             face_rows: 0,
+            top: 0,
             left: 0,
             lamp_row: 0,
             reference_row: 0,
@@ -283,12 +286,15 @@ pub fn layout(area: Rect) -> MetersLayout {
     }
     let cols = box_width - 2;
     let rows = (cols / 4).min(area.height - OTHER_ROWS).max(1);
+    let spare = area.height - OTHER_ROWS - rows;
+    let top = spare - spare / 2;
     MetersLayout {
         box_width,
         face_rows: rows,
+        top,
         left: (area.width - (2 * box_width + GAP)) / 2,
-        lamp_row: rows + 2,
-        reference_row: rows + 4,
+        lamp_row: top + rows + 2,
+        reference_row: top + rows + 4,
     }
 }
 
@@ -304,6 +310,7 @@ pub fn draw(
     let MetersLayout {
         box_width,
         face_rows: rows,
+        top,
         left,
         lamp_row,
         reference_row,
@@ -337,20 +344,21 @@ pub fn draw(
         let deflection = needle.map_or(0.0, |channel| channel.deflection);
         let dial = face(cols, rows, deflection, caption);
         let edge = |l: char, r: char| format!("{l}{}{r}", "─".repeat(usize::from(cols)));
-        put(buf, area, x0, 0, &edge('╭', '╮'), pen.dim);
-        put(buf, area, x0, rows + 1, &edge('╰', '╯'), pen.dim);
+        put(buf, area, x0, top, &edge('╭', '╮'), pen.dim);
+        put(buf, area, x0, top + rows + 1, &edge('╰', '╯'), pen.dim);
         for row in 0..rows {
-            put(buf, area, x0, row + 1, "│", pen.dim);
-            put(buf, area, x0 + box_width - 1, row + 1, "│", pen.dim);
+            let y = top + row + 1;
+            put(buf, area, x0, y, "│", pen.dim);
+            put(buf, area, x0 + box_width - 1, y, "│", pen.dim);
             for col in 0..cols {
                 let (glyph, kind) =
                     dial.cells[usize::from(row) * usize::from(cols) + usize::from(col)];
-                put_char(buf, area, x0 + 1 + col, row + 1, glyph, ink(kind));
+                put_char(buf, area, x0 + 1 + col, y, glyph, ink(kind));
                 if let Some(bg) = bg
                     && x0 + 1 + col < area.width
-                    && row + 1 < area.height
+                    && y < area.height
                 {
-                    buf[(area.x + x0 + 1 + col, area.y + row + 1)].set_bg(bg);
+                    buf[(area.x + x0 + 1 + col, area.y + y)].set_bg(bg);
                 }
             }
         }

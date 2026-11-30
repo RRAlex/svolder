@@ -84,10 +84,10 @@ fn cell_of(x: f64, y: f64) -> (u16, u16) {
 }
 
 #[test]
-fn meters_80x24_rows() {
+fn meters_face_rows_without_spare_rows() {
     let p = pal("amber");
     let needles = [Some(channel(-5.0, false)), Some(channel(2.0, true))];
-    let buf = render(78, 17, needles, MeterGlow::Filament, &p);
+    let buf = render(78, 14, needles, MeterGlow::Filament, &p);
     let edge = |l: &str, r: &str| format!("{l}{}{r}  {l}{}{r}", "─".repeat(36), "─".repeat(36));
     assert_eq!(row_text(&buf, 0), edge("╭", "╮"));
     assert_eq!(row_text(&buf, 10), edge("╰", "╯"));
@@ -112,9 +112,6 @@ fn meters_80x24_rows() {
             " 0 VU = −18 dBFS  [ − ] [ + ]      g  glow: filament "
         )
     );
-    for row in 14..17 {
-        assert_eq!(row_text(&buf, row), " ".repeat(78));
-    }
     // the face captions sit on face row 7, centred
     let caption: String = (16..22).map(|c| buf[(c, 8)].symbol().to_string()).collect();
     assert_eq!(caption, "L · VU");
@@ -125,7 +122,7 @@ fn meters_80x24_rows() {
     assert_eq!(buf[(20, 13)].fg, rgb(p.left()));
     assert_eq!(buf[(0, 0)].fg, rgb(p.dim()));
     // a reference move shows in the copy
-    let area = Rect::new(0, 0, 78, 17);
+    let area = Rect::new(0, 0, 78, 14);
     let mut moved = Buffer::empty(area);
     draw(
         &mut moved,
@@ -140,7 +137,7 @@ fn meters_80x24_rows() {
     // the reading below -20 says so
     let low = render(
         78,
-        17,
+        14,
         [Some(channel(-40.0, false)), None],
         MeterGlow::Subtle,
         &p,
@@ -152,7 +149,7 @@ fn meters_80x24_rows() {
 fn red_only_in_0_to_plus3() {
     let p = pal("amber");
     let needles = [Some(channel(1.0, false)), Some(channel(-8.0, false))];
-    let buf = render(78, 17, needles, MeterGlow::Subtle, &p);
+    let buf = render(78, 14, needles, MeterGlow::Subtle, &p);
     let zero_col = (at(deflect(0.0), 38.0).0 / 2.0).floor() as u16;
     let mut alert_cells = 0;
     for row in 1..=9 {
@@ -205,12 +202,12 @@ fn needle_at_0vu_points_at_the_0_tick() {
         .collect();
     let on = render(
         78,
-        17,
+        14,
         [Some(channel(0.0, false)), None],
         MeterGlow::Filament,
         &p,
     );
-    let rest = render(78, 17, [None, None], MeterGlow::Filament, &p);
+    let rest = render(78, 14, [None, None], MeterGlow::Filament, &p);
     for &(col, row) in &cells {
         assert!(braille(&on, col, row), "the needle crosses ({col},{row})");
         assert!(!braille(&rest, col, row), "({col},{row}) is lit at rest");
@@ -219,7 +216,7 @@ fn needle_at_0vu_points_at_the_0_tick() {
     // a needle at -5 VU does not cross that cell
     let low = render(
         78,
-        17,
+        14,
         [Some(channel(-5.0, false)), None],
         MeterGlow::Filament,
         &p,
@@ -233,7 +230,7 @@ fn red_preset_scale_is_cream() {
     assert_ne!(p.scale(), p.alert());
     let buf = render(
         78,
-        17,
+        14,
         [Some(channel(-8.0, false)), None],
         MeterGlow::Filament,
         &p,
@@ -255,7 +252,7 @@ fn red_preset_scale_is_cream() {
 fn backlight_paints_the_face() {
     let p = pal("amber");
     let needles = [Some(channel(-8.0, false)), None];
-    let back = render(78, 17, needles, MeterGlow::Backlight, &p);
+    let back = render(78, 14, needles, MeterGlow::Backlight, &p);
     let bg = rgb(p.face(FaceLight::Backlight).unwrap());
     for row in 1..=9 {
         for col in (1..37).chain(41..77) {
@@ -268,7 +265,7 @@ fn backlight_paints_the_face() {
     // the scale and its labels are inked, the zone stays alert
     assert_eq!(back[(1, 5)].fg, rgb(p.backlight_ink()));
     assert_eq!(back[(35, 5)].fg, rgb(p.alert()));
-    let subtle = render(78, 17, needles, MeterGlow::Subtle, &p);
+    let subtle = render(78, 14, needles, MeterGlow::Subtle, &p);
     let sb = rgb(p.face(FaceLight::Subtle).unwrap());
     assert_eq!(subtle[(20, 2)].bg, sb);
     assert_eq!(subtle[(1, 5)].fg, rgb(p.scale_label()));
@@ -279,13 +276,13 @@ fn filament_paints_no_face() {
     let p = pal("amber");
     let buf = render(
         78,
-        17,
+        14,
         [Some(channel(-8.0, false)), None],
         MeterGlow::Filament,
         &p,
     );
     assert!(row_text(&buf, 0).starts_with('╭'));
-    for row in 0..17 {
+    for row in 0..14 {
         for col in 0..78 {
             assert_eq!(buf[(col, row)].bg, Color::Reset, "({col},{row})");
         }
@@ -295,10 +292,10 @@ fn filament_paints_no_face() {
 #[test]
 fn no_capture_needles_at_rest() {
     let p = pal("amber");
-    let none = render(78, 17, [None, None], MeterGlow::Subtle, &p);
+    let none = render(78, 14, [None, None], MeterGlow::Subtle, &p);
     let rest = render(
         78,
-        17,
+        14,
         [Some(channel(-60.0, false)), Some(channel(-60.0, false))],
         MeterGlow::Subtle,
         &p,
@@ -317,7 +314,7 @@ fn no_capture_needles_at_rest() {
 fn face_scales_in_the_tall_tier() {
     let p = pal("amber");
     let needles = [Some(channel(1.0, false)), Some(channel(-3.0, true))];
-    let buf = render(150, 28, needles, MeterGlow::Filament, &p);
+    let buf = render(150, 23, needles, MeterGlow::Filament, &p);
     // 72 x 18 faces: the boxes are 74 wide with a gap of 2
     let chars = |row: u16| row_text(&buf, row).chars().collect::<Vec<_>>();
     assert_eq!(
@@ -344,7 +341,7 @@ fn face_scales_in_the_tall_tier() {
     assert!(row_text(&short, 11).starts_with(" L  ● PEAK"));
     assert!(row_text(&short, 13).starts_with(" 0 VU = −18 dBFS"));
     // a 100-column pane centres two 48-wide boxes
-    let mid = render(100, 17, needles, MeterGlow::Filament, &p);
+    let mid = render(100, 16, needles, MeterGlow::Filament, &p);
     assert_eq!(mid[(1, 0)].symbol(), "╭");
     assert_eq!(mid[(48, 0)].symbol(), "╮");
 }
@@ -354,12 +351,12 @@ fn meters_monochrome_reads_by_glyph() {
     let p = VisPalette::of(&theme("amber", ColorDepth::TrueColor, true));
     let buf = render(
         78,
-        17,
+        14,
         [Some(channel(2.0, true)), Some(channel(-8.0, false))],
         MeterGlow::Backlight,
         &p,
     );
-    for row in 0..17 {
+    for row in 0..14 {
         for col in 0..78 {
             let cell = &buf[(col, row)];
             assert_eq!(
@@ -384,7 +381,7 @@ fn meters_at_16_colours_use_roles() {
         assert!(dim.add_modifier.contains(Modifier::DIM), "{name}");
         // the left lamp is lit, the right one dark
         let needles = [Some(channel(1.0, true)), Some(channel(-8.0, false))];
-        let buf = render(78, 17, needles, MeterGlow::Filament, &p);
+        let buf = render(78, 14, needles, MeterGlow::Filament, &p);
         // the box, the names, the dark lamp and the reference words are the Dim role's
         for (col, row) in [
             (0, 0),
@@ -415,7 +412,7 @@ fn meters_at_16_colours_use_roles() {
         // red only in the zone: its braille cells, +3 and the lit lamp
         let zero_col = (at(deflect(0.0), 38.0).0 / 2.0).floor() as u16;
         let mut zone = 0;
-        for row in 0..17 {
+        for row in 0..14 {
             for col in 0..78 {
                 // the keys take the preset's KeyHint slot, which is red on the red preset
                 if buf[(col, row)].fg != Color::Red || row == 13 {
@@ -446,13 +443,13 @@ fn needle_parks_on_the_stop_and_the_reading_never_says_minus_zero() {
         deflection: 1.0,
         ..channel(3.0, false)
     };
-    let a = render(78, 17, [Some(at_stop), None], MeterGlow::Filament, &p);
-    let b = render(78, 17, [Some(at_top), None], MeterGlow::Filament, &p);
+    let a = render(78, 14, [Some(at_stop), None], MeterGlow::Filament, &p);
+    let b = render(78, 14, [Some(at_top), None], MeterGlow::Filament, &p);
     assert_ne!(a, b, "a needle held on the stop sits past +3");
     let reading = |vu: f64| {
         let buf = render(
             78,
-            17,
+            14,
             [Some(channel(vu, false)), None],
             MeterGlow::Filament,
             &p,
@@ -472,7 +469,7 @@ fn needle_parks_on_the_stop_and_the_reading_never_says_minus_zero() {
 
 #[test]
 fn layout_names_the_cells() {
-    let l = layout(Rect::new(0, 0, 78, 17));
+    let l = layout(Rect::new(0, 0, 78, 14));
     assert_eq!(
         (
             l.box_width,
@@ -489,12 +486,12 @@ fn layout_names_the_cells() {
             .map(|c| buf[(c, 13)].symbol().to_string())
             .collect::<String>()
     };
-    let buf = render(78, 17, [None, None], MeterGlow::Filament, &pal("amber"));
+    let buf = render(78, 14, [None, None], MeterGlow::Filament, &pal("amber"));
     assert_eq!(row(&buf, c.minus_col, 5), "[ − ]");
     assert_eq!(row(&buf, c.plus_col, 5), "[ + ]");
     assert_eq!(row(&buf, c.glow_col, 8), "filament");
     // a one-digit reference shifts the keys
-    let area = Rect::new(0, 0, 78, 17);
+    let area = Rect::new(0, 0, 78, 14);
     let mut moved = Buffer::empty(area);
     draw(
         &mut moved,
@@ -509,4 +506,34 @@ fn layout_names_the_cells() {
     assert_eq!(row(&moved, c.glow_col, 6), "subtle");
     assert_eq!(layout(Rect::new(0, 0, 20, 17)).box_width, 0);
     assert_eq!(layout(Rect::new(0, 0, 78, 5)).box_width, 0);
+}
+
+/// The block (two faces, lamp row, blank, reference row) is centred vertically in a tall area,
+/// the odd spare row above; the lamp and reference rows and the controls follow it.
+#[test]
+fn block_is_centred_vertically() {
+    // 120 wide: boxes 58 wide, faces 14 rows, the block 19 rows.
+    for (height, top) in [(19u16, 0u16), (20, 1), (21, 1), (30, 6), (31, 6), (32, 7)] {
+        let l = layout(Rect::new(0, 0, 120, height));
+        assert_eq!(l.face_rows, 14, "height {height}");
+        assert_eq!(l.top, top, "height {height}");
+        assert_eq!(l.lamp_row, top + 16, "height {height}");
+        assert_eq!(l.reference_row, top + 18, "height {height}");
+    }
+    let buf = render(120, 30, [None, None], MeterGlow::Filament, &pal("amber"));
+    for row in (0..6).chain(25..30) {
+        assert_eq!(row_text(&buf, row), " ".repeat(120), "row {row}");
+    }
+    assert!(row_text(&buf, 6).trim_start().starts_with('╭'));
+    assert!(row_text(&buf, 21).trim_start().starts_with('╰'));
+    assert!(row_text(&buf, 22).trim_start().starts_with("L  "));
+    assert!(row_text(&buf, 24).trim_start().starts_with("0 VU = "));
+}
+
+/// At 80x24 the mode pane's interior is 78x17: three spare rows, two above the block and one
+/// below.
+#[test]
+fn meters_80x24_centre_two_rows_down() {
+    let l = layout(Rect::new(0, 0, 78, 17));
+    assert_eq!(l.top, 2, "{l:?}");
 }

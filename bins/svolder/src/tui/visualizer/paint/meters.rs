@@ -96,7 +96,7 @@ fn deflect(vu: i32) -> f32 {
 }
 
 /// Draw the two faces on `c`: `needles` left then right, `glow` as the config has it. The canvas
-/// covers `Rect { x: area.x + l.left, y: area.y + 1, width: 2 * l.box_width + 2, height:
+/// covers `Rect { x: area.x + l.left, y: area.y + l.top + 1, width: 2 * l.box_width + 2, height:
 /// l.face_rows }` with `l = text::meters::layout(area)`: both boxes' face rows, side edges
 /// included. The four side-edge columns are drawn as 1 px `dim` lines.
 pub fn paint(

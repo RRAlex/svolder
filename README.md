@@ -101,11 +101,13 @@ width="49%" alt="The Devices screen listing a Gungnir and an Aegir 2, both conne
 <img src="docs/images/visualizer-studio.webp" width="49%" alt="The Visualizer screen in Studio mode:
 the left and right channels' waveforms across the top, a filled spectrum on a dBFS axis below them on
 the left, and on the right a readout of peak, RMS, crest, loudness, correlation, stereo width,
-spectral centre and tempo, with Now playing So What by Miles Davis under it"> <img
+spectral centre and tempo, with Now playing Test Pressing by The Fakes under it; the pictures drawn
+in kitty's graphics protocol, as Ghostty and kitty show them"> <img
 src="docs/images/visualizer-meters.webp" width="49%" alt="The Visualizer screen in Meters mode: two
-VU faces, L and R, with their needles near -3 VU on the scale from -20 to +3 with its red zone,
-their peak lamps and readings under them, the 0 VU reference of -18 dBFS with its minus and plus
-buttons and the glow word subtle, and Now playing So What by Miles Davis under them">
+VU faces, L and R, with their needles on the scale from -20 to +3 with its red zone,
+their peak lamps and readings under them, the 0 VU reference of -16 dBFS with its minus and plus
+buttons and the glow word subtle, and Now playing Test Pressing by The Fakes under them; the
+pictures drawn in kitty's graphics protocol, as Ghostty and kitty show them">
 
 ## Install
 

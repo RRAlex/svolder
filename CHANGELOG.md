@@ -8,6 +8,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.42.2
+
+- **The Visualizer tab's Meters sit in the middle of a tall pane**: the two VU faces, their lamps and the
+  reference row are now centred vertically instead of leaving the spare rows below.
+- **The README's Visualizer pictures show the tab as a kitty-graphics terminal draws it**: Studio and Meters
+  as Ghostty paints them, made by the new `make screenshots-kitty`.
+
 ## 0.42.1
 
 - **The Visualizer tab's Bars sit in the middle of a tall pane**: the bars stop at 30 rows, so on a taller

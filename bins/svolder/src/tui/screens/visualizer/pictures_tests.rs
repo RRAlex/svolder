@@ -477,3 +477,44 @@ async fn leaving_the_tab_clears_the_pictures() {
     panes.steer(&mut app, Rect::new(0, 0, 80, 24), &theme(), now);
     assert!(app.vis_pictures.picture(PaneId::Main).is_none());
 }
+
+/// Meters on tall panes: the picture follows the centred faces, the blank rows above are at most
+/// one more than below, and an 80x24 terminal has none to spare.
+#[tokio::test]
+async fn meters_picture_follows_the_centred_block() {
+    for (cols, rows) in [(120u16, 40u16), (120, 60)] {
+        let mut app = playing(VisualizerMode::Meters);
+        let mut panes = PicturePanes::default();
+        build(&mut app, &mut panes, (cols, rows), 0).await;
+        let rect = only(&slots(&app, cols, rows), PaneId::Main);
+        let buf = shown(&app, cols, rows);
+        assert_eq!(
+            placeholders(&buf, rect),
+            usize::from(rect.width * rect.height)
+        );
+        assert_eq!(buf[(rect.x, rect.y - 1)].symbol(), "╭");
+        assert_eq!(buf[(rect.x, rect.bottom())].symbol(), "╰");
+        let lines = text(&buf);
+        let reference = lines
+            .iter()
+            .position(|l| l.contains("glow:"))
+            .expect("the reference row");
+        assert_eq!(reference, usize::from(rect.bottom()) + 3);
+        // Rows of spare space: those between the pane's top border and the box's top edge, and
+        // those between the reference row and the pane's bottom border.
+        let border = lines
+            .iter()
+            .position(|l| l.contains("Visualizer · Meters"))
+            .expect("the pane's title");
+        let above = usize::from(rect.y) - 1 - (border + 1);
+        let below = lines[reference + 1..]
+            .iter()
+            .take_while(|l| !l.contains('└'))
+            .count();
+        assert!(above > 0, "{cols}x{rows}: spare rows above");
+        assert!(
+            above == below || above == below + 1,
+            "{cols}x{rows}: {above} above, {below} below"
+        );
+    }
+}
