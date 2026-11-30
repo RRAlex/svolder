@@ -94,8 +94,17 @@ the base64 crate is in the tree only as another crate's dependency.
 `GET api/v1/host/frames?only=levels` is the same stream with the frames cut down to `{"t", "lv"}`
 (about 45 bytes instead of about 700): the same `hello` and `capture` events, the same holds and
 the same capture, for a page that draws only the meters. Only the exact pair `only=levels` does it;
-any other query is the full stream. The capture's analysis runs for any holder, so the saving is
+without it the frames are full (whatever else the query holds). The capture's analysis runs for any holder, so the saving is
 the wire's and the page's.
+
+`?with=wave` (only that exact pair) adds `"w"` to each frame (alone or with `only=levels`, which then gives `{"t", "lv",
+"w"}`): the analyser keeps no extra state for it, reading the last 2048 samples of each channel off
+the ring it already holds, taking them in fours (their mean, a box low-pass) into 512 signed
+bytes a channel at a fixed gain of 127 for full scale. It is a picture of about 42.7 ms for a
+scope (a page's scope finds a crossing in the first half and draws the half after it, so a tone
+down to about 48 Hz stands still, which bass needs); it is not an exact copy and the audio cannot be rebuilt from it. The frame carries it always (a
+fixed 1024 bytes, no allocation per frame); the joined TUI's `FrameView` has the field but the
+daemon leaves it empty, so those bytes are as they were.
 
 ## The levels and the over rule
 

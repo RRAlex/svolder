@@ -640,12 +640,12 @@ and what the sink plays — captured from its monitor as a spectrum and a level.
 mockup above shows all but the spectrum, which the 80×24 layout leaves out.
 
 - **`Now playing`**, the last of the Status pane's host lines: the followed player's track as
-  `Title — Artist`, and the player's own name dim after it where there is room. Words longer than
-  the row scroll along it a cell every 250 ms, pausing a second at each end, for as long as they are
-  too long, and start again with each new track (with `scroll_long_lines = false`, the Effects
+  `Title — Artist`, then ` · Jazz, Bebop` when the player gave genres, and the player's own name
+  dim after it where there is room. Words longer than the row scroll along it a cell every 250 ms,
+  pausing a second at each end, for as long as they are too long, and start again with each new
+  track (a new genre alone does not restart them; with `scroll_long_lines = false`, the Effects
   category's **Scroll long lines** row off, they stand still, cut with `…`). With a session bus but
-  no player on it the row
-  reads `—`, dim; with no session bus it is not drawn at all.
+  no player on it the row reads `—`, dim; with no session bus it is not drawn at all.
 
   The players are the session bus's `org.mpris.MediaPlayer2.*` names, and the one followed is the
   one playing (the one that started last, when several are), else the one that played last, else the
@@ -1982,7 +1982,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.40.0 │
+│                          v0.41.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2002,7 +2002,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.40.0 │
+│                          v0.41.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

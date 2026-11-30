@@ -19,6 +19,8 @@ look run's to change, and it lives in the baselines and the stills.
   the_default_idle_time_is_15_s              no preference: the dash is up at 12 s and dim by 18 s, on the page's fake clock
   reduced_motion_starts_on_calm              Calm is the level while the system asks for less motion, kept nothing; Full can be picked
   the_fade_is_opacity_only_and_any_input_wakes  the bar and the HUD go by opacity only, stay in the tab order; a key or a pointer move brings them back and writes nothing
+  the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome  (live cell, Full) the follow, a drag that springs back, a click, the chrome not the scene's, the cursor hidden only under vg-dim
+  the_scope_listens_to_the_wave_stream       (live cell) the scene holds ?with=wave and not the plain stream, frames carry w (1024 bytes), ?vg-debug=scope-sides is forced and read out
   no_console_error_warning_or_csp            every page of the cell: none
 Usage: python3 voidgarden_theme.py chromium|firefox [none,webgl2] [--part logic|timing]"""
 import sys
@@ -353,6 +355,60 @@ def the_fade_is_opacity_only_and_any_input_wakes(cell, d):
         b.close()
 
 
+def the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome(cell, d):
+    """A live scene at Full: the mouse's follow (none from the chrome), a drag swings and springs back, a click
+    counts and a drag is no click, a press on the chrome is not the scene's, and the cursor hides over the scene
+    only while the page is dim (it comes back with the first move)."""
+    b = vb.make(cell, still=False)
+    try:
+        vb.forget(b, d)
+        b.page("localStorage.setItem('svolder.theme.voidgarden.fade-after', '3')")
+        load(b, d)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') >= 3, 90.0)
+        ptr = f'{DRIVER}.perf().pointer'
+        move = lambda x, y: (b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
+                             if vb.engine == 'chromium' else b.click(x, y))
+        b.click(1200, 120)
+        hover = b.page(ptr)['hover']
+        check(tag(cell, 'the_mouse_drags_clicks: the pointer on the scene is the follow (up and right are plus)'),
+              hover['x'] > 0.8 and hover['y'] > 0.6, hover)
+        clicks = b.page(ptr)['clicks']
+        x, y = common.center(b, '#vg-vup')
+        b.click(x, y)
+        check('  the pointer on the chrome is not the scene\'s (no follow, no click counted)',
+              b.page(ptr)['hover'] == {'x': 0, 'y': 0} and b.page(ptr)['clicks'] == clicks, [clicks, b.page(ptr)])
+        b.drag(500, 400, 900, 440)
+        got = b.page(ptr)
+        check('  a drag is no click and has swung the camera', got['clicks'] == clicks, got)
+        check('  the swing reached a share of its range (and is bounded)', 0.2 < got['reached']['x'] <= 1.0, got)
+        check('  and it springs back after the release', poll(lambda: abs(b.page(ptr)['x']) < 0.02, 20.0), b.page(ptr))
+        if vb.engine == 'chromium':
+            # a live scene on software rendering holds each input up for a frame: a real press and release are
+            # further apart than 250 ms there (Firefox's go through), so the pair is dispatched in one task
+            b.page("""(() => { const c = document.getElementById('vg-scene'); const at = { pointerId: 7, pointerType: 'mouse', button: 0,
+              clientX: 700, clientY: 420, bubbles: true }; c.dispatchEvent(new PointerEvent('pointerdown', at));
+              c.dispatchEvent(new PointerEvent('pointerup', at)); return 1; })()""")
+        else:
+            b.click(700, 420)
+        check('  a click on the scene is counted', b.page(ptr)['clicks'] == clicks + 1, b.page(ptr))
+        check('  and it floods the scene with light', poll(lambda: b.page(ptr)['floodPeak'] > 0.02, 20.0), b.page(ptr))
+        dimmed = "document.getElementById('voidgarden').classList.contains('vg-dim')"
+        cursor = "getComputedStyle(document.getElementById('vg-scene')).cursor"
+        move(640, 420)
+        check('  the cursor shows while the chrome is up', not b.page(dimmed) and b.page(cursor) != 'none', b.page(cursor))
+        check('  the page fades', poll(lambda: b.page(dimmed), 20.0))
+        check('  and the cursor is hidden over the scene, not over the chrome',
+              b.page(cursor) == 'none' and b.page("getComputedStyle(document.getElementById('vg-vup')).cursor") != 'none',
+              [b.page(cursor)])
+        move(660, 430)
+        check('  a move brings the chrome and the cursor back', poll(lambda: not b.page(dimmed) and b.page(cursor) != 'none', 5.0),
+              [b.page(dimmed), b.page(cursor)])
+        found = vb.logs(b)
+        check('  no error, warning or CSP violation', found == [], found[:4])
+    finally:
+        b.close()
+
+
 def the_default_idle_time_is_3_s(cell, d):
     # on the page's fake clock (fakeclock.py): the count is the page's rule, not the machine's pace
     b = fresh(cell, d)
@@ -375,6 +431,28 @@ def the_default_idle_time_is_3_s(cell, d):
         b.close()
 
 
+def the_scope_listens_to_the_wave_stream(cell, d):
+    """The live scene holds the wave stream (the plain one stays shut), its frames carry `w`, and
+    `?vg-debug=scope-sides` forces the placement the readout names."""
+    b = fresh(cell, d)
+    try:
+        load(b, d, '?theme=voidgarden&vg-debug=scope-sides')
+        held = poll(lambda: b.page('__core.analysisWave.holders') == 1, 60.0)
+        check(tag(cell, 'the_scope_listens_to_the_wave_stream: the scene holds the wave stream'), bool(held),
+              b.page('[__core.analysisWave.holders, __core.analysis.holders]'))
+        check('  and the plain stream is shut', b.page('__core.analysis.holders') == 0)
+        b.page("(() => { window.__w = []; window.__wh = __core.analysisWave.open({ frame: (t) => window.__w.push(t) }); return 1; })()")
+        poll(lambda: b.page('window.__w.length') >= 2, 20.0)
+        got = b.page("window.__w.map((t) => { const f = JSON.parse(t); return typeof f.w === 'string' ? atob(f.w).length : -1; })")
+        check('  its frames carry w, 1024 bytes each', len(got) >= 2 and all(n == 1024 for n in got), got)
+        text = poll(lambda: (b.page("document.getElementById('vg-debug')?.textContent ?? ''") or '').count('scope: sides (forced)') or None, 20.0)
+        check('  the debug switch forces the placement and the readout says so', bool(text), b.page("document.getElementById('vg-debug')?.textContent"))
+        found = vb.logs(b)
+        check('  no console error or warning', found == [], found[:4])
+    finally:
+        b.close()
+
+
 def no_console_error_warning_or_csp(cell, d):
     b = fresh(cell, d)
     try:
@@ -392,18 +470,24 @@ def no_console_error_warning_or_csp(cell, d):
 CASES = [the_page_mounts_the_garden, the_menu_rows_and_their_defaults, a_choice_is_kept_across_a_reload,
          a_choice_stands_without_storage, a_cycles_the_audio_panel, the_volume_keys_step_once_and_ask_the_focus,
          the_dash_keys_in_their_order, the_driver_reaches_and_refuses, reduced_motion_starts_on_calm,
-         the_fade_is_opacity_only_and_any_input_wakes, the_default_idle_time_is_3_s, no_console_error_warning_or_csp]
+         the_fade_is_opacity_only_and_any_input_wakes, the_default_idle_time_is_3_s, no_console_error_warning_or_csp,
+         the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome, the_scope_listens_to_the_wave_stream]
 # a live scene costs seconds a page on software rendering, so the stock cell runs the cases that
 # are about the scene's own page (what mounts, the rows and their kept choices, the fade, the
 # tier); the keys, the dash, the driver and the rest are the page's and run on `none`
 LIVE = {the_page_mounts_the_garden, the_menu_rows_and_their_defaults, a_choice_is_kept_across_a_reload,
-        the_fade_is_opacity_only_and_any_input_wakes, no_console_error_warning_or_csp}
+        the_fade_is_opacity_only_and_any_input_wakes, no_console_error_warning_or_csp,
+        the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome, the_scope_listens_to_the_wave_stream}
 
 d = common.Daemon('gungnir2-v2', host='fake')
 try:
     for cell in CELLS:
         for case in CASES:
             if case not in LIVE and cell != 'none':
+                continue
+            # the scene's pointer needs the live canvas (no GPU, the still lies over it)
+            if case in (the_mouse_drags_clicks_and_the_cursor_hides_with_the_chrome,
+                        the_scope_listens_to_the_wave_stream) and cell == 'none':
                 continue
             case(cell, d)
 finally:

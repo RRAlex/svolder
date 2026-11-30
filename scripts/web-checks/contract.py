@@ -43,7 +43,7 @@ ONLY = set(filter(None, os.environ.get('WEB_CHECK_THEMES', '').split(',')))
 FLEET = [('fake-amp', 'Amp', '1112131415161718'), ('fake-five', 'Five', '2122232425262728'),
          ('fake-mono', 'Mono', '3132333435363738'), ('lokimax', 'Loki Max', '4142434445464748')]
 # the members of `core`, which every theme may rely on and none may find missing
-CORE = ['actions', 'analysis', 'ask', 'climb', 'clock', 'computer', 'curve', 'drag', 'driver', 'eq', 'frame',
+CORE = ['actions', 'analysis', 'analysisWave', 'ask', 'climb', 'clock', 'computer', 'curve', 'drag', 'driver', 'eq', 'frame',
         'freeze', 'hold', 'keys', 'levels', 'lifecycle', 'modal', 'model', 'mounted', 'plot', 'popups', 'prefs', 'registry', 'repeat', 'router',
         'scheme', 'stream', 'theme', 'title', 'toneNote', 'words']
 # the members of the parts of `core` a theme builds on, pinned like the core's own: the drag's

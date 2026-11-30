@@ -148,7 +148,6 @@ function probeFrames(seed, levels) {
       director: director.state,
       section: director.state.section,
       cues: {},
-      flash: () => false,
     };
   };
 }

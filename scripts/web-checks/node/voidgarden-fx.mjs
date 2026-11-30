@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the theme Void Garden's fx layers (themes/voidgarden/layers/beacons.js,
-// layers/post.js, tsl/post.js), the parts that need no GPU: the accents' gate (never more than the
-// flash limiter's count in any second, at 30, 60 and 144 steps a second, with the director's own
-// flashes counted in the same window; none in Calm or while muted; 0.4 s apart), the strength of
+// layers/post.js, tsl/post.js), the parts that need no GPU: the accents' gate (no flash limit: a
+// party screen, so every accent the music asks for fires at any tempo; none in Calm or while muted;
+// 0.1 s apart, for the look), the strength of
 // each post effect for a frame (the budget's grit step, then the bloom's second octave; Calm; the
 // bisect switches; the haze that follows the changed-path cue), the director's mix eased by time
 // constants, the groove a frame carries, the beacons' placement (deterministic, on the terrain,
@@ -13,17 +13,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { page as domPage } from './dom.mjs';
 import { wireScene } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
-import { FlashLimiter, MAX_FLASHES, WINDOW_S } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
 import {
   ACCENT_GAP_S, FAMILIES, createAccents,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import {
-  BEACON, BITS, POOLS, cellsAt, classWidth, countsOf, erupts, heightsOf, packInts, packStatic,
+  BEACON, BITS, POOLS, cellsAt, countsOf, erupts, eruptSlice, heightsOf, packInts, packStatic,
   SHAPE_LISTS, UNFOLD, calmness, placeBeacons, unfold, widthClass, worldKinds,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js';
 import {
-  EFFECTS, GRIT, BLOOM2, createMix, createSurge, eventsOf, flashOf, grooveOf, levelsOf, mixOf,
+  EFFECTS, GRIT, BLOOM2, createMix, createSurge, eventsOf, grooveOf, levelsOf, mixOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 
 let n = 0;
@@ -33,63 +32,82 @@ const near = (got, want, eps, what) =>
 
 const RATES = [30, 60, 144];
 
-/** The most grants in any window of `WINDOW_S` seconds of the times `ts`. */
-function worstWindow(ts) {
-  let worst = 0;
-  for (let i = 0; i < ts.length; i++) {
-    let count = 0;
-    for (let j = i; j < ts.length && ts[j] - ts[i] < WINDOW_S - 1e-9; j++) count++;
-    worst = Math.max(worst, count);
-  }
-  return worst;
-}
-
-/** The accents asked for on every step of `seconds` seconds at `rate` steps a second, beside a
- * director that asks for its own flash every step, all through one limiter. */
+/** The accents asked for on every step of `seconds` seconds at `rate` steps a second. */
 function spam(rate, seconds, options = {}) {
-  const limiter = new FlashLimiter();
   const accents = createAccents();
   const dt = 1 / rate;
-  const grants = [];
   const fired = [];
   let t = 0;
-  const flash = (at) => {
-    const granted = limiter.grant(at);
-    if (granted) grants.push(at);
-    return granted;
-  };
   const kinds = ['barcode', 'mosh', 'vhs', 'sort', 'flare'];
   for (let i = 0; i < Math.round(seconds * rate); i++) {
     t += dt;
-    // the director's flashes (a peak that is granted) compete for the same window
-    if (i % 5 === 0) flash(t);
     for (const kind of kinds) {
-      if (accents.fire(kind, { t, flash, ...options })) fired.push(t);
+      if (accents.fire(kind, { t, ...options })) fired.push({ t, kind });
     }
     accents.step(dt);
   }
-  return { grants, fired, accents };
+  return { fired, accents };
 }
 
-ok('the accent gate never passes more than the limiter allows, at 30, 60 and 144 steps a second', () => {
+ok('the accent gate holds only the look gap (0.1 s), at 30, 60 and 144 steps a second', () => {
+  assert.equal(ACCENT_GAP_S, 0.1);
   for (const rate of RATES) {
-    const { grants, fired } = spam(rate, 12);
-    assert.ok(fired.length >= 6, `${rate}/s: the case is vacuous (${fired.length} accents)`);
-    assert.ok(worstWindow(grants) <= MAX_FLASHES, `${rate}/s: ${worstWindow(grants)} grants in a second`);
-    for (const t of fired) assert.ok(grants.includes(t), `${rate}/s: an accent at ${t} the limiter did not grant`);
-    for (let i = 1; i < fired.length; i++) {
-      assert.ok(fired[i] - fired[i - 1] >= ACCENT_GAP_S - 1e-9, `${rate}/s: two accents ${fired[i] - fired[i - 1]} s apart`);
+    const { fired } = spam(rate, 12);
+    assert.ok(fired.length >= 90, `${rate}/s: ${fired.length} accents in 12 s (the old rule gave 36 at most)`);
+    for (const kind of ['barcode', 'mosh', 'vhs', 'sort', 'flare']) {
+      const mine = fired.filter((f) => f.kind === kind).map((f) => f.t);
+      assert.ok(mine.length >= 100 / 5 - 2, `${rate}/s: ${kind} fired ${mine.length}`);
+      for (let i = 1; i < mine.length; i++) {
+        assert.ok(mine[i] - mine[i - 1] >= ACCENT_GAP_S - 1e-9, `${rate}/s: two ${kind} ${mine[i] - mine[i - 1]} s apart`);
+      }
     }
   }
 });
 
-ok('an accent that the limiter refuses does not fire, and one that fires is counted', () => {
+ok('a hat and a peak in one step fire both accents: the barcode never shuts the peak\'s out', () => {
+  let both = 0;
+  for (let i = 1; i < 41; i++) {
+    const accents = createAccents();
+    accents.onEvents([{ type: 'beat', beat: i * 4 + 1 }, { type: 'hat', amp: 0.8 }, { type: 'peak', flash: true }],
+      { section: 'drop', bpm: 174, t: 1 + i * 2 });
+    accents.step(0.05);
+    const l = accents.levels();
+    if (l.barcode > 0 && l.mosh + l.vhs + l.sort + l.flare > 0) both++;
+  }
+  assert.equal(both, 40);
+});
+
+ok('a second eruption spawns into another quarter of the pool and leaves the first\'s particles alive', () => {
+  assert.equal(POOLS.eruptGapS, 0.25);
+  for (const count of [POOLS.eruptions, 260, 100]) {
+    let at = 0;
+    const owned = [];
+    for (let k = 0; k < POOLS.slices; k++) {
+      const sl = eruptSlice(count, at);
+      owned.push(new Set(Array.from({ length: sl.n }, (_, j) => (sl.start + j) % count)));
+      at = sl.next;
+    }
+    for (let a = 0; a < owned.length; a++) {
+      for (let b = a + 1; b < owned.length; b++) {
+        assert.equal([...owned[a]].filter((v) => owned[b].has(v)).length, 0, `${count}: slices ${a} and ${b} overlap`);
+      }
+    }
+    // the fifth eruption is the first to cut the first one's quarter
+    const fifth = eruptSlice(count, at);
+    assert.equal(fifth.start, 0);
+  }
+});
+
+ok('accents the music calls for at 174 bpm all fire (a downbeat accent a beat, 0.345 s apart)', () => {
   const accents = createAccents();
-  assert.equal(accents.fire('mosh', { t: 1, flash: () => false }), false);
-  assert.equal(accents.levels().mosh, 0);
-  assert.equal(accents.state.fires, 0);
-  assert.equal(accents.fire('mosh', { t: 1, flash: () => true }), true);
-  assert.equal(accents.state.fires, 1);
+  let fired = 0;
+  for (let i = 1; i <= 60; i++) {
+    const before = accents.state.fires;
+    accents.onEvents([{ type: 'peak', flash: true }], { section: 'drop', t: i * (60 / 174), bpm: 174 });
+    fired += accents.state.fires - before;
+    accents.step(60 / 174);
+  }
+  assert.equal(fired, 60);
 });
 
 ok('no accent in Calm or while muted', () => {
@@ -106,7 +124,7 @@ ok('the accents come from the section\'s own family, in turn', () => {
     const seen = [];
     for (let i = 0; i < family.length * 2; i++) {
       t += 1;
-      accents.onEvents([{ type: 'section', section }], { section, t, bpm: 120, flash: () => true });
+      accents.onEvents([{ type: 'section', section }], { section, t, bpm: 120 });
       accents.step(0.1);
       seen.push(...Object.entries(accents.levels()).filter(([k, v]) => k !== 'ca' && v > 0).map(([k]) => k));
     }
@@ -117,7 +135,7 @@ ok('the accents come from the section\'s own family, in turn', () => {
 
 ok('an accent rises over 0.09 s, falls over the last of its length, and is gone after it', () => {
   const accents = createAccents();
-  accents.fire('vhs', { t: 1, dur: 1, flash: () => true });
+  accents.fire('vhs', { t: 1, dur: 1 });
   near(accents.levels().vhs, 0, 1e-9, 'at the start');
   accents.step(0.09);
   assert.ok(accents.levels().vhs > 0.95);
@@ -129,17 +147,17 @@ ok('an accent rises over 0.09 s, falls over the last of its length, and is gone 
   assert.equal(accents.levels().vhs, 0);
 });
 
-ok('a peak that was granted a flash kicks the chromatic split, which decays by time', () => {
+ok('a peak that flashes kicks the chromatic split, which decays by time', () => {
   for (const rate of RATES) {
     const accents = createAccents();
-    accents.onEvents([{ type: 'peak', flash: true }], { section: 'drop', t: 1, flash: () => true });
+    accents.onEvents([{ type: 'peak', flash: true }], { section: 'drop', t: 1 });
     assert.equal(accents.levels().ca, 1);
     for (let i = 0; i < rate; i++) accents.step(1 / rate);
     near(accents.levels().ca, Math.exp(-3), 1e-6, `${rate}/s`);
   }
 });
 
-ok('the events of a frame: the director\'s, or the peaks the rig\'s number shows, granted by the gate', () => {
+ok('the events of a frame: the director\'s, or the peaks the rig\'s number shows, each flashing', () => {
   const ctx = {};
   const state = { peak: 0 };
   assert.deepEqual(eventsOf(ctx, { events: [{ type: 'kick' }] }, state), [{ type: 'kick' }]);
@@ -152,66 +170,43 @@ ok('the events of a frame: the director\'s, or the peaks the rig\'s number shows
   assert.equal(same[0], peak, 'the other layer of the same frame gets the same answer');
 });
 
-ok('the flash gate is the wire\'s when it hands one in, else one limiter the layers share', () => {
-  const ctx = {};
-  const mine = (t) => t < 1;
-  assert.equal(flashOf(ctx, { flash: mine }), mine);
-  const a = flashOf(ctx, {});
-  const b = flashOf(ctx, {});
-  assert.ok(a(0) && b(0.1) && a(0.2));
-  assert.equal(b(0.3), false, 'the fourth grant of one window is refused across both');
-});
-
-ok('every flash of the fx layers (accents, the beacons\' surge, the chroma kick) passes the limiter', () => {
+ok('every flash of the fx layers (accents, the beacons\' surge, the chroma kick) follows every peak', () => {
   for (const rate of RATES) {
-    const limiter = new FlashLimiter();
     const accents = createAccents();
     const surge = createSurge();
     const dt = 1 / rate;
-    const grants = [];
-    const flash = (t) => {
-      const ok2 = limiter.grant(t);
-      if (ok2) grants.push(t);
-      return ok2;
-    };
-    const lit = [];
     let t = 0;
-    let next = 0.4;
-    let refused = 0;
+    let next = 0.3;
+    let peaks = 0;
+    let lit = 0;
     for (let i = 0; i < Math.round(20 * rate); i++) {
       t += dt;
       const events = [];
-      // a director with a peak every 0.4 s; it asks the limiter and says what it was granted
+      // a peak every 0.3 s (200 bpm): 66 in 20 s, none refused
       if (t >= next - 1e-9) {
-        next += 0.4;
-        events.push({ type: 'peak', flash: flash(t) });
-        if (!events[0].flash) refused++;
+        next += 0.3;
+        peaks++;
+        events.push({ type: 'peak', flash: true });
       }
-      events.push({ type: 'section', section: 'drop' });
-      accents.onEvents(events, { section: 'drop', t, bpm: 120, flash });
+      accents.onEvents(events, { section: 'drop', t, bpm: 200 });
       const before = surge.state.level;
       const level = surge.step(dt, events, false);
-      if (level > before) lit.push(t);
-      if (accents.state.ca === 1) lit.push(t);
+      if (level > before) lit++;
       accents.step(dt);
     }
-    assert.ok(refused > 5, `${rate}/s: the limiter refused some peaks (${refused}), so the case bites`);
-    assert.ok(worstWindow(grants) <= MAX_FLASHES, `${rate}/s: ${worstWindow(grants)} flashes in a second`);
-    assert.ok(lit.length > 5, `${rate}/s: surges happened`);
-    for (const at of lit) {
-      assert.ok(grants.some((g) => Math.abs(g - at) < 1e-9), `${rate}/s: a surge or kick at ${at} with no grant`);
-    }
+    assert.ok(peaks >= 65, `${rate}/s: ${peaks} peaks`);
+    assert.equal(lit, peaks, `${rate}/s: every peak surges the beacons`);
   }
 });
 
-ok('a peak the limiter refused lights nothing; Calm lights nothing; the surge decays by time', () => {
+ok('a peak without its flash (an explore effect outside Full) lights nothing; Calm lights nothing; the surge decays by time', () => {
   const surge = createSurge();
   surge.step(0.1, [{ type: 'peak', flash: false }], false);
   assert.equal(surge.state.level, 0);
   surge.step(0.1, [{ type: 'peak', flash: true }], true);
   assert.equal(surge.state.level, 0, 'Calm');
   const accents = createAccents();
-  accents.onEvents([{ type: 'peak', flash: false }], { section: 'drop', t: 1, flash: () => true, calm: false });
+  accents.onEvents([{ type: 'peak', flash: false }], { section: 'drop', t: 1, calm: false });
   assert.equal(accents.state.ca, 0, 'a refused peak does not kick the split');
   for (const rate of RATES) {
     const s = createSurge();
@@ -227,18 +222,18 @@ ok('a seed\'s start leaves nothing of the frames before it: the mix, the accents
   mix.reset();
   assert.deepEqual(mix.state, createMix().state);
   const accents = createAccents();
-  accents.fire('mosh', { t: 1, flash: () => true });
+  accents.fire('mosh', { t: 1 });
   accents.state.ca = 1;
   accents.reset();
   assert.deepEqual(accents.levels(), { barcode: 0, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 });
-  assert.equal(accents.fire('vhs', { t: 1.01, flash: () => true }), true, 'the gap is forgotten too');
+  assert.equal(accents.fire('vhs', { t: 1.01 }), true, 'the gap is forgotten too');
 });
 
 // ------------------------------------------------------------------ the live path
 await (async () => {
   const doc = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url)));
   const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas></div>');
-  const control = new AbortController();
+  const control = new p.window.AbortController();
   let loop = null;
   const core = {
     prefs: { get: (k, d) => d, set() {} },
@@ -263,7 +258,7 @@ await (async () => {
   const gpu = { tier: 'webgl2', caps: { tier: 'webgl2' }, size() {}, target: () => ({}), dispose() {} };
   wireScene(vg, { createGpu: async () => gpu, makeLayers: () => layers });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  ok('the wire hands the layers the director\'s events, state, section, cues and its own limiter', () => {
+  ok('the wire hands the layers the director\'s events, state, section and cues, and no limiter', () => {
     loop.draw(0.1, 1);
     loop.draw(0.1, 2);
     const f = updates.at(-1);
@@ -271,10 +266,7 @@ await (async () => {
     assert.equal(typeof f.director.groove.kick, 'number', 'the director\'s state');
     assert.equal(f.section, f.director.section);
     assert.equal(typeof f.cues, 'object');
-    assert.equal(typeof f.flash, 'function');
-    // the limiter is the director\'s: three grants a second, the fourth refused
-    const grants = [f.flash(), f.flash(), f.flash(), f.flash()];
-    assert.deepEqual(grants, [true, true, true, false]);
+    assert.equal(f.flash, undefined, 'no flash limiter on the frame');
   });
   control.abort();
 })();
@@ -460,12 +452,13 @@ ok('the packed integers read back: kind, light mode, wet, width, index, size, sh
     assert.equal(bits(BITS.wet, 1), m.wet);
     assert.equal(bits(BITS.j, 6), m.j);
     assert.equal(bits(BITS.n, 6), m.n);
-    near(classWidth(bits(BITS.wq, 5)), m.w, 0.051, 'width');
+    // decoded as the shader does (beacons.js: wq / 10 - 1), not with packInts' own helper
+    near(bits(BITS.wq, 5) / 10 - 1, m.w, 0.051, 'the width, decoded');
     assert.ok(Number.isInteger(m.shape) && m.shape >= 0 && m.shape < SHAPE_LISTS[m.kind].length,
       `kind ${m.kind} starts at ${m.shape} of its ${SHAPE_LISTS[m.kind].length} shapes`);
   }
-  assert.equal(classWidth(widthClass(-1)), -1);
-  assert.equal(classWidth(widthClass(1)), 1);
+  assert.equal(widthClass(-1), 0);
+  assert.equal(widthClass(1), 20);
 });
 
 ok('the bodies cycle the sculpted shapes of their kind: crystal, monolith, ring, lantern, obelisk, octahedron', () => {
@@ -621,49 +614,95 @@ ok('the eruption\'s bilinear read of that table is within 0.05 of the terrain be
   assert.ok(worst < 0.05, `worst ${worst}`);
 });
 
-ok('a drop replayed through the real limiter: every peak is granted, eruptions happen, grants stay within the allowance', () => {
+ok('a slice\'s landed count: a particle whose life ends in the air never lands, so the browser check\'s floor is a share of the slice', () => {
+  // the spawn pass's draws (elevation 0.35-1.45 rad, speed 6-28, life 1.6-3.4 s) flown on flat ground
+  // the way the step pass flies them (gravity, drag, 0.05 s steps), 4.5 s as the browser check runs
+  let seed = 12345;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const slice = Math.floor(POOLS.eruptions / POOLS.slices);
+  let landed = 0;
+  for (let i = 0; i < slice * 20; i++) {
+    const el = rnd() * 1.1 + 0.35, sp = rnd() * 22 + 6; let life = rnd() * 1.8 + 1.6;
+    let y = 0.5, vy = Math.sin(el) * sp, hit = false;
+    for (let k = 0; k < 90 && life > 0 && !hit; k++) {
+      life -= 0.05; vy -= 0.05 * POOLS.gravity; vy *= Math.exp(-0.05 * POOLS.drag); y += vy * 0.05;
+      if (y < 0) hit = true;
+    }
+    if (hit) landed++;
+  }
+  const expected = landed / 20;
+  assert.ok(expected < slice * 0.8 && expected > slice * 0.4, `expected ${expected} of ${slice}`);
+  const py = readFileSync(new URL('../voidgarden_fx.py', import.meta.url), 'utf8');
+  const m = /er\['landed'\] > ([0-9.]+)( \* er\['slice'\])?/.exec(py);
+  assert.ok(m, 'the landed floor is in the check');
+  const floor = Number(m[1]) * (m[2] ? slice : 1);
+  assert.ok(floor < expected * 0.8, `the check's floor ${floor} is under the expected ${expected} landings`);
+});
+
+ok('a drop replayed: every peak flashes, eruptions happen', () => {
   for (const rate of RATES) {
-    const limiter = new FlashLimiter();
     const accents = createAccents();
     const dt = 1 / rate;
     const steps = 20 * rate;
-    let peaks = 0, granted = 0, eruptions = 0, spawnAt = -Infinity;
+    let peaks = 0, kicked = 0, peakEruptions = 0, eruptions = 0, spawnAt = -Infinity;
     let nextBeat = 0, nextHat = 0, nextPeak = 0.9, beat = 0;
     for (let i = 0; i < steps; i++) {
       const t = i * dt;
       const events = [];
       if (t >= nextBeat) { events.push({ type: 'beat', beat: beat++ }, { type: 'kick' }); nextBeat += 0.5; }
       if (t >= nextHat) { events.push({ type: 'hat', amp: 0.8 }); nextHat += 0.25; }
-      // the director's own peak: it grants (or refuses) at the emission, on the shared limiter
+      // the director's own peak
       if (t >= nextPeak) {
         peaks++;
-        const flash = limiter.grant(t);
-        if (flash) granted++;
-        events.push({ type: 'peak', flash });
+        events.push({ type: 'peak', flash: true });
         nextPeak += 2;
       }
-      const ask = (at) => limiter.grant(at);
       for (const e of events) {
         const gapOk = t - spawnAt > POOLS.eruptGapS;
-        if (erupts(e, { section: 'drop', gapOk, ask: () => ask(t) })) { spawnAt = t; eruptions++; }
+        if (erupts(e, { section: 'drop', gapOk })) {
+          spawnAt = t;
+          eruptions++;
+          if (e.type === 'peak') peakEruptions++;
+        }
       }
-      accents.onEvents(events, { section: 'drop', bpm: 120, t, flash: ask });
+      accents.state.ca = 0;
+      accents.onEvents(events, { section: 'drop', bpm: 120, t });
+      // what the code did for this step's peak: the chroma kick it set
+      if (events.some((e) => e.type === 'peak') && accents.state.ca === 1) kicked++;
     }
     assert.equal(peaks, 10, `${rate}/s`);
-    assert.equal(granted, 10, `${rate}/s: every peak is granted`);
+    assert.equal(kicked, 10, `${rate}/s: every peak kicked the split`);
+    assert.equal(peakEruptions, 10, `${rate}/s: every peak erupted`);
     assert.ok(eruptions > 0, `${rate}/s: eruptions`);
   }
 });
 
-ok('the accents never ask the limiter on a peak or a drop entry the director already decided', () => {
-  for (const flash of [true, false]) {
-    for (const e of [{ type: 'peak', flash }, { type: 'section', section: 'drop', flash }]) {
-      const accents = createAccents();
-      let asks = 0;
-      accents.onEvents([e], { section: 'drop', bpm: 120, t: 1, flash: () => { asks++; return true; } });
-      assert.equal(asks, 0, `${e.type} flash ${flash}`);
-    }
+ok('the director\'s no-flash marks (explore outside Full) stop the accent and the eruption; nothing else does', () => {
+  const marked = [{ type: 'peak', flash: false }, { type: 'section', section: 'drop', flash: false }];
+  for (const e of marked) {
+    const accents = createAccents();
+    accents.onEvents([e], { section: 'drop', bpm: 120, t: 1 });
+    assert.equal(accents.state.fires, 0, `${e.type} flash false`);
+    assert.equal(erupts(e, { section: 'drop', gapOk: true }), false);
   }
+  for (const e of [{ type: 'peak', flash: true }, { type: 'peak' }, { type: 'section', section: 'drop', flash: true }]) {
+    const accents = createAccents();
+    accents.onEvents([e], { section: 'drop', bpm: 120, t: 1 });
+    assert.equal(accents.state.fires, 1, JSON.stringify(e));
+    assert.equal(erupts(e, { section: 'drop', gapOk: true }), true, JSON.stringify(e));
+  }
+  assert.equal(erupts({ type: 'kick' }, { section: 'drop', gapOk: true }), false);
+});
+
+ok('eruptions come as often as the pool allows: a peak every 0.3 s in a drop all erupt', () => {
+  assert.equal(POOLS.eruptGapS, 0.25);
+  let spawnAt = -Infinity;
+  let n2 = 0;
+  for (let k = 0; k < 20; k++) {
+    const t = k * 0.3;
+    if (erupts({ type: 'peak', flash: true }, { section: 'drop', gapOk: t - spawnAt > POOLS.eruptGapS })) { spawnAt = t; n2++; }
+  }
+  assert.equal(n2, 20);
 });
 
 // ------------------------------------------------------------------ the files

@@ -58,6 +58,9 @@ pub struct PlayingView {
     /// The track's album.
     #[serde(default)]
     pub album: String,
+    /// The track's genres (`xesam:genre`); absent from the wire when the player gave none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genre: Vec<String>,
     /// The player's name, as it calls itself.
     #[serde(default)]
     pub player: String,
@@ -99,6 +102,12 @@ pub struct FrameView {
     /// How far along the beat period the frame is, 0 at the beat to 255 just before the next.
     #[serde(default)]
     pub phase: u8,
+    /// A picture of the frame's last samples for a scope, as [`svolder_host::Frame::wave`]
+    /// holds it: 1024 signed bytes, the left channel's 512 then the right's. Empty, and then
+    /// absent from the wire, unless the sender filled it: the daemon does not for a joined TUI
+    /// yet, and a peer that does not know it ignores it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wave: Vec<i8>,
 }
 
 impl From<&svolder_host::Frame> for FrameView {
@@ -111,6 +120,7 @@ impl From<&svolder_host::Frame> for FrameView {
             beat: frame.beat,
             bpm: frame.bpm,
             phase: frame.phase,
+            wave: Vec::new(),
         }
     }
 }
@@ -127,6 +137,12 @@ impl FrameView {
             beat: self.beat,
             bpm: self.bpm,
             phase: self.phase,
+            // A view without a wave (or with a wrong-sized one) draws a flat line.
+            wave: self
+                .wave
+                .as_slice()
+                .try_into()
+                .unwrap_or([0; svolder_host::WAVE_LEN]),
         })
     }
 }

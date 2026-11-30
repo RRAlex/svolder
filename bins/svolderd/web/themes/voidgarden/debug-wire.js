@@ -41,6 +41,9 @@ export function wireDebug({
       canvas: [canvas.width, canvas.height],
       dpr: `${(globalThis.devicePixelRatio ?? 1).toFixed(2)} -> ${(read?.scale ?? 1).toFixed(2)}`,
       switches: asked.switches,
+      scope: asked.scope,
+      force: asked.force,
+      river: asked.river,
     }).join('\n');
   }
 

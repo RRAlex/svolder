@@ -55,7 +55,7 @@ await ok('a_morph_trigger_of_the_director_changes_the_hero_every_time', () => {
     for (const e of morphs) {
       const was = [state.plan.state.form, state.plan.state.shA, state.plan.state.scM,
         state.plan.state.morphs];
-      state.step({ dt: 1 / rate, sdt: 1 / rate, u: LOUD, cam: CAM, events: [e], snap: false });
+      state.step({ dt: 1 / rate, sdt: 1 / rate, u: LOUD, cam: CAM, events: [{ ...e, explore: true }], snap: false });
       const now = [state.plan.state.form, state.plan.state.shA, state.plan.state.scM,
         state.plan.state.morphs];
       assert.equal(now[3], was[3] + 1, 'the trigger is counted');
@@ -246,7 +246,7 @@ await ok('the_burst_comes_with_a_section_in_full_and_never_in_calm', () => {
   const calm = hero.createHeroState(4);
   calm.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm: 1 }, cam: CAM, events: [], snap: true });
   const c = calm.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm: 1 }, cam: CAM,
-    events: [{ type: 'section', section: 'drop' }, { type: 'morph' }] });
+    events: [{ type: 'section', section: 'drop' }, { type: 'morph', explore: true }] });
   assert.equal(c.burst, 0);
   assert.equal(c.ex, 0);
   assert.equal(c.bd, 0, 'no bend in Calm');
@@ -426,7 +426,7 @@ function stack(tier, { seed = 5, drawingHeight = 800 } = {}) {
         events: [], aspect: 1.6 });
       layers.update({ t: api.t, dt, cam: rig.cam, u: { ...rig.u, ...(over.u ?? {}) },
         budget: { q: over.q ?? 1 }, palette: null, seed, director: director.state,
-        events: over.events ?? [], viewH: over.viewH, flash: over.flash });
+        events: over.events ?? [], viewH: over.viewH, flash: over.flash, looping: over.live });
     },
   };
   return api;
@@ -447,13 +447,30 @@ for (const tier of ['webgl2', 'webgpu']) {
     s.step({ dt: 0 });
     const was = s.heroLayer.state().form;
     for (let i = 0; i < 12; i++) {
-      s.step({ dt: 1, events: [{ type: 'morph' }, { type: 'section', section: 'drop' }] });
+      // an explore morph is always taken; sections are the life's to take, so none here
+      s.step({ dt: 1, events: [{ type: 'morph', explore: true }] });
     }
     const st = s.heroLayer.state();
     assert.equal(st.morphs, 12, 'every morph trigger is counted');
     assert.notEqual(st.form, was, 'the form moved');
     assert.equal(s.swarmLayer.state().snap, false, 'the swarm is not reset by a long step');
     assert.ok(s.heroLayer.probe().h.snap.value === 0);
+  });
+
+  await ok(`a_live_song_starts_as_a_seed_and_a_resumed_tab_keeps_its_stage_on_${tier}`, () => {
+    const s = stack(tier);
+    const life = s.heroLayer.probe().state.life;
+    s.step({ live: true });
+    assert.ok(['seed', 'grow'].includes(life.s.stage), `a first live frame: ${life.s.stage}`);
+    assert.ok(life.s.body < 0.5, 'a seed, not a whole sphere');
+    // a stage open, then a live frame with dt 0 (a hidden tab coming back) keeps it
+    life.to('split');
+    s.step({ live: true, dt: 0 });
+    assert.equal(life.s.stage, 'split');
+    assert.ok(life.s.kidMix > 0.5);
+    // a probe or a still (dt 0, not live) is the whole sphere
+    s.step({ dt: 0 });
+    assert.equal(life.s.stage, 'whole');
   });
 
   await ok(`the_hero_publishes_at_for_the_beacons_on_${tier}`, () => {
@@ -485,7 +502,7 @@ for (const tier of ['webgl2', 'webgpu']) {
     const live = stack(tier);
     live.step({ dt: 0 });
     for (let i = 0; i < 300; i++) {
-      const events = i % 40 === 5 ? [{ type: 'morph' }] : i % 90 === 7 ? [{ type: 'section' }] : [];
+      const events = i % 40 === 5 ? [{ type: 'morph', explore: true }] : i % 90 === 7 ? [{ type: 'section' }] : [];
       live.step({ events, q: i > 150 ? 0.6 : 1 });
     }
     live.layers.build(5);
@@ -531,7 +548,7 @@ await ok('the_hero_starts_on_the_lattice_planet_for_every_seed', () => {
   }
 });
 
-await ok('the_instrument_is_128_bars_three_curves_a_disc_and_a_scope_trace', () => {
+await ok('the_instrument_is_128_bars_three_curves_a_disc_and_a_scope_ribbon', () => {
   const d = hero.ringData();
   const quads = 128 + 3 * 180 + 1;
   assert.equal(d.aR.length, quads * 4 * 4, 'four corners of four numbers a quad');
@@ -539,8 +556,6 @@ await ok('the_instrument_is_128_bars_three_curves_a_disc_and_a_scope_trace', () 
   const types = [0, 0, 0];
   for (let i = 0; i < d.aR.length; i += 4) types[d.aR[i]]++;
   assert.deepEqual(types, [128 * 4, 3 * 180 * 4, 4]);
-  assert.equal(d.aW.length / 2, 2 * 257);
-  assert.equal(d.wIndex.length, 256 * 6);
   const view = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], fov: 55, aspect: 1.6 };
   const ahead = hero.heroScreen([0, 0, -20], view);
   assert.deepEqual([ahead.x, ahead.y, ahead.on], [0, 0, 1]);
@@ -561,7 +576,7 @@ for (const tier of ['webgl2', 'webgpu']) {
     };
     const river = Math.max(...order(s.layers.list.find((l) => l.name === 'river')));
     const heroOrders = s.heroLayer.object.children.map((o) => o.renderOrder);
-    assert.equal(heroOrders.length, 7, 'lattice, icosphere, halo, two sprites, the ring, the scope');
+    assert.equal(heroOrders.length, 8, 'lattice, icosphere, halo, the children, two sprites, the ring, the scope');
     assert.ok(heroOrders.every((o) => o > river), `the hero's ${heroOrders} come after the river's ${river}`);
     const beacons = s.layers.list.find((l) => l.name === 'beacons');
     const lights = beacons.object.children.filter((o) => o.material.transparent
@@ -635,7 +650,9 @@ await ok('the_scope_reads_the_heros_place_into_a_reused_object', () => {
   const view = { right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], fov: 55, aspect: 1.6 };
   const out = { x: 9, y: 9, on: 9 };
   assert.equal(hero.heroScreen([0, 0, -20], view, out), out);
-  assert.deepEqual(out, { x: 0, y: 0, on: 1 });
+  assert.deepEqual(out, { x: 0, y: 0, on: 1, r: 0 });
+  const sized = hero.heroScreen([0, 0, -20], { ...view, size: 2 }, out);
+  near(sized.r, 2 / (20 * Math.tan((55 * Math.PI) / 360)), 1e-9, 'a sphere of 2 units, in clip y');
 });
 
 for (const tier of ['webgl2', 'webgpu']) {
@@ -661,39 +678,45 @@ for (const tier of ['webgl2', 'webgpu']) {
   });
 }
 
-await ok('the_peaks_pulse_is_a_grant_of_the_limiter_and_never_in_calm', () => {
-  const run = (flash, calm = 0) => {
+await ok('the_peaks_pulse_is_never_in_calm_and_reads_no_frame_hand_in', () => {
+  const run = (calm = 0, flash = undefined) => {
     const state = hero.createHeroState(3);
     state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm }, cam: CAM, snap: true });
-    state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm, peak: 0 }, cam: CAM, flash });
+    state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm, peak: 0 }, cam: CAM });
     return state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm, peak: 1 }, cam: CAM, flash })
       .pulse;
   };
-  assert.equal(run(undefined), 0, 'no limiter on the frame: no pulse');
-  assert.equal(run(() => false), 0, 'refused: no pulse');
-  assert.ok(run(() => true) > 0.9, 'granted: a pulse');
-  assert.equal(run(() => true, 1), 0, 'none in Calm');
+  assert.ok(run() > 0.9, 'a peak pulses with nothing to ask');
+  assert.ok(run(0, () => false) > 0.9, 'a frame hand-in that says no is not read');
+  assert.equal(run(1), 0, 'none in Calm');
 });
 
-await ok('with_the_directors_events_the_pulse_rides_the_peaks_own_grant', () => {
-  // one grant a peak: the director's peak event carries it (`flash`), as the beacons and the
-  // post chain read it, so the hero never asks the frame's limiter itself then
+await ok('with_the_directors_events_every_peak_that_flashes_pulses', () => {
+  // the director's peak event says whether it flashes (`flash`, false only for an explore effect
+  // outside Full), as the beacons and the post chain read it
   const run = (events, calm = 0) => {
-    let asked = 0;
-    const flash = () => { asked++; return true; };
     const state = hero.createHeroState(3);
     const at = (peak, evs) => ({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm, peak }, cam: CAM,
-      director: {}, events: evs, flash });
+      director: {}, events: evs });
     state.step({ ...at(0, []), snap: true });
     state.step(at(0, []));
-    return { pulse: state.step(at(1, events)).pulse, asked };
+    return { pulse: state.step(at(1, events)).pulse };
   };
-  const granted = run([{ type: 'peak', flash: true }]);
-  assert.ok(granted.pulse > 0.9, 'a granted peak event: a pulse');
-  assert.equal(granted.asked, 0, 'the hero never asks the limiter itself');
-  assert.equal(run([{ type: 'peak', flash: false }]).pulse, 0, 'a refused peak: no pulse');
+  assert.ok(run([{ type: 'peak', flash: true }]).pulse > 0.9, 'a peak event: a pulse');
+  assert.equal(run([{ type: 'peak', flash: false }]).pulse, 0, 'a no-flash peak: no pulse');
   assert.equal(run([]).pulse, 0, 'no peak event: no pulse, whatever u.peak says');
   assert.equal(run([{ type: 'peak', flash: true }], 1).pulse, 0, 'none in Calm');
+  // peaks at 174 bpm (0.345 s) each pulse again after the pulse decayed 3 a second
+  const state = hero.createHeroState(3);
+  const at = (evs) => ({ dt: 1 / 30, sdt: 1 / 30, u: { ...LOUD, calm: 0, peak: 1 }, cam: CAM, director: {}, events: evs });
+  state.step({ ...at([]), snap: true });
+  let pulses = 0;
+  for (let i = 0; i < 300; i++) {
+    const hit = i % 10 === 0;
+    const p0 = state.step(at(hit ? [{ type: 'peak', flash: true }] : [])).pulse;
+    if (hit && p0 > 0.9) pulses++;
+  }
+  assert.equal(pulses, 30, 'every peak of 30 pulses');
 });
 
 await ok('the_spring_and_the_swarm_step_on_the_rigs_time_not_the_pages', () => {

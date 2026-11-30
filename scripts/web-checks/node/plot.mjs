@@ -11,7 +11,7 @@ import {
   F_MAX, F_MIN, VIEW_HEIGHT, VIEW_WIDTH, logFreqs, POINTS, responseDb, xOf, yOf,
 } from '../../../bins/svolderd/web/core/tone-curve.js';
 import {
-  FREQ_MARKS, bandSpans, curveD, fillD, frame, freqAt, gapSpans, fitWords, gridLines, overlayNote, overlayShapes, path, pathThrough, sparkline,
+  FREQ_MARKS, curveD, fillD, frame, freqAt, gapSpans, fitWords, gridLines, overlayNote, overlayShapes, path, pathThrough, sparkline,
   zeroLine,
 } from '../../../bins/svolderd/web/core/plot.js';
 import * as sig from '../../../bins/svolderd/web/themes/signal/draw/tone.js';
@@ -66,18 +66,6 @@ ok('the_response_curve_and_its_fill_close_along_the_zero_line', () => {
   assert.ok(fillD(r).startsWith(curveD(r)));
   assert.ok(fillD(r).endsWith(`L${VIEW_WIDTH} ${yOf(0)}L0 ${yOf(0)}Z`));
   assert.equal(curveD(r).split('L').length, POINTS);
-});
-
-ok('full_height_spans_are_clipped_to_the_view', () => {
-  const html = bandSpans([{ from_hz: 100, to_hz: 200 }, { from_hz: 1, to_hz: 30 }, { from_hz: 10000, to_hz: 90000 },
-    { from_hz: 500, to_hz: 400 }, { from_hz: 5, to_hz: 10 }, { from_hz: 'a', to_hz: 5 }, { from_hz: 30000, to_hz: 40000 }], 's');
-  const rects = [...html.matchAll(/<rect class="s" x="([^"]*)" y="0" width="([^"]*)" height="260"\/>/g)];
-  assert.equal(rects.length, 3);
-  const [a, b, c] = rects.map((m) => [Number(m[1]), Number(m[2])]);
-  assert.ok(Math.abs(a[0] - xOf(100)) < 0.06 && Math.abs(a[0] + a[1] - xOf(200)) < 0.06);
-  assert.equal(b[0], 0);
-  assert.ok(Math.abs(b[0] + b[1] - xOf(30)) < 0.06);
-  assert.ok(Math.abs(c[0] - xOf(10000)) < 0.06 && Math.abs(c[0] + c[1] - VIEW_WIDTH) < 0.06);
 });
 
 const grid = logFreqs(POINTS);
@@ -169,7 +157,7 @@ ok('the_values_the_caller_gives_are_clamped_to_its_scale', () => {
 
 ok('a_caller_supplied_string_is_escaped', () => {
   const evil = '"><script>x</script>';
-  for (const html of [frame('', { cls: evil }), zeroLine(evil), gridLines([100], evil), bandSpans([{ from_hz: 100, to_hz: 200 }], evil),
+  for (const html of [frame('', { cls: evil }), zeroLine(evil), gridLines([100], evil),
     gapSpans({ spans: [{ from_hz: 600, to_hz: 1500 }], target, fit, cls: evil }), spark([{ t: 0, v: 1 }], { cls: evil })]) {
     assert.ok(!html.includes('<script'), html);
     assert.ok(html.includes('&quot;&gt;&lt;script&gt;'), html);
@@ -248,8 +236,6 @@ ok('a_path_d_is_escaped_and_no_class_writes_no_attribute', () => {
 });
 
 ok('a_span_at_the_view_edges_and_unsorted_samples', () => {
-  const [r] = [...bandSpans([{ from_hz: F_MIN, to_hz: F_MAX }], 's').matchAll(/x="([^"]*)" y="0" width="([^"]*)"/g)];
-  assert.deepEqual([Number(r[1]), Number(r[2])], [0, VIEW_WIDTH]);
   const a = spark([{ t: 2, v: 3 }, { t: 0, v: 1 }, { t: 1, v: 2 }]);
   assert.equal(a, spark([{ t: 0, v: 1 }, { t: 1, v: 2 }, { t: 2, v: 3 }]));
   const g = gapSpans({ spans: [{ from_hz: 100, to_hz: 200 }], target: [{ hz: 0, db: 1 }, { hz: -5, db: 1 }], fit, cls: 'g' });

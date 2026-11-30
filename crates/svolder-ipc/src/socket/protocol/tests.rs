@@ -1503,6 +1503,7 @@ fn sample_host_view() -> crate::host::HostView {
             title: "Song".into(),
             artist: "Artist".into(),
             album: "Album".into(),
+            genre: vec!["Jazz".into()],
             player: "Spotify".into(),
             status: "playing".into(),
             length_us: Some(180_000_000),
@@ -1593,6 +1594,7 @@ fn sample_frame_view() -> crate::host::FrameView {
         beat: true,
         bpm: Some(120),
         phase: 77,
+        wave: Vec::new(),
     }
 }
 

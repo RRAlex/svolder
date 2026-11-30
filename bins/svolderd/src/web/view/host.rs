@@ -44,6 +44,8 @@ pub(crate) struct Track {
     pub(crate) artist: String,
     /// The album, empty when the player gave none.
     pub(crate) album: String,
+    /// The genres, trimmed, none empty; empty when the player gave none.
+    pub(crate) genre: Vec<String>,
     /// The album and the player's name, as one line.
     pub(crate) source: String,
     /// `playing`, `paused` or `stopped`.
@@ -149,10 +151,11 @@ impl Playing {
                     .progress
                     .map(|p| (p.position_us, p.rate_milli, p.read_at_ms));
                 key.push_str(&format!(
-                    "{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{}{SEP}{:?}{SEP}{:?}{SEP}{progress:?}",
+                    "{SEP}{}{SEP}{}{SEP}{}{SEP}{:?}{SEP}{}{SEP}{}{SEP}{:?}{SEP}{:?}{SEP}{progress:?}",
                     track.headline,
                     track.artist,
                     track.album,
+                    track.genre,
                     track.source,
                     track.status,
                     track.cover,
@@ -288,6 +291,12 @@ fn track(view: &PlayingView) -> Track {
         headline,
         artist: view.artist.trim().to_string(),
         album,
+        genre: view
+            .genre
+            .iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect(),
         source,
         status,
         // The hash goes into an address: only a plain run of letters and digits does.

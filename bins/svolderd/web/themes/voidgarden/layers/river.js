@@ -9,6 +9,10 @@
 // rim to the water, placed on the CPU from the terrain's mirror, one per cell of the flight at the
 // world's chance, brighter with the mids and the loudness.
 //
+// The water's own light moves with the music (river-pulse.js is the pure half: pulses on the beat,
+// a colour per band, a pattern per section; the shader reads its few uniforms), the budget's water
+// steps shed it (4 pulses at the half, none at the last), and the flux is the ripples' density.
+//
 //   waterfallsOf(terrain, seed, zFrom, zTo)  the falls between two depths, nearest the camera
 //                          first: `{ x0, y0, z0, x1, y1, z1, w }` (rim, foot, width)
 //   FALL_CELL              the length of a cell of the flight a fall can be in
@@ -17,6 +21,11 @@
 import { hashStr, mulberry } from '../rng.js';
 import { shading } from './sky.js';
 import { WATER, WATER_LEVEL, terrainNodes } from './land.js';
+import { ASKED } from '../debug.js';
+import { noisyOf } from './lens.js';
+import {
+  MAX_PULSES, TRAIN_STRETCH, createRiverPulses, pulseNow,
+} from './river-pulse.js';
 
 /** How long a cell of the flight is, units (a fall at most one to a cell). */
 export const FALL_CELL = 90;
@@ -135,6 +144,24 @@ export function waterReach(terrain, z) {
   return { left, right };
 }
 
+/** The groove of a frame into `out` (the director's, else the rig's numbers as tsl/post.js grooveOf
+ * has them), with no object made. */
+function fillGroove(out, frame) {
+  const g = frame.director?.groove;
+  if (g) {
+    out.kick = g.kick;
+    out.snare = g.snare;
+    out.hat = g.hat;
+    out.energy = g.energy;
+    return;
+  }
+  const u = frame.u ?? {};
+  out.kick = Math.min(Math.max((u.bass ?? 0) * 1.2 - 0.3, 0), 1);
+  out.snare = Math.min(Math.max((u.mid ?? 0) * 1.2 - 0.3, 0), 1);
+  out.hat = Math.min(Math.max((u.high ?? 0) * 1.2 - 0.3, 0), 1);
+  out.energy = Math.min(Math.max((u.loud ?? 0.35) * 1.6, 0), 1);
+}
+
 /** The factory of the layer. */
 export const riverLayer = (ctx) => {
   const { T, S, lib, u, sprites } = ctx;
@@ -144,7 +171,7 @@ export const riverLayer = (ctx) => {
   const {
     Fn, If, float, vec2, vec3, vec4, mix, max, normalize, dot, length, pow, exp, abs, fract, floor,
     reflect, uniform, varying, positionLocal, positionGeometry, cameraPosition, fwidth,
-    instanceIndex,
+    instanceIndex, cos, clamp: sclamp,
   } = S;
 
   const object = new T.Group();
@@ -153,6 +180,9 @@ export const riverLayer = (ctx) => {
   const reach = { left: uniform(0), right: uniform(0), zBase: uniform(0), zRel: uniform(0) };
   const style = uniform(new T.Vector4(0.6, 0.8, 0.9, 0));
   const detail = uniform(1);
+  // the pulses' numbers, camera-relative: (ox, oz, r, amp) and (kind, band, width, life)
+  const pulseA = Array.from({ length: MAX_PULSES }, () => uniform(new T.Vector4()));
+  const pulseB = Array.from({ length: MAX_PULSES }, () => uniform(new T.Vector4()));
 
   // the water
   const material = new T.MeshBasicNodeMaterial();
@@ -230,6 +260,41 @@ export const riverLayer = (ctx) => {
     const channel = exp(fp.x.sub(centre).div(2).pow(2).negate());
     water = water.add(env.lightC.mul(u.bass.mul(1.6).add(0.6)).mul(channel)
       .mul(r1.x.mul(r2.x).mul(0.7).add(0.3)).mul(0.16));
+    // the music's light: the pulses on the beat (a front along the river, or a ring), the colour of
+    // their band; the flux packs the rings closer
+    const glowP = vec3(0, 0, 0).toVar();
+    If(detail.greaterThan(0.25), () => {
+      const midC = mix(u.colA, u.colB, 0.5);
+      const highC = mix(u.colA, vec3(1, 1, 1), 0.35);
+      const spacing = float(3.2).sub(u.flux.mul(2.2));
+      pulseA.forEach((pa, i) => {
+        const pb = pulseB[i];
+        If(pa.w.greaterThan(0.002), () => {
+          const prof = float(0).toVar();
+          If(pb.x.lessThan(0.5), () => {
+            const front = abs(rel.y.sub(pa.y.sub(pa.z)));
+            prof.assign(exp(front.div(pb.z).pow(2).negate()).mul(sst(1.3, 0.5, abs(lateral))));
+          }).Else(() => {
+            const delta = length(rel.sub(vec2(pa.x, pa.y))).sub(pa.z);
+            const trail = pb.z.mul(u.flux.mul(6).add(1.5)).mul(TRAIN_STRETCH);
+            // only near the rings: the one ring's reach, or the train's
+            If(delta.abs().lessThan(trail.mul(float(1).sub(pb.w)).add(pb.z.mul(3))), () => {
+              prof.assign(exp(delta.div(pb.z).pow(2).negate()));
+              If(pb.w.lessThan(0.5), () => {
+                const wave = cos(delta.mul(6.2832).div(spacing)).mul(0.5).add(0.5);
+                prof.assign(sst(trail.negate(), trail.mul(-0.3), delta).mul(sst(pb.z.mul(1.5), 0, delta))
+                  .mul(wave.mul(wave).mul(wave).mul(0.8).add(0.2)));
+              });
+            });
+          });
+          If(prof.greaterThan(0.002), () => {
+            const colour = mix(mix(u.colB, midC, sclamp(pb.y, 0, 1)), highC, sclamp(pb.y.sub(1), 0, 1));
+            glowP.addAssign(colour.mul(prof).mul(pa.w).mul(r1.x.mul(0.5).add(0.75)));
+          });
+        });
+      });
+    });
+    water = water.add(glowP.mul(0.9));
     const foggy = fog(water, V, dist, float(WATER_LEVEL));
     // shallows show the bed through; the edge is where the bed rises through the water
     const cover = sst(-0.02, 0.12, depth).mul(sst(0, 1.1, depth).mul(0.5).add(0.5))
@@ -292,6 +357,16 @@ export const riverLayer = (ctx) => {
   glow.count = 0;
   object.add(glow);
 
+  const pulses = createRiverPulses();
+  const pulseTmp = new Float64Array(8);
+  const pulseGroove = {
+    kick: 0, snare: 0, hat: 0, energy: 0.5,
+  };
+  const pulseIn = {
+    t: 0, cam: null, events: null, groove: pulseGroove, section: 'build', noisy: 0.2, hero: null,
+    riverX: null, calm: false, cap: MAX_PULSES,
+  };
+  ctx.river = { pattern: () => pulses.pattern };
   let terrain = null;
   let seeded = 0;
   let styleIndex = 0;
@@ -304,8 +379,12 @@ export const riverLayer = (ctx) => {
     name: 'river',
     group: 'base',
     object,
+    /** What the readout shows: the pattern in force. */
+    state: () => ({ pattern: pulses.pattern }),
     build(seed) {
       seeded = seed;
+      pulses.reset(seed);
+      if (ASKED?.river) pulses.force(ASKED.river);
       terrain = ctx.land?.mirror ?? null;
       styleIndex = Math.floor(mulberry(hashStr(`water:${seed}`))() * WATER.length);
       style.value.set(...WATER[styleIndex].w);
@@ -330,6 +409,28 @@ export const riverLayer = (ctx) => {
         feetValues.set([f.x1, 0.7, f.z1, 0], i * 4);
         feetSizes[i] = 18;
       });
+      // the pulses (not while muted or paused; the budget's water detail sets how many)
+      const stilled = Boolean(frame.cues?.mute) || Boolean(frame.cues?.pause);
+      const rig = frame.u ?? {};
+      // only a live frame carries its events: a still or a readback frame has none (`events: []`)
+      // and the pulses are replayed from the time
+      pulseIn.t = frame.t;
+      pulseIn.cam = cam;
+      pulseIn.events = frame.looping && Array.isArray(frame.events) ? frame.events : null;
+      fillGroove(pulseGroove, frame);
+      pulseIn.section = frame.section ?? frame.director?.section ?? 'build';
+      pulseIn.noisy = noisyOf(rig.flat ?? 0.2, rig.flux ?? 0);
+      pulseIn.hero = ctx.hero?.at ?? null;
+      pulseIn.riverX = terrain.riverX;
+      pulseIn.calm = (rig.calm ?? 0) > 0.5;
+      pulseIn.cap = stilled || detail.value <= 0.25 ? 0
+        : detail.value > 0.75 ? MAX_PULSES : MAX_PULSES / 2;
+      pulses.step(pulseIn);
+      for (let i = 0; i < MAX_PULSES; i++) {
+        pulseNow(pulses.pulses[i], frame.t, pulseTmp);
+        pulseA[i].value.set(pulseTmp[0] - cam.x, pulseTmp[1] - cam.z, pulseTmp[2], pulseTmp[3]);
+        pulseB[i].value.set(pulseTmp[4], pulseTmp[5], pulseTmp[6], pulseTmp[7]);
+      }
       lib.upload(top, topValues);
       lib.upload(foot, footValues);
       lib.upload(feet, feetValues);

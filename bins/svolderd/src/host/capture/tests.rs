@@ -38,6 +38,7 @@ fn frame(t: u64) -> Frame {
         beat: false,
         bpm: None,
         phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
     }
 }
 

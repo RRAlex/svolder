@@ -720,6 +720,7 @@ fn analysed(level: u8, beat: bool) -> svolder_host::Frame {
         beat,
         bpm: beat.then_some(120),
         phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
     }
 }
 
@@ -1673,6 +1674,7 @@ fn the_spectrum_row_says_whether_the_daemon_or_the_own_capture_feeds_it() {
             beat: false,
             bpm: None,
             phase: 0,
+            wave: [0; svolder_host::WAVE_LEN],
         },
         app.now,
     );

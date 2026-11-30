@@ -3,23 +3,26 @@
 // The scene's post layer: it installs the post chain (tsl/post.js) as the frame's render and moves
 // its strengths each frame from the rig, the director's mix, the signal cues and the accents. The
 // accents (the barcode strips, the datamosh, the pixel sort, the VHS tracking, and the anamorphic
-// flare) are short bursts the section's music calls for; every one of them goes through the flash
-// limiter before it fires, none fires in Calm or while muted, and two never start within 0.4 s of
-// each other.
+// flare) are short bursts the section's music calls for; there is no flash limit (a party screen), so
+// every one the music calls for fires on Full; none fires in Calm or while muted, and one kind never
+// restarts within 0.1 s of itself (its 0.09 s rise must read, else it blurs into mush); different kinds
+// (a hat's barcode beside a peak's mosh) play together.
 //
 //   FAMILIES                      the accents a section draws from
 //   createAccents()               `fire(kind, options)`, `onEvents(events, options)`, `step(dt)`,
 //                                 `levels()`: the accents' gate and envelopes
-//   postLayer(ctx)                the layer factory; the layer carries `levels()`, `accents`,
+//   postLayer(ctx)                the layer factory; the layer carries `levels()`, `accents`, `lens`
+//                                 (the lens director, layers/lens.js; `setLens(style, shape)` keeps
+//                                 one on, as `?vg-debug=lens:ikeda,shape:ring` does),
 //                                 `setEffectsOff(names)` and `post` for the checks. The frame it is
 //                                 handed carries the director's `events`, `director`, `section`,
-//                                 `cues` and `flash` (its limiter); without a `flash` the layers
-//                                 of a scene share one limiter, `ctx.fx` (the checks').
+//                                 `cues`.
 
-import { FlashLimiter } from '../director.js';
+import { ASKED } from '../debug.js';
 import {
-  EFFECTS, createMix, createPost, eventsOf, flashOf, grooveOf, levelsOf,
+  EFFECTS, createMix, createPost, eventsOf, grooveOf, levelsOf,
 } from '../tsl/post.js';
+import { createLens } from './lens.js';
 
 /** The accents a section draws from, in turn (a drop draws two). */
 export const FAMILIES = Object.freeze({
@@ -29,8 +32,11 @@ export const FAMILIES = Object.freeze({
   break: ['vhs', 'flare'],
 });
 
-/** The least time between two accents, and the length bounds of one, seconds. */
-export const ACCENT_GAP_S = 0.4;
+/** The sphere's radius in world units per hero size (its lattice's reach): the lens ring's inner size. */
+const SPHERE_SCALE = 1;
+
+/** The least time between two accents of one kind (look: the rise of one), and the length bounds of one, seconds. */
+export const ACCENT_GAP_S = 0.1;
 const DUR = { min: 0.3, max: 2 };
 /** How fast the chromatic kick of a peak decays, per second. */
 const CA_DECAY = 3;
@@ -41,21 +47,18 @@ const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
 
 /**
- * The accents' gate and envelopes. A request must pass, in order: not Calm, not muted, 0.4 s since
- * the last accent, then the flash limiter (`flash(t)` in the options, else the gate's own
- * limiter): so the accents and the director's flashes together never pass the limiter's count.
+ * The accents' gate and envelopes. A request must pass, in order: not Calm, not muted, 0.1 s since
+ * the last accent of the same kind. No flash limit: the music's rate sets how often they fire.
  */
 export function createAccents() {
-  const own = new FlashLimiter();
   const active = {};
-  const state = { lastAt: -Infinity, turn: 0, fires: 0, ca: 0 };
+  const state = { lastAt: {}, turn: 0, fires: 0, ca: 0 };
 
   function fire(kind, {
-    t, dur = 1, k = 1, calm = false, mute = false, flash = null,
+    t, dur = 1, k = 1, calm = false, mute = false,
   }) {
-    if (calm || mute || t - state.lastAt < ACCENT_GAP_S) return false;
-    if (!(flash ? flash(t) : own.grant(t))) return false;
-    state.lastAt = t;
+    if (calm || mute || t - (state.lastAt[kind] ?? -Infinity) < ACCENT_GAP_S) return false;
+    state.lastAt[kind] = t;
     state.fires++;
     active[kind] = { age: 0, dur: clamp(dur, DUR.min, DUR.max), k };
     return true;
@@ -75,24 +78,21 @@ export function createAccents() {
     /** Nothing active, nothing counted: a seed's start. */
     reset() {
       for (const kind of Object.keys(active)) delete active[kind];
-      Object.assign(state, { lastAt: -Infinity, turn: 0, fires: 0, ca: 0 });
-      own.clear();
+      Object.assign(state, { lastAt: {}, turn: 0, fires: 0, ca: 0 });
     },
     /** The director's events of a step: a section's entry, a peak, a bar's start and a drop's
      * off-beats call for an accent from the section's family; a hat in a drop for the barcode;
-     * a peak that was granted a flash kicks the chromatic split. */
+     * a peak that flashes kicks the chromatic split. */
     onEvents(events, { section = 'build', bpm = 120, ...rest } = {}) {
       for (const e of events) {
         if (e.type === 'section') {
-          // a drop's entry was granted (or refused) by the director: the accent uses that grant
-          const granted = e.section === 'drop' && e.flash !== undefined;
-          const own = granted ? () => e.flash === true : rest.flash;
-          next(e.section ?? section, { entry: true, bpm, ...rest, flash: own });
+          // a drop's entry the director marked as no flash (Motion not Full): no accent
+          if (e.section === 'drop' && e.flash === false) continue;
+          next(e.section ?? section, { entry: true, bpm, ...rest });
         } else if (e.type === 'peak') {
           if (e.flash === true && !rest.calm) state.ca = 1;
-          // one ask per peak: the accent on it uses the peak's own grant when the director gave one
-          const own = e.flash === undefined ? rest.flash : () => e.flash === true;
-          next(section, { bpm, ...rest, flash: own });
+          // an explore peak asked for while Motion is not Full carries flash false: no accent
+          if (e.flash !== false) next(section, { bpm, ...rest });
         } else if (e.type === 'beat') {
           const beat = e.beat ?? 0;
           const bar = Math.floor(beat / 4);
@@ -141,7 +141,15 @@ export const postLayer = (ctx) => {
     T, S, lib, u, scene, camera, renderer: gpu.renderer,
   });
   const accents = createAccents();
+  const lens = createLens();
   const mix = createMix();
+  const sphere = { x: 0.5, y: 0.5, r: 0.12 };
+  const spot = new T.Vector3();
+  // the lens director's input, one object for every frame (nothing per frame allocates)
+  const lensIn = {
+    section: 'build', bpm: 120, energy: 0.5, flat: 0.2, flux: 0, entered: false, bar: false,
+    calm: false, mute: false, kick: 0, sphere: null,
+  };
   const seen = { peak: 0 };
   const signal = { vhs: 0, block: 0, sort: 0 };
   let off = new Set();
@@ -158,9 +166,16 @@ export const postLayer = (ctx) => {
     object,
     post,
     accents,
+    lens,
+    /** Keep a lens style and shape on (names of layers/lens.js), or `null` for the music's choice. */
+    setLens(style, shape, pure = false, anchor = null) {
+      lens.force(style, shape, pure, anchor);
+    },
     /** A seed's start: nothing carried over from the frames before it. */
-    build() {
+    build(seed = 0) {
       accents.reset();
+      lens.reset(seed);
+      if (ASKED?.force) lens.force(ASKED.force.style, ASKED.force.shape, ASKED.force.pure);
       mix.reset();
       seen.peak = 0;
       Object.assign(signal, { vhs: 0, block: 0, sort: 0 });
@@ -182,7 +197,6 @@ export const postLayer = (ctx) => {
         t: frame.t,
         calm,
         mute: frame.cues?.mute ?? rig.frost > 0.5,
-        flash: flashOf(ctx, frame),
       });
       accents.step(dt);
       mix.step(dt, groove.section);
@@ -195,12 +209,44 @@ export const postLayer = (ctx) => {
         signal.block *= Math.exp(-dt * 4);
       }
       signal.sort *= Math.exp(-dt * 2.2);
+      // the sphere's place in the picture (y up, its radius in screen heights), for the lens's ring
+      const at = ctx.hero?.at;
+      const cam = frame.camera;
+      let placed = null;
+      if (at && cam) {
+        spot.set(at.x, at.y, at.z).project(cam);
+        const dist = Math.hypot(at.x - cam.position.x, at.y - cam.position.y, at.z - cam.position.z);
+        sphere.x = spot.x * 0.5 + 0.5;
+        sphere.y = spot.y * 0.5 + 0.5;
+        sphere.r = clamp(
+          (0.5 * (at.size ?? 1) * SPHERE_SCALE) / (dist * Math.tan((cam.fov * Math.PI) / 360)),
+          0.04, 0.4,
+        );
+        placed = sphere;
+      }
+      lensIn.section = groove.section;
+      lensIn.bpm = groove.bpm;
+      lensIn.energy = groove.energy;
+      lensIn.flat = rig.flat ?? 0.2;
+      lensIn.flux = rig.flux ?? 0;
+      lensIn.entered = false;
+      lensIn.bar = false;
+      for (const e of events) {
+        if (e.type === 'section') lensIn.entered = true;
+        else if (e.type === 'beat' && (e.beat ?? 0) % 4 === 0) lensIn.bar = true;
+      }
+      lensIn.calm = calm;
+      lensIn.mute = (frame.cues?.mute ?? rig.frost > 0.5) || Boolean(frame.cues?.pause);
+      lensIn.kick = groove.kick;
+      lensIn.sphere = placed;
+      lens.step(dt, lensIn);
       levels = levelsOf({
         u: rig,
         groove,
         mix: mix.state,
         accents: accents.levels(),
         signal,
+        lens: lens.state,
         budget: budget ?? { grit: true, bloom2: true },
         calm,
         off,
@@ -208,6 +254,10 @@ export const postLayer = (ctx) => {
       // the shares first: the update sizes the bloom's texel steps by them
       post.setBack(budget?.back ?? 1);
       post.setPost(budget?.post ?? 1);
+      // the black hole's lens (0.41.0 3.4 fix 1 hook): where the objects layer put it this frame
+      const bh = ctx.lensHole;
+      post.uniforms.hole.r.value = bh?.on ? bh.r : 0;
+      if (bh?.on) post.uniforms.hole.c.value.set(bh.x, bh.y);
       post.update(levels, accents.seed);
       post.setHistory(Boolean(budget?.grit ?? true) && !off.has('mosh'));
       post.setBloom2(Boolean(budget?.bloom2 ?? true) && !off.has('halation'));

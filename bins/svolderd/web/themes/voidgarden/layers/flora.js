@@ -520,7 +520,10 @@ export const floraLayer = (ctx) => {
       const changed = [];
       for (const name of ['near', 'far', 'spire']) {
         const snap = GRIDS[name].snap;
-        const cell = [Math.round(cam.x / snap), Math.round(cam.z / snap), sector, share, seeded];
+        // the land's drift (land.js) moves the ground the near and far trees stand on: they are
+        // placed again every other step of it (the spires stand on high ground the drift barely moves)
+        const cell = [Math.round(cam.x / snap), Math.round(cam.z / snap), sector, share, seeded,
+          name === 'spire' ? 0 : (terrain.morph?.n ?? 0) >> 1];
         const key = cell.join(',');
         if (key !== keys[name]) {
           keys[name] = key;

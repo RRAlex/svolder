@@ -1097,6 +1097,10 @@ draws on canvases, so it follows the music only when svolderd can capture the co
   a system set for reduced motion starts on Calm. While the music is silent or the player is not
   playing, a phone draws at most 30 a second. Choosing Full lifts a phone's 30 a second cap at once and the
   scene steps down within about a second if the phone cannot keep up.
+- **It flashes with the music.** Void Garden is a party screen: on Full every peak, drop and eruption
+  flashes at the music's rate, with no limit on how often (the other themes keep their gentler rule).
+  *Calm* has no flashes and gentle motion, *Still* is still, and a system set for reduced motion starts
+  on Calm.
 - **A slow phone.** The scene watches what it costs. If drawing is slow it gives up the wet road
   first, then draws at a lower density, then at most 30 a second, and brings them back in the other
   order once it has been comfortable for 10 seconds. A phone starts at 30 a second, comes up to at
@@ -1136,14 +1140,63 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   volume `−` figure `+`, mute and the input as one chip that opens a list; the bottom right holds the
   cover and track, previous, play or pause, next and, in amber, the three explore keys. *Device
   controls…* is the first row of the menu.
+- **The sphere's life.** The sphere starts as a seed and grows, and then, on the music's own moments and not
+  on a clock, it may split into two to five orbiting children that fuse again, dissolve into motes and
+  gather, shrink and grow anew, or become another form. Each song has its own habits: one never splits,
+  another dissolves on every drop. Its wires are drawn in the cover's two colours (the bass warm, the highs
+  cool) over a darker body.
+- **The scope.** The oscilloscope round the sphere draws the sound itself, from a window of the played
+  samples (needs a daemon that sends it; an older one gets a flat line that breathes with the level). It
+  moves between places by section: above, a ring, a stereo figure, an arc under, or the sides. It
+  stands still on a steady tone from about 48 Hz up (it looks for a crossing in the first half of a
+  43 ms window and draws the half after it), so
+  the bass and the kick lock; under that it free-runs.
 - **Explore.** *New seed* (`S`) is a new set of worlds for the track, *Next scene* (`N`) the next world
   of the set and *Effect* (`E`) one of the scene's effects. Each shows a two-line tooltip on hover or
   keyboard focus. A new track starts its own set, and a seed always draws the same world. *Effect* flashes
-  only on Full, and within the page's limit of three flashes a second. `?` lists the keys.
+  only on Full. `?` lists the keys.
 - **It fades.** With no pointer move, key or tap for 3 seconds (4 on a phone) the corners, the menu
   button and the audio panel fade to nothing over about 0.6 s; any input brings them back, and the
   press or tap that wakes them does nothing else. Keyboard focus in the corners, a held key and a
   mouse resting on them keep them. The menu's *Pin features panel* keeps the panel on.
+- **The mouse.** On the scene itself (not on the corners, the panel or a menu) the camera leans toward
+  the mouse as it moves. Press and drag to swing the camera round the sphere, up to 40 degrees to
+  either side and 15 up or down; let go and it springs back in about a second. A quick click, with
+  no drag, lets a flood of light into the whole scene for about a second and a half. On Calm
+  the lean is gentler, the swing has half the range and a click is a soft glow; on Still there is
+  no swing and no flood. On a phone one finger drags the same way; a tap only wakes the corners. The
+  mouse pointer is hidden over the scene while the corners are faded and comes back with them.
+- **The track in the world.** Small pieces of the scenery show what the music is doing, each placed
+  ahead of the flight and carried past it, a few at a time and at the music's moments: lights on
+  the river on the beat, fireflies that gather when the hits come thick, the bar number cut into the
+  ground, two beacons on the banks that rise and fall as the left and right levels (the peak left
+  hanging as a light), the key as a constellation, the section, bar and tempo in tiny type along
+  the horizon, and for a few bars of a build or a drop a thin ribbon of light that follows the
+  loudness and fades. They go with the effects when the scene has to give up detail.
+- **Genre.** When the player gives the track's genre, it shows as a faint mist that drifts apart once
+  a track, and the TUI's Now playing row names it after the title and artist.
+- **Lenses.** For a few bars at a time, then a rest, the picture is seen through one of fifteen styles
+  (Ikeda, thermal, dither, glyphs, kaleidoscope, mirror, split, CRT, sort, slit-scan, posterize, toon,
+  halftone, fisheye, shatter) cut to one of nine shapes (a ring or a sphere round the sphere, a circle,
+  triangle, hexagon, band, blob, the side strips or the whole frame). A full-frame lens lasts one bar. A
+  noisy, dense track calls up Ikeda often and a drop may make it the harsh black-and-white kind, half
+  see-through; a quiet track gets the soft styles. None on Calm, when muted or paused.
+- **The land.** Each world takes one of ten land types (plain, dunes, terraces, canyon, ice shelves,
+  floating islands, blocks, wireframe, contour lines, a field of glyphs), and the song's sections slowly
+  morph it (ridges, flooding, steps, a shift); the cliffs take a new colour of the palette each section.
+- **Camera shots.** Skim, aerial (up to 60 units), orbit, dolly, roll and track, each chosen from the
+  song, the section and the loudness, never on a clock; a peak shakes the frame. Cuts (a whip, a
+  top-down view, a punch-in) and the shake are for Full only; a drag swings the camera over a shot.
+- **The river's light.** One of four patterns for each section (chase, strobe, spread, ripples), the
+  colour following the kick, the snare or the hats. No strobe on Calm and half strength.
+- **Objects.** At the music's moments one to three at a time appear from a set of seventeen: moon,
+  planet, stars, a black hole that pulls the picture round it, a comet; fire, smoke, embers; lanterns, a
+  flock, kites, jellyfish; a Lissajous figure, a mobile, a sculpture; a bike that overtakes you and a
+  tower of scrolling code. Each song favours two or three kinds, and a kind rests 26 s
+  before it returns. They are the first to go when the scene has to give up detail.
+- **The light rig.** On a downbeat, every few bars (more often in a drop, never in a break), one cue
+  turns the sky's hue, swings the sun, turns the fog or steps the palette of the whole scene, quickly
+  and then it holds. Calm gives half the swing; Still and reduced motion hold the light at rest.
 - **Audio features panel.** Ten features, each with a 24-segment bar and its peak hold, a three-digit
   figure and 18 seconds of history with marks at -15, -10 and -5 s, then the over and link lamps, the
   rate, the seed and Q. It takes its colours from the scene's palette; *Audio panel* in the menu
@@ -1181,13 +1234,19 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   rate): the computer's output, EQ, crossfeed and loudness, the signal path (amber when it changes
   the sound), the DAC's volume, input, rate and link, and an amp's power, tone and meters. A reading
   a device does not report is left out. A mute frosts the scene and a changed path thickens its fog;
-  nothing flashes more than three times a second.
+  nothing here is limited in how often it flashes.
 - **Address parameters.** `?vg-gpu=webgl2` (or `webgpu`) asks for one renderer for that visit.
   `?vg-debug` shows a readout whose first line names the renderer (`WebGPU · amd`, `WebGL2 · no
   adapter`, `WebGL2 · not a secure context`, `WebGL2 · chosen`), and
-  `?vg-debug=nosky,noland,noriver,noflora,nobeacons,nohero,noparticles,nopost,nodash,nohud,nopanel`
+  `?vg-debug=nosky,noland,noriver,noflora,nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel`
   also turns the named layers or parts off, to find on a phone what costs the most. A word that is
-  not a name is listed as unknown.
+  not a name is listed as unknown. More words keep one thing on for looking: `scope-ring` (also
+  `scope-above`, `scope-stereo`, `scope-under`, `scope-sides`) the scope's place; `lens:<style>`,
+  `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda;
+  `shot:<name>` (`shot:plain` for none) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an
+  object, drawn nearer than usual; `land:<type>` (`plain`, `dunes`, `terraces`, `canyon`, `ice`,
+  `islands`, `wire`, `contour`, `blocks`, `glyph`) and `morph:1` the land; `light:sky`, `light:sun`,
+  `light:fog`, `light:palette` or `light:off` the light rig.
 
 More on how it is built is in [Void Garden's design page](../design/web-voidgarden.md).
 
@@ -1401,7 +1460,7 @@ below are all there is. The table is checked against the daemon's sources and th
 | POST | `api/v1/host/eq/points/N` | not listed |
 | POST | `api/v1/host/eq/points/N/remove` | not listed |
 | POST | `api/v1/host/eq/preset` | not listed |
-| GET | `api/v1/host/frames` | `?only` |
+| GET | `api/v1/host/frames` | `?only`, `?with` |
 | POST | `api/v1/host/loudness` | not listed |
 | POST | `api/v1/host/mute` | not listed |
 | POST | `api/v1/host/press` | not listed |

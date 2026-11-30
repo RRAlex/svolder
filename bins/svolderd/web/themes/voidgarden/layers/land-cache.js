@@ -49,6 +49,9 @@ export const TOP = 8;
 /** The distance between two flips of the world (land.js SEGMENT). */
 const SEGMENT = 1800;
 
+/** The rank a tile that is not drawn at all gets ahead of a stale one. */
+const GONE = 1e8;
+
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sst = (a, b, x) => {
   const t = clamp((x - a) / (b - a), 0, 1);
@@ -208,10 +211,13 @@ export function createLandCache(ctx, nodes, sh) {
       m0: uniform(0),
       worlds: Array.from({ length: 4 }, () => ({
         a: uniform(new T.Vector4()), b: uniform(new T.Vector4()), c: uniform(new T.Vector4()),
+        d: uniform(new T.Vector4()),
       })),
       // the tile each slot holds, the shown tiles, the window's centre, and the centre at which
       // the level last needed nothing
       keys: new Array(CACHE.tiles * CACHE.tiles).fill(null),
+      // the drift's key each slot's tile was drawn at
+      eps: new Array(CACHE.tiles * CACHE.tiles).fill(0),
       shown: null,
       cx: 0,
       cz: 0,
@@ -236,7 +242,8 @@ export function createLandCache(ctx, nodes, sh) {
     const Wt = {
       riv: W.riv, ter: W.ter, ter2: W.ter2,
       arA: pick('a', mi), arB: pick('a', next), ar2A: pick('b', mi), ar2B: pick('b', next),
-      ar3A: pick('c', mi), ar3B: pick('c', next),
+      ar3A: pick('c', mi), ar3B: pick('c', next), ar4A: pick('d', mi), ar4B: pick('d', next),
+      ar5A: W.ar5A, ar5B: W.ar5B, mo: W.mo,
       arZ: L.m0.add(mi).mul(-SEGMENT),
     };
     return { p, fns: nodes.forWorld(Wt) };
@@ -332,6 +339,7 @@ export function createLandCache(ctx, nodes, sh) {
       w.a.value.set(...e.a);
       w.b.value.set(...e.b);
       w.c.value.set(...e.c);
+      w.d.value.set(...e.d);
     });
   };
 
@@ -353,10 +361,17 @@ export function createLandCache(ctx, nodes, sh) {
     for (const t of list) {
       const slot = slotOf(t.tz) * CACHE.tiles + slotOf(t.tx);
       L.keys[slot] = t.key;
+      L.eps[slot] = epoch;
     }
     counts.tiles += list.length;
   };
 
+  // the terrain's drift (`terrain.morph.key`) is the epoch each slot's tile was drawn at: a drift
+  // step makes every tile stale, but a stale tile still holds its place (it counts as shown, so the
+  // window moves as in a plain flight) and is only queued for a redraw, the nearest first, a few a
+  // frame; what shows is the old tile until then, a step off
+  let epoch = 0;
+  let pending = 0;
   const keyOf = (tx, tz) => `${tx},${tz}`;
 
   /** The tiles of level `L` in the rectangle of tile ranges `xr`, `zr`: each with its key and
@@ -368,7 +383,7 @@ export function createLandCache(ctx, nodes, sh) {
         const key = keyOf(tx, tz);
         const slot = slotOf(tz) * CACHE.tiles + slotOf(tx);
         const held = L.keys[slot] === key;
-        out.push({ tx, tz, key, held });
+        out.push({ tx, tz, key, held, fresh: held && L.eps[slot] === epoch });
       }
     }
     return out;
@@ -399,12 +414,13 @@ export function createLandCache(ctx, nodes, sh) {
     const near = (t) => Math.hypot((t.tx + 0.5) * L.tau - cam.x, (t.tz + 0.5) * L.tau - cam.z);
     const want = [];
     for (const t of inner) {
-      if (!t.held) want.push({ L, t, rank: near(t) });
+      // a tile the window has no copy of goes before every stale one (the shown square keeps up)
+      if (!t.fresh) want.push({ L, t, rank: near(t) - (t.held ? 0 : GONE) });
     }
     for (const t of tilesIn(L, residentRange(cx), residentRange(cz))) {
-      if (t.held || (t.tx >= xs[0] && t.tx < xs[1] && t.tz >= zs[0] && t.tz < zs[1])) continue;
+      if (t.fresh || (t.tx >= xs[0] && t.tx < xs[1] && t.tz >= zs[0] && t.tz < zs[1])) continue;
       const ahead = ((t.tx + 0.5) * L.tau - cam.x) * fx + ((t.tz + 0.5) * L.tau - cam.z) * fz;
-      want.push({ L, t, rank: 1e6 - ahead });
+      want.push({ L, t, rank: 1e6 - ahead - (t.held ? 0 : GONE) });
     }
     return want;
   };
@@ -420,6 +436,11 @@ export function createLandCache(ctx, nodes, sh) {
       // a renderer that cannot draw into a target (the node checks' stand-in) draws no tile
       if (!renderer?.setRenderTarget) return;
       terrain = next;
+      const drift = next.morph?.key ?? 0;
+      if (drift !== epoch) {
+        epoch = drift;
+        for (const L of levels) L.idle = null;
+      }
       if (next.seed !== seed) {
         // another seed: no tile of the last one is kept
         seed = next.seed;
@@ -454,6 +475,7 @@ export function createLandCache(ctx, nodes, sh) {
         L.idle = want.length ? null : at;
         queue.push(...want);
       }
+      pending = queue.length;
       queue.sort((p, q) => p.rank - q.rank);
       const now = new Map();
       for (const { L, t } of queue.slice(0, FILL_PER_FRAME)) {
@@ -548,6 +570,9 @@ export function createLandCache(ctx, nodes, sh) {
       };
     },
 
+    /** Whether every tile the windows need is drawn (the drift's next quantum may be applied). */
+    settled: () => pending === 0,
+
     /** Whether the targets exist (the first update made them): a shader may read the cache. */
     ready: () => levels[0].rts !== null,
 
@@ -567,6 +592,7 @@ export function createLandCache(ctx, nodes, sh) {
         L.idle = null;
       }
       seed = null;
+      pending = 0;
     },
 
     dispose() {

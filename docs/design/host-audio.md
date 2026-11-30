@@ -197,8 +197,8 @@ own captures.
 page, a joined TUI and a script all read the same thing. While `[host] enabled` is true (and
 `SVOLDER_HOST` is not `off`), one task follows the players through `Players` and publishes a
 `HostView` (`crates/svolder-ipc/src/host/views.rs`) on a watch channel: `available`, the followed
-player's `PlayingView` (title, artist, album, player, status, length, progress, cover hash) and the
-route. The view is sent on change only. A bus that cannot be reached, or one that goes away, is
+player's `PlayingView` (title, artist, album, genres (a list, absent when empty), player, status,
+length, progress, cover hash) and the route. The view is sent on change only. A bus that cannot be reached, or one that goes away, is
 `available = false`; one that went away or has not answered is looked for every 10 s.
 
 - **The cover** is read once per new `art_url`, on the blocking pool so a slow disk never holds up

@@ -957,7 +957,7 @@ and a guest's taps asked of the core and posting nothing, the device's slots (a 
   reach, Try now posting `connect`), a lost stream, a page reading again and resting, a host with no capture (`SVOLDER_FAKE_CAPTURE=off`),
   a guest, a refused write and a card arriving while the top is faded.
 - `voidgarden_theme.py`, `voidgarden_states.py`, `voidgarden_phone.py`, `voidgarden_timing.py` (shared helpers in `voidgarden_base.py`) and
-  the layer checks `voidgarden_gpu.py`, `voidgarden_overlay.py`, `voidgarden_land.py`, `voidgarden_hero.py`, `voidgarden_fx.py`, `voidgarden_perf.py` (the post chain draws the scene once per frame; the `vg-debug` switches do what they say): the theme
+  the layer checks `voidgarden_gpu.py`, `voidgarden_overlay.py`, `voidgarden_land.py`, `voidgarden_hero.py`, `voidgarden_fx.py`, `voidgarden_lens.py`, `voidgarden_perf.py` (the post chain draws the scene once per frame; the `vg-debug` switches do what they say): the theme
   Void Garden in a browser. A cell is one engine at one tier: `none` (both 3D APIs off), `webgl2` (stock) and `webgpu` (Chromium: the four
   SwiftShader flags; Firefox: `dom.webgpu.enabled` in user.js); the tier checks run every cell, the page checks `none` and a few cases on
   `webgl2` with the Still motion level kept. `voidgarden_theme.py`: what mounts (layers in order, the slot last, the ground), the menu's rows and

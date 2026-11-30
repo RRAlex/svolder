@@ -949,6 +949,15 @@ that branch rather than listed here.
   (`style.css`).
 - [limit] **The audio panel's traces are drawn on a 2D canvas on both tiers**, not by the GPU, and
   the panel's box can overlap the HUD on a window under about 700 px high (`panel-wire.js`).
+- [trade-off] **A drag can make the camera pop.** Where a drag's swing shrinks and the ground would
+  come between the camera and the sphere, the swing gives way at once rather than ease down, so the
+  camera can jump a few units in one frame (rare; the worst measured was 5.2 units); easing it would
+  let the camera into rock for a few frames (`motion.js`).
+- [observed] **A forced top-down cut with a drag can lift a high shot out of its usual range, and in
+  portrait the sphere can leave the frame for a moment.** The kick of a cut swings about the far pivot,
+  so an aerial camera can reach about 75 units over the ground (its own cap is 60), and in a portrait
+  window a dolly or an orbit under cuts and drags loses the sphere in 0.05 to 0.2 % of frames; the
+  bound on a jump between frames holds with a thin margin (`motion.js`).
 
 ### GNOME indicator
 

@@ -8,6 +8,58 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.41.0
+
+A release of Void Garden, the web page's fifth theme: it answers the mouse, draws the sound itself and
+brings the track's own analysis into the world.
+
+- **The mouse moves the camera.** On the scene the camera leans toward the pointer; press and drag
+  swings it round the sphere (and a finger does the same on a phone), and it springs back when you let
+  go. A quick click lets a flood of light into the scene. On Calm the lean is gentler and a click a soft
+  glow; on Still there is no swing and no flood. The pointer itself is hidden over the scene while the
+  controls are faded and comes back with them.
+- **A live oscilloscope of the real sound.** The ring round the sphere now draws the played samples
+  (the daemon's frame feed carries them), moves between places by section and locks onto the bass and
+  the kick on a steady tone. An older daemon gives a flat line that breathes with the level.
+- **No flash limit in this theme.** Peaks, drops and eruptions now flash as the music hits, even at
+  174 beats a minute. *Motion* (Full, Calm, Still) and a system's reduced-motion setting are still
+  honoured.
+- **The sphere has a life.** Its wires are drawn crisp in the cover's two colours (the bass warm, the
+  highs cool) over a darker body. On the music's own moments it may split into orbiting children that
+  fuse again, dissolve into motes and gather, shrink and grow anew or turn into another form; each song
+  has its own habits.
+- **Lenses.** For a few bars at a time the picture is seen through one of fifteen styles in nine shapes,
+  one at a time: thermal, CRT, toon, slit-scan, the strips and the black-and-white data lattice of Ikeda
+  and more. A noisy, dense track calls Ikeda up often, a quiet one hardly ever. None on Calm, when muted
+  or while paused.
+- **The track's analysis, drawn in the world.** Lights on the river on the beat, fireflies that gather
+  when the hits come thick, the bar number cut into the ground, the key as a constellation, the section,
+  bar and tempo in tiny type along the horizon, the playing track's genre as a mist, two beacons on the
+  banks for the left and right levels, and a ribbon of light along a build or a drop.
+- **The genre reaches the page and the TUI.** The playing track's genre is carried to the web page and
+  shown in the TUI's Now playing row after the title and artist (` · Jazz, Bebop`).
+- **A land of many kinds.** Each world takes one of ten land types (plain, dunes, terraces, canyon, ice
+  shelves, floating islands, blocks, wireframe, contour lines, a field of glyphs) and slowly morphs it
+  with the song's sections; the cliffs take a new palette colour per section.
+- **Camera shots.** Skim, aerial, orbit, dolly, roll and track shots with cuts (a whip, a top-down view,
+  a punch-in) chosen from the song, the section and the loudness, never on a clock; a peak shakes the
+  frame. Cuts and shake are off on Calm and Still.
+- **The river lights up with the music.** Four patterns (chase, strobe, spread, ripples), one per
+  section, with the colour following the kick, the snare or the hats; on Calm no strobe.
+- **Objects in the world.** Seventeen kinds from the sky, fire, the air, art and film (a moon, a planet,
+  a black hole that pulls the picture around it, a comet, fire and smoke, lanterns, a flock, jellyfish, a
+  Lissajous figure, a mobile, a sculpture, a bike that overtakes you, a tower of scrolling code)
+  appear at the music's moments, a few at a time, and give way first when the scene must cut detail.
+- **The light follows the downbeat.** Every few bars, by the section's pace, one cue turns the sky's
+  hue, swings the sun, turns the fog or steps the whole palette, quickly and then holds. Still and
+  reduced motion hold it at rest.
+- **Tuned by eye.** The features panel's bars are slightly toned and the palette drifts with the song;
+  after a look run the pure Ikeda lens and its strips are half see-through, the toon lens stays half as
+  many bars, and the river's ripples reach twice as far.
+- **For people who build it.** `?vg-debug` has more words: `scope-*`, `lens:`, `shape:`, `pure:`,
+  `shot:`, `cut:`, `river:`, `obj:`, `land:`, `morph:`, `light:` and `noobjects` and `nomarks` among the
+  switches. They are listed in the Web UI guide. `make web-unwired` lists web code nothing reads.
+
 ## 0.40.0
 
 - **Void Garden, the web page's fifth theme.** A night garden that grows with the music

@@ -72,14 +72,6 @@ function clipped(span) {
   return to > from ? { from, to } : null;
 }
 
-/** Each of `spans` (`[{ from_hz, to_hz }]`) as a full-height band across the plot. */
-export function bandSpans(spans, cls) {
-  return (spans ?? []).map(clipped).filter(Boolean).map(({ from, to }) => {
-    const x = xOf(from);
-    return `<rect${klass(cls)} x="${one(x)}" y="0" width="${one(xOf(to) - x)}" height="${VIEW_HEIGHT}"/>`;
-  }).join('');
-}
-
 /** The dB of `curve` (`[{ hz, db }]` by rising frequency) at `hz`, straight between its two
  * neighbours on the log axis; nothing outside the curve. */
 function dbOn(curve, hz) {

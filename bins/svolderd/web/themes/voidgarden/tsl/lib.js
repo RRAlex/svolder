@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The shading functions the layers share, written in TSL: the hashes and value noise, the frost,
-// the heat haze, the glitch of the clip position, the sprite's falloff and its circle of
-// confusion, the stars; the palette's colours; the scene's uniform block; the audio buffers; and
+// the heat haze, the sprite's falloff and its circle of
+// confusion; the palette's colours; the scene's uniform block; the audio buffers; and
 // the one way to read a buffer at another element's index. The module imports nothing: it is
 // handed the two vendored namespaces (`T` three.webgpu.js, `S` three.tsl.js) by whoever loaded them
 // (gpu.js), so evaluating it touches no GPU and the other themes load none of it.
@@ -10,26 +10,35 @@
 //   createLib(T, S, tier)   `tier` 'webgpu' or 'webgl2' (gpu.js): where the audio lives
 //                     -> { colour, uniformBlock, setUniforms, cpuBuffer, computeBuffer,
 //                          upload, audio,
-//                          neighbours, h11, h13, vn, side, frost, haze, glitch, spr, finish,
-//                          stars, psz, coc, BANDS, SPECTRUM, WAVE }
+//                          neighbours, h11, h13, vn, frost, haze, spr, finish,
+//                          psz, coc, BANDS, SPECTRUM }
 
-/** The bands of one side of the analysis, the spectrum's log bins and the waveform's samples. */
+/** The bands of one side of the analysis and the spectrum's log bins. */
 export const BANDS = 240;
 export const SPECTRUM = 64;
-export const WAVE = 256;
 
 /** The rig's numbers the layers read as uniforms (motion.js `u`). */
 const NUMBERS = [
   'time', 'gt', 'bass', 'mid', 'high', 'l', 'r', 'width', 'loud', 'flux', 'cent', 'flat', 'peak',
-  'shock', 'morph', 'frost', 'haze', 'cross', 'grain', 'static', 'tear', 'tearY', 'fade', 'seed',
+  'shock', 'morph', 'frost', 'haze', 'cross', 'grain', 'static', 'tear', 'tearY', 'fade',
   'calm', 'volume',
 ];
 
+/**
+ * `base` with its hue turned by `turns` (whole turns change nothing), written into `out` (a three
+ * Color; `hsl` is a scratch `{ h, s, l }`). No turn, or whole ones, copies `base` exactly. Nothing is allocated.
+ */
+export function turnColour(out, base, turns, space, hsl) {
+  if (Math.abs(turns - Math.round(turns)) < 1e-6) return out.copy(base);
+  base.getHSL(hsl, space);
+  const h = hsl.h + turns;
+  return out.setHSL(h - Math.floor(h), hsl.s, hsl.l, space);
+}
+
 export function createLib(T, S, tier = 'webgpu') {
   const {
-    float, vec2, vec3, vec4, fract, floor, dot, mix, smoothstep, step, max, min, abs, exp, clamp,
-    select,
-    length, uniform, instancedArray, screenCoordinate, uv,
+    float, vec3, vec4, fract, floor, dot, mix, step, max, min, abs, exp, clamp,
+    uniform, instancedArray, screenCoordinate, uv,
   } = S;
 
   /**
@@ -45,18 +54,27 @@ export function createLib(T, S, tier = 'webgpu') {
     for (const k of NUMBERS) u[k] = uniform(k === 'fade' ? 1 : 0);
     u.colA = uniform(new T.Color('#7fe0ff'));
     u.colB = uniform(new T.Color('#ff7a4d'));
+    // the cover's pair, eased; colA and colB are these turned by `palShift` (the light rig's palette
+    // cue, written by the sky layer: whole hue turns, 0 at rest)
+    u.baseA = new T.Color('#7fe0ff');
+    u.baseB = new T.Color('#ff7a4d');
+    u.palShift = 0;
     return u;
   }
 
-  /** Move the block to the rig's numbers (`rig.u`) and ease the two colours toward the palette's
-   * hexes by `rig.u.colRate`. */
+  const target = new T.Color();
+  const hsl = { h: 0, s: 0, l: 0 };
+
+  /** Move the block to the rig's numbers (`rig.u`), ease the cover's pair toward the palette's hexes by
+   * `rig.u.colRate`, and turn it by the palette cue into the two colours every layer reads. */
   function setUniforms(u, rig, palette = null) {
     for (const k of NUMBERS) if (Number.isFinite(rig[k])) u[k].value = rig[k];
     if (palette) {
-      const target = new T.Color();
-      u.colA.value.lerp(target.set(palette[0]), rig.colRate ?? 1);
-      u.colB.value.lerp(target.set(palette[1]), rig.colRate ?? 1);
+      u.baseA.lerp(target.set(palette[0]), rig.colRate ?? 1);
+      u.baseB.lerp(target.set(palette[1]), rig.colRate ?? 1);
     }
+    turnColour(u.colA.value, u.baseA, u.palShift, T.SRGBColorSpace, hsl);
+    turnColour(u.colB.value, u.baseB, u.palShift, T.SRGBColorSpace, hsl);
   }
 
   /** The buffers the CPU writes: `neighbours` refuses them (see there). */
@@ -105,26 +123,23 @@ export function createLib(T, S, tier = 'webgpu') {
   }
 
   /** The audio the shaders read, the same accessors on both tiers: both sides' 240 bands
-   * (`bandL(i)`, `bandR(i)`), the spectrum's 64 log bins (`spectrum(i)`) and the synthesised
-   * waveform's 256 samples (`wave(i)`), each written by `set`. */
+   * (`bandL(i)`, `bandR(i)`) and the spectrum's 64 log bins (`spectrum(i)`), each written by
+   * `set`. (The scope's trace is not here: its vertices are laid out on the CPU, scope.js.) */
   function audio() {
     const bands = table(BANDS * 2);
     const bins = table(SPECTRUM);
-    const samples = table(WAVE);
     const both = new Float32Array(BANDS * 2);
     return {
       bandL: (i) => bands.read(i),
       bandR: (i) => bands.read(S.int(i).add(BANDS)),
       spectrum: (i) => bins.read(i),
-      wave: (i) => samples.read(i),
-      set({ left, right, bins: spectrumValues, samples: waveValues }) {
+      set({ left, right, bins: spectrumValues }) {
         if (left && right) {
           both.set(left, 0);
           both.set(right, BANDS);
           bands.write(both);
         }
         if (spectrumValues) bins.write(spectrumValues);
-        if (waveValues) samples.write(waveValues);
       },
     };
   }
@@ -165,7 +180,6 @@ export function createLib(T, S, tier = 'webgpu') {
       f.z,
     );
   };
-  const side = (x, w) => smoothstep(float(w).negate(), w, x);
 
   /** The frost's pale blue-grey: a colour from its hex, so it reads as the hex does. */
   const PALE = colour('#b8dbff');
@@ -184,23 +198,6 @@ export function createLib(T, S, tier = 'webgpu') {
     return p.add(n.sub(0.5).mul(a).mul(amount));
   };
 
-  /** The glitch of a clip position `clip` (vec4) of element `id`: a jitter near the screen edge
-   * under weak signal and a horizontal band torn sideways. Returns `{ clip, edge }`. */
-  function glitch(clip, id, u) {
-    const n = clip.xy.div(clip.w);
-    const edge = smoothstep(0.5, 1, max(abs(n.x), abs(n.y)));
-    const f = floor(u.gt.mul(18));
-    const jitter = vec2(h11(id.mul(0.37).add(f)), h11(id.mul(0.91).add(f).add(7)))
-      .sub(0.5).mul(0.06).mul(u.static).mul(edge);
-    const m = n.add(jitter);
-    const width = h11(floor(u.gt.mul(9)).add(2)).mul(0.06).add(0.07);
-    const band = float(1).sub(step(width, abs(m.y.sub(u.tearY))));
-    const x = m.x.add(band.mul(u.tear).mul(h11(floor(u.gt.mul(14))).sub(0.35)).mul(0.22));
-    const out = vec4(x.mul(clip.w), m.y.mul(clip.w), clip.z, clip.w);
-    const behind = clip.w.lessThanEqual(0);
-    return { clip: select(behind, clip, out), edge: select(behind, float(0), edge) };
-  }
-
   /** A sprite's falloff over its own square (`uv` 0-1): a soft disc with a bright core. */
   const spr = () => {
     const d = uv().sub(0.5);
@@ -213,17 +210,6 @@ export function createLib(T, S, tier = 'webgpu') {
   function finish(c, u, edge = float(0)) {
     const speck = step(0.7, h13(vec3(screenCoordinate.xy, floor(u.gt.mul(30)))));
     return frost(c, u.frost).add(edge.mul(u.static).mul(speck).mul(0.18)).mul(u.fade);
-  }
-
-  /** Stars on a grid `q` (vec2) at density `dens`: a soft dot per lit cell. */
-  function stars(q, dens, seed) {
-    const i = floor(q);
-    const f = fract(q);
-    const h = h13(vec3(i, seed.mul(0.37).add(1)));
-    const o = vec2(h13(vec3(i, 7.1)), h13(vec3(i, 3.3))).mul(0.7).add(0.15);
-    const lit = smoothstep(0.3, 0, length(f.sub(o)))
-      .mul(h.sub(1).add(dens).div(dens).mul(0.7).add(0.3));
-    return select(h.lessThan(float(1).sub(dens)), float(0), lit);
   }
 
   /** A sprite's size in pixels at view depth `z`: nearer is bigger, never under 1.6 px. */
@@ -251,18 +237,14 @@ export function createLib(T, S, tier = 'webgpu') {
     h11,
     h13,
     vn,
-    side,
     frost,
     haze,
-    glitch,
     spr,
     finish,
-    stars,
     psz,
     coc,
     clamp,
     BANDS,
     SPECTRUM,
-    WAVE,
   };
 }

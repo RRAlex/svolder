@@ -21,7 +21,8 @@ import {
   rowText, sparkOf, topLine, vuBar,
 } from '../../../bins/svolderd/web/themes/voidgarden/hud.js';
 import { hudMarkup, metersInPlace, paintHud } from '../../../bins/svolderd/web/themes/voidgarden/draw/hud.js';
-import { panelInk, panelMarkup, paintPanel } from '../../../bins/svolderd/web/themes/voidgarden/draw/panel.js';
+import { PALETTES } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { DRIFT, TONE, panelInk, panelMarkup, paintPanel } from '../../../bins/svolderd/web/themes/voidgarden/draw/panel.js';
 import { wireHud } from '../../../bins/svolderd/web/themes/voidgarden/hud-wire.js';
 import { MODES, wirePanel } from '../../../bins/svolderd/web/themes/voidgarden/panel-wire.js';
 
@@ -923,14 +924,151 @@ await ok('the_panels_colours_are_the_scenes_live_palette_and_follow_it', () => {
 
 await ok('the_panels_three_accents_are_bright_and_differ_in_hue_as_r9_builds_them', () => {
   const base = { hair: 'H', dim: 'D', mid: 'M', ink: 'I' };
-  // dark palette colours, as the scene's can be: the accents still come out 55, 63 and 71 % light
+  // dark palette colours, as the scene's can be: the accents still come out 55, 63 and 71 % light,
+  // less 12 % (0.41.0: 48, 55 and 62), and the drift at t = 0 leaves the plain hues
   for (const pair of [['#1b3a2a', '#3a1b2e'], ['#c6f25a', '#e86fb8'], ['#102040', '#402010']]) {
     const k = panelInk(pair, base);
     const parts = [k.c0, k.c1, k.c2].map((c) => /^hsl\((\d+),(\d+)%,(\d+)%\)$/.exec(c).slice(1).map(Number));
-    assert.deepEqual(parts.map((p) => p[2]), [55, 63, 71]);
+    assert.deepEqual(parts.map((p) => p[2]), [48, 55, 62]);
     assert.ok(parts.every((p) => p[1] >= 70), 'a high saturation');
     assert.equal(new Set(parts.map((p) => p[0])).size, 3, `three hues for ${pair}`);
   }
+});
+
+/** The hsl parts [h, s, l] of a colour the panel took. */
+const hslOf = (c) => /^hsl\((\d+),(\d+)%,(\d+)%\)$/.exec(c).slice(1).map(Number);
+/** WCAG relative luminance of an rgb() or hsl() colour. */
+const lumOf = (c) => {
+  let rgb;
+  const m = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(c);
+  if (m) rgb = m.slice(1).map(Number);
+  else {
+    const [h, s, l] = hslOf(c);
+    const a = (s / 100) * Math.min(l / 100, 1 - l / 100);
+    const f = (n) => { const k = (n + h / 30) % 12; return Math.round(255 * (l / 100 - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+    rgb = [f(0), f(8), f(4)];
+  }
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+};
+
+await ok('the_panels_lit_segments_carry_12_percent_less_light_and_the_peak_keeps_the_bars_hue', () => {
+  assert.equal(TONE.lit, 0.88);
+  const base = { hair: 'H', dim: 'D', mid: 'M', ink: '#e6f1f7' };
+  const k = panelInk(['#c6f25a', '#e86fb8'], base);
+  [0, 1, 2].forEach((i) => {
+    const lit = hslOf(k[`c${i}`]);
+    const peak = hslOf(k[`p${i}`]);
+    assert.equal(lit[2], Math.round((55 + 8 * i) * 0.88), `accent ${i}: 12 % less light`);
+    assert.equal(peak[0], lit[0], 'the peak has the bar\u2019s hue');
+    assert.equal(peak[1], lit[1]);
+    assert.ok(peak[2] > lit[2] && peak[2] < 90, 'a touch brighter, not white');
+  });
+  assert.equal(k.c3, 'rgb(202,212,217)');
+  const ratio = (a, b) => (Math.max(lumOf(a), lumOf(b)) + 0.05) / (Math.min(lumOf(a), lumOf(b)) + 0.05);
+  const chans = (c) => /^rgb\((\d+),(\d+),(\d+)\)$/.exec(c).slice(1).map(Number);
+  assert.ok(chans(k.p3).every((v) => v < 200), 'the neutral bar\u2019s peak is not the near-white ink');
+  assert.ok(ratio(k.p3, k.c3) >= 1.5, `the neutral peak reads over its own lit fill (${ratio(k.p3, k.c3).toFixed(2)}:1)`);
+  assert.ok(ratio(k.p3, 'hsl(210,30%,5%)') >= 1.5, 'and over the empty track');
+  // painted: every peak mark (2 wide, 9 high) is in its bar's own peak colour, never the ink or white
+  const calls = barspaint(barsdata({ ink: { ...barsink, ...k } }));
+  const fills = calls.filter((c) => c[0] === 'fillStyle' || (c[0] === 'fillRect' && c[3] === 2 && c[4] === 9));
+  const peakColours = new Set(fills.map((c, i) => (c[0] === 'fillRect' ? fills[i - 1][1] : null)).filter(Boolean));
+  assert.ok(![...peakColours].some((c) => c === 'I' || /^#f+$/i.test(c) || c === 'white'), 'no white or ink peaks');
+  assert.ok([...peakColours].every((c) => (/^rgb\(/.test(c) ? chans(c) : [0, 0, 0]).every((v) => v < 200)), 'no near-white peaks');
+  assert.deepEqual([...peakColours].sort(), [k.p0, k.p1, k.p2, k.p3].sort());
+  // the figures are DOM text in the theme\u2019s ink: 4.5:1 on the box holds for the toned bars too
+  const css = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/style.css', import.meta.url), 'utf8');
+  assert.match(css, /#vg-panel \.vg-h-v \{ color: var\(--vg-ink\)/, 'the figures are not the canvas\u2019s colours');
+  const box = lumOf('hsl(210,30%,5%)');
+  for (const c of [k.c0, k.c1, k.c2, k.p0, k.p1, k.p2]) {
+    assert.ok((lumOf(c) + 0.05) / (box + 0.05) >= 3, `${c} stays a readable bar on the box (3:1, a graphic)`);
+  }
+});
+
+await ok('the_panels_accents_drift_slowly_towards_a_neighbouring_hue_and_back_pure_from_palette_and_time', () => {
+  const base = { hair: 'H', dim: 'D', mid: 'M', ink: '#e6f1f7' };
+  const pair = ['#c6f25a', '#e86fb8'];
+  const at = (t) => panelInk(pair, base, t);
+  const still = at(0);
+  assert.notEqual(at(0).c0, at(12).c0, 'time moves the colours');
+  assert.deepEqual(panelInk(pair, base, 7.5), panelInk(pair, base, 7.5));
+  const hue = (c) => hslOf(c)[0];
+  const arc = (a, b) => Math.abs(((b - a + 540) % 360) - 180);
+  const plain = [still.c0, still.c1, still.c2].map(hue);
+  let moved = false;
+  for (let i = 0; i < 3; i++) {
+    const to = plain[(i + 1) % 3];
+    const room = arc(plain[i], to);
+    let prev = plain[i];
+    let far = 0;
+    let back = false;
+    for (let t = 0; t <= 2 * DRIFT.periods[i]; t += 0.25) {
+      const h = hue(at(t)[`c${i}`]);
+      far = Math.max(far, arc(plain[i], h));
+      assert.ok(arc(prev, h) <= 3, `accent ${i}: no jump between 0.25 s steps (${prev} to ${h} at ${t})`);
+      assert.ok(arc(h, to) <= room + 1, `accent ${i} moves only towards the next hue`);
+      prev = h;
+      if (t > DRIFT.periods[i] * 0.9 && arc(plain[i], h) <= 2) back = true;
+    }
+    assert.ok(far <= room * DRIFT.reach + 2, `accent ${i} is bounded (${far} of ${room})`);
+    if (far > 5) moved = true;
+    assert.ok(back, `accent ${i} comes back to its own hue`);
+  }
+  assert.ok(moved, 'the hues do move');
+  // lightness and saturation never drift: only the hue
+  for (const t of [3, 11, 40]) assert.deepEqual([0, 1, 2].map((i) => hslOf(at(t)[`c${i}`]).slice(1)), [0, 1, 2].map((i) => hslOf(still[`c${i}`]).slice(1)));
+  // slow: the full cycle takes at least 20 s
+  assert.ok(Math.min(...DRIFT.periods) >= 20);
+});
+
+await ok('the_drift_keeps_bass_and_high_apart_on_every_palette_of_the_scene', () => {
+  const base = { hair: 'H', dim: 'D', mid: 'M', ink: '#e6f1f7' };
+  const hue = (c) => hslOf(c)[0];
+  const arc = (a, b) => Math.abs(((b - a + 540) % 360) - 180);
+  assert.equal(PALETTES.length, 8);
+  for (const pair of PALETTES) {
+    const plain = panelInk(pair, base, 0);
+    const sep0 = arc(hue(plain.c0), hue(plain.c2));
+    let least = 360;
+    for (let t = 0; t <= 1271; t += 0.5) {
+      const k = panelInk(pair, base, t);
+      least = Math.min(least, arc(hue(k.c0), hue(k.c2)));
+    }
+    // measured at reach 0.3 over the 8 pairs: at least 0.41 of the plain separation and 28 degrees
+    assert.ok(least >= 0.4 * sep0 - 1 && least >= 27, `${pair}: bass and high stay ${least} deg apart (plain ${sep0})`);
+  }
+  assert.equal(DRIFT.reach, 0.3);
+});
+
+await ok('the_wire_drifts_with_the_scenes_time_on_full_and_calm_and_stands_still_on_still', () => {
+  const colour = (motion, seconds) => {
+    const r = rig();
+    r.vg.prefs.get = (name, fallback) => (name === 'motion' ? motion : fallback);
+    const sc = styled();
+    r.window.HTMLCanvasElement.prototype.getContext = () => sc;
+    const proto = r.window.Element.prototype;
+    const was = proto.getClientRects;
+    proto.getClientRects = () => [1];
+    const seen = [];
+    try {
+      wirePanel(r.vg);
+      const history = new History();
+      for (let i = 0; i < seconds; i++) {
+        sc.calls.length = 0;
+        step(r, history, { dt: motion === 'still' ? 1 : 1 / 6, palette: ['#c6f25a', '#e86fb8'] });
+        seen.push(sc.calls.find((k) => k[0] === 'fillStyle' && /^hsl/.test(k[1]))[1]);
+      }
+    } finally { proto.getClientRects = was; }
+    r.control.abort();
+    return seen;
+  };
+  const full = colour(undefined, 60);
+  assert.notEqual(full[0], full[59], 'on Full the bass accent moves in 10 s of steps: the wire passes its clock');
+  const calm = colour('calm', 60);
+  assert.notEqual(calm[0], calm[59], 'Calm drifts too');
+  const still = colour('still', 14);
+  assert.equal(new Set(still).size, 1, `Still draws once a second and never steps the hue: ${[...new Set(still)]}`);
 });
 
 await ok('the_panels_bar_lights_its_cells_to_the_value_and_its_canvas_is_above_the_box_fill', () => {

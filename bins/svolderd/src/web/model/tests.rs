@@ -488,6 +488,11 @@ async fn the_playing_model_carries_the_album() {
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
     let host: Json = serde_json::from_str(&reply.body).unwrap();
     assert_eq!(host["track"]["album"], "Demo Tape", "{host}");
+    assert_eq!(
+        host["track"]["genre"],
+        serde_json::json!(["Demo"]),
+        "{host}"
+    );
     device.stop().await;
 }
 

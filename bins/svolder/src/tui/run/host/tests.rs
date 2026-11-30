@@ -1242,6 +1242,7 @@ fn analysed(level: u8, beat: bool) -> svolder_ipc::host::FrameView {
         beat,
         bpm: None,
         phase: 0,
+        wave: Vec::new(),
     }
 }
 

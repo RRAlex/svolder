@@ -66,6 +66,7 @@ function rig({ side = 'device', raw = 40 } = {}) {
       watchVisible: () => ({ stop() {} }),
     }),
     analysis: strict('analysis', { open: () => ({ close() {} }) }),
+    analysisWave: strict('analysisWave', { open: () => ({ close() {} }) }),
     levels: strict('levels', { open: () => ({ close() {} }) }),
     router: strict('router', { open: () => {} }),
     frame: strict('frame', {
@@ -92,12 +93,13 @@ await ok('the_mount_builds_the_skeleton_with_the_slot_last', async () => {
   mounted.unmount();
 });
 
-await ok('the_page_holds_the_analysis_once_and_its_capture_reaches_the_dash', async () => {
+await ok('the_page_holds_the_wave_analysis_once_and_its_capture_reaches_the_dash', async () => {
   const r = rig();
   let opened = 0;
   const held = [];
   const watchers = [];
-  r.core.analysis = strict('analysis', { open: (l) => { opened++; held.push(l); return { close() {} }; } });
+  r.core.analysis = strict('analysis', { open: () => { throw new Error('the plain stream is not the scene\'s'); } });
+  r.core.analysisWave = strict('analysisWave', { open: (l) => { opened++; held.push(l); return { close() {} }; } });
   r.core.lifecycle = strict('lifecycle', {
     canvasLoop: (o) => ({ start() { o.watchVisible({}); }, stop() {} }),
     watchVisible: (o) => { watchers.push(o); return { stop() {} }; },

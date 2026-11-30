@@ -16,6 +16,7 @@ node harness voidgarden-dash.mjs holds the first-tap rule for both).
   the_panel_stays_in_the_window           every part of the panel is inside the window across its width
   the_computer_side_keeps_the_rules       the same rules after the switch to the computer
   the_chrome_fades_to_nothing_and_a_tap_only_wakes  the capsules, the chip, the menu button and the HUD are gone 3 s (4 s on a phone) after the last input; a tap only wakes
+  the_first_tap_on_a_live_scene_only_wakes  a phone on a live canvas: the first tap on the faded scene wakes the chrome, no click, no flood, no swing
   the_features_panel_opens_at_the_top_left_of_the_menu_button   (0.40.0 3.10) the chip opens the panel at the top, 9 s of history, the whole foot; a tap closes it
   the_phone_has_a_chip_and_one_capsule, the_sheet_opens_from_the_dots   the phone's state 1 and 3: 44 px targets, four lines, the whole title, a swipe or a tap above closes it
   the_desktop_has_two_capsules_and_tooltips, the_panel_stays_while_pinned   the corners, two-line tooltips on hover and focus, the pinned panel
@@ -322,12 +323,42 @@ def the_chrome_fades_to_nothing_and_a_tap_only_wakes(d, phone):
                   b.page(faded)[0] > 0.5 and len(vb.posts(b, '/volume')) == before, [b.page(faded), vb.posts(b)])
             touch_at(b, x, y)
             check('  the next tap steps', poll(lambda: len(vb.posts(b, '/volume')) == before + 1, 3.0), vb.posts(b))
+            # the first tap on the bare scene wakes the chrome and does nothing else: no flood, no swing, no click
+            time.sleep(idle + 1.5)
+            poked = b.page(faded)
+            touch_at(b, 195, 300)
+            ptr = b.page(f'{vb.DRIVER}.perf().pointer')
+            check('  a first tap on the faded scene only wakes the chrome (no flood, no swing, no click)',
+                  set(poked) == {0} and b.page(faded)[0] > 0.5 and ptr['clicks'] == 0 and ptr['floodPeak'] == 0
+                  and ptr['reached'] == {'x': 0, 'y': 0}, [poked, b.page(faded), ptr])
         else:
             if vb.engine == 'chromium':
                 b.send('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': 400, 'y': 300})
             else:
                 b.click(400, 300)
             check('  a pointer move brings it back', poll(lambda: b.page(faded)[0] > 0.9 and b.page(faded)[1] > 0.9, 3.0), b.page(faded))
+        check('  no page error', vb.logs(b) == [], vb.logs(b)[:3])
+    finally:
+        b.close()
+
+
+def the_first_tap_on_a_live_scene_only_wakes(d):
+    """A phone on a live (SwiftShader) canvas: the first tap on the faded scene wakes the chrome and the scene's
+    pointer sees a finger, so no click is counted, nothing floods and nothing swings."""
+    b = make('webgl2', size=(390, 844), touch=True)
+    try:
+        b.preload("try { localStorage.setItem('svolder.theme.voidgarden.motion', '\"full\"'); } catch (e) {}")
+        vb.forget(b, d)
+        b.page("localStorage.setItem('svolder.theme.voidgarden.fade-after', '3')")
+        load(b, d)
+        poll(lambda: b.page(f'{vb.DRIVER}.perf().draws') >= 3, 90.0)
+        dimmed = "document.getElementById('voidgarden').classList.contains('vg-dim')"
+        check('the_first_tap_on_a_live_scene_only_wakes: the canvas is live and the chrome fades',
+              b.page(f'{vb.DRIVER}.tier()') == 'webgl2' and poll(lambda: b.page(dimmed), 30.0), b.page(f'{vb.DRIVER}.tier()'))
+        touch_at(b, 195, 300)
+        ptr = b.page(f'{vb.DRIVER}.perf().pointer')
+        check('  the first tap on the faded scene wakes the chrome and counts no click, floods nothing, swings nothing',
+              not b.page(dimmed) and ptr['clicks'] == 0 and ptr['floodPeak'] == 0 and ptr['reached'] == {'x': 0, 'y': 0}, ptr)
         check('  no page error', vb.logs(b) == [], vb.logs(b)[:3])
     finally:
         b.close()
@@ -656,6 +687,7 @@ try:
         a_tap_opens_the_menu(d)
         if 'webgl2' in CELLS:
             a_phone_starts_capped(d)
+            the_first_tap_on_a_live_scene_only_wakes(d)
     if 'none' in CELLS:
         the_phone_layout(d)
         for size in ((360, 740), (390, 844), (412, 915)):

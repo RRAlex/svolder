@@ -15,6 +15,7 @@ fn track_view() -> PlayingView {
         title: "Test Pressing".into(),
         artist: "The Fakes".into(),
         album: "Demo Tape".into(),
+        genre: vec!["Demo".into()],
         player: "Fake Player".into(),
         status: "playing".into(),
         length_us: Some(1_200_000_000),
@@ -172,6 +173,55 @@ fn the_track_names_its_album_apart() {
         .and_then(|card| card.track)
         .expect("a track");
     assert_eq!(track.album, "");
+}
+
+/// The genres reach the card's track trimmed and without the empty ones; no genre is an empty list.
+#[test]
+fn the_track_carries_its_genres() {
+    let track = card_on(&host(Some(track_view()), None), None, OPEN)
+        .and_then(|card| card.track)
+        .expect("a track");
+    assert_eq!(track.genre, vec!["Demo".to_string()]);
+    let messy = PlayingView {
+        genre: vec![" Jazz ".into(), "  ".into(), "Bebop".into()],
+        ..track_view()
+    };
+    let track = card_on(&host(Some(messy), None), None, OPEN)
+        .and_then(|card| card.track)
+        .expect("a track");
+    assert_eq!(track.genre, vec!["Jazz".to_string(), "Bebop".to_string()]);
+    let none = PlayingView {
+        genre: Vec::new(),
+        ..track_view()
+    };
+    let key = |view: PlayingView| {
+        card_on(&host(Some(view), None), None, OPEN)
+            .expect("a card")
+            .key()
+    };
+    assert_ne!(
+        key(track_view()),
+        key(none),
+        "a genre is part of the card's key"
+    );
+}
+
+/// The page model leaves `genre` out of a track with none, and writes the list otherwise.
+#[test]
+fn the_page_model_has_no_genre_key_without_a_genre() {
+    let json = |view: PlayingView| {
+        let card = card_on(&host(Some(view), None), None, OPEN).expect("a card");
+        serde_json::to_value(crate::web::model::PlayingModel::from(&card)).unwrap()
+    };
+    let none = PlayingView {
+        genre: Vec::new(),
+        ..track_view()
+    };
+    assert!(json(none)["track"].get("genre").is_none());
+    assert_eq!(
+        json(track_view())["track"]["genre"],
+        serde_json::json!(["Demo"])
+    );
 }
 
 /// A title that is not there is replaced by a word that says why, a status that is not known

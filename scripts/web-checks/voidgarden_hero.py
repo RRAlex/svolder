@@ -10,8 +10,11 @@ voidgarden_gpu.py). Pixel checks are statistics of a small readback, never golde
 a frame rate.
   every_material_compiles_and_draws       compileAsync of the scene, the layers draw, no console error or warning
   the_bisect_switches_remove_the_pixels   hero and particles off: the region's statistics change
+  the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; the flat line with none
   each_form_draws_its_own_picture         the nine forms (the sculpture's ten) differ from each other
   a_morph_trigger_changes_the_hero        a director morph event: the readback moves
+  the_wires_are_coloured_and_crisp        the wires keep the palette's hues (never white without a peak), the rim keeps its wire-to-body contrast
+  the_life_stages_each_draw               seed, grow, whole, split (the children in one draw, shed by the budget), fuse, the dissolve as motes, gather, shrink
   the_counts_follow_the_budget            a lower budget draws fewer particles, never over the cap
   the_stateful_particles_follow_the_burst a burst moves the offsets away from the form and back
   the_swarm_flocks_on_webgpu              the neighbour pass equals the CPU reference; absent on WebGL2
@@ -53,6 +56,8 @@ SETUP = """(async () => {
   const { createDirector } = await import(base + 'director.js');
   const { particleCounts, flockAcc, SWARM } = await import(base + 'layers/particles.js');
   const hero = await import(base + 'layers/hero.js');
+  const scopeMod = await import(base + 'scope.js');
+  const { fixtureView } = await import(base + 'scope-fixture.js');
   const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 200;
   document.body.append(canvas);
   const gpu = await createGpu({ canvas, forceWebGL: FORCE });
@@ -77,6 +82,8 @@ SETUP = """(async () => {
       budget: { q: over.q ?? state.q, hero: over.hero ?? over.q ?? state.q }, palette: ['#7fe0ff', '#ff7a4d'], seed: 5 };
     if (!over.bare) frame.director = state.director;
     if (over.events) frame.events = over.events;
+    if (over.scope) frame.scope = over.scope;
+    if (over.placement) frame.placement = over.placement;
     layers.update(frame);
   };
   /** From rest: a fresh rig and clock, as a probe frame has. */
@@ -88,7 +95,7 @@ SETUP = """(async () => {
     return layers.readStats(target);
   };
   const logs = () => window.__vg.logs.slice();
-  window.__h = { gpu, layers, reset, state, step, solo, read, logs, hero, ALL, particleCounts, flockAcc, SWARM,
+  window.__h = { scopeMod, fixture: fixtureView, gpu, layers, reset, state, step, solo, read, logs, hero, ALL, particleCounts, flockAcc, SWARM,
     createDirector, target, heroLayer: () => layers.list.find((l) => l.name === 'hero'),
     swarmLayer: () => layers.list.find((l) => l.name === 'particles') };
   return { tier: gpu.tier, layers: ALL };
@@ -157,6 +164,37 @@ def the_bisect_switches(b, cell):
           and got['both']['lit'] >= got['heroOnly']['lit'], got)
 
 
+def the_scope_draws(b, cell):
+    # the scope's ribbon, laid out from the fixture's recorded window: each placement draws pixels of
+    # its own over the same hero, the flat line (no window) draws too, and with the part off none
+    got = js(b, """
+      h.layers.build(5);
+      const plan = h.heroLayer().probe().state.plan;
+      plan.to(0);
+      h.solo('hero');
+      const out = {};
+      const run = async (name, on, scope, placement) => {
+        plan.state.scope = on; plan.settle();
+        h.step({ dt: 0, scope, placement });
+        const s = await h.read();
+        out[name] = { lit: s.lit, luma: s.luma, places: s.places };
+      };
+      await run('off', false, h.fixture(), 'above');
+      for (const p of h.scopeMod.PLACEMENTS) await run(p, true, h.fixture(), p);
+      const flat = new h.scopeMod.Scope();
+      for (let k = 0; k < 10; k++) flat.step(1 / 60, null, k / 60);
+      await run('flat', true, { traces: flat.traces(), gain: 1, live: false, level: 0.5 }, 'above');
+      return out;""")
+    names = ['above', 'ring', 'stereo', 'under', 'sides']
+    check(f'[{cell}] every placement draws more light than the hero alone',
+          all(got[p]['luma'] > got['off']['luma'] * 1.003 for p in names), got)
+    check(f'[{cell}] the five placements are five different pictures',
+          len({got[p]['places'] for p in names}) == 5, got)
+    check(f'[{cell}] and each differs from the hero alone', all(got[p]['places'] != got['off']['places'] for p in names), got)
+    check(f'[{cell}] with no window a flat line is drawn, a picture of its own',
+          got['flat']['luma'] > got['off']['luma'] * 1.003 and got['flat']['places'] != got['above']['places'], got)
+
+
 def each_form_draws_its_own_picture(b, cell):
     js(b, "h.layers.build(5); h.solo('hero', 'particles');")
     got = []
@@ -182,7 +220,10 @@ def a_morph_trigger_changes_the_hero(b, cell):
       h.solo('hero');
       const hl = h.heroLayer();
       h.step({ dt: 0, bare: BARE });
-      for (let i = 0; i < 90; i++) h.step({ bare: BARE, morph: MORPH && i >= 1 ? 1 : 0, events: EVENT && i === 1 ? [{ type: 'morph', morph: 1 }] : undefined });
+      // a flux morph is a moment the song may take (its own appetite); this song takes it, an explore morph is always taken
+      const ch = hl.probe().state.life.character;
+      ch.take.morph = 1; ch.split = 0; ch.dissolve = 0; ch.rebirth = 0; ch.dropSplit = false; ch.dropDissolve = false;
+      for (let i = 0; i < 90; i++) h.step({ bare: BARE, morph: MORPH && i >= 1 ? 1 : 0, events: EVENT && i === 1 ? [{ type: 'morph', morph: 1, explore: true }] : undefined });
       const s = await h.read();
       return { places: s.places, form: hl.state().form, morphs: hl.state().morphs };"""
     def go(event, morph, bare):
@@ -193,6 +234,95 @@ def a_morph_trigger_changes_the_hero(b, cell):
     ncontrol, number = go('false', 'false', 'true'), go('false', 'true', 'true')
     check(f'[{cell}] the eased number\'s toggle is a trigger when the frame has no director (counted, and the picture differs)',
           number['morphs'] == 1 and ncontrol['morphs'] == 0 and number['places'] != ncontrol['places'], [ncontrol, number])
+
+
+# the wire-to-body contrast at the rim (0.731) the old additive white wires had on the same still (form 0, seed 5),
+# measured by this check on the release tree (SMOKE_WEB=<tree>/bins/svolderd/web): the new wires keep at least it
+RIM_CONTRAST_BEFORE = 0.73
+
+
+def the_wires_are_coloured_and_crisp(b, cell):
+    got = js(b, """
+      h.layers.build(5); h.reset();
+      h.solo('hero');
+      const hl = h.heroLayer(); const pl = hl.probe().state.plan;
+      pl.to(0); pl.state.ring = false; pl.state.curves = false; pl.state.scope = false; pl.settle();
+      const big = h.gpu.target(960, 600);
+      const measure = async (over, events) => {
+        h.step({ dt: 0, u: over });
+        if (events) h.step({ dt: 1 / 60, events, u: over });
+        await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+        const px = await h.gpu.read(h.layers.ctx.scene, h.layers.ctx.camera, big);
+        const W = 960, H = 600;
+        let x0 = W, x1 = 0, y0 = H, y1 = 0, lit = 0;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          if (Math.max(px[i], px[i + 1], px[i + 2]) > 40) { lit++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        }
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, R = Math.max(x1 - x0, y1 - y0) / 2;
+        const ring = []; let white = 0, maxc = 0, sat = 0, nsat = 0;
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4;
+          const hi = Math.max(px[i], px[i + 1], px[i + 2]), lo = Math.min(px[i], px[i + 1], px[i + 2]);
+          maxc = Math.max(maxc, hi);
+          if (lo > 170) white++;
+          if (hi > 90) { sat += (hi - lo) / hi; nsat++; }
+          const r = Math.hypot(x - cx, y - cy) / R;
+          if (r > 0.8 && r < 1.0) ring.push(0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]);
+        }
+        ring.sort((a, b) => a - b);
+        const q = (p) => ring[Math.floor(p * (ring.length - 1))];
+        const hi = q(0.95), mid = q(0.5);
+        return { lit, R, white, maxc, sat: nsat ? sat / nsat : 0, contrast: (hi - mid) / (hi + mid + 1) };
+      };
+      const rest = await measure({});
+      const flash = await measure({}, [{ type: 'peak', flash: true }]);
+      return { rest, flash };""")
+    r, fl = got['rest'], got['flash']
+    print(f"  [{cell}] wires at rest: lit {r['lit']}, R {r['R']:.0f}, white {r['white']}, max {r['maxc']}, saturation {r['sat']:.2f}, rim contrast {r['contrast']:.3f}; peak: white {fl['white']}, max {fl['maxc']}")
+    check(f'[{cell}] the wires keep the palette\'s hues: no near-white pixel without a peak, and the lit pixels are saturated',
+          r['lit'] > 500 and r['white'] == 0 and r['sat'] > 0.35, got)
+    check(f'[{cell}] a peak may flash them brighter', fl['maxc'] > r['maxc'], got)
+    check(f'[{cell}] the rim keeps at least the wire-to-body contrast the white wires had ({RIM_CONTRAST_BEFORE})',
+          r['contrast'] >= RIM_CONTRAST_BEFORE, got)
+
+
+def the_life_stages_each_draw(b, cell):
+    got = js(b, """
+      const life = hl => hl.probe().state.life;
+      // a seed whose split has five children, and whose hero this harness's camera sees
+      let five = 5;
+      for (let k = 1; k < 200; k++) {
+        const l = h.hero.createHeroState(k).life; l.to('split');
+        if (l.s.n !== 5) continue;
+        h.layers.build(k); h.reset(); h.solo('hero', 'particles'); h.step({ dt: 0 });
+        if ((await h.read()).lit > 20) { five = k; break; }
+      }
+      const hl = h.heroLayer();
+      const out = {};
+      for (const stage of ['whole', 'seed', 'grow', 'split', 'fuse', 'dissolve', 'motes', 'gather', 'shrink']) {
+        h.layers.build(five); h.reset(); h.solo('hero', 'particles');
+        h.step({ dt: 0 });
+        // the gathering follows the motes: the weights have already moved to them
+        if (stage === 'gather') { life(hl).to('motes'); for (let i = 0; i < 120; i++) h.step({ dt: 1 / 60 }); }
+        life(hl).to(stage);
+        for (let i = 0; i < 6; i++) h.step({ dt: 1 / 60 });
+        const s = await h.read();
+        out[stage] = { lit: s.lit, places: s.places, kids: hl.state().kids, stage: hl.state().stage };
+      }
+      h.layers.build(five); h.reset(); h.solo('hero', 'particles'); h.step({ dt: 0 });
+      life(hl).to('split');
+      h.step({ dt: 1 / 60, hero: 0.3 });
+      const shed = hl.state().kids;
+      return { out, five, shed };""")
+    out = got['out']
+    check(f'[{cell}] every stage draws lit pixels', all(v['lit'] > 20 for v in out.values()), out)
+    check(f'[{cell}] and each is a picture of its own', len({v['places'] for v in out.values()}) == len(out), out)
+    check(f'[{cell}] a split draws its five children (one draw), the budget\'s hero rung sheds them to two',
+          out['split']['kids'] == 5 and got['shed'] == 2 and out['whole']['kids'] == 0, got)
+    check(f'[{cell}] the stages are read back as named', all(k == v['stage'] for k, v in out.items()), out)
+    logs = page_logs(b)
+    check(f'[{cell}] and no console error or warning from the life', logs == [], logs[:4])
 
 
 def the_counts_follow_the_budget(b, cell, tier):
@@ -365,7 +495,8 @@ STILLS = [(5, 2), (11, 6), (23, 12)]
 
 def stills(b, cell, folder):
     """With WEB_CHECK_SHOTS=<folder>: the hero and the swarm at three fixed (seed, t), 960x600 on
-    the cell's tier, `hero-<seed>-<t>-<cell>.png`, and the sculpture's ten forms in a sheet."""
+    the cell's tier, `hero-<seed>-<t>-<cell>.png`, the sculpture's ten forms and each stage of the
+    hero's life (`hero-stage-<stage>-<cell>.png`)."""
     js(b, """
       const c = h.gpu.renderer.domElement; c.width = 960; c.height = 600; h.gpu.size(960, 600);
       c.style.position = 'fixed'; c.style.left = '0'; c.style.top = '0'; c.style.zIndex = '99999';
@@ -388,6 +519,20 @@ def stills(b, cell, folder):
             name = f'hero-{seed}-{t}-{cell}.png' if not form else f'hero-{form}-{cell}.png'
             with open(os.path.join(folder, name), 'wb') as f:
                 f.write(b.shot())
+    # each stage of the life, a seed with three children, 40 steps after it is set (the dissolve's motes need them)
+    for stage in ('seed', 'grow', 'whole', 'split', 'fuse', 'dissolve', 'motes', 'gather', 'shrink'):
+        js(b, f"""
+          h.layers.build(5); h.reset(); h.solo('hero', 'particles'); h.step({{ dt: 0 }});
+          for (let i = 0; i < 90; i++) h.step({{ dt: 1 / 30 }});
+          const life = h.heroLayer().probe().state.life;
+          if ('{stage}' === 'gather') {{ life.to('motes'); for (let i = 0; i < 120; i++) h.step({{ dt: 1 / 60 }}); }}
+          life.to('{stage}');
+          for (let i = 0; i < 40; i++) h.step({{ dt: 1 / 60 }});
+          await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+          h.layers.draw(); h.layers.draw();
+          return 1;""")
+        with open(os.path.join(folder, f'hero-stage-{stage}-{cell}.png'), 'wb') as f:
+            f.write(b.shot())
 
 
 def one_cell(cell):
@@ -401,8 +546,11 @@ def one_cell(cell):
         check(f'[{cell}] the tier is {want}', info['tier'] == want, info)
         compiles_and_draws(b, cell, want)
         the_bisect_switches(b, cell)
+        the_scope_draws(b, cell)
         each_form_draws_its_own_picture(b, cell)
         a_morph_trigger_changes_the_hero(b, cell)
+        the_wires_are_coloured_and_crisp(b, cell)
+        the_life_stages_each_draw(b, cell)
         the_counts_follow_the_budget(b, cell, want)
         the_stateful_particles(b, cell)
         the_swarm(b, cell, want)

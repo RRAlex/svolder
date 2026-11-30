@@ -197,7 +197,8 @@ where each lives. The bytes behind the protocol terms are in [protocol.md](proto
 - **Sink**: the audio output the computer plays to; its **monitor** is what it plays, captured
   for the spectrum.
 - **Host view**: what the daemon says of the computer: whether it watches the host at all, the
-  followed player's track (title, artist, album, status, length, progress, cover) and the route.
+  followed player's track (title, artist, album, genres, status, length, progress, cover) and the
+  route.
   Front ends read it with `Host` and hear changes on a `Subscribe` that asked for the host.
 - **Route**: where the followed player's sound goes, read from `pw-dump`: the default sink, the
   player's stream, what else mixes into the sink and whether the Computer EQ is in front of it.

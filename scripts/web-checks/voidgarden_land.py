@@ -31,8 +31,15 @@ a frame rate.
   the_terrain_cache                        texels = the mirror's, no tile seam, cached land = direct land,
                                            streamed = cold, a build keeps it warm, a seek draws first, <= 32 MB,
                                            reset, packed RGBA8 (its own page evaluations), the step's detail term
+  the_land_types                           each of the ten land types (a type per world from the seed, the art
+                                           modes among them): the vertex function is the mirror with a drift
+                                           on, each draws and differs from the plain land, the drifted tiles
+                                           are the drifted land (cached = direct), a drift changes the
+                                           picture, a section changes the walls' hue, crossfeed tints the land,
+                                           and `?vg-debug=land:<type>,morph:1` reaches the real theme
   no_console_error_warning_or_csp          every page of the cell: none
 Usage: python3 voidgarden_land.py chromium|firefox [webgl2,webgpu]"""
+import os
 import sys
 import time
 
@@ -132,8 +139,12 @@ PRELUDE = """(async () => {
   const pairs = [['#7fe0ff', '#ff7a4d'], ['#ff6464', '#62ffe9']];
   const BW = 480, BH = 300;
   const targetBig = gpu.target(BW, BH);
+  // the plain land of a seed: a picture that must not depend on how finely the rings sample the ground
+  // (thin lines of the art modes move with the mesh) is taken on it
+  let plainLand = false;
   const look = async (seed, z, over = {}, palette = 0, bud = budget, big = false, hero = null) => {
     layers.build(seed);
+    if (plainLand) ctx.land.use(land.createTerrain(seed, { forceLand: 0 }));
     ctx.hero = hero;
     const t = ctx.terrain;
     const cam = { x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 4, lookZ: z - 34,
@@ -216,12 +227,14 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
   for (const [seed, z] of [[7, -175], [4242, -20], [90125, -1790]]) {
     const rec = { seed, z };
     ctx.land.pin = { top: 8, det: 1 };
+    plainLand = true;
     const px = {};
     for (const [key, rings] of [['full', 1], ['thin', 0.4]]) {
       px[key] = await look(seed, z, {}, 0, { ...budget, rings }, true);
       rec[key] = fine(px[key]);
     }
     ctx.land.pin = null;
+    plainLand = false;
     let diff = 0, both = 0;
     for (let i = 0; i < BW * BH; i++) {
       if (L(px.full, i) < 6 && L(px.thin, i) < 6) continue;
@@ -388,6 +401,8 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
 # streamed against cold, the step, a seek, memory, reset. Each evaluation is well under the 60 s the
 # CDP/BiDi evaluate allows.
 CACHE_CASES = PRELUDE + """
+  // the cache's plumbing on the plain land: a block edge or a thin line moves with a float's last digit
+  plainLand = true;
   only('land');
   {
     const LC = await import(base + 'layers/land-cache.js');
@@ -481,6 +496,7 @@ CACHE_CASES = PRELUDE + """
       sync: flown1.sync - flown0.sync, coldSync: coldL.ctx.land.cache.stats().sync };
     // `build` of the live seed (a new terrain object: driver.frame ends with one) keeps the cache
     layers.build(7);
+    ctx.land.use(land.createTerrain(7, { forceLand: 0 }));
     flyTo(-400);
     const kept = cache.stats();
     out.cache.keep = { tiles: kept.tiles - flown1.tiles, sync: kept.sync - flown1.sync,
@@ -523,6 +539,8 @@ CACHE_CASES = PRELUDE + """
 
 # The packed RGBA8 encoding (a device without float targets) on a page of its own.
 PACKED_CASES = PRELUDE + """
+  // the cache's plumbing on the plain land: a block edge or a thin line moves with a float's last digit
+  plainLand = true;
   only('land');
   {
     const LC = await import(base + 'layers/land-cache.js');
@@ -579,6 +597,7 @@ PACKED_CASES = PRELUDE + """
     const packedLayers = createLayers(gpu, { seed: 7 });
     delete gpu.caps.floatTargets;
     packedLayers.setOff(packedLayers.list.map((l) => l.name).filter((n) => n !== 'land'));
+    packedLayers.ctx.land.use(land.createTerrain(7, { forceLand: 0 }));
     {
       const t = packedLayers.ctx.terrain;
       packedLayers.update({ t: 20, dt: 0, cam: { x: t.riverX(-175), y: 9, z: -175, lookX: t.riverX(-209),
@@ -598,6 +617,189 @@ PACKED_CASES = PRELUDE + """
   }
 """ + TAIL
 
+
+
+# The land types and the drift, on a page evaluation of their own (the land alone). `use` hands the
+# layer a terrain made with a forced land type and a drift; the GPU's vertex function is read back
+# against that terrain's mirror, and the pictures are the land's.
+TYPES_CASES = PRELUDE + """
+  only('land');
+  const { createMorph } = await import(base + 'layers/land-morph.js');
+  const IDS = [...Array(10).keys()];
+  const camAt = (t, z) => ({ x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 4, lookZ: z - 34,
+    fov: 55, roll: 0, aspect: W / H, dist: 1 });
+  const lookWith = async (terrain, z, over = {}, extra = {}, big = false) => {
+    ctx.land.use(terrain);
+    ctx.hero = null;
+    layers.update({ t: 20, dt: 0, cam: camAt(terrain, z), u: { ...rigU, time: 20, colRate: 1, loud: 0.4, ...over },
+      budget, palette: pairs[0], seed: 7, ...extra });
+    for (let n = 0; n < 400 && !ctx.land.cache.settled(); n++) {
+      layers.update({ t: 20, dt: 0, cam: camAt(terrain, z), u: { ...rigU, time: 20, colRate: 1, loud: 0.4, ...over },
+        budget, palette: pairs[0], seed: 7, ...extra });
+    }
+    ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
+    return gpu.read(ctx.scene, ctx.camera, big ? targetBig : target);
+  };
+  layers.build(7);
+  const settle = (terrain, z, over = {}) => {
+    let n = 0;
+    for (; n < 600; n++) {
+      layers.update({ t: 20, dt: 0, cam: camAt(terrain, z), u: { ...rigU, time: 20, colRate: 1, loud: 0.4, ...over },
+        budget, palette: pairs[0], seed: 7 });
+      if (ctx.land.cache.settled()) break;
+    }
+    return n;
+  };
+  // the vertex function is the mirror, per land type, with and without a drift
+  const gpuHeights = async (terrain, z0) => {
+    const cx = terrain.riverX(z0);
+    layers.update({ t: 1, dt: 0, cam: { x: cx, y: 9, z: z0, lookX: cx, lookY: 4, lookZ: z0 - 34, fov: 55, roll: 0, aspect: 1, dist: 1 },
+      u: { ...rigU, colRate: 1 }, budget, palette: pairs[0], seed: 7 });
+    const nodes = ctx.land.nodes;
+    const x0 = cx - 60, zspan = 120, xspan = 120;
+    const uvn = S.uv();
+    const x = S.float(x0).add(uvn.x.mul(xspan));
+    const z = S.float(z0 - zspan / 2).add(uvn.y.mul(zspan));
+    const m = new T.MeshBasicNodeMaterial();
+    m.colorNode = S.vec4(nodes.height(5)(x, z).add(500), nodes.height(7)(x, z).add(500), 0, uvn.y);
+    m.transparent = true; m.blending = T.NoBlending;
+    const scene = new T.Scene();
+    scene.add(new T.Mesh(new T.PlaneGeometry(2, 2), m));
+    const rt = new T.RenderTarget(16, 16, { type: T.FloatType });
+    gpu.renderer.setRenderTarget(rt);
+    gpu.renderer.render(scene, new T.OrthographicCamera(-1, 1, 1, -1, -1, 1));
+    gpu.renderer.setRenderTarget(null);
+    const raw = await gpu.renderer.readRenderTargetPixelsAsync(rt, 0, 0, 16, 16);
+    let worst = 0, bad = 0;
+    for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
+      const p = (j * 16 + i) * 4;
+      const xs = x0 + ((i + 0.5) / 16) * xspan;
+      const zs = z0 - zspan / 2 + raw[p + 3] * zspan;
+      const e = Math.max(Math.abs(raw[p] - 500 - terrain.height(xs, zs, 5)), Math.abs(raw[p + 1] - 500 - terrain.height(xs, zs, 7)));
+      if (!(e < 1e9)) { bad++; continue; }
+      if (e > 0.05) bad++;
+      worst = Math.max(worst, e);
+    }
+    rt.dispose(); m.dispose();
+    return { worst, bad };
+  };
+  out.gpu = [];
+  for (const id of IDS) {
+    for (const drift of [false, true]) {
+      const t = land.createTerrain(7, { forceLand: id });
+      if (drift) t.setMorph([0.8, 0.5, 0.7, 0.4]);
+      ctx.land.use(t);
+      const r = await gpuHeights(t, -1800 * 2 - 300.37);
+      out.gpu.push({ id, drift, ...r });
+    }
+  }
+  // each type draws, and differs from the plain land
+  const plain = land.createTerrain(7, { forceLand: 0 });
+  const still = await lookWith(plain, -1200);
+  out.looks = [];
+  for (const id of IDS) {
+    const t = land.createTerrain(7, { forceLand: id });
+    const px = await lookWith(t, -1200);
+    out.looks.push({ id, name: land.LANDS[id].word, lit: stat(px).lit, differs: differ(still, px) });
+  }
+  // a drift changes the picture, and the tiles redrawn for it are the drifted land (cached = direct)
+  {
+    const t = land.createTerrain(7, { forceLand: 0 });
+    const z = -1800 * 2 + 300;
+    settle(t, z);
+    const calm = await lookWith(t, z, {}, {}, true);
+    t.setMorph([1, 0.6, 0.8, 0.3]);
+    out.drift = { settledIn: settle(t, z) };
+    const moved = await lookWith(t, z, {}, {}, true);
+    ctx.land.direct = true;
+    const direct = await lookWith(t, z, {}, {}, true);
+    ctx.land.direct = false;
+    let diff = 0, both = 0, lum = 0, chg = 0;
+    for (let i = 0; i < BW * BH; i++) {
+      if (Math.abs(L(calm, i) - L(moved, i)) > 12) chg++;
+      if (L(moved, i) < 6 && L(direct, i) < 6) continue;
+      both++; diff += Math.abs(L(moved, i) - L(direct, i)); lum += L(direct, i);
+    }
+    Object.assign(out.drift, { changed: chg, n: both, meanDiff: diff / Math.max(both, 1) / 3, meanLum: lum / Math.max(both, 1) / 3 });
+  }
+  // a section takes a new hue for the walls: after a change of section the picture differs
+  {
+    const t = land.createTerrain(7, { forceLand: land.landOfWord('canyon') });
+    ctx.land.use(t);
+    const z = -1200;
+    let time = 20;
+    const run = (section, secs) => { for (let i = 0; i < secs * 4; i++) { time += 0.25;
+      layers.update({ t: 20, dt: 0, cam: camAt(t, z), u: { ...rigU, time, colRate: 1, loud: 0.4 }, budget,
+        palette: pairs[0], seed: 7, section }); } };
+    run('build', 3);
+    const first = ctx.land.wall.t;
+    const c1 = ctx.land.wallColour.value.toArray();
+    settle(t, z);
+    const a = gpu.read(ctx.scene, ctx.camera, target);
+    run('drop', 3);
+    const second = ctx.land.wall.t;
+    settle(t, z);
+    const b2 = gpu.read(ctx.scene, ctx.camera, target);
+    const c2 = ctx.land.wallColour.value.toArray();
+    out.wall = { first, second, changed: (() => { let k = 0; for (let i = 0; i < W * H * 4; i++) if (a[i] !== b2[i]) k++; return k; })(), sections: ctx.land.wall.sections, 
+      colour: c1.reduce((acc, v, i) => acc + Math.abs(v - c2[i]), 0) };
+  }
+  // crossfeed on tints the land along the river
+  {
+    const t = land.createTerrain(7, { forceLand: 0 });
+    const off = await lookWith(t, -1200, { cross: 0 });
+    const on = await lookWith(t, -1200, { cross: 1 });
+    out.cross = { changed: differ(off, on), lit: stat(off).lit };
+  }
+""" + TAIL
+
+
+# `?vg-debug=morph:1,land:plain` on the page: the land's drift in scene seconds with the real cache. A few
+# seconds of the cycle change the land clearly, and the refill's cost is measured per frame (update and
+# draw, SwiftShader) against the same frames with the drift held.
+MORPH_CASES = PRELUDE + """
+  const FRAMES = __FRAMES__;
+  only('land');
+  layers.build(7);
+  const t = ctx.terrain;
+  const z = -1200;
+  const cam = { x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 4, lookZ: z - 34,
+    fov: 55, roll: 0, aspect: W / H, dist: 1 };
+  ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
+  let time = 20;
+  const frame = async (section, hold) => {
+    time += 0.1;
+    const t0 = performance.now();
+    layers.update({ t: time, dt: 0.1, cam, u: { ...rigU, time, colRate: 1, loud: 0.4 }, budget,
+      palette: pairs[0], seed: 7, section: hold ? 'build' : section });
+    const px = await gpu.read(ctx.scene, ctx.camera, target);
+    return { px, ms: performance.now() - t0 };
+  };
+  for (let i = 0; i < 12; i++) await frame('build', true);
+  const first = (await frame('build', true)).px;
+  let ms = 0, n = 0, at = null;
+  const ridge = [];
+  for (let i = 0; i < FRAMES; i++) {
+    const r = await frame(i < FRAMES / 2 ? 'build' : 'drop', false);
+    ms += r.ms; n++; at = r.px;
+    ridge.push(Math.max(...ctx.land.morph.applied));
+  }
+  out.morph = { changed: differ(first, at), applied: ctx.land.morph.applied.slice(), moments: ctx.land.morph.moments,
+    peakRidge: Math.max(...ridge), forcedMs: ms / n };
+""" + TAIL
+
+
+def morph_cases(b, d, cell):
+    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain', settle=1.0)
+    b.page(BOOT)
+    m = b.page(MORPH_CASES.replace('__FRAMES__', '100'))['morph']
+    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain', settle=1.0)
+    b.page(BOOT)
+    held = b.page(MORPH_CASES.replace('__FRAMES__', '20'))['morph']
+    print(f'     [{cell}] frame cost (update + draw + readback): {m["forcedMs"]:.1f} ms with morph:1, '
+          f'{held["forcedMs"]:.1f} ms with the drift at rest', flush=True)
+    check(f'[{cell}] ?vg-debug=morph:1 shows a clear change in the land within 12 scene seconds (the real cache)',
+          m['changed'] > 400 and m['peakRidge'] > 0.1 and m['moments'] >= 2, m)
 
 
 def land_cases(b, d, cell):
@@ -623,6 +825,41 @@ def land_cases(b, d, cell):
           [(f['top'], round(f['det'], 2)) for f in got['fragSteps']]
           == [(8, 1), (8, 0.7), (7, 0.45), (6, 0)], got['fragSteps'])
     land_rest(b, got, cell)
+
+
+def types_cases(b, d, cell):
+    """The ten land types and the drift, on a page evaluation of their own, then the real theme with
+    `?vg-debug=land:<type>,morph:1`."""
+    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.page(BOOT)
+    got = b.page(TYPES_CASES)
+    for g in got['gpu']:
+        check(f'[{cell}] the vertex function is the mirror for land type {g["id"]}'
+              f'{" with a drift on" if g["drift"] else ""} (a point or two on a block or shelf edge may differ)',
+              g['worst'] < 0.05 or g['bad'] <= 2, g)
+    for lk in got['looks']:
+        check(f'[{cell}] land type {lk["name"]} draws, and differs from the plain land',
+              lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
+    dr = got['drift']
+    check(f'[{cell}] a drift changes the land\'s picture, and the tiles redrawn for it equal the land drawn '
+          'per fragment (mean |difference| under 5 % of its light)',
+          dr['changed'] > 300 and dr['n'] > 1500 and dr['meanDiff'] < 0.05 * dr['meanLum'], dr)
+    w = got['wall']
+    check(f'[{cell}] a new section gives the walls another hue (the palette blend the cliffs read)',
+          w['first'] != w['second'] and w['sections'] == 2
+          and w['colour'] > 0.1, w)
+    check(f'[{cell}] crossfeed on tints the land along the river (u.cross reaches the picture)',
+          got['cross']['changed'] > 80, got['cross'])
+    seen = {}
+    for word in ('wire', 'dunes'):
+        b.goto(f'{d.url}?theme=voidgarden&vg-debug=land:{word},morph:1', settle=1.0)
+        b.page(BOOT)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        b.page(HIDDEN)
+        time.sleep(1.5)
+        seen[word] = b.page(f'{DRIVER}.frame(7, 2)')
+    check(f'[{cell}] ?vg-debug=land:<type> reaches the real theme: another type, another frame',
+          seen['wire']['lit'] > 100 and seen['dunes']['lit'] > 100 and seen['wire'] != seen['dunes'], seen)
 
 
 def cache_cases(b, d, cell):
@@ -736,8 +973,13 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        land_cases(b, d, cell)
-        cache_cases(b, d, cell)
+        only_types = os.environ.get('VG_ONLY') == 'types'
+        if not only_types:
+            land_cases(b, d, cell)
+        types_cases(b, d, cell)
+        morph_cases(b, d, cell)
+        if not only_types:
+            cache_cases(b, d, cell)
         harvest(b)
         b.goto(f'{d.url}?theme=voidgarden', settle=1.0)
         b.page(BOOT)

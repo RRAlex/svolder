@@ -44,7 +44,7 @@ pub mod scratch;
 pub mod sink;
 pub mod vu;
 
-pub use analysis::{Analyser, Frame};
+pub use analysis::{Analyser, Frame, WAVE_HALF, WAVE_LEN};
 pub use capture::{Block, Capture, FrameCapture, Levels, PwFrames, PwRecord, pw_record_args};
 pub use players::{Button, Mpris, NoBus, NowPlaying, Players, Progress, Status, unix_ms};
 pub use route::{

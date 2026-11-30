@@ -104,7 +104,7 @@ ASSETS = svolder_$(VERSION)_amd64.deb svolder_$(VERSION)_arm64.deb svolder-$(VER
 ARTIFACTS = svolder svolderd svolder-sim aarch64/svolder aarch64/svolderd aarch64/svolder-sim \
   $(ASSETS) RELEASE-NOTES.md
 
-.PHONY: gate gate-test vu-golden vu-golden-check speakers-fixtures speakers-catalogue-check tmp-snapshot tmp-leak-check tmp-base-test demo-knobs-check help deps deps-build deps-lint deps-check deps-test build docs-env check license-check build-image release-tree 3rdpartylicenses static packages release-files repro-check spdx-check network-check network-check-test unit-check workflow-check audit test safety-tests docs-check docs-check-merge routes-doc-check fmt fmt-check clippy clean clean-all clean-rust demo demo-safe demo-dac demo-amp demo-computer demo-computer-amp screenshots mascot-shots vu-shots web-icons rate-check rate-check-test release-notes-test release-dry-run web-shots ha-shots gnome-shots web-snippets tests-check theme-css-check tui-hangup-check tui-harness web-checks web-checks-cold web-checks-quick web-checks-task web-touched web-checks-affected gate-fails paper-shots signal-shots nightdrive-shots e2e host-e2e host-e2e-bits preamp-lab preamp-lab-outcomes loudness-fit sim-app sim-app-test docker install install-service uninstall install-gnome-extension uninstall-gnome-extension gnome-extension-check help-check check-no-bluez check-tests-private
+.PHONY: gate gate-test vu-golden vu-golden-check speakers-fixtures speakers-catalogue-check tmp-snapshot tmp-leak-check tmp-base-test demo-knobs-check help deps deps-build deps-lint deps-check deps-test build docs-env check license-check build-image release-tree 3rdpartylicenses static packages release-files repro-check spdx-check network-check network-check-test unit-check workflow-check audit test safety-tests docs-check docs-check-merge routes-doc-check fmt fmt-check clippy clean clean-all clean-rust demo demo-safe demo-dac demo-amp demo-computer demo-computer-amp screenshots mascot-shots vu-shots web-icons rate-check rate-check-test release-notes-test release-dry-run web-shots ha-shots gnome-shots web-snippets tests-check theme-css-check tui-hangup-check tui-harness web-checks web-unwired web-checks-cold web-checks-quick web-checks-task web-touched web-checks-affected gate-fails paper-shots signal-shots nightdrive-shots e2e host-e2e host-e2e-bits preamp-lab preamp-lab-outcomes loudness-fit sim-app sim-app-test docker install install-service uninstall install-gnome-extension uninstall-gnome-extension gnome-extension-check help-check check-no-bluez check-tests-private
 
 ##@ Start
 demo-knobs-check: ## Fail if the env line the demos start with does not run
@@ -156,6 +156,10 @@ tui-harness: deps-build ## The real TUI in a pty: start-up, keys, mouse, resize,
 #: MUT_WORKERS=<number>   workers of each browser runner (default from the cores and CPU pressure)
 tests-check: ## Check the web tests catch a deliberate break (by hand)
 	@bash scripts/web-checks/mutants.sh $(if $(filter 1,$(FULL)),--full)
+
+#: A report, never a gate: the web exports no other product file imports.
+web-unwired: ## List web exports nothing imports (a report)
+	@python3 -I scripts/web-unwired.py
 
 ##@ Pictures and generated docs
 #: Regenerates crates/svolder-speakers/tests/fixtures (committed; CI never needs h5py) and tests them.

@@ -23,6 +23,9 @@ pub mod vu;
 
 /// What joins a track's title to its artist on the `Now playing` row.
 const BY: &str = " — ";
+
+/// What stands between the track's words and its genres on the `Now playing` row.
+const GENRE_SEP: &str = " · ";
 /// How far one press of `←→` on the computer's volume moves it, in percent.
 pub const VOLUME_STEP: u8 = 1;
 /// The loudest the keys take the sink: 100 %, never a boost.
@@ -442,9 +445,16 @@ impl Host {
     }
 
     /// The words the `Now playing` row says of the followed player's track, `Title — Artist`,
-    /// with whichever of the two it gave; `None` with no player.
+    /// with whichever of the two it gave, then ` · Jazz, Bebop` when the player gave genres;
+    /// `None` with no player. The marquee restarts on [`words`] alone, not on the genres.
     pub fn now_playing(&self) -> Option<String> {
-        self.playing.as_ref().map(words)
+        self.playing.as_ref().map(|playing| {
+            let said = words(playing);
+            match playing.genre.is_empty() {
+                true => said,
+                false => format!("{said}{GENRE_SEP}{}", playing.genre.join(", ")),
+            }
+        })
     }
 }
 
@@ -533,8 +543,9 @@ pub fn percent(volume: f32) -> u16 {
     }
 }
 
-/// What the daemon's followed player plays, as the Now playing row holds it. The cover, the
-/// genre and the player's own ids are not carried: the TUI draws none of them.
+/// What the daemon's followed player plays, as the Now playing row holds it. The genre goes to the
+/// mascot, which reads it, and the row says it after the words. The cover and the player's own ids are not
+/// carried.
 fn now_playing_of(view: PlayingView) -> NowPlaying {
     let status = match view.status.as_str() {
         "playing" => Status::Playing,
@@ -545,6 +556,7 @@ fn now_playing_of(view: PlayingView) -> NowPlaying {
         title: view.title,
         artist: view.artist,
         album: view.album,
+        genre: view.genre,
         identity: view.player,
         status,
         length_us: view.length_us,
@@ -843,6 +855,31 @@ mod tests {
             host.marquee.offset, 0,
             "a new track left the marquee where it was"
         );
+    }
+
+    /// The genres follow the words on the row, and stay off it when the player gave none.
+    #[test]
+    fn the_row_says_the_genres_after_the_words() {
+        let mut host = Host::new(Instant::now());
+        let mut jazz = playing("So What", "Miles Davis");
+        jazz.genre = vec!["Jazz".into(), "Bebop".into()];
+        host.fold_playing(Some(jazz), Instant::now());
+        assert_eq!(
+            host.now_playing().as_deref(),
+            Some("So What — Miles Davis · Jazz, Bebop")
+        );
+        host.fold_playing(Some(playing("So What", "Miles Davis")), Instant::now());
+        assert_eq!(host.now_playing().as_deref(), Some("So What — Miles Davis"));
+    }
+
+    /// The daemon's genres reach the row's track (the mascot reads them).
+    #[test]
+    fn the_daemons_genres_reach_the_track() {
+        let view = PlayingView {
+            genre: vec!["Jazz".into()],
+            ..PlayingView::default()
+        };
+        assert_eq!(now_playing_of(view).genre, vec!["Jazz".to_string()]);
     }
 
     /// A genre that arrives or changes is not other words: the marquee stays where it was.

@@ -57,6 +57,8 @@ export function wirePanel(vg) {
   let fades = vg.prefs?.get?.('panel-fades', true) !== false;
   let over = 0;
   let paletteKey = '';
+  // the scene's time, the sum of the steps' dt: what the accents drift on
+  let clock = 0;
   let last = null;
   let ink = null;
   let sized = '';
@@ -91,13 +93,15 @@ export function wirePanel(vg) {
         c3: token('--vg-c3', '#e6f1f7'),
       };
     }
-    const live = panelInk(pair, ink);
-    const key = `${live.c0}|${live.c1}`;
+    const live = panelInk(pair, ink, clock);
+    // the box's outline vars follow the palette, not the drift (the drift would write them every frame)
+    const key = Array.isArray(pair) ? `${pair[0]}|${pair[1]}` : '';
     if (key !== paletteKey) {
       paletteKey = key;
-      root.style.setProperty('--vg-pal0', live.c0);
-      root.style.setProperty('--vg-pal1', live.c1);
-      root.style.setProperty('--vg-pal2', live.c2);
+      const still = panelInk(pair, ink, 0);
+      root.style.setProperty('--vg-pal0', still.c0);
+      root.style.setProperty('--vg-pal1', still.c1);
+      root.style.setProperty('--vg-pal2', still.c2);
     }
     return live;
   }
@@ -155,6 +159,8 @@ export function wirePanel(vg) {
   function onStep(event) {
     const state = event.detail;
     last = state;
+    // Still draws once a second (dt ~ 1 s): the drift would step 14 degrees a draw, so it stands still
+    if (vg.prefs?.get?.('motion', null) !== 'still') clock += state.dt ?? 0;
     over = Math.max(state.raw?.peak ?? 0, over - (state.dt ?? 0) * OVER_FALL_PER_S);
     // a muted scene holds the panel to a part of its strength; the chrome's fade is the style sheet's
     root.style.opacity = state.cues?.mute ? String(FADE.muted) : '1';

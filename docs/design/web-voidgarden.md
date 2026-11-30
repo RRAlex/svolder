@@ -18,7 +18,9 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 | --- | --- |
 | `voidgarden.js`, `states.js`, `key-table.js` | the mount, the menu's rows and their kept choices, how the page stands, the keys |
 | `scene-wire.js`, `gpu.js`, `tier-probe.js`, `budget.js` | the scene's loop, the renderer, the choice of tier, the frame budget |
-| `features.js`, `cues.js`, `director.js`, `history.js`, `palette.js`, `wave.js` | what the scene reads: the features, the cues, the conductor, the 18 s history, the cover's colours |
+| `features.js`, `cues.js`, `director.js`, `history.js`, `palette.js` | what the scene reads: the features, the cues, the conductor, the 18 s history, the cover's colours |
+| `hero-life.js` | the hero's life: the stages, the song's appetite for each, the children's orbits |
+| `scope.js`, `scope-fixture.js` | the hero's oscilloscope: the sample window triggered, held and eased, the afterglow, the five placements, the director's pick; the recorded window stills draw |
 | `motion.js`, `layers.js`, `layers/*.js`, `tsl/*.js` | the camera's flight and the rig, the layers in order, the shader nodes |
 | `dash-wire.js`, `hud-wire.js`, `panel-wire.js`, `hud.js`, `draw/*.js` | the controls, the HUD and the audio panel: rules (pure) and drawing (DOM and 2D canvas) |
 | `driver.js`, `debug.js`, `debug-wire.js` | the test driver and the readout with its switches |
@@ -82,12 +84,20 @@ Everything the scene reads is pure and node-tested, and none of it touches the D
   each), peaks, morphs, the **section** (intro, build, drop, break, with hysteresis and a 3.5 s
   pending rule) and a reseed at a track change. Its clock is the sum of the `dt` it is handed, so the
   same input gives the same events at any step rate.
-- **Flash limiter.** Every accent that changes the whole frame's light (the effects below, the
-  director's flashes) asks `FlashLimiter` first: at most 3 grants in any second, as the page's rule.
-  Accents are drawn only on Full motion, never in Calm or while muted.
+- **No flash limit.** Void Garden is a party screen: it flashes with the music, and that is the point
+  of a visualizer, so it keeps no limit on flashes (the other themes keep the house rule; this theme
+  is the exception). Every peak, every drop's entry, every eruption, hero pulse and accent the music
+  calls for flashes at the music's rate, up to 200 bpm and beyond. What stays is the Motion level:
+  Calm has no flashes and gentle motion, Still is still, and `prefers-reduced-motion` starts on Calm.
+  Accents are never drawn in Calm or while muted. Spacings that remain are for the look: one accent kind
+  does not restart within 0.1 s of itself (its 0.09 s rise must read; different kinds play together, a
+  hat's barcode beside a peak's mosh), two peaks are at least 0.8 of a beat apart (0.4 s at most, so a
+  clipping master is no strobe off the beat, and a peak on every beat to 200 bpm passes), and two eruptions
+  at least 0.25 s apart, each into its own quarter of the 520-particle pool so the last three fountains
+  fly on while a new one starts.
 - **Explore** (`director.explore(kind, { flash })`). `seed` draws a new set of worlds for the track,
-  `scene` goes to the next world of the set, `effect` fires one of the scene's two effects through the
-  limiter (with no flash unless Motion is Full). A track change reseeds from the title and the artist;
+  `scene` goes to the next world of the set, `effect` fires one of the scene's two effects (with no flash
+  unless Motion is Full). A track change reseeds from the title and the artist;
   a player that announces the same track again resets the explored world to the track's first.
 - **Determinism.** A seed and a time give the same frame: the noise reads a 32-bit integer lattice
   hash (the same in JS and in the shader, bit for bit), so every GPU draws the same land. A float hash
@@ -99,9 +109,31 @@ Everything the scene reads is pure and node-tested, and none of it touches the D
 river, and the accents. The flight is not rebased, so in 32-bit floats the vertex function drifts from
 the CPU mirror with the distance flown (0.02 units after 30000, about 0.07 after 3.5 hours).
 
+**The pointer** (`pointer.js`). Live input only: the scene wire's `createPointer` hears the scene
+canvas's own pointer events (the corners, HUD and panel are other elements, so a press there never
+arrives) and hands each step `mouse` (the follow, -1 to 1 from the canvas's centre, the mouse only,
+none while a drag is on), `swing` (the drag's offset, -1 to 1 of the range; a pure function of the
+time since the release once let go: 1.2 s, a smoothstep) and `flood` (0 to 1; a click is a press
+released within 250 ms and 6 px, the mouse only). The rig turns the swing into a rigid turn of the
+camera and its look-at round a pivot 24 units down the view line (the hero's distance), 40 degrees
+of yaw and 15 of pitch at most, half in Calm, none in Still, never under the ground. Where the swung
+camera would lose the flight's clearance (3.4 over land, 2.7 over water, the sides and the look-ahead
+of the flight), the swing shrinks by bisection and is eased back out. The hero keeps to `cam.anchorY`
+and `cam.anchorZ`, the flight's own place, so the camera moves round it. A click on Full always floods:
+`u.flood` lifts the bloom, the anamorphic streaks and the exposure in
+`tsl/post.js` `levelsOf`, and the sky's fog and exposure in `layers/sky.js`; Calm gets a soft glow of
+0.3, Still nothing. The click window reads the events' own `timeStamp`. `frame(seed, t)` and the stills
+pass none of it, so a seed's frame is the same. The style sheet gives the scene `touch-action: none`
+(a finger's drag is the scene's) and hides the pointer (`cursor: none`) only under `#voidgarden.vg-dim`:
+over the scene, its still, the faded HUD and the unpinned panel, never over an open menu, list or sheet.
+`node/voidgarden-pointer.mjs` proves each rule.
+
+**The camera's shots.** Six shots per section, picked per song, with a wild cut on some drops:
+[web-voidgarden-flight.md](web-voidgarden-flight.md).
+
 A layer is `(ctx) => { name, group, object, build(seed), update(frame), dispose() }`; `layers.js` has
 the order, and the order matters: **sky** builds the light, **land** the terrain, **river** and
-**flora** read both, then **beacons**, **hero**, **particles** and the **post** chain. `ctx` carries
+**flora** read both, then **beacons**, **hero**, **particles**, **marks**, **objects** and the **post** chain. `ctx` carries
 what layers share: `ctx.terrain = { height(x, z, oct), riverX(z) }` (the seam, set in the land's
 factory and again at each build, so a holder survives a reseed), `ctx.land` (the mirror and the shader
 nodes of the terrain), `ctx.env` (the light's uniforms) and `ctx.shading` (the fog). Palette colours
@@ -113,12 +145,33 @@ river's heading, clouds and stars, coloured from the track's two cover colours t
 palette programs. The cover is the same-origin `api/v1/host/cover?v=<hash>` drawn at 32 by 32; a
 missing, grey or failed cover gives the seeded pair. It is decoded only while a GPU scene runs.
 
+**The light rig** (`layers/light-rig.js`, read by `sky.js`). On a downbeat the whole world's light
+changes, like a club's rig: the sky jumps to another hue, the sun swings to a new side and height, the fog
+turns another colour, or the palette shifts a step. A cue is a quick move (about 0.3 s) that then holds;
+the next starts from where the last left off, over the palette's drift and the land's variation. The gap
+is about 8 bars in a build, 2 in a drop, 16 in a long intro, never in a break (the first cue after a
+break waits two bars); the song's pace (seed), a spread per cue and the loudness make each gap a whole
+number of bars, so there is no fixed bar clock. The action comes from the seed, the cue's number and the
+loudness, never the same twice in a row. Pure: a cue is made by a `beat` event whose number is a multiple
+of 4, so the same events at any step rate give the same cues and a still (no events) stays at rest.
+Calm halves the swing and slows the move; Still and prefers-reduced-motion turn it off, by the shortest
+way to neutral (`levelOf`, written to `u.light`). Uniforms only (`env.fogT`, `env.fogK`), nothing
+allocated per step. The palette cue turns the hue of `u.colA` and `u.colB` themselves (`tsl/lib.js`
+`setUniforms`: the cover's pair eased as before, then turned by `u.palShift`, which the sky layer writes from
+the rig), so every layer follows, the sky and light colours included, with no second shift.
+
 **Land and river.** Terrain is one function with an exact JS mirror (`createTerrain(seed)`). A seed
 gives the river's phases and swing, the noise scale, the relief, the valley size and the snow line; a
 chain of ten kinds of world (valley, canyon, braided delta, archipelago, mesas, coast, gorge country,
 spire forest, highland woods, fjord) in a shuffled bag, never the same twice in a row, flips every
 1800 units over a blend of 100. The river ripples, mirrors the sky, foams and carries the bass's light;
 waterfalls fall off steep banks. A mute frosts the land and a changed path thickens the fog.
+
+**The river's light.** The water's own pulses, a pattern per section from the song:
+[web-voidgarden-flight.md](web-voidgarden-flight.md).
+
+**Land types and the drift.** A land type per world and a per-song morph:
+[web-voidgarden-flight.md](web-voidgarden-flight.md).
 
 **The terrain cache** (`layers/land-cache.js`). The land is shaded per pixel from textures, not from
 noise: five nested levels of tiles ahead of the camera are drawn into render targets, a few tiles a
@@ -142,13 +195,40 @@ of stones; the first world has the sculpted four), as faceted bodies lit by the 
 and reflections, drawn from compute. A body the camera is about to pass shrinks inside 7 units.
 
 **Hero.** The lattice planet by default, large and close, wearing an instrument: a ring of 128
-spectrum bars, three band curves, a faint disc and an oscilloscope trace; sections switch the parts on
+spectrum bars, three band curves, a faint disc and the scope; sections switch the parts on
 and off, eased. Nine forms (lattice planet, noise icosphere, EQ sphere, torus, cube, helix and spiral,
 glyph swarm and the sculpture) and the sculpture's ten shapes (knot, gyroid, galaxy, lotus, lissajous,
-superformula, helix, moebius, nova, swarm). A `morph` goes to the next form of a shuffled bag; a
-`section` always changes form and scatters it into particles that reform. Its size follows the section
-(intro 1.7, build 2.7, drop 4, break 2.1). The kick squashes it, a twist sways it over two bars, each
-bar bends it the other way, the snare folds spikes and the hats shimmer.
+superformula, helix, moebius, nova, swarm). Its size follows the section (intro 1.7, build 2.7, drop 4,
+break 2.1). The kick squashes it, a twist sways it over two bars, each bar bends it the other way, the
+snare folds spikes and the hats shimmer. In Full every section also bursts the sphere into particles
+that reform.
+
+*Colour.* The wires of the lattice and the icosphere (and of the children) are drawn in the palette's
+two hues, never added up: a gradient across the sphere on the screen's diagonal, the bass leaning it to
+the warmer hue and the highs to the cooler, the rim toward the cooler, the grey of the middle taken out
+so the hue stays. Each wire is capped at 0.9 of full strength (only a peak's pulse lifts it past, so a
+wire is white only in that flash) and is blended over the body, not added, so where lines crowd at the
+rim they stay a grid. The body is darker, not brighter: the halo is a dim tint that hides 0.55 of what
+is behind the sphere. Nothing is blurred or glowing. The check holds the rim's wire-to-body contrast
+at or above the old white wires' (0.73 on a still of the lattice; the new ones read about 0.8).
+
+*Life.* The sphere has a life that is neither a bar clock nor the same for every song
+(`hero-life.js`, pure, from the seed and the numbers it is handed). Stages: the seed (a tiny
+sphere), growing, whole, **split** (2 to 5 orbiting children, the body shrunk or gone), fusing back,
+**dissolving** into motes (the wires become the EQ sphere's particles, scattered, and gather again) and
+a shrink to the seed again with a new form. Beside them the nine forms and ten sculptures are the
+other things completely. The director's moments (a peak, a jump of the flux, a section) are only
+offered: each song takes a kind with its own appetite (drawn from the seed, one may take none), a
+section's chance for a split, dissolve, rebirth or a new form is weighed by its type and the energy,
+and a restlessness that builds with the energy and the flux (a time of its own, 25 to 110 units) makes
+the life move on its own when no moment came. A seed may never split; another dissolves on every drop
+or splits on every drop. The same act twice running is less likely. An explore morph is always taken (kept and paid when the sphere is whole again, if a stage is open);
+Calm never splits or dissolves and closes what is open; a probe frame (`dt` 0, the stills) is the whole
+sphere. The children are one draw: a geometry of five small lattices whose places come from uniforms
+(one pipeline); the budget's hero rung draws 5, 3 or 2 of them.
+
+**The scope.** The hero's oscilloscope draws the sound itself, from the frames feed's sample window:
+[web-voidgarden-music.md](web-voidgarden-music.md).
 
 **Particles and compute.** The EQ forms and the sculpture are stateful: a compute pass keeps each
 particle's offset from its form and its velocity (a damped spring), a burst is an impulse into that
@@ -160,9 +240,13 @@ motes (separation, cohesion, alignment), on WebGL2 there is none and they fly on
 output); a fifth makes the pass write nothing and say nothing, so every pass is split to stay within it.
 
 **Post.** `tsl/post.js` is a chain: bloom with a second octave, anamorphic streaks, a chromatic split,
-grain, VHS bleed, datamosh, pixel sort, barcode strips, a 1-bit grade, barrel and heat haze. The
-accents (barcode, datamosh, pixel sort, VHS, flare) are Full only and pass the flash limiter. The chain
+grain, VHS bleed, datamosh, pixel sort, the lens, a 1-bit grade, barrel and heat haze. The
+accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. The chain
 draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it.
+
+**Lenses and marks.** One lens at a time (a style inside a shape) in the post composite, and the
+track's analysis as small pieces of the world (the `marks` layer):
+[web-voidgarden-music.md](web-voidgarden-music.md).
 
 ## The draw order: backdrop and front
 
@@ -268,8 +352,11 @@ shows on a desktop, fading with the chrome; a phone has none.
 the Audio panel row cycle it; the driver's `operate('Audio panel', { mode })` writes the preference like
 a menu change). The ten features each have a 24-segment bar with a peak hold and ticks and a three-digit
 figure; the traces are 18 s with marks at -15, -10 and -5 s, then the lamps, the rate, the seed and Q, in
-the scene's own palette. It fades with the chrome (3 s, 4 s on a phone; `vg-dim`) and only input
-wakes it; `Pin features panel` keeps it from fading (the preference `panel-fades` is its reverse).
+the scene's own palette. The lit segments carry 12 % less light than the plain accents and each peak hold
+is its bar's own hue, a touch brighter (never white); the three accents drift on the scene's time
+(periods of 23, 31 and 41 s) a third of the way towards the next accent's hue and back, pure from palette
+and time (still on Still). It fades with the chrome (3 s, 4 s on a phone; `vg-dim`) and only input wakes
+it; `Pin features panel` keeps it from fading (the preference `panel-fades` is its reverse).
 Spread lays the features around the screen (bass, mids and highs as upright meters with a trail at the
 bottom left, loud and novelty strips above, centroid and flatness dials, left, right and width rows). On
 a phone the chip opens a compact box at the top with two columns and 9 s of traces; a phone turned
@@ -297,8 +384,14 @@ and gives the core's back at unmount).
 ## The readout and its switches
 
 `?vg-debug` shows a readout whose first line names the tier; `?vg-debug=nosky,noland,noriver,noflora,
-nobeacons,nohero,noparticles,nopost,nodash,nohud,nopanel` also turns the named layer or part off from
+nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel` also turns the named layer or part off from
 the first frame, to find on a phone what costs the most. The query rides through the core's routing; a
-fragment does not. `?vg-gpu=webgpu|webgl2` is above.
+fragment does not. `lens:<style>` and `shape:<shape>` (for example `?vg-debug=lens:halftone,shape:hexagon`)
+keep one lens on in any section, in Full motion. `shot:<skim|aerial|orbit|dolly|roll|track>` keeps one
+camera shot on (`shot:plain` is the old flight with none) and `cut:1` cuts on every shot change and every
+peak, in the live scene and the stills; `river:<pattern>` keeps one pattern of the river's pulses on; `obj:<name>` keeps one object
+of the objects layer in view (the music design note); `land:<type>` and `morph:1` keep one land type
+and run its drift; `light:<sky|sun|fog|palette|off>` keeps one light cue firing, or none.
+`?vg-gpu=webgpu|webgl2` is above.
 
 [Back to the web themes](web-themes.md).

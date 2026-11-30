@@ -18,7 +18,11 @@
 // lift, px, foc }` (`at` is where the beacons' sparks leave from; `sdt` the rig's step in seconds).
 // The hero's placement, its groove
 // and its form schedule are pure (`createHeroState`, `createHeroPlan`), driven by the director's
-// events when the frame carries them and by the cue numbers when it does not.
+// events when the frame carries them and by the cue numbers when it does not. The director's
+// moments (a peak, a flux morph, a section) are only offered to the hero's life (hero-life.js: the
+// seed, growing, a split into orbiting children, fusing, dissolving into motes, a shrink), which
+// takes them with the song's own appetite and so decides the form changes too; an explore morph is
+// always taken. The wires are drawn in the palette's hues over a darker body (see `wireColour`).
 //
 //   heroLayer(ctx)                the layer
 //   FORMS, SCULPTS                the nine hero forms and the sculpture's ten
@@ -36,7 +40,11 @@
 //   heroInstrument(env)           the spectrum ring and the scope: `{ ring, scope }`
 
 import { hashStr, mulberry } from '../rng.js';
+import {
+  Scope, createRibbon, fadePlacement, layout,
+} from '../scope.js';
 import { particleCounts } from './particles.js';
+import { KID_MAX, createLife } from './hero-life.js';
 
 export const FORMS = Object.freeze([
   'lattice planet', 'noise icosphere', 'EQ sphere', 'EQ torus', 'EQ cube', 'EQ helix',
@@ -65,6 +73,13 @@ export const HERO = Object.freeze({
   sculptMorphS: 4.5,
   morphSide: 0.05,
   fogD: 0.015,
+  // the wires' colour: the brightest a wire's strongest channel gets (a peak lifts it), and the
+  // share of the palette's hue the rim takes toward the cool one
+  wireCap: 0.9,
+  rimCool: 0.6,
+  // the dark body behind the wires: how much of what is behind the sphere it hides
+  bodyDark: 0.55,
+  kidDetail: 2,
 });
 
 const TAU = Math.PI * 2;
@@ -152,12 +167,14 @@ export function createHeroPlan(seed) {
     // the instrument's parts (the ring's bars, the band curves, the scope): which are on, and their
     // eased weights; a stream of their own, so the forms' picks do not move
     ring: true, curves: true, scope: true, rw: 1, rcw: 1, sw: 1,
+    // the life's dissolve: the wire forms are drawn as motes (the EQ sphere) while it is on
+    mote: false,
   };
   const parts = mulberry(hashStr(`hero-parts:${seed}`));
-  const targets = () => [
+  const targets = () => (s.mote && s.form <= 1 ? [0, 0, 1, 0] : [
     s.form === 0 ? 1 : 0, s.form === 1 ? 1 : 0, s.form >= 2 && s.form <= 7 ? 1 : 0,
     s.form === 8 ? 1 : 0,
-  ];
+  ]);
   function pickSculpt(avoid) {
     return bagNext(bags.sculpt, SCULPT_IDS, rng, avoid);
   }
@@ -204,12 +221,26 @@ export function createHeroPlan(seed) {
       if (parts() < 0.4) s.curves = !s.curves;
       if (parts() < 0.4) s.scope = !s.scope;
     },
-    /** A section of `type` (intro, build, drop, break): the next form, and the parts it stages. */
-    onSection(type = 'build') {
-      heroTo(bagNext(bags.form, FORM_IDS, rng, s.form));
+    /** A section of `type` (intro, build, drop, break): the next form (unless `form` is false: the
+     * life did not take it), and the parts it stages. */
+    onSection(type = 'build', form = true) {
+      if (form) heroTo(bagNext(bags.form, FORM_IDS, rng, s.form));
       s.ring = type !== 'intro' || parts() < 0.5;
       s.curves = parts() < 0.6 || type === 'drop';
       s.scope = type === 'drop' || (type === 'build' ? parts() < 0.7 : parts() < 0.3);
+    },
+    /** The life's dissolve on or off: a wire form is drawn as the EQ sphere's motes meanwhile. */
+    setMote(on) {
+      s.mote = on;
+      if (on && s.form <= 1) {
+        s.pqA = 0;
+        s.pqB = 0;
+        s.pqT = 1;
+      }
+    },
+    /** Go to the lattice (0) or the icosphere (1) when the hero is another form (a split). */
+    wire(k) {
+      if (s.form > 1) heroTo(k);
     },
     /** Go to form `f` at once (a test, the debug readout). */
     to(f) {
@@ -330,23 +361,29 @@ export function createHeroState(seed) {
   const plan = createHeroPlan(seed);
   const morphs = createMorphWatch();
   const groove = createGrooveWatch();
+  const life = createLife(seed);
   const wander = rng() * TAU;
   const own = {
     bal: 0, hs: 2, hy: null, rotY: rng() * TAU, rotX: 0, rOff: 0, rTgt: 0, bdS: 1, bdA: 0,
     bar: -1, exB: -9, burst: 0, bursts: 0, beat: 0, lastTime: null, peakSeen: 0, pulse: 0,
   };
-  const sectionTypes = [];
+  const moments = [];
   const out = {
     pos: [0, 5, -20], hs: 2, rotX: 0, rotY: 0, tw: 0, bd: 0, ex: 0, kk: 0, sn: 0, ht: 0, hsd: 0,
     burst: 0, bursts: 0, swarmKick: 0, pulse: 0, lift: 0, section: 'build', energy: 0.3,
+    life: life.s,
   };
 
   return {
     plan,
+    life,
     own,
     out,
     step(input) {
-      const { dt, sdt, u, cam, director = null, snap = false, flash = null } = input;
+      const { dt, sdt, u, cam, director = null, snap = false } = input;
+      // a probe or a still is the whole sphere (`rest`); a live frame, a first one or a resumed
+      // tab's (dt 0), keeps the life where it is
+      const rest = input.rest ?? snap;
       // a frame with a director has its events (none this step: an empty list); only a frame
       // without one reads the triggers off the numbers
       const events = input.events ?? (director ? [] : null);
@@ -376,49 +413,84 @@ export function createHeroState(seed) {
       }
       own.beat = beat;
 
-      // the triggers: the director's events, else the numbers' own
-      let morphed = 0;
-      let sectioned = 0;
+      // the triggers: the director's events, else the numbers' own. Each is a moment the life
+      // may take (a peak, a jump of the flux, a section), never a clock of the hero's own; an
+      // explore effect (`explore`) is always taken
+      let nm = 0;
+      const peakNow = Number.isFinite(u.peak) ? u.peak : 0;
       if (events) {
         for (const e of events) {
-          if (e.type === 'morph') morphed++;
-          if (e.type === 'section') sectionTypes[sectioned++] = e.section ?? section;
+          if (e.type === 'morph') moments[nm++] = ['morph', section, e.explore === true];
+          if (e.type === 'peak') moments[nm++] = ['peak', section, false];
+          if (e.type === 'section') {
+            const type = e.section ?? section;
+            moments[nm++] = ['section', type, false];
+          }
         }
       } else {
-        morphed = morphs.sample(u.morph);
+        if (morphs.sample(u.morph)) moments[nm++] = ['morph', section, false];
+        if (own.peakSeen <= 0.9 && peakNow > 0.9) moments[nm++] = ['peak', section, false];
       }
-      // the peak's pulse is a flash, never in Calm. With the director's events it rides the peak
-      // event's own grant (`flash`, as the beacons and the post chain read it): one grant a peak.
-      // Without them it asks the frame's limiter on the peak's rising edge.
-      const peakNow = Number.isFinite(u.peak) ? u.peak : 0;
+      // the peak's pulse is a flash, never in Calm; no limit. With the director's events it rides
+      // every peak event that flashes (`flash`, as the beacons and the post chain read it). Without
+      // them it pulses on the peak's rising edge.
       if (!snap && !calm) {
         if (events) {
           if (events.some((e) => e.type === 'peak' && e.flash === true)) own.pulse = 1;
-        } else if (own.peakSeen <= 0.9 && peakNow > 0.9 && flash && flash()) {
+        } else if (own.peakSeen <= 0.9 && peakNow > 0.9) {
           own.pulse = 1;
         }
       }
       own.peakSeen = peakNow;
       own.pulse *= Math.exp(-sdt * 3);
       own.burst = 0;
+      const E0 = clamp(Number.isFinite(g.energy) ? g.energy : 0.3);
+      const act = life.act;
       if (!snap) {
-        for (let i = 0; i < morphed; i++) {
+        for (let i = 0; i < nm; i++) {
+          const [kind, type, forced] = moments[i];
+          const was = plan.state.changes;
+          if (forced) life.force(kind);
+          else life.moment(kind, type, E0, calm);
+          if (act.wire >= 0) plan.wire(act.wire);
+          if (act.burst && !calm) own.burst = 1;
+          act.burst = 0;
+          if (kind === 'section') {
+            plan.onSection(type, act.form === 1 || forced);
+            if (!calm) {
+              own.burst = 1;
+              own.exB = beat;
+            }
+          } else if (act.form === 1) {
+            plan.onMorph();
+          }
+          act.form = 0;
+          act.wire = -1;
+          if (plan.state.changes !== was && !calm) own.burst = 1;
+        }
+      }
+      if (rest) {
+        life.settle();
+        plan.setMote(false);
+        plan.settle();
+      } else if (snap) {
+        life.step({ sdt: 0, energy: E0, flux: u.flux, calm });
+        plan.setMote(life.s.moting);
+        plan.settle();
+      } else {
+        life.step({ sdt, energy: E0, flux: u.flux, calm });
+        if (act.wire >= 0) plan.wire(act.wire);
+        if (act.form) {
           const was = plan.state.changes;
           plan.onMorph();
           if (plan.state.changes !== was && !calm) own.burst = 1;
         }
-        for (let i = 0; i < sectioned; i++) {
-          plan.onSection(sectionTypes[i]);
-          if (!calm) {
-            own.burst = 1;
-            own.exB = beat;
-          }
-        }
+        if (act.burst && !calm) own.burst = 1;
+        act.form = 0;
+        act.wire = -1;
+        act.burst = 0;
+        plan.setMote(life.s.moting);
         if (own.burst) own.bursts++;
-      }
-      if (snap) {
-        plan.settle();
-      } else {
         plan.step(sdt);
       }
 
@@ -429,11 +501,13 @@ export function createHeroState(seed) {
       const hs = own.hs * (0.85 + 0.35 * loud) * (1 + 0.05 * bass);
       const wal = ((u.r ?? 0) - (u.l ?? 0)) / ((u.l ?? 0) + (u.r ?? 0) + 0.05);
       own.bal += (wal - own.bal) * (snap ? 1 : ease(dt, 2));
-      const cz = cam.z;
+      // the flight's own place: a drag's swing moves the camera round the hero, never the hero
+      const cz = cam.anchorZ ?? cam.z;
+      const cy = cam.anchorY ?? cam.y;
       const az = cz - (15 + 4 * own.hs);
       const hx = terrain.riverX(az);
       const gy = Math.max(terrain.height(hx, az), 0);
-      const hyT = Math.max(gy + 1.6 + hs * 1.25, cam.y * 0.35 + hs * 1.1 + 1.5)
+      const hyT = Math.max(gy + 1.6 + hs * 1.25, cy * 0.35 + hs * 1.1 + 1.5)
         + ((u.cent ?? 0.4) - 0.45) * hs * 1.8 + hs * 0.3;
       own.hy = own.hy === null || snap ? hyT : own.hy + (hyT - own.hy) * ease(dt, 1.2);
       const lean = own.bal * hs * 0.6;
@@ -578,6 +652,9 @@ function heroUniforms(T, S) {
     hs: f(2), lev: f(0), gly: f(0), pqA: f(0), pqB: f(0), pqT: f(1),
     tw: f(0), bd: f(0), ex: f(0), sn: f(0), ht: f(0), kk: f(0), hsd: f(0),
     shA: f(0), shB: f(0), mt: f(0), turb: f(0.8), open: f(0.5), bright: f(1.1),
+    // the life: the children (x, y, z, size in the hero's units), how much of them is out, and
+    // how far the sphere is scattered into motes
+    kid: Array.from({ length: KID_MAX }, () => S.uniform(new T.Vector4())), kw: f(0), dis: f(0),
     kA: S.uniform(new T.Vector4()), kB: S.uniform(new T.Vector4()),
     camR: S.uniform(new T.Vector3(1, 0, 0)), hero: S.uniform(new T.Vector3()),
     rot: S.uniform(new T.Matrix3()),
@@ -588,8 +665,8 @@ function heroUniforms(T, S) {
   };
 }
 
-/** The bars, the curve points and the scope's samples. */
-export const INSTRUMENT = Object.freeze({ bars: 128, curves: 3, curvePoints: 180, scope: 256 });
+/** The bars and the curve points (the scope's ribbon is scope.js's). */
+export const INSTRUMENT = Object.freeze({ bars: 128, curves: 3, curvePoints: 180 });
 
 /** The geometry data of both meshes, flat arrays. A quad is two corners across (`side` -1, +1) at
  * each of two places along; its four corners make two triangles. */
@@ -613,39 +690,35 @@ export function ringData() {
     }
   }
   quad([2, 0, -1, 0], [2, 1, -1, 0], [2, 0, 1, 0], [2, 1, 1, 0]);
-  const aW = [];
-  const wIndex = [];
-  for (let i = 0; i <= INSTRUMENT.scope; i++) {
-    aW.push(i / INSTRUMENT.scope, -1, i / INSTRUMENT.scope, 1);
-    const o = i * 2;
-    if (i < INSTRUMENT.scope) wIndex.push(o, o + 1, o + 2, o + 1, o + 3, o + 2);
-  }
-  return {
-    aR: new Float32Array(aR), index: new Uint32Array(index), aW: new Float32Array(aW),
-    wIndex: new Uint32Array(wIndex),
-  };
+  return { aR: new Float32Array(aR), index: new Uint32Array(index) };
 }
 
-/** The hero's place on screen as the scope reads it: `{ x, y, on }` in clip units from the
+/** The hero's place on screen as the scope reads it: `{ x, y, on, r }` in clip units from the
  * camera's basis (`right`, `up`, `forward`: the view's axes) and the hero's offset `d` from the
- * camera; `on` is 1 in front of the camera, else 0. It fills `out` (a new object by default). */
-export function heroScreen(d, { right, up, forward, fov, aspect }, out = {}) {
+ * camera; `on` is 1 in front of the camera, else 0; `r` is the radius of a sphere of `size` world
+ * units there, in clip y units (0 without a size). It fills `out` (a new object by default). */
+export function heroScreen(d, {
+  right, up, forward, fov, aspect, size = 0,
+}, out = {}) {
   const depth = d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2];
   const th = Math.tan((fov * Math.PI) / 360);
   const w = Math.max(Math.abs(depth), 0.1);
   out.x = (d[0] * right[0] + d[1] * right[1] + d[2] * right[2]) / (w * th * aspect);
   out.y = (d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) / (w * th);
   out.on = depth > 0 ? 1 : 0;
+  out.r = size / (w * th);
   return out;
 }
 
 /**
  * The hero's instrument, two meshes: a ring of 128 spectrum bars, three band curves and a faint
  * disc in the plane facing the camera round the hero (type 0, 1, 2 of the ring's `aR`), and an
- * oscilloscope ribbon on screen above it. `env`: `T`, `S`, `lib`, `u`, `h` the hero's uniforms,
- * `bandC`, `spec`, `fog`, `wave`. Returns `{ ring, scope }`.
+ * oscilloscope ribbon on screen (its vertices are scope.js's: the CPU lays the traces out each
+ * draw, the shader only draws and colours them). `env`: `T`, `S`, `lib`, `u`, `h` the hero's
+ * uniforms, `bandC`, `spec`, `fog`. Returns `{ ring, scope, ribbon }`, `ribbon` the numbers the
+ * layer fills (scope.js `createRibbon`).
  */
-export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog, wave }) {
+export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
   const {
     float, vec2, vec3, vec4, sin, cos, select, smoothstep, normalize, abs, floor, exp,
   } = S;
@@ -714,41 +787,37 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog, wave }) {
   );
   ring.frustumCulled = false;
 
-  // ---- the scope: a ribbon in clip space above the hero, the waveform along it
+  // ---- the scope: a ribbon in clip space, laid out by scope.js each draw (the vertices' clip
+  // places, and each one's tone, alpha and side across the ribbon)
   const scopeMaterial = additive(new T.MeshBasicNodeMaterial());
   scopeMaterial.depthTest = false;
+  const ribbon = createRibbon();
   {
-    const w = S.attribute('aW', 'vec2');
-    const x = w.x;
-    const wv = (v) => wave(S.int(S.clamp(v, 0, 1).mul(255).add(0.5)));
-    const amp = u.loud.add(0.45).mul(0.05);
-    const half = S.min(float(0.42), float(0.42).mul(h.res.y).div(h.res.x).mul(1.6));
-    const base = vec2(
-      S.clamp(h.scope.x, -0.45, 0.45), S.clamp(h.scope.y.add(0.32), 0.08, 0.52),
-    );
-    const p = base.add(vec2(x.sub(0.5).mul(2).mul(half), wv(x).mul(amp)));
-    const p2 = base.add(vec2(x.add(0.004).sub(0.5).mul(2).mul(half), wv(x.add(0.004)).mul(amp)));
-    const dir = normalize(p2.sub(p).mul(h.res).add(1e-5));
-    const out = p.add(vec2(dir.y.negate(), dir.x).mul(w.y).mul(5).mul(h.px).div(h.res).mul(2));
-    scopeMaterial.vertexNode = vec4(out, 0, 1);
+    const p = S.attribute('aP', 'vec2');
+    const c = S.attribute('aC', 'vec3');
+    scopeMaterial.vertexNode = vec4(p, 0, 1);
     const level = u.loud.mul(0.8).add(0.45);
-    const edge = smoothstep(0, 0.14, x).mul(smoothstep(1, 0.86, x));
-    const c = bandC(S.clamp(wv(x).mul(0.5).add(0.5), 0, 1)).mul(h.sw).mul(edge).mul(level)
-      .mul(h.scope.z);
-    const vC = S.varying(c);
-    const vX = S.varying(w.y);
+    const col = bandC(S.clamp(c.x, 0, 1)).mul(h.sw).mul(c.y).mul(level).mul(h.scope.z);
+    const vC = S.varying(col);
+    const vX = S.varying(c.z);
     const ax = vX.mul(vX);
     const m = exp(ax.mul(-30)).mul(1.5).add(exp(ax.mul(-4)).mul(0.18));
     scopeMaterial.colorNode = vec4(lib.finish(vC.mul(m), u), 1);
   }
-  const scope = new T.Mesh(
-    geometry(data.aW, 'aW', 2, data.wIndex, data.aW.length / 2), scopeMaterial,
+  const scopeGeometry = new T.BufferGeometry();
+  const attribute = (array, size) => new T.BufferAttribute(array, size)
+    .setUsage(T.DynamicDrawUsage);
+  scopeGeometry.setAttribute(
+    'position', new T.BufferAttribute(new Float32Array(ribbon.count * 3), 3),
   );
+  scopeGeometry.setAttribute('aP', attribute(ribbon.aP, 2));
+  scopeGeometry.setAttribute('aC', attribute(ribbon.aC, 3));
+  scopeGeometry.setIndex(new T.BufferAttribute(ribbon.index, 1));
+  const scope = new T.Mesh(scopeGeometry, scopeMaterial);
   scope.frustumCulled = false;
   scope.renderOrder = 4;
-  return { ring, scope };
+  return { ring, scope, ribbon };
 }
-
 export const heroLayer = (ctx) => {
   const { T, S, lib, sprites, caps, u } = ctx;
   const { float, vec2, vec3, vec4, sin, cos, mix, clamp: sclamp, select, length, normalize } = S;
@@ -1006,6 +1075,13 @@ export const heroLayer = (ctx) => {
     off: lib.computeBuffer(NSC, 'vec4'),
     vel: lib.computeBuffer(NSC, 'vec4'),
   };
+  /** The life's dissolve: a particle `p` (random number `k`) thrown out and loosened by `h.dis`. */
+  const scatter = (p, k) => {
+    const L = S.max(length(p), 0.05);
+    const loose = nz3(p.mul(1.4).add(vec3(u.time.mul(0.3), k.mul(5), 0)));
+    return p.add(p.div(L).mul(h.dis).mul(k.mul(1.6).add(0.3)))
+      .add(loose.mul(h.dis).mul(1.8));
+  };
   const eqTarget = (i) => {
     const q = eqBufs.q.element(i);
     const shapeOf = (k) => {
@@ -1056,7 +1132,7 @@ export const heroLayer = (ctx) => {
       .mul(u.mid.mul(0.5).add(0.25).add(u.flat.mul(u.high).mul(0.6))))
       .add(p.div(S.max(L, 0.05)).mul(s).mul(0.45));
     p = p.mul(h.sn.mul(0.6).mul(S.step(0.8, lib.h11(q.y.mul(17).add(h.hsd.mul(1.3))))).add(1));
-    return vec4(deform(p), q.x);
+    return vec4(deform(scatter(p, q.y)), q.x);
   };
   const scTarget = (i) => {
     const P = scBufs.keys.element(i);
@@ -1066,7 +1142,7 @@ export const heroLayer = (ctx) => {
     const widened = r.xyz.add(h.camR.mul(dx).mul(u.width.mul(0.25).sub(0.12)));
     const flowed = widened.add(nz3(widened.mul(2.3).add(vec3(u.time.mul(0.5), 0, P.w.mul(3))))
       .mul(u.mid.mul(0.35).add(0.12).add(h.kk.mul(0.3))));
-    return vec4(deform(flowed), r.w);
+    return vec4(deform(scatter(flowed, P.z)), r.w);
   };
 
   /** One compute pass: the target of particle `i`, a damped spring on the offset, the burst's
@@ -1192,6 +1268,26 @@ export const heroLayer = (ctx) => {
     const f = float(1).sub(S.abs(S.dot(normalize(view), normalize(mv.xyz.negate()))));
     return mix(float(1), S.pow(f, h.lev.mul(2).add(1.4)).mul(1.7).add(0.07), fr2);
   };
+  // the palette's two hues, the warmer first
+  const warmer = u.colA.x.sub(u.colA.z).greaterThan(u.colB.x.sub(u.colB.z));
+  const warmC = select(warmer, u.colA, u.colB);
+  const coolC = select(warmer, u.colB, u.colA);
+  /** The hue (the strongest channel at 1) of a wire vertex with local direction `n`: a gradient
+   * across the sphere on the screen's diagonal, the bass leaning it warm and the highs cool, the
+   * rim toward the cool hue. */
+  const wireHue = (n) => {
+    const nv = normalize(S.modelViewMatrix.mul(vec4(n, 0)).xyz);
+    const across = nv.x.mul(0.3).sub(nv.y.mul(0.4)).add(0.5);
+    const lean = across.sub(u.bass.mul(0.45)).add(u.high.mul(0.4));
+    const t = S.smoothstep(0.2, 0.8, sclamp(lean, 0, 1));
+    const edge = S.smoothstep(0.62, 0.98, length(nv.xy)).mul(HERO.rimCool);
+    const g0 = mix(mix(warmC, coolC, t), coolC, edge);
+    // two hues mixed pass through grey: the white part (the least channel) is mostly taken out
+    const top = S.max(S.max(g0.x, g0.y), S.max(g0.z, 0.001));
+    const unit = g0.div(top);
+    const white = S.min(S.min(unit.x, unit.y), unit.z).mul(0.8);
+    return unit.sub(white).div(float(1).sub(white));
+  };
   /** The wire vertex's deformed place and colour: `fr2` is 1 for the lattice, 0 for the
    * icosphere, `weight` its drawing weight. */
   const wire = (fr2, weight) => {
@@ -1219,20 +1315,30 @@ export const heroLayer = (ctx) => {
       .mul(sh.mul(1.2).add(0.7))).add(vec3(0, h.ex.mul(h.ex).mul(sh.sub(0.3)).mul(0.8), 0));
     const mv = S.modelViewMatrix.mul(vec4(place, 1));
     const rim = rimOf(n, mv, fr2);
-    const colour = mix(bandC(la), bandC(u.cent), 0.3).mul(weight)
-      .mul(bd.mul(1.2).add(0.35).add(sp.mul(0.6))).mul(rim).mul(fog(mv.z.negate()))
-      .mul(fr2.mul(0.8).add(1)).mul(h.sn.mul(0.3).add(h.ht.mul(0.2)).add(1))
-      .mul(h.sn.mul(0.3).add(h.ex.mul(0.5)).add(1));
-    return { place, colour };
+    const lit = bd.mul(1.2).add(0.35).add(sp.mul(0.6)).mul(rim).mul(fr2.mul(0.8).add(1))
+      .mul(h.sn.mul(0.3).add(h.ht.mul(0.2)).add(1)).mul(h.sn.mul(0.3).add(h.ex.mul(0.5)).add(1));
+    return { place, colour: wireColour(n, lit, weight, fog(mv.z.negate())) };
   };
+  /** A wire's colour (rgb) and its opacity (a), over the dark body, never added up: the palette's
+   * hue by the view direction `n` of the wire's vertex, the strength from `lit` (the light the
+   * music and the rim give it). Dim wires melt into the body, the lit ones are crisp. */
+  function wireColour(n, lit, weight, fogF) {
+    const hue = wireHue(n);
+    const b = sclamp(lit.mul(0.8), 0, 1);
+    const cap = float(HERO.wireCap);
+    const strength = S.min(b.mul(0.7).add(0.3).add(h.peak.mul(1.2)), cap.add(h.peak.mul(1.6)));
+    const alpha = S.smoothstep(0.04, 0.3, b).mul(weight).mul(fogF);
+    return vec4(hue.mul(strength), sclamp(alpha, 0, 1));
+  }
   const wireMaterial = (fr2, weight) => {
     const m = new T.LineBasicNodeMaterial();
     const w = wire(float(fr2), weight);
     m.positionNode = w.place;
-    m.colorNode = lib.finish(S.varying(w.colour), u);
+    const c = S.varying(w.colour);
+    m.colorNode = vec4(lib.finish(c.rgb, u), c.a.mul(u.fade));
     m.transparent = true;
     m.depthWrite = false;
-    m.blending = T.AdditiveBlending;
+    m.blending = T.NormalBlending;
     return m;
   };
   const latticeMat = wireMaterial(1, h.w[0]);
@@ -1253,27 +1359,77 @@ export const heroLayer = (ctx) => {
       normalize(mv.xyz.negate())));
     const glow = S.pow(float(1).sub(face), 2.2).mul(0.7)
       .add(S.pow(face, 3).mul(h.lev.mul(0.14).add(0.05)));
-    const base = bandC(u.cent).mul(h.w[0].mul(0.8).add(h.w[1].mul(0.3))).mul(fog(mv.z.negate()))
+    const weight = S.min(h.w[0].add(h.w[1]), 1);
+    const base = bandC(u.cent).mul(0.45).mul(fog(mv.z.negate()))
       .mul(float(1).sub(h.ex.mul(0.75)));
+    // the dark body: it hides part of what is behind the sphere (the wires are drawn over it),
+    // with only a dim tint of the palette; nothing is added to the light
+    // the disc ends at the wires' own radius (1.05 of it), fogged with the scene: no dark ring
+    const reach = scale.mul(S.sqrt(S.max(float(1).sub(face.mul(face)), 0)));
+    const dark = S.smoothstep(0, 0.1, face).mul(weight).mul(HERO.bodyDark)
+      .mul(float(1).sub(S.smoothstep(0.95, 1.05, reach))).mul(fog(mv.z.negate()));
     haloMat.positionNode = place;
-    haloMat.colorNode = lib.finish(S.varying(base.mul(glow)), u);
+    haloMat.colorNode = vec4(lib.finish(S.varying(base.mul(glow)), u), dark.mul(u.fade));
     haloMat.transparent = true;
     haloMat.depthWrite = false;
-    haloMat.blending = T.AdditiveBlending;
+    haloMat.blending = T.NormalBlending;
   }
   const halo = new T.Mesh(new T.SphereGeometry(1, 48, 32), haloMat);
-  for (const o of [lattice, ico, halo]) {
+
+  // ---- the life's children: KID_MAX small lattice spheres in ONE draw (one geometry of copies,
+  // each vertex carrying its child's number; the places come from the uniforms), so a split costs
+  // a draw and a pipeline however many there are
+  const kidGeometry = (() => {
+    const src = new T.WireframeGeometry(new T.IcosahedronGeometry(1, HERO.kidDetail))
+      .getAttribute('position');
+    const per = src.count;
+    const pos = new Float32Array(per * KID_MAX * 3);
+    const ids = new Float32Array(per * KID_MAX);
+    for (let k = 0; k < KID_MAX; k++) {
+      pos.set(src.array, k * per * 3);
+      ids.fill(k, k * per, (k + 1) * per);
+    }
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(pos, 3));
+    g.setAttribute('aK', new T.BufferAttribute(ids, 1));
+    g.userData.per = per;
+    return g;
+  })();
+  const kidMaterial = new T.LineBasicNodeMaterial();
+  {
+    const id = S.attribute('aK', 'float');
+    const at = h.kid.reduceRight((rest, node, k) => (rest === null ? node
+      : select(id.lessThan(k + 0.5), node, rest)), null);
+    const n = S.positionGeometry;
+    const centre = at.xyz;
+    const place = deform(centre.add(n.mul(at.w)));
+    const mv = S.modelViewMatrix.mul(vec4(place, 1));
+    const sp = spec(n.y.mul(0.45).add(0.5).mul(0.9).add(0.05));
+    const lit = u.mid.mul(1.2).add(0.35).add(sp.mul(0.6)).mul(rimOf(n, mv, float(1))).mul(1.8);
+    const c = S.varying(wireColour(
+      normalize(centre.add(n.mul(at.w)).add(vec3(0, 0.001, 0))), lit, h.kw, fog(mv.z.negate()),
+    ));
+    kidMaterial.positionNode = place;
+    kidMaterial.colorNode = vec4(lib.finish(c.rgb, u), c.a.mul(u.fade));
+    kidMaterial.transparent = true;
+    kidMaterial.depthWrite = false;
+    kidMaterial.blending = T.NormalBlending;
+  }
+  const kids = new T.LineSegments(kidGeometry, kidMaterial);
+  for (const o of [lattice, ico, halo, kids]) {
     o.frustumCulled = false;
     object.add(o);
   }
   for (const s of [eqSprite, scSprite]) object.add(s);
   const instrument = heroInstrument({
-    T, S, lib, u, h, bandC, spec, fog, wave: ctx.audio.wave,
+    T, S, lib, u, h, bandC, spec, fog,
   });
   object.add(instrument.ring, instrument.scope);
   // the hero blends over the river (drawn at order 1, writing no depth): it comes after it, or the
   // water paints over its lower half; the scope's trace is on top of all
   for (const o of object.children) o.renderOrder = 2;
+  // the wires over the dark body (and the children with them), the scope's trace on top of all
+  for (const o of [lattice, ico, kids]) o.renderOrder = 3;
   instrument.scope.renderOrder = 4;
 
   const euler = new T.Euler();
@@ -1284,8 +1440,19 @@ export const heroLayer = (ctx) => {
   const sizeOf = new T.Vector2();
   // the scope's inputs, reused each frame
   const offset = [0, 0, 0];
-  const basis = { right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0], fov: 55, aspect: 1 };
-  const screen = { x: 0, y: 0, on: 0 };
+  const basis = {
+    right: [0, 0, 0], up: [0, 0, 0], forward: [0, 0, 0], fov: 55, aspect: 1, size: 1,
+  };
+  const screen = { x: 0, y: 0, on: 0, r: 0 };
+  // the scope's placement as shown (it fades out and the next fades in), and a flat line for a
+  // frame that carries no scope
+  const placed = { shown: null, mix: 1 };
+  const flat = { traces: new Scope().traces(), gain: 1, live: false, level: 0 };
+  const lay = {
+    cx: 0, cy: 0, r: 0, aspect: 1, height: 1, px: 1, t: 0, level: 0, gain: 1, live: false, mix: 1,
+  };
+  const ribbonP = instrument.scope.geometry.getAttribute('aP');
+  const ribbonC = instrument.scope.geometry.getAttribute('aC');
   let state = null;
   let seeded = null;
   let counts0 = null;
@@ -1293,6 +1460,7 @@ export const heroLayer = (ctx) => {
   let lastTime = null;
   const info = {
     form: 0, weights: [1, 0, 0, 0], morphs: 0, bursts: 0, counts: { eq: 0, sculpt: 0 },
+    stage: 'seed', kids: 0,
   };
 
   return {
@@ -1312,6 +1480,7 @@ export const heroLayer = (ctx) => {
       first = true;
       lastTime = null;
       counts0 = null;
+      placed.shown = null;
     },
     update(frame) {
       const { cam, camera } = frame;
@@ -1330,23 +1499,36 @@ export const heroLayer = (ctx) => {
         dt: Math.min(dt, HERO.stepMax * 5), sdt, u: uu,
         cam: {
           x: cam.x, y: cam.y, z: cam.z, fov: cam.fov, aspect: cam.aspect,
+          anchorY: cam.anchorY, anchorZ: cam.anchorZ,
           right: [right.x, right.y, right.z], up: [up.x, up.y, up.z],
           forward: [forward.x, forward.y, forward.z],
         },
         terrain: ctx.terrain ?? undefined,
         director: frame.director ?? null,
         events: frame.events ?? null,
-        flash: frame.flash ?? null,
         snap,
+        rest: !frame.looping && frame.dt === 0,
       });
       const plan = state.plan.state;
+      const lf = state.life.s;
       const q = frame.budget?.hero ?? 1;
       const n = heroCounts({ q, caps: frame.caps ?? caps });
       const w = plan.w;
 
       // the uniforms
       for (let k = 0; k < 4; k++) h.w[k].value = w[k];
-      h.hs.value = live.hs;
+      h.hs.value = live.hs * lf.body;
+      // the life: the children's places, how much of them is out, the dissolve's scatter
+      for (let k = 0; k < KID_MAX; k++) {
+        const o = k * 4;
+        h.kid[k].value.set(lf.kids[o], lf.kids[o + 1], lf.kids[o + 2], lf.kids[o + 3]);
+      }
+      h.kw.value = lf.kidMix;
+      h.dis.value = lf.mote;
+      // the budget's hero rung sheds the children (the last ones first), not the split
+      const shown = q >= 0.99 ? KID_MAX : q >= 0.5 ? 3 : 2;
+      kids.geometry.setDrawRange(0, kids.geometry.userData.per * Math.min(lf.n, shown));
+      kids.visible = lf.kidMix > 0.01 && lf.n > 0;
       h.lev.value = clamp((uu.loud ?? 0) * 0.8 + (uu.bass ?? 0) * 0.5);
       h.gly.value = plan.gly;
       h.pqA.value = plan.pqA;
@@ -1389,15 +1571,15 @@ export const heroLayer = (ctx) => {
       h.active[1].value = drawn.sculpt;
 
       // the objects
-      for (const o of [lattice, ico, halo]) {
+      for (const o of [lattice, ico, halo, kids]) {
         o.position.set(live.pos[0], live.pos[1], live.pos[2]);
-        o.scale.setScalar(live.hs);
+        o.scale.setScalar(o === kids ? live.hs : live.hs * lf.body);
         o.rotation.set(live.rotX, live.rotY, 0);
       }
       const { ring, scope } = instrument;
       ring.position.set(live.pos[0], live.pos[1], live.pos[2]);
       ring.quaternion.setFromRotationMatrix(camera.matrixWorld);
-      ring.scale.setScalar(live.hs * 0.7);
+      ring.scale.setScalar(live.hs * 0.7 * (0.6 + 0.4 * Math.max(lf.body, lf.kidMix)));
       offset[0] = live.pos[0] - cam.x;
       offset[1] = live.pos[1] - cam.y;
       offset[2] = live.pos[2] - cam.z;
@@ -1406,6 +1588,7 @@ export const heroLayer = (ctx) => {
       forward.toArray(basis.forward);
       basis.fov = cam.fov;
       basis.aspect = cam.aspect;
+      basis.size = live.hs * 2.25;
       const view = heroScreen(offset, basis, screen);
       h.scope.value.set(view.x, view.y, view.on);
       h.rw.value = plan.rw;
@@ -1414,6 +1597,30 @@ export const heroLayer = (ctx) => {
       ring.visible = plan.rw + plan.rcw > 0.01;
       scope.visible = plan.sw > 0.01;
       h.res.value.set(height * cam.aspect, height);
+      {
+        const want = frame.placement ?? frame.director?.scope ?? 'above';
+        // a reset frame (a still, a probe) shows the placement at once, not mid-fade
+        if (snap) placed.shown = null;
+        fadePlacement(placed, want, sdt);
+        // hidden (the section has it off): nothing to lay out
+        if (scope.visible) {
+          const sc = frame.scope ?? flat;
+          lay.cx = view.x;
+          lay.cy = view.y;
+          lay.r = view.r;
+          lay.aspect = cam.aspect;
+          lay.height = height;
+          lay.px = h.px.value;
+          lay.t = frame.t ?? 0;
+          lay.level = sc.level ?? 0;
+          lay.gain = sc.gain ?? 1;
+          lay.live = sc.live ?? false;
+          lay.mix = placed.mix;
+          layout(placed.shown, sc.traces, lay, instrument.ribbon);
+          ribbonP.needsUpdate = true;
+          ribbonC.needsUpdate = true;
+        }
+      }
       lattice.visible = w[0] > 0.01;
       halo.visible = w[0] + w[1] > 0.01;
       ico.visible = w[1] > 0.01;
@@ -1429,18 +1636,22 @@ export const heroLayer = (ctx) => {
       info.weights = w.slice();
       info.morphs = plan.morphs;
       info.bursts = live.bursts;
+      info.stage = lf.stage;
+      info.kids = lf.kidMix > 0.01 ? Math.min(lf.n, shown) : 0;
       info.counts = { eq: drawn.eq, sculpt: drawn.sculpt };
       ctx.hero = {
         t: frame.t, sdt, at: { x: live.pos[0], y: live.pos[1], z: live.pos[2], size: live.hs },
-        pos: live.pos, hs: live.hs, form: plan.form, swarm: plan.gly,
+        pos: live.pos, hs: live.hs * lf.body, form: plan.form, swarm: plan.gly,
         kick: live.swarmKick, lift: live.lift, px: h.px.value, foc: h.foc.value,
       };
     },
     state: () => ({ ...info, seed: seeded, counts: counts0 ? info.counts : null }),
     dispose() {
       const { ring, scope } = instrument;
-      for (const o of [lattice, ico, halo, eqSprite, scSprite, ring, scope]) o.material.dispose();
-      for (const o of [lattice, ico, halo, ring, scope]) o.geometry.dispose();
+      for (const o of [lattice, ico, halo, kids, eqSprite, scSprite, ring, scope]) {
+        o.material.dispose();
+      }
+      for (const o of [lattice, ico, halo, kids, ring, scope]) o.geometry.dispose();
     },
   };
 };

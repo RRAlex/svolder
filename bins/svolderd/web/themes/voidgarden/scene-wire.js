@@ -1,15 +1,17 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The loop that feeds the scene and sends a step to the HUD and the panel. The feed's runtime
-// holds the core's analysis while the scene shows (the loop's own watch of the canvas opens it
-// when the scene shows and lets it go once the scene has been off show for the core's grace;
-// unmounting lets it go at once), steps the feed's modules at each draw (features, the conductor,
-// the cues, the history, the waveform), sends the result as a `step` on `vg.steps`, moves the rig
-// (the clock, the uniforms, the camera) and draws the layers under the budget. Without a GPU
+// holds the core's wave analysis (frames with the sample window) while the scene shows (the
+// loop's own watch of the canvas opens it when the scene shows and lets it go once the scene has
+// been off show for the core's grace; unmounting lets it go at once), steps the feed's modules at
+// each draw (features, the conductor, the cues, the history, the scope), sends the result as a
+// `step` on `vg.steps`, moves the rig (the clock, the uniforms, the camera) and draws the layers
+// under the budget. Without a GPU
 // scene (neither WebGPU nor WebGL2 gives a context) the scene is a still of the valley with a
 // quiet line, the feed goes on at the Still pace and the HUD and the dash work.
 //
-//   createFeed()          the feed's runtime without a page: `hello`, `push`, `capture`, `step`
+//   createFeed({ place })  the feed's runtime without a page: `hello`, `push`, `capture`, `step`
+//                         (`place` forces the scope's placement)
 //   wireScene(vg, seams)  the scene's wire; returns `{ driver }` (`tier`, `frame`, `pixels`,
 //                         `perf`, `forceDrawMs`); `seams` hands the checks their own `createGpu`,
 //                         `makeLayers`, `clock` (ms) and `decodeCover(url)` (32x32 RGBA bytes
@@ -26,11 +28,15 @@ import {
 } from './gpu.js';
 import { History } from './history.js';
 import { createLayers } from './layers.js';
+import { levelOf } from './layers/light-rig.js'; // 0.41.0 4.2 hook
 import { createRig, keepFrame, motionOf, paceOf } from './motion.js';
 import { PALETTES, palette as paletteOf } from './palette.js';
+import { createPointer, listen } from './pointer.js';
 import { preview } from './preview.js';
 import { pickTier } from './tier-probe.js';
-import { SAMPLES, waveOf } from './wave.js';
+import { ASKED } from './debug.js';
+import { fixtureView } from './scope-fixture.js';
+import { Scope, placementOf } from './scope.js';
 
 /** The side of the square a cover is drawn into for its palette. */
 const COVER_SIZE = 32;
@@ -79,14 +85,16 @@ export function spectrumOf(left, right, out = new Float32Array(BINS)) {
 }
 
 /** The feed's runtime: the modules of the feed over the analysis' frames, with no page. */
-export function createFeed() {
+export function createFeed({ place = null } = {}) {
   const model = new VizModel();
   const features = new Features();
   const director = createDirector();
   const tracker = new CueTracker();
   const history = new History();
   const bins = new Float32Array(BINS);
-  let wave = new Float32Array(SAMPLES);
+  const scope = new Scope();
+  // what the feed hands the layers each frame, rewritten in place (nothing is allocated a frame)
+  const scopeOut = { traces: null, gain: 1, live: false, level: 0 };
   let capture = null;
   let silent = true;
   let trackKey = null;
@@ -179,7 +187,11 @@ export function createFeed() {
         pause: cues.pause,
       });
       history.push(features.values, dt);
-      if (seen) wave = waveOf(bins, director.state.seed, wave);
+      scope.step(dt, running ? model.wave : null, director.state.time);
+      scopeOut.traces = scope.traces();
+      scopeOut.gain = scope.gain;
+      scopeOut.live = scope.live;
+      scopeOut.level = features.values.loud;
       return {
         t: director.state.time,
         dt,
@@ -196,7 +208,8 @@ export function createFeed() {
         seed: director.state.seed,
         bands: { left: model.left, right: model.right },
         bins,
-        wave,
+        scope: scopeOut,
+        placement: place ?? director.state.scope,
       };
     },
   };
@@ -238,14 +251,17 @@ function budgetView(budget, into = {}) {
  */
 export function wireScene(vg, {
   createGpu = realCreateGpu, makeLayers = createLayers, clock = () => globalThis.performance.now(),
-  decodeCover = null,
+  decodeCover = null, camera = ASKED?.camera ?? null,
 } = {}) {
   const { core, page, signal } = vg;
   const doc = page.ownerDocument;
   const win = doc.defaultView;
   const canvas = page.querySelector('#vg-scene');
-  const feed = createFeed();
-  const rig = createRig({ seed: 0 });
+  // a placement the address forces (`?vg-debug=scope-ring`), for checks and look runs
+  const place = ASKED?.scope ?? null;
+  const feed = createFeed({ place });
+  // 0.41.0 3.2 hook: the camera's debug words (`?vg-debug=shot:orbit,cut:1`) reach the rig
+  const rig = createRig({ seed: 0, force: camera });
   const coarse = Boolean(win?.matchMedia?.('(pointer: coarse)').matches);
   const reduced = () => Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const kept = core.prefs?.get?.('tier', null);
@@ -292,13 +308,23 @@ export function wireScene(vg, {
     view: {},
   };
 
+  // the pointer on the scene canvas: the mouse's follow, the drag's swing and the click's flood. Live
+  // input of the loop's steps only; a still or a frame of a seed never sees it.
+  const pointer = createPointer({
+    now: clock,
+    motion: () => run.motion,
+    size: () => canvas.getBoundingClientRect(),
+  });
+  listen(canvas, pointer, signal);
+
   vg.steps.addEventListener('explore', (e) => feed.director.explore(e.detail.kind, { flash: run.motion === 'full' }), { signal });
 
   /** The analysis, held while the scene shows: the one holder of the page. The capture's state and
    * the letting go are told on `vg.steps` (`capture`, `release`) to the parts that draw them. */
   function open() {
     if (run.holder) return;
-    run.holder = core.analysis.open({
+    // the wave stream while the core has it: the scope draws the sound's own window
+    run.holder = (core.analysisWave ?? core.analysis).open({
       hello: (data) => feed.hello(data.now_ms, clock()),
       capture: (data) => {
         feed.capture(data);
@@ -448,8 +474,12 @@ export function wireScene(vg, {
       side: core.computer?.side?.() ?? 'device',
       nowMs,
     });
+    const live = pointer.step(dt);
     rig.step(dt, {
       motion: run.motion,
+      mouse: live.mouse,
+      swing: live.swing,
+      flood: live.flood,
       features: state.features,
       cues: state.cues,
       director: state.director,
@@ -457,6 +487,7 @@ export function wireScene(vg, {
       aspect: run.css.width / Math.max(1, run.css.height),
       terrain: run.layers?.ctx.terrain ?? undefined,
     });
+    rig.u.light = levelOf(run.motion, reduced()); // 0.41.0 4.2 hook
     if (state.running && state.silent) run.quietSince ??= seconds;
     else run.quietSince = null;
     // a seed (the first track's, or a new track's at black) reaches the rig and the layers,
@@ -472,19 +503,21 @@ export function wireScene(vg, {
     return state;
   }
 
-  /** What the layers read of the director: this step's events, its state and section, the cues,
-   * and its flash limiter (the one limiter of the scene: a layer that flashes asks it). */
+  /** What the layers read of the director: this step's events, its state and section, the cues
+   * (no flash limit: a layer that flashes does, by the Motion level). */
   const directed = (state) => ({
     events: state.events,
     director: state.director,
     section: state.section,
     cues: state.cues,
-    flash: () => feed.director.flash(),
+    scope: state.scope,
+    placement: state.placement,
+    live: state, track: core.model.page().host?.track ?? null, // 0.41.0 2.5 hook: the marks layer reads the feed's step and the track
   });
 
   /** The audio `state` carries, sent to the layers' buffers. */
   const sendAudio = (layers, state) => layers.ctx.audio.set({
-    left: state.bands.left, right: state.bands.right, bins: state.bins, samples: state.wave,
+    left: state.bands.left, right: state.bands.right, bins: state.bins,
   });
 
   /** Draw one frame of the layers for `state`; the budget is sampled with the draw's own time: from
@@ -505,6 +538,7 @@ export function wireScene(vg, {
       layers.update({
         t: state.t, dt: state.dt, cam: rig.cam, u: rig.u, budget: budgetView(budget),
         palette: state.palette, seed: state.seed, ...directed(state),
+        looping: true, // 0.41.0 2.2 hook
       });
       run.load.update = clock() - began;
       const done = () => {
@@ -521,6 +555,7 @@ export function wireScene(vg, {
     layers.update({
       t: state.t, dt: state.dt, cam: rig.cam, u: rig.u, budget: budgetView(budget, run.view),
       palette: state.palette, seed: state.seed, ...directed(state),
+      looping: true, // 0.41.0 2.2 hook
     });
     const updated = clock();
     layers.draw();
@@ -622,7 +657,8 @@ export function wireScene(vg, {
   async function frameFor(seed, t, onCanvas = false) {
     const { layers } = run;
     if (!layers) return null;
-    const probe = createRig({ seed });
+    // 0.41.0 3.2 hook: a still takes the debug words' shot too
+    const probe = createRig({ seed, force: ASKED?.camera ?? null });
     const director = createDirector();
     director.state.seed = Number(seed);
     const values = new Features().values;
@@ -644,12 +680,14 @@ export function wireScene(vg, {
     }
     layers.ctx.audio.set({
       left: new Float32Array(BANDS), right: new Float32Array(BANDS), bins: new Float32Array(BINS),
-      samples: new Float32Array(SAMPLES),
     });
     layers.update({
       t, dt: 0, cam: probe.cam, u: { ...probe.u, colRate: 1 }, budget: budgetView(onCanvas ? budget : createBudget()),
       palette: paletteOf(null, { title: `seed ${seed}`, artist: '' }), seed: Number(seed),
       events: [], director: director.state, section: director.state.section, cues: {},
+      // the scope draws a fixed recorded window, so a seed's frame is the same each time
+      scope: fixtureView(),
+      placement: place ?? placementOf({ seed: Number(seed), section: director.state.section }),
     });
     if (onCanvas) {
       // twice: the post chain's second frame is the settled one
@@ -698,6 +736,9 @@ export function wireScene(vg, {
         rungs: budget.steps,
         load: { ...run.load },
         pick: run.pick,
+        pointer: pointer.state(),
+        river: run.layers?.ctx?.river?.pattern() ?? null, // 0.41.0 3.3 hook
+        light: run.layers?.ctx?.lightRig?.()?.state.cues ?? null, // 0.41.0 4.2 hook
       }),
       forceDrawMs: (ms) => { budget.forceDrawMs(ms); return true; },
       hold: (step, fps) => {

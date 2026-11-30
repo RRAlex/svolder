@@ -724,7 +724,9 @@ await ok('the_fade_is_opacity_and_transition_alone_and_the_faded_keys_stay_in_re
   assert.ok(rules.length >= 2, 'the fade has its rules');
   for (const [, selector, body] of rules) {
     const props = body.split(';').map((d) => d.split(':')[0].trim()).filter(Boolean);
-    assert.deepEqual(props.filter((p) => !['opacity', 'transition'].includes(p)), [], selector);
+    // the one other rule: the pointer is hidden over the scene, the HUD and the panel while the chrome is faded
+    const allowed = /#vg-scene/.test(selector) ? ['opacity', 'transition', 'cursor'] : ['opacity', 'transition'];
+    assert.deepEqual(props.filter((p) => !allowed.includes(p)), [], selector);
   }
   const s = stage();
   advance(3_000);

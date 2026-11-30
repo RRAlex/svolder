@@ -187,6 +187,7 @@ fn a_daemon_frame_with_a_255_peak_lights_the_lamp_on_its_channel_only() {
         beat: false,
         bpm: None,
         phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
     };
     app.heard_frame(&frame, app.now);
     let rows = rows(&app, 100, 45);

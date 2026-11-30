@@ -94,6 +94,11 @@ export function createCore({
   const levels = createAnalysis({
     EventSource: window.EventSource, url: 'api/v1/host/frames?only=levels',
   });
+  // the same frames with the live sample window (`?with=wave`), for a theme that draws the sound's
+  // shape; opened only while held, so the other themes' streams stay the plain one
+  const analysisWave = createAnalysis({
+    EventSource: window.EventSource, url: 'api/v1/host/frames?with=wave',
+  });
   const registry = createRegistry(themes, {
     ...(importer ? { importer } : {}),
     beforeMount: (theme) => {
@@ -149,6 +154,8 @@ export function createCore({
     mounted: null,
     lifecycle: { watchVisible, canvasLoop },
     analysis,
+    // `analysis` with `w`, the window of samples in each frame (viz-model.js `decode`)
+    analysisWave,
     // the host's levels alone (`{ t, lv }` frames, ~45 B each), shared by its holders like
     // `analysis` and apart from it: a holder of one does not open the other
     levels,

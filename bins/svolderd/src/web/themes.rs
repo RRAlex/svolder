@@ -222,12 +222,19 @@ pub(crate) static THEMES: &[Theme] = &[
             js "scene-wire.js", js "layers.js", js "budget.js", js "motion.js", js "hud.js",
             js "hud-wire.js", js "panel-wire.js", js "dash-wire.js", js "states.js", js "words.js",
             js "debug.js", js "debug-wire.js", js "tier-probe.js",
-            js "features.js", js "director.js", js "cues.js", js "history.js", js "wave.js",
-            js "palette.js", js "rng.js",
+            js "features.js", js "director.js", js "cues.js", js "history.js",
+            js "scope.js", js "scope-fixture.js", js "palette.js", js "rng.js", js "pointer.js",
             js "layers/sky.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js",
+            js "layers/land-morph.js", // 0.41.0 3.1 hook
             js "layers/flora.js",
             js "layers/beacons.js", js "layers/hero.js", js "layers/particles.js",
+            js "layers/hero-life.js", // 0.41.0 2.2 hook
+            js "layers/marks.js", js "layers/marks-plan.js",
+            js "layers/river-pulse.js",
+            js "layers/light-rig.js", // 0.41.0 4.2 hook
+            js "layers/objects.js", js "layers/objects-plan.js",
             js "layers/post.js",
+            js "layers/lens.js", js "tsl/lens.js", // 0.41.0 2.4 hook
             js "tsl/lib.js", js "tsl/sprite.js", js "tsl/post.js",
             js "draw/hud.js", js "draw/panel.js", js "draw/dash.js", js "draw/card.js",
             js "vendor/three.core.js", js "vendor/three.tsl.js", js "vendor/three.webgpu.js"

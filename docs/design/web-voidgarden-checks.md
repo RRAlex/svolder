@@ -44,7 +44,7 @@ and the stills.
 | `voidgarden_gpu.py` | the tiers: the forced tier, the same frame for the same seed and time, the live pixels, the budget stepping down and up under a forced draw time, the analysis held only while shown, the still and quiet line, the palette's colours, a neighbour read, the sprites |
 | `voidgarden_overlay.py` | the HUD's rows and the panel's three modes, the fade, the words at 4.5:1 over the worst backdrop (the no-GPU cell only) |
 | `voidgarden_land.py` | sky, land, river and flora: materials compile, the switches, the uniforms follow the cues, the vertex function against the JS mirror, the lattice hash |
-| `voidgarden_hero.py` | the nine forms and the sculpture's ten, a morph, the particle counts against the budget and the cap, the swarm's neighbour pass |
+| `voidgarden_hero.py` | the nine forms and the sculpture's ten, a morph, the wires' hues and the rim's contrast, each stage of the life, the particle counts against the budget and the cap, the swarm's neighbour pass |
 | `voidgarden_fx.py` | the beacons, the post chain's effects, the grit and bloom steps, eruptions landing on the terrain |
 | `voidgarden_perf.py` | the chain draws the scene once per frame and the `?vg-debug` switches do what they say |
 | `voidgarden_shots.py` | stills for looking (`make voidgarden-shots`), not a check |

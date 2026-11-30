@@ -3,13 +3,12 @@
 // Node harness for Void Garden's feed (themes/voidgarden/): the seeded randomness, each audio
 // feature's range on the recorded frames and its response to a synthetic kick, hat and pad (bands
 // set by hand), the smoothed values at any step rate, the 18 s history at any step rate and the
-// waveform as a pure function of (bands, seed). Run: node voidgarden-feed.mjs
+// feed's modules' purity. Run: node voidgarden-feed.mjs
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { Features, KEYS, isSilent } from '../../../bins/svolderd/web/themes/voidgarden/features.js';
 import { BUCKETS, History, SECONDS } from '../../../bins/svolderd/web/themes/voidgarden/history.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
-import { SAMPLES, waveOf } from '../../../bins/svolderd/web/themes/voidgarden/wave.js';
 import { frame, recorded, recordedFrames, rmsByte, within } from './voidgarden-rig.mjs';
 import { decode } from '../../../bins/svolderd/web/core/viz-model.js';
 
@@ -274,43 +273,6 @@ ok('history_fills_in_time_not_in_steps_and_holds_peaks', () => {
   near(g.hold('mid'), 0.1, 1e-9, 'meets the value');
 });
 
-// --- the waveform ------------------------------------------------------------------------------
-
-ok('the_waveform_is_a_pure_function_of_bands_and_seed', () => {
-  const bands = Array.from({ length: 64 }, (_, i) => 0.5 + 0.4 * Math.sin(i));
-  const a = waveOf(bands, 12.5);
-  assert.equal(a.length, SAMPLES);
-  assert.deepEqual(a, waveOf([...bands], 12.5));
-  assert.notDeepEqual(a, waveOf(bands, 12.6));
-  const louder = waveOf(bands.map((x) => x * 1.2), 12.5);
-  assert.notDeepEqual(a, louder);
-  assert.ok(a.every((x) => x >= -1 && x <= 1));
-  const into = new Float32Array(SAMPLES);
-  assert.equal(waveOf(bands, 12.5, into), into);
-  assert.deepEqual(into, a);
-});
-
-ok('a_silent_spectrum_is_a_flat_line_and_one_band_is_one_sine', () => {
-  assert.ok(waveOf(new Array(64).fill(0), 3).every((x) => x === 0));
-  const one = new Array(64).fill(0);
-  one[0] = 1;
-  const w = waveOf(one, 3);
-  // band 0 is harmonic 1: one cycle across the window, so two zero crossings
-  let crossings = 0;
-  for (let i = 1; i < w.length; i++) if (Math.sign(w[i]) !== Math.sign(w[i - 1])) crossings++;
-  assert.ok(crossings >= 1 && crossings <= 3, `crossings ${crossings}`);
-  const top = new Array(64).fill(0);
-  top[63] = 1;
-  const t = waveOf(top, 3);
-  let c2 = 0;
-  for (let i = 1; i < t.length; i++) if (Math.sign(t[i]) !== Math.sign(t[i - 1])) c2++;
-  assert.ok(c2 > 100, `the top band is fast: ${c2}`);
-  const quiet = waveOf(new Array(64).fill(0.1), 3);
-  const loud = waveOf(new Array(64).fill(0.5), 3);
-  const rms = (x) => Math.sqrt(x.reduce((s, v) => s + v * v, 0) / x.length);
-  assert.ok(rms(loud) > 3 * rms(quiet));
-});
-
 ok('recorded_wire_frames_are_the_shape_decode_reads', () => {
   const wire = recorded()[0];
   assert.deepEqual(Object.keys(wire).sort(), ['beat', 'bpm', 'l', 'lv', 'phase', 'r', 't']);
@@ -321,7 +283,7 @@ ok('recorded_wire_frames_are_the_shape_decode_reads', () => {
 
 ok('the_feed_modules_use_no_clock_no_random_no_dom_and_import_only_the_two_core_models', () => {
   const dir = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
-  const names = ['rng', 'features', 'director', 'cues', 'history', 'wave', 'palette'];
+  const names = ['rng', 'features', 'director', 'cues', 'history', 'scope', 'palette'];
   for (const name of names) {
     assert.ok(readdirSync(dir).includes(`${name}.js`), name);
     const source = readFileSync(new URL(`${name}.js`, dir), 'utf8');

@@ -219,9 +219,9 @@ The card is the page's one view of the computer. `svolderd` follows the player a
 once for every front end (`host.rs`, [host-audio.md](host-audio.md); its controls: [host-control.md](host-control.md)); the page asks the host through
 three methods of `Fleet` (`host_view`, `host_watch`, `host_cover`; a press goes as the socket's
 `HostPress`), so the web code never holds the host service itself. `view::host` turns the host's
-view and the device's own readings into a `Playing`: the track (title, artist, `album · player`,
-status, the cover's hash, the length and the position with its rate and read time) and, for a DAC
-with a route, the path (`svolder_ipc::host::path_line` against the device's name, its `input`
+view and the device's own readings into a `Playing`: the track (title, artist, `album · player`, the genres as a
+list, status, the cover's hash, the length and the position with its rate and read time) and, for a
+DAC with a route, the path (`svolder_ipc::host::path_line` against the device's name, its `input`
 reading and its `sample_rate` reading in hertz). It exists only while the host is available, so a
 daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the card without a path.
 `shape` holds whether it exists, so a host that comes or goes redraws the screen.
@@ -240,7 +240,7 @@ daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the ca
   browser may keep, since the address changes with the picture; any other hash is a 404
   (`web/host.rs`). A cover that goes after the page asked for it hides its `<img>`.
 - **The frames.** `GET api/v1/host/frames` (`web/host/frames.rs`) is a stream of its own, for the
-  visualizer (`?only=levels` for the meters), reader-gated as the device stream is (a guest may watch; a rotated token ends it at
+  visualizer (`?only=levels` for the meters, `?with=wave` for the scope), reader-gated as the device stream is (a guest may watch; a rotated token ends it at
   once; with the host off it is a 404). It opens with `retry: 2000` and a `hello` event `{"now_ms",
   "capture": "starting|running|unavailable", "sink": name|null, "why": text|null}`, where `now_ms`
   is the daemon's clock (the page's offset to it comes from here, taken again on each stream; each
@@ -249,9 +249,9 @@ daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the ca
   unix ms, "l": base64 of 240 bytes, "r": base64 of 240 bytes, "lv": [rmsL, rmsR, peakL, peakR],
   "beat": 0|1, "bpm": n|null, "phase": 0-255}`. A byte maps dB onto 0-255 over -72 to 0 dBFS, a
   tuning and not a promise; the page reads the base64 with `atob`. The encoder is a dozen lines in
-  `frames.rs` (the base64 crate is only a transitive dependency). A keep-alive comment goes
-  every 3 s. The stream holds the daemon's capture ([host-capture.md](host-capture.md)) for as long
-  as it is open: the capture starts with the first stream and stops 2 s after the last closes, so a
+  `frames.rs` (the base64 crate is only a transitive dependency; `?with=wave` is in
+  [host-capture.md](host-capture.md)). A keep-alive comment goes every 3 s. The stream holds the
+  daemon's capture ([host-capture.md](host-capture.md)) for as long as it is open: the capture starts with the first stream and stops 2 s after the last closes, so a
   page that is hidden costs the daemon nothing once it lets its stream go. A page that reads slowly
   is sent the frames it has room for and loses the rest; the capture's changes are never dropped.
 - **A press.** `POST api/v1/host/press` with `{"button": "previous|play|pause|next"}` goes through

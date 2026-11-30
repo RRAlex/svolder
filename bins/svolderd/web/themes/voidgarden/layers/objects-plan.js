@@ -1,0 +1,879 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// What the objects layer shows, as plain numbers (the drawing is layers/objects.js): things in
+// the world that come and go at the music's moments. A seed picks two or three of five
+// categories for its world, and a moment (a section's change, or a seeded roll on a bar's
+// downbeat) starts one object of those categories, placed in the world ahead of the flight when
+// it starts, far enough ahead (150 to 200 units, past the haze) that it is on the screen for many
+// seconds as the flight carries it by; it fades in out of the haze and goes before it reaches the
+// camera. The space kinds are at a fixed sky distance (their depth follows the camera, their place
+// across the world stays), so they read as far away. Most objects are made of lights (round
+// sprites of world size); the bodies (moon, planet, the black hole's shadow) are shaded discs, the
+// smoke is grey puffs that cover, the tower's text is the marks layer's glyphs. Each moves to the
+// music (its scale, its light and its motion read the beat's pulse and the loudness) and is a
+// function of its anchor and its age alone.
+//
+//   space   moon, planet (ringed), stars (a field), blackhole (a disc, a lensed ring and starlets
+//           pushed out of their places), comet
+//   fire    fire (a bank fire), smoke (a column), embers (rising, swirling)
+//   flyers  lanterns, flock, kites, jellyfish
+//   art     lissajous (a three-dimensional ribbon), mobile (arms and hanging balls), sculpture
+//           (a sine surface that moves to the beat)
+//   film    bike (a neon light-trail rider racing along the bank), tower (a see-through mainframe
+//           with scrolling code)
+//
+// At most `OBJECTS.maxLive` live at once, each kind with a rest between two of its own. Pure: the
+// numbers are a function of the seed, the time, the camera, the world's shape and the events
+// handed to `step`; no clock and no randomness but the seeded hashes, nothing allocates in a step.
+//
+//   createObjectPlan()   `{ out, reset(seed), step(input), force(name, near), moments(), cats(), anchorOf(name),
+//                          state }`
+//   OBJECTS              the numbers
+//   CATEGORIES, NAMES    the categories and their kinds, every kind's name
+//
+// `step` input: `{ t, dt, cam, events, director, live, world, q, calm, moonUp }` as the marks plan's
+// (`moonUp`: the sky's own moon is up, so the moon kind is not started).
+//
+// `out`: `lights` (additive sprites: pos xyz + hue, size, lit; a hue of 4 to 5 is a warm fire
+// colour whatever the cover), `puffs` (grey normal-blended sprites that cover), `bodies` (shaded
+// discs: pos xyz + size, light direction + style 0 moon / 1 planet / 2 black shadow, hue, ambient,
+// seed, alpha), `glyphs` (the tower's text quads, as the marks layer's) and `hole` (the black
+// hole's place and radius in the world for the lens: `{ on, x, y, z, r }`).
+
+import {
+  hx, FLAT_WORLD, ATLAS, CHARS,
+} from './marks-plan.js';
+
+/** The plan's numbers. */
+export const OBJECTS = Object.freeze({
+  /** The lights table's capacity, and the most objects alive at once. */
+  lights: 640,
+  puffs: 64,
+  bodies: 8,
+  glyphs: 80,
+  maxLive: 3,
+  /** Distances behind the camera's z, units: gone when nearer than `near`, fading in toward
+   * `far`. */
+  near: 14,
+  far: 280,
+  /** The chance a bar's downbeat starts an object, and a section's change (a Calm level has half
+   * of it). */
+  barChance: 0.16,
+  sectionChance: 0.6,
+});
+
+/** The categories and the kinds each holds. */
+export const CATEGORIES = Object.freeze({
+  space: ['moon', 'planet', 'stars', 'blackhole', 'comet'],
+  fire: ['fire', 'smoke', 'embers'],
+  flyers: ['lanterns', 'flock', 'kites', 'jellyfish'],
+  art: ['lissajous', 'mobile', 'sculpture'],
+  film: ['bike', 'tower'],
+});
+const CAT_NAMES = Object.keys(CATEGORIES);
+export const NAMES = Object.freeze(CAT_NAMES.flatMap((c) => CATEGORIES[c]));
+
+/** How much a section wants each category (a weight): a calm section the sky, a drop the fire,
+ * the bike and the dance. */
+const WANT = Object.freeze({
+  intro: { space: 1.4, fire: 0.8, flyers: 1.2, art: 0.8, film: 0.5 },
+  build: { space: 0.8, fire: 1, flyers: 1.2, art: 1.3, film: 1 },
+  drop: { space: 0.6, fire: 1.4, flyers: 0.8, art: 1.4, film: 1.5 },
+  break: { space: 1.5, fire: 0.9, flyers: 1.3, art: 0.8, film: 0.4 },
+});
+
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const smooth = (a, b, x) => {
+  const t = clamp((x - a) / (b - a));
+  return t * t * (3 - 2 * t);
+};
+const fract = (x) => x - Math.floor(x);
+
+/** An object: its start, its life, its anchor and its numbers. */
+const piece = () => ({
+  on: false, born: 0, life: 1, x: 0, y: 0, z: 0, size: 1, side: 1, k: 0, ph: 0,
+  vx: 0, vy: 0, vz: 0, dx: 0, dy: 0, dz: 0, forced: false, d: 0, lx: 0, ly: 0, lz: 1,
+});
+
+/** The kinds in the sky: their depth follows the camera. */
+const SKY = new Set(['moon', 'planet', 'stars', 'blackhole', 'comet']);
+const TAU = Math.PI * 2;
+
+/** The plan. */
+export function createObjectPlan() {
+  const lights = {
+    pos: new Float32Array(OBJECTS.lights * 4),
+    size: new Float32Array(OBJECTS.lights),
+    lit: new Float32Array(OBJECTS.lights),
+    n: 0,
+  };
+  const puffs = {
+    pos: new Float32Array(OBJECTS.puffs * 4),
+    size: new Float32Array(OBJECTS.puffs),
+    lit: new Float32Array(OBJECTS.puffs),
+    n: 0,
+  };
+  const bodies = {
+    pos: new Float32Array(OBJECTS.bodies * 4),
+    light: new Float32Array(OBJECTS.bodies * 4),
+    col: new Float32Array(OBJECTS.bodies * 4),
+    n: 0,
+  };
+  const glyphs = {
+    g0: new Float32Array(OBJECTS.glyphs * 4),
+    g1: new Float32Array(OBJECTS.glyphs * 4),
+    g2: new Float32Array(OBJECTS.glyphs * 4),
+    n: 0,
+  };
+  const hole = {
+    on: false, x: 0, y: 0, z: 0, r: 0,
+  };
+  const out = {
+    lights, puffs, bodies, glyphs, hole,
+  };
+  const moment = Object.fromEntries(NAMES.map((k) => [k, piece()]));
+  const lastStart = Object.fromEntries(NAMES.map((k) => [k, -1e9]));
+  const state = {
+    seed: 0, sk: 0, section: 'intro', first: -1, bar: 0, now: 0, lastBeat: 0, forced: null,
+    cats: [], pool: [], qs: 1, camV: 12, prevZ: null, forcedNear: false,
+  };
+  const react = { pulse: 0, loud: 0.4, t: 0 };
+  // the ground the bike's trail reads, a few samples to interpolate (made once)
+  const bankY = new Float32Array(16);
+  let cam = { x: 0, y: 0, z: 0 };
+  let world = FLAT_WORLD;
+  let calm = false;
+  let moonUp = false;
+  // the size factor of the kind being written: an object 150 or more units off is drawn larger
+  let sc = 1;
+
+  function reset(seed) {
+    state.seed = seed;
+    state.sk = Math.round(seed * 100);
+    state.section = 'intro';
+    state.first = -1;
+    state.bar = 0;
+    state.now = 0;
+    state.lastBeat = 0;
+    state.prevZ = null;
+    // two or three of the five categories, by seeded order
+    const order = CAT_NAMES.map((c, i) => [hx(state.sk, i, 500), c]).sort((a, b) => a[0] - b[0]);
+    state.cats = order.slice(0, hx(state.sk, 0, 501) < 0.4 ? 3 : 2).map((e) => e[1]);
+    state.pool = state.cats.flatMap((c) => CATEGORIES[c]);
+    for (const k of NAMES) {
+      moment[k].on = false;
+      lastStart[k] = -1e9;
+    }
+    clear();
+  }
+
+  function clear() {
+    lights.n = 0;
+    puffs.n = 0;
+    bodies.n = 0;
+    glyphs.n = 0;
+    hole.on = false;
+  }
+
+  /** The moments off, the song's place (section, bars, rests) kept: a budget flap sheds the layer
+   * and brings it back to a plan that still knows where the song is. */
+  function quiet() {
+    for (const k of NAMES) moment[k].on = false;
+    clear();
+  }
+  reset(0);
+
+  const moments = () => NAMES.filter((k) => moment[k].on);
+  const alive = () => {
+    let n = 0;
+    for (const k of NAMES) if (moment[k].on) n++;
+    return n;
+  };
+  const catOf = (kind) => CAT_NAMES.find((c) => CATEGORIES[c].includes(kind));
+
+  /** How long a kind rests between two of its own, and how long it lives, seconds. */
+  const GAP = 26;
+  const LIFE = Object.freeze({
+    moon: 26, planet: 26, stars: 22, blackhole: 26, comet: 10, fire: 24, smoke: 24, embers: 22,
+    lanterns: 26, flock: 24, kites: 24, jellyfish: 24, lissajous: 22, mobile: 22, sculpture: 22,
+    bike: 20, tower: 26,
+  });
+  /** The kinds that move across the world on their own (a forced one starts again when it is
+   * gone instead of living longer). */
+  const MOVING = new Set(['comet', 'bike']);
+  /** A kite's four corners. */
+  const KITE_X = [0, 0.9, 0, -0.9];
+  const KITE_Y = [1.3, 0, -1.3, 0];
+  /** The depth of a sky kind, and the size factor of the kinds seen from far. */
+  const SKY_D = Object.freeze({
+    moon: 230, planet: 210, stars: 180, blackhole: 200, comet: 160,
+  });
+  const SIZE = Object.freeze({
+    fire: 2, embers: 2, lanterns: 2, flock: 1.9, kites: 1.8, jellyfish: 1.8, lissajous: 1.8,
+    mobile: 1.8, sculpture: 1.8, bike: 2, tower: 1.6, comet: 1.4, stars: 1.2,
+  });
+
+  const light = (x, y, z, hue, size, lit) => {
+    if (lit < 0.01 || lights.n >= OBJECTS.lights) return;
+    const i = lights.n++;
+    lights.pos[i * 4] = x;
+    lights.pos[i * 4 + 1] = y;
+    lights.pos[i * 4 + 2] = z;
+    lights.pos[i * 4 + 3] = hue;
+    lights.size[i] = size * sc;
+    lights.lit[i] = lit > 1 ? 1 : lit;
+  };
+  /** A grey puff of smoke (it covers what is behind it). */
+  const puff = (x, y, z, size, lit) => {
+    if (lit < 0.004 || puffs.n >= OBJECTS.puffs) return;
+    const i = puffs.n++;
+    puffs.pos[i * 4] = x;
+    puffs.pos[i * 4 + 1] = y;
+    puffs.pos[i * 4 + 2] = z;
+    puffs.size[i] = size;
+    puffs.lit[i] = lit > 1 ? 1 : lit;
+  };
+  /** A shaded disc: `light` the direction of the light (toward the sun, the camera's view space),
+   * `style` 0 moon, 1 planet, 2 the black shadow. */
+  const body = (m, x, y, z, size, style, hue, amb, alpha) => {
+    if (alpha < 0.004 || bodies.n >= OBJECTS.bodies) return;
+    const i = bodies.n++;
+    bodies.pos[i * 4] = x;
+    bodies.pos[i * 4 + 1] = y;
+    bodies.pos[i * 4 + 2] = z;
+    bodies.pos[i * 4 + 3] = size;
+    bodies.light[i * 4] = m.lx;
+    bodies.light[i * 4 + 1] = m.ly;
+    bodies.light[i * 4 + 2] = m.lz;
+    bodies.light[i * 4 + 3] = style;
+    bodies.col[i * 4] = hue;
+    bodies.col[i * 4 + 1] = amb;
+    bodies.col[i * 4 + 2] = (m.k % 997) / 997;
+    bodies.col[i * 4 + 3] = alpha > 1 ? 1 : alpha;
+  };
+  /** A glyph quad of the atlas (a cell of the marks layer's), upright, `size` high. */
+  const glyph = (x, y, z, size, cell, hue, alpha) => {
+    if (alpha < 0.01 || cell < 0 || glyphs.n >= OBJECTS.glyphs) return;
+    const k = glyphs.n++;
+    glyphs.g0[k * 4] = x;
+    glyphs.g0[k * 4 + 1] = y;
+    glyphs.g0[k * 4 + 2] = z;
+    glyphs.g0[k * 4 + 3] = size;
+    glyphs.g1[k * 4] = (cell % ATLAS.cols) / ATLAS.cols;
+    glyphs.g1[k * 4 + 1] = 1 - (Math.floor(cell / ATLAS.cols) + 1) / ATLAS.rows;
+    glyphs.g1[k * 4 + 2] = 1;
+    glyphs.g1[k * 4 + 3] = 0;
+    glyphs.g2[k * 4] = hue;
+    glyphs.g2[k * 4 + 1] = alpha > 1 ? 1 : alpha;
+  };
+  /** The count of a part at the budget's share. */
+  const cnt = (n, least = 4) => Math.max(least, Math.ceil(n * state.qs));
+
+  /** How much of an object at depth `z` shows: out of the haze toward `far`, and gone near. */
+  const reach = (z) => {
+    const d = cam.z - z;
+    return smooth(OBJECTS.near, OBJECTS.near + 30, d)
+      * (1 - smooth(OBJECTS.far - 60, OBJECTS.far, d));
+  };
+  const envelope = (a, life, fin, fout) => smooth(0, fin, a) * (1 - smooth(life - fout, life, a));
+
+  /** Put the anchor on the bank `dist` ahead, `off` beyond the water. */
+  function bank(m, dist, off, side) {
+    m.z = cam.z - dist;
+    m.x = world.riverX(m.z) + side * (world.half(m.z) + off);
+    m.y = Math.max(0, world.ground(m.x, m.z));
+  }
+  /** How far ahead a ground or flight-line object is put: `base` units, or about a third of it when
+   * the debug word keeps it on (a look run wants it in reach, not 180 units off). */
+  const ahead = (m, base) => (state.forcedNear && m.forced ? base * 0.4 : base);
+  /** The bank's x at depth `z` for the bike of `m`. */
+  const bankX = (m, z) => world.riverX(z) + m.side * (world.half(z) + 5.5);
+
+  /** The light's direction for a body, from the seed: a phase around the disc, always from the
+   * camera's side a little (the layer turns it toward the sun's side). */
+  function phase(m) {
+    const th = hx(state.sk, m.k, 9) * TAU;
+    const x = Math.cos(th) * 0.8;
+    const y = Math.sin(th) * 0.45 + 0.15;
+    const z = 0.42 + 0.3 * hx(state.sk, m.k, 10);
+    const len = Math.hypot(x, y, z);
+    m.lx = x / len;
+    m.ly = y / len;
+    m.lz = z / len;
+  }
+
+  // ---- the kinds: `place(m)` at the start, `write(m, a, vis, r)` each step (`a` the age)
+
+  const KIND = {
+    moon: {
+      place(m) {
+        m.x = world.riverX(cam.z - m.d) + m.side * (30 + hx(state.sk, m.k, 1) * 50);
+        m.y = 70 + hx(state.sk, m.k, 2) * 24;
+        m.size = 14 + hx(state.sk, m.k, 3) * 6;
+        phase(m);
+      },
+      write(m, a, vis, r) {
+        const R = m.size * (1 + 0.025 * r.pulse);
+        light(m.x, m.y, m.z, 0.7, R * 3.4, vis * (0.1 + 0.1 * r.loud + 0.06 * r.pulse));
+        body(m, m.x, m.y, m.z, R, 0, 0.1, 0.1 + 0.05 * r.loud, vis);
+      },
+    },
+    planet: {
+      place(m) {
+        m.x = world.riverX(cam.z - m.d) + m.side * (24 + hx(state.sk, m.k, 1) * 50);
+        m.y = 60 + hx(state.sk, m.k, 2) * 20;
+        m.size = 9 + hx(state.sk, m.k, 3) * 4;
+        m.ph = hx(state.sk, m.k, 4);
+        phase(m);
+      },
+      write(m, a, vis, r) {
+        const R = m.size * (1 + 0.02 * r.pulse);
+        light(m.x, m.y, m.z, 0.5, R * 2.7, vis * (0.08 + 0.06 * r.pulse));
+        body(m, m.x, m.y, m.z, R, 1, 0.55 + 0.4 * m.ph, 0.12, vis);
+        const tl = (m.ph - 0.5) * 0.9;
+        const ct = Math.cos(tl);
+        const st = Math.sin(tl);
+        // the ring: its far half is behind the body's plane (the depth test hides it there)
+        const n = cnt(48, 12);
+        for (let i = 0; i < n; i++) {
+          const ang = (i / n) * TAU + a * 0.06;
+          const ex = 2.0 * R * Math.cos(ang);
+          const ey = 0.42 * R * Math.sin(ang);
+          light(m.x + ex * ct - ey * st, m.y + ex * st + ey * ct, m.z + Math.sin(ang) * R * 0.5,
+            0.7 + 0.3 * Math.sin(i * 0.9), R * 0.1, vis * (0.4 + 0.4 * r.loud));
+        }
+      },
+    },
+    stars: {
+      place(m) {
+        m.x = world.riverX(cam.z - m.d);
+        m.y = 0;
+      },
+      write(m, a, vis, r) {
+        const n = cnt(56, 12);
+        for (let i = 0; i < n; i++) {
+          const tw = 0.4 + 0.6 * Math.abs(Math.sin(a * 1.5 + i * 2.3));
+          light(m.x + (hx(m.k, i, 1) - 0.5) * 230, 30 + hx(m.k, i, 2) * 80,
+            m.z + (hx(m.k, i, 3) - 0.5) * 30, 0.9 + hx(m.k, i, 4) * 0.7,
+            1 + hx(m.k, i, 5) * 1, vis * tw * (0.6 + (i % 3 === 0 ? 0.5 * r.pulse : 0.1)));
+        }
+      },
+    },
+    blackhole: {
+      place(m) {
+        m.x = world.riverX(cam.z - m.d) + m.side * (20 + hx(state.sk, m.k, 1) * 40);
+        m.y = 50 + hx(state.sk, m.k, 2) * 20;
+        m.size = 11 + hx(state.sk, m.k, 3) * 3;
+        m.ph = hx(state.sk, m.k, 4);
+      },
+      write(m, a, vis, r) {
+        const R = m.size * smooth(0, 4, a) * (1 + 0.03 * r.pulse);
+        const tl = 0.3 + m.ph * 0.5;
+        const ct = Math.cos(tl);
+        const st = Math.sin(tl);
+        // the shadow: a true black disc; the lens pulls the picture in around it
+        body(m, m.x, m.y, m.z, R, 2, 0, 0, vis);
+        hole.on = vis > 0.01;
+        hole.x = m.x;
+        hole.y = m.y;
+        hole.z = m.z;
+        hole.r = R * vis;
+        // the accretion disc: inner lights orbit faster and burn whiter; half of it passes behind
+        // the shadow (the depth test hides it there)
+        const n = cnt(72, 16);
+        for (let i = 0; i < n; i++) {
+          const f = hx(m.k, i, 1);
+          const w = f ** 1.4;
+          const rr = R * (1.35 + 2.4 * w);
+          const ang = i * 2.399 + (a * 2.2) / (rr / R) ** 1.5;
+          const ex = rr * Math.cos(ang);
+          const ey = rr * Math.sin(ang) * 0.28;
+          light(m.x + ex * ct - ey * st, m.y + ex * st + ey * ct, m.z + Math.sin(ang) * R * 0.4,
+            1.45 - 1.25 * w, R * (0.2 + 0.12 * (1 - w)),
+            vis * (0.9 - 0.4 * w) * (0.8 + 0.3 * r.pulse));
+        }
+        // the photon ring hugging the shadow
+        const nr = cnt(28, 8);
+        for (let i = 0; i < nr; i++) {
+          const ang = (i / nr) * TAU + a * 0.2;
+          light(m.x + R * 1.12 * Math.cos(ang), m.y + R * 1.12 * Math.sin(ang), m.z + 0.2, 1.8,
+            R * 0.2, vis * 0.9 * (0.6 + 0.8 * r.loud));
+        }
+        // stars behind it, which the lens bends as the picture is pulled in
+        const ns = cnt(24, 6);
+        for (let i = 0; i < ns; i++) {
+          const rb = R * (2.2 + 5 * hx(m.k, i, 7));
+          const ang = hx(m.k, i, 8) * TAU;
+          light(m.x + rb * Math.cos(ang), m.y + rb * Math.sin(ang), m.z - 2, 1.4, 2,
+            vis * 0.6 * (0.5 + 0.5 * Math.abs(Math.sin(a * 2 + i))));
+        }
+      },
+    },
+    comet: {
+      place(m) {
+        m.x = world.riverX(cam.z - m.d) + m.side * (70 + hx(state.sk, m.k, 1) * 30);
+        m.y = 50 + hx(state.sk, m.k, 2) * 25;
+        m.vx = -m.side * (12 + hx(state.sk, m.k, 3) * 6);
+        m.vy = -2.5 - hx(state.sk, m.k, 4) * 2;
+        m.vz = 0;
+        const len = Math.hypot(m.vx, m.vy);
+        m.dx = m.vx / len;
+        m.dy = m.vy / len;
+      },
+      write(m, a, vis, r) {
+        const hx0 = m.x + m.vx * a;
+        const hy0 = m.y + m.vy * a;
+        light(hx0, hy0, m.z, 1.8, 2.4 * (1 + 0.2 * r.pulse), vis * 0.85);
+        light(hx0, hy0, m.z, 1.95, 1, vis);
+        const n = cnt(26, 8);
+        const tail = 20 + 14 * r.loud;
+        for (let i = 1; i <= n; i++) {
+          const s = i / n;
+          const wob = Math.sin(s * 9 + a * 3) * s * 0.9;
+          light(hx0 - m.dx * s * tail - m.dy * wob, hy0 - m.dy * s * tail + m.dx * wob, m.z,
+            0.15 + 0.6 * s, 3 * (1 - s) + 0.5, vis * (1 - s) ** 1.2 * 0.9);
+        }
+      },
+    },
+    fire: {
+      place(m) { bank(m, ahead(m, 170 + hx(state.sk, m.k, 5) * 25), 9 + hx(state.sk, m.k, 1) * 8, m.side); },
+      write(m, a, vis, r) {
+        light(m.x, m.y + 1, m.z, 4.3, 6 + 3 * r.loud, vis * (0.28 + 0.3 * r.pulse + 0.25 * r.loud));
+        const n = cnt(30, 8);
+        const H = 3.5 + 4 * r.loud + 1.5 * r.pulse;
+        for (let i = 0; i < n; i++) {
+          const s = fract(a * (0.55 + 0.5 * hx(m.k, i, 2)) + hx(m.k, i, 1));
+          const spread = (1 - s) * 1.6;
+          // a warm ramp from the white-hot base to the red tips
+          light(m.x + (hx(m.k, i, 3) - 0.5) * spread + Math.sin(a * 3 + i * 1.7) * 0.5 * s,
+            m.y + 0.3 + s * H, m.z + (hx(m.k, i, 4) - 0.5) * spread,
+            4.95 - s * 0.95, 1.1 * (1 - s * 0.7) + 0.2, vis * (1 - s) ** 0.8 * 0.9);
+        }
+      },
+    },
+    smoke: {
+      place(m) {
+        bank(m, ahead(m, 175 + hx(state.sk, m.k, 5) * 20), 10 + hx(state.sk, m.k, 1) * 8, m.side);
+        m.vx = -m.side * (2 + hx(state.sk, m.k, 2) * 3);
+      },
+      write(m, a, vis, r) {
+        // grey puffs that cover, born at the bank and widening as they rise
+        const n = cnt(48, 24);
+        const H = 20 + 10 * r.loud;
+        for (let i = 0; i < n; i++) {
+          const s = fract(a * 0.15 * (0.7 + 0.6 * hx(m.k, i, 2)) + hx(m.k, i, 1));
+          puff(m.x + (hx(m.k, i, 3) - 0.5) * 3 * s + m.vx * s * s * 4,
+            m.y + 1 + s * H, m.z + (hx(m.k, i, 4) - 0.5) * 3 * s,
+            (2 + s * 7) * (1 + 0.1 * r.pulse),
+            vis * 0.5 * Math.sin(Math.PI * s) ** 0.6 * (0.7 + 0.4 * r.loud));
+        }
+      },
+    },
+    embers: {
+      place(m) {
+        bank(m, ahead(m, 160 + hx(state.sk, m.k, 5) * 25), 8 + hx(state.sk, m.k, 1) * 10, m.side);
+        m.vx = -m.side * (1 + hx(state.sk, m.k, 2) * 2);
+      },
+      write(m, a, vis, r) {
+        const n = cnt(44, 10);
+        for (let i = 0; i < n; i++) {
+          const s = fract(a * (0.25 + 0.3 * hx(m.k, i, 2)) + hx(m.k, i, 1));
+          light(m.x + Math.sin(a * 1.6 + i) * s * 2.2 + m.vx * s * s * 3,
+            m.y + 0.5 + s * (10 + 6 * r.pulse), m.z + Math.cos(a * 1.3 + i * 1.1) * s * 2.2,
+            4.9 - s * 0.9, 0.5 + 0.35 * hx(m.k, i, 3),
+            vis * (1 - s) * (0.5 + 0.5 * Math.abs(Math.sin(a * 9 + i))) * (0.6 + 0.6 * r.pulse));
+        }
+      },
+    },
+    lanterns: {
+      place(m) { bank(m, ahead(m, 165 + hx(state.sk, m.k, 5) * 25), 6, m.side); m.y += 2; },
+      write(m, a, vis, r) {
+        const n = cnt(12, 4);
+        for (let i = 0; i < n; i++) {
+          const s = fract(a / 22 + hx(m.k, i, 1));
+          const x = m.x + (hx(m.k, i, 2) - 0.5) * 34 + Math.sin(a * 0.6 + i * 2) * 1.2;
+          const y = m.y + s * 34;
+          const z = m.z + (hx(m.k, i, 3) - 0.5) * 40;
+          const fade = Math.sin(Math.PI * s) ** 0.6;
+          light(x, y, z, 4.35 + 0.15 * (i % 3), 1.8, vis * fade * (0.5 + 0.4 * r.pulse * (i % 2)));
+          light(x, y, z, 4.95, 0.7, vis * fade * 0.8);
+        }
+      },
+    },
+    flock: {
+      place(m) {
+        m.z = cam.z - ahead(m, 165 + hx(state.sk, m.k, 5) * 25);
+        m.x = world.riverX(m.z);
+        m.y = 11 + hx(state.sk, m.k, 6) * 4;
+        m.ph = hx(state.sk, m.k, 1) * TAU;
+      },
+      write(m, a, vis, r) {
+        const cx = m.x + 22 * Math.sin(a * 0.27 + m.ph);
+        const cy = m.y + 5 * Math.sin(a * 0.4);
+        const cz = m.z + 18 * Math.cos(a * 0.23);
+        const n = cnt(34, 8);
+        for (let i = 0; i < n; i++) {
+          light(cx + (hx(m.k, i, 1) - 0.5) * 18 + 3 * Math.sin(a * 1.1 + i),
+            cy + (hx(m.k, i, 2) - 0.5) * 7 + 1.2 * Math.sin(a * 1.7 + i * 0.7),
+            cz + (hx(m.k, i, 3) - 0.5) * 12 + 2.2 * Math.cos(a * 0.9 + i), 1,
+            0.7 * (0.7 + 0.5 * Math.abs(Math.sin(a * 7 + i * 1.3))), vis * 0.9 * (0.7 + 0.5 * r.pulse));
+        }
+      },
+    },
+    kites: {
+      place(m) { bank(m, ahead(m, 165 + hx(state.sk, m.k, 5) * 25), 10, m.side); m.y += 12; },
+      write(m, a, vis, r) {
+        const kites = state.qs > 0.6 ? 3 : 2;
+        for (let j = 0; j < kites; j++) {
+          const kx = m.x + (j - 1) * 9 + Math.sin(a * 0.8 + j * 2) * 3;
+          const ky = m.y + j * 3 + Math.sin(a * 0.6 + j) * 1.2;
+          const kz = m.z + (j - 1) * 6;
+          const tilt = Math.sin(a * 0.7 + j) * 0.4;
+          const ct = Math.cos(tilt);
+          const st = Math.sin(tilt);
+          const hue = 0.2 + 0.5 * j;
+          const sc2 = 1 + 0.12 * r.pulse;
+          // the diamond's four edges, three lights each
+          for (let e = 0; e < 4; e++) {
+            const ax = KITE_X[e];
+            const ay = KITE_Y[e];
+            const bx = KITE_X[(e + 1) % 4];
+            const by = KITE_Y[(e + 1) % 4];
+            for (let p = 0; p < 3; p++) {
+              const f = p / 3;
+              const lx = (ax + (bx - ax) * f) * sc2;
+              const ly = (ay + (by - ay) * f) * sc2;
+              light(kx + lx * ct - ly * st, ky + lx * st + ly * ct, kz, hue, 0.4,
+                vis * (0.55 + 0.4 * r.loud));
+            }
+          }
+          light(kx, ky, kz, hue + 0.4, 2.2, vis * 0.28);
+          for (let i = 1; i <= 8; i++) {
+            light(kx + Math.sin(a * 2.2 - i * 0.6 + j) * 0.5 * (i / 8) * (1 + r.loud), ky - 1.4 - i * 0.9,
+              kz, hue + 0.2, 0.35, vis * (1 - i / 10) * 0.8);
+          }
+        }
+      },
+    },
+    jellyfish: {
+      place(m) {
+        m.z = cam.z - ahead(m, 160 + hx(state.sk, m.k, 5) * 25);
+        m.x = world.riverX(m.z);
+        m.y = Math.max(0, world.ground(m.x + m.side * 18, m.z)) + 8 + hx(state.sk, m.k, 1) * 4;
+      },
+      write(m, a, vis, r) {
+        const jellies = state.qs > 0.6 ? 2 : 1;
+        for (let j = 0; j < jellies; j++) {
+          const cx = m.x + (j * 14 - 7) + Math.sin(a * 0.2 + j) * 3;
+          const cy = m.y + Math.sin(a * 0.45 + j * 2) * 2 + j * 2;
+          const rb = 1.8 + 0.5 * Math.sin(a * 1.6 + j) + 0.7 * r.pulse + 0.5 * r.loud;
+          const n = cnt(12, 6);
+          // the bell: four rings, each smaller and higher than the one under it (a dome)
+          for (let ring = 0; ring < 4; ring++) {
+            const rr = rb * Math.cos(ring * 0.42);
+            const ry = cy + ring * 0.55;
+            for (let i = 0; i < n; i++) {
+              const ang = (i / n) * TAU + ring * 0.4;
+              light(cx + rr * Math.cos(ang), ry, m.z + j * 4 + rr * Math.sin(ang), 1.2 + 0.1 * ring,
+                0.4, vis * (0.75 - 0.08 * ring));
+            }
+          }
+          light(cx, cy + 2.4, m.z + j * 4, 1.6, 1.4, vis * 0.6);
+          for (let s = 0; s < 5; s++) {
+            const ang = (s / 5) * TAU;
+            for (let t = 1; t <= 6; t++) {
+              light(cx + rb * 0.7 * Math.cos(ang) + Math.sin(a * 2 - t * 0.8 + s) * 0.4 * (t / 6),
+                cy - t * 0.9 * (1 + 0.3 * r.pulse),
+                m.z + j * 4 + rb * 0.7 * Math.sin(ang), 0.3, 0.3, vis * (0.9 - t * 0.1) * 0.7);
+            }
+          }
+        }
+      },
+    },
+    lissajous: {
+      place(m) {
+        m.z = cam.z - ahead(m, 165 + hx(state.sk, m.k, 5) * 25);
+        m.x = world.riverX(m.z);
+        m.y = 11 + hx(state.sk, m.k, 6) * 4;
+        m.ph = hx(state.sk, m.k, 1) * TAU;
+        m.vx = 2 + Math.floor(hx(state.sk, m.k, 2) * 3);
+        m.vy = 3 + Math.floor(hx(state.sk, m.k, 3) * 3);
+        m.vz = 2 + Math.floor(hx(state.sk, m.k, 4) * 4);
+      },
+      write(m, a, vis, r) {
+        const n = cnt(90, 20);
+        const A = 9 + 3 * r.pulse;
+        for (let i = 0; i < n; i++) {
+          const s = i / n;
+          const u = a * 0.9 - s * 3.6;
+          light(m.x + A * Math.sin(m.vx * u + m.ph), m.y + 6 * Math.sin(m.vy * u),
+            m.z + 8 * Math.sin(m.vz * u), 0.2 + 1.2 * s, 0.7 * (1.1 - s * 0.6) + 0.15,
+            vis * (1 - s) ** 1.2 * (0.6 + 0.5 * r.loud));
+        }
+      },
+    },
+    mobile: {
+      place(m) {
+        bank(m, ahead(m, 160 + hx(state.sk, m.k, 5) * 25), 9, m.side);
+        m.y += 16;
+        m.ph = hx(state.sk, m.k, 1) * TAU;
+      },
+      write(m, a, vis, r) {
+        for (let i = 0; i < 12; i++) light(m.x, m.y - i * 0.9 + 4, m.z, 0.5, 0.3, vis * 0.5);
+        for (let j = 0; j < 3; j++) {
+          const L = j === 0 ? 5 : j === 1 ? 3.5 : 2.2;
+          const th = a * (0.5 + 0.3 * j) * (j % 2 ? -1 : 1) + j * 2 + m.ph + r.pulse * 0.3;
+          const py = m.y - j * 3.4;
+          const cx = Math.cos(th);
+          const sz = Math.sin(th);
+          for (let e = -1; e <= 1; e += 2) {
+            for (let p = 1; p <= 3; p++) {
+              light(m.x + e * L * (p / 3) * cx, py, m.z + e * L * (p / 3) * sz, 0.4, 0.3, vis * 0.6);
+            }
+            const bx = m.x + e * L * cx;
+            const bz = m.z + e * L * sz;
+            for (let p = 1; p <= 3; p++) light(bx, py - p * 0.5, bz, 0.5, 0.25, vis * 0.5);
+            light(bx, py - 2.2, bz, 0.3 + 0.5 * j + (e > 0 ? 0.2 : 0), 1.3 * (1 + 0.15 * r.pulse),
+              vis * (0.7 + 0.3 * r.loud));
+          }
+        }
+      },
+    },
+    sculpture: {
+      place(m) { bank(m, ahead(m, 155 + hx(state.sk, m.k, 5) * 25), 10 + hx(state.sk, m.k, 1) * 6, m.side); m.y += 3; },
+      write(m, a, vis, r) {
+        const g = state.qs > 0.6 ? 9 : 7;
+        const amp = 1.2 + 2.2 * r.loud + 1.5 * r.pulse;
+        for (let i = 0; i < g; i++) {
+          for (let j = 0; j < g; j++) {
+            const h = Math.sin(i * 0.8 + a * 1.4) * Math.sin(j * 0.7 - a * 1.1);
+            light(m.x + (i - (g - 1) / 2) * 1.8, m.y + 1 + amp * h, m.z + (j - (g - 1) / 2) * 1.8,
+              0.5 + 0.5 * h, 0.45, vis * (0.4 + 0.45 * Math.abs(h)));
+          }
+        }
+      },
+    },
+    bike: {
+      place(m) {
+        // from just behind the camera, a little faster than the flight: it overtakes along the bank
+        m.z = cam.z + 4;
+        m.vz = -(state.camV + 7 + hx(state.sk, m.k, 1) * 5);
+      },
+      write(m, a, vis0, r) {
+        const zh = m.z + m.vz * a;
+        const xh = bankX(m, zh);
+        const vis = vis0 * reach(zh);
+        const yh = Math.max(0, world.ground(xh, zh)) + 0.9;
+        // the trail streams back along the bank, three rows of light bending with it
+        const n = cnt(30, 8);
+        const len = 30 + 22 * r.loud;
+        const step = len / n;
+        const samples = 8;
+        for (let s = 0; s < samples; s++) {
+          const z = zh + (s / (samples - 1)) * len;
+          bankY[s] = Math.max(0, world.ground(bankX(m, z), z)) + 0.9;
+        }
+        for (let i = 1; i <= n; i++) {
+          const f = (i / n) * (samples - 1);
+          const i0 = Math.floor(f);
+          const y = bankY[i0] + (bankY[Math.min(samples - 1, i0 + 1)] - bankY[i0]) * (f - i0);
+          const z = zh + i * step;
+          const x = bankX(m, z);
+          const fade = (1 - i / n) ** 1.1;
+          for (let row = 0; row < 3; row++) {
+            light(x, y + row * 0.5 - 0.3, z, row === 1 ? 1.5 : row * 0.5,
+              (0.55 * (1 - (i / n) * 0.6) + 0.15) * (0.9 + 0.2 * r.pulse),
+              vis * fade * (0.55 + 0.35 * r.pulse));
+          }
+        }
+        // the bike seen from the side: two wheels, a frame, the rider and a headlight (it faces -z)
+        const K = 1.7;
+        const spin = (a * -m.vz) / (0.55 * K);
+        for (let w = -1; w <= 1; w += 2) {
+          for (let i = 0; i < 10; i++) {
+            const ang = (i / 10) * TAU - spin;
+            light(xh, yh - 0.35 + 0.55 * K * Math.sin(ang), zh + w * 0.95 * K + 0.55 * K * Math.cos(ang),
+              1.7, 0.22, vis * 0.9);
+          }
+        }
+        for (let i = 0; i <= 6; i++) {
+          light(xh, yh + (0.2 + i * 0.1) * K, zh + (0.9 - i * 0.3) * K, 1.2, 0.3, vis * 0.9);
+        }
+        light(xh, yh + 1.1 * K, zh + 0.3 * K, 1, 0.9, vis * 0.9);
+        light(xh, yh + 1.7 * K, zh + 0.1 * K, 1.5, 0.6, vis * 0.9);
+        light(xh, yh + 0.5 * K, zh - 1.6 * K, 1.8, 2.4, vis * 0.5 * (0.8 + 0.3 * r.pulse));
+      },
+    },
+    tower: {
+      place(m) {
+        bank(m, ahead(m, 185 + hx(state.sk, m.k, 5) * 15), 14 + hx(state.sk, m.k, 1) * 6, m.side);
+        m.size = 26;
+      },
+      write(m, a, vis, r) {
+        const W = 4;
+        const H = m.size;
+        // the glass: the twelve edges as dense dots, faint
+        const per = state.qs > 0.6 ? 12 : 8;
+        for (let c = 0; c < 4; c++) {
+          const px = m.x + (c % 2 ? W : -W);
+          const pz = m.z + (c < 2 ? W : -W);
+          for (let i = 0; i <= per; i++) light(px, m.y + (i / per) * H, pz, 0.3 + 0.1 * c, 0.34, vis * 0.4);
+        }
+        for (let lv = 0; lv < 2; lv++) {
+          const y = m.y + lv * H;
+          for (let i = 1; i < 6; i++) {
+            const f = (i / 6) * 2 - 1;
+            light(m.x + f * W, y, m.z - W, 0.3, 0.3, vis * 0.4);
+            light(m.x + f * W, y, m.z + W, 0.3, 0.3, vis * 0.4);
+            light(m.x - W, y, m.z + f * W, 0.3, 0.3, vis * 0.4);
+            light(m.x + W, y, m.z + f * W, 0.3, 0.3, vis * 0.4);
+          }
+        }
+        // text scrolling up the inside of two panes: four columns by eight lines, a line moves up
+        // and out at the top while a new one comes in under it; a fifth of the places are blank,
+        // so the lines read as words
+        const scroll = a * 1.3;
+        const base = Math.floor(scroll);
+        const frac = scroll - base;
+        const rows = 8;
+        const glow = 0.55 + 0.4 * r.pulse + 0.2 * r.loud;
+        for (let plane = 0; plane < 2; plane++) {
+          for (let row = 0; row < rows; row++) {
+            const pos = row + frac;
+            const edge = smooth(0, 1, pos) * (1 - smooth(rows - 1, rows, pos));
+            const y = m.y + 1.2 + (pos / rows) * (H - 2.4);
+            for (let c = 0; c < 4; c++) {
+              const word = hx(m.k, plane * 64 + c * 8 + row - base, 31);
+              if (word < 0.2) continue;
+              const cell = Math.floor(hx(m.k, plane * 64 + c, row - base) * (CHARS.length - 1));
+              glyph(m.x + (c - 1.5) * 2.0, y, m.z + (plane ? 1.2 : -1.2), 2.2, cell, 1.2,
+                edge * glow * vis * (plane ? 0.45 : 1));
+            }
+          }
+        }
+        light(m.x, m.y + H + 1.2, m.z, 1.8, 2.2 * (1 + 0.3 * r.pulse), vis * (0.5 + 0.5 * r.pulse));
+      },
+    },
+  };
+
+  function begin(kind, forced = false) {
+    const m = moment[kind];
+    m.on = true;
+    m.born = state.now;
+    m.forced = forced;
+    m.life = LIFE[kind] * (forced && !MOVING.has(kind) ? 3 : 1);
+    lastStart[kind] = state.now;
+    m.side = hx(state.sk, state.bar, NAMES.indexOf(kind) * 7 + 1) < 0.5 ? -1 : 1;
+    m.k = Math.floor(hx(state.sk, state.bar, 400 + NAMES.indexOf(kind)) * 1e6) + 1;
+    m.d = SKY_D[kind] ?? 0;
+    if (SKY.has(kind)) m.z = cam.z - m.d;
+    KIND[kind].place(m);
+    return m;
+  }
+
+  const canStart = (kind) => !moment[kind].on && alive() < OBJECTS.maxLive
+    && state.now - lastStart[kind] >= GAP && !(kind === 'moon' && moonUp);
+
+  /** Start one object of the seed's categories, by the section's wish and a seeded roll. */
+  function startOne() {
+    if (state.forced) return;
+    const want = WANT[state.section] ?? WANT.intro;
+    let total = 0;
+    for (const kind of state.pool) if (canStart(kind)) total += want[catOf(kind)];
+    if (total <= 0) return;
+    let r = hx(state.sk, state.bar, 203) * total;
+    for (const kind of state.pool) {
+      if (!canStart(kind)) continue;
+      r -= want[catOf(kind)];
+      if (r <= 0) {
+        begin(kind);
+        return;
+      }
+    }
+  }
+
+  function onBeat(count) {
+    const n = Number.isFinite(count) ? count : state.lastBeat + 1;
+    state.lastBeat = n;
+    if (state.first < 0) state.first = n;
+    const idx = n - state.first;
+    if (idx % 4 !== 0) return;
+    state.bar = idx / 4 + 1;
+    if (hx(state.sk, state.bar, 207) < OBJECTS.barChance * (calm ? 0.5 : 1)) startOne();
+  }
+
+  function onSection(section) {
+    if (!Object.hasOwn(WANT, section)) return;
+    state.section = section;
+    if (hx(state.sk, state.bar, 209) < OBJECTS.sectionChance * (calm ? 0.5 : 1)) startOne();
+  }
+
+  /** Keep one kind in view (the debug word), or none: null. */
+  function force(name, near = false) {
+    state.forced = NAMES.includes(name) ? name : null;
+    state.forcedNear = near;
+    if (state.forced) {
+      for (const k of NAMES) if (k !== state.forced) moment[k].on = false;
+    }
+  }
+
+  function step(input) {
+    const {
+      t, dt = 0, events = null, director = null, live = null, q = 1,
+    } = input;
+    cam = input.cam ?? cam;
+    world = input.world ?? FLAT_WORLD;
+    calm = Boolean(input.calm);
+    moonUp = Boolean(input.moonUp);
+    state.now = t;
+    state.qs = 0.4 + 0.6 * clamp(q);
+    // the flight's speed, for the bike that overtakes it
+    if (dt > 0 && state.prevZ !== null) {
+      state.camV += (clamp(-(cam.z - state.prevZ) / dt, 0, 40) - state.camV) * 0.1;
+    }
+    state.prevZ = cam.z;
+    clear();
+    if (events) {
+      for (const e of events) {
+        if (e.type === 'beat') onBeat(e.beat);
+        else if (e.type === 'section') onSection(e.section);
+      }
+    }
+    if (state.forced && !moment[state.forced].on) begin(state.forced, true);
+    const frac = director ? director.beat - Math.floor(director.beat) : 0.5;
+    react.pulse = Math.exp(-frac * 6);
+    react.loud = clamp(live?.features?.loud ?? 0.4);
+    react.t = t;
+    for (const k of NAMES) {
+      const m = moment[k];
+      if (!m.on) continue;
+      const a = t - m.born;
+      const sky = SKY.has(k);
+      // the sky's depth follows the camera
+      if (sky) m.z = cam.z - m.d;
+      // a still object goes before the camera reaches it; the bike is judged by its own fade
+      if (a > m.life || (k !== 'bike' && cam.z - m.z < OBJECTS.near)) {
+        m.on = false;
+        continue;
+      }
+      const env = envelope(a, m.life, 1.5, 2.5);
+      const vis = env * (sky || k === 'bike' ? 1 : reach(m.z));
+      sc = SIZE[k] ?? 1;
+      KIND[k].write(m, a, vis, react);
+    }
+    sc = 1;
+    return out;
+  }
+
+  return {
+    out,
+    reset,
+    quiet,
+    step,
+    force,
+    moments,
+    state,
+    cats: () => state.cats,
+    anchorOf: (k) => moment[k],
+  };
+}

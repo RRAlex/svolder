@@ -10,7 +10,7 @@
 //
 //   panelMarkup(mode, words, opt) the panel's markup for `mode` ('panel' or 'spread'); `opt.phone`
 //                                 gives the Panel its 9 s history
-//   panelInk(pair)                the three colours of the scene's live palette the traces take
+//   panelInk(pair, base, t)       the colours of the scene's live palette the traces take (toned, drifting)
 //   PANEL_LAYOUT                     the Panel's measures (the panel's own)
 //   FORMS                         the format of each feature in Spread
 //   paintPanel(ctx, root, data, opt)   draw the traces of `root`
@@ -65,39 +65,89 @@ export function panelMarkup(mode, words = {}, { phone = false } = {}) {
     + '<span class="vg-h-rate"></span></p></section>';
 }
 
+/** How much light the lit segments lose against the plain accents (12 %), and how far above its lit
+ * colour a bar's peak hold stands (lightness points; the peak keeps the bar's own hue). */
+export const TONE = Object.freeze({ lit: 0.88, peak: 9 });
+
+/** The drift's measures: each accent's period in seconds (slow, and apart so the three never move
+ * together) and how far along the arc to the next accent's hue it goes at most (0 to 1). */
+export const DRIFT = Object.freeze({ periods: [23, 31, 41], reach: 0.3 });
+
+const rgbOf = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const isHex = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
+
+/** The hue (degrees) and saturation (0 to 1) of an rgb triple. */
+function hueSat(c) {
+  const [r, g, bl] = c.map((v) => v / 255);
+  const mx = Math.max(r, g, bl);
+  const mn = Math.min(r, g, bl);
+  const d = mx - mn;
+  let h = 0;
+  if (d > 0) {
+    if (mx === r) h = ((g - bl) / d + 6) % 6;
+    else if (mx === g) h = (bl - r) / d + 2;
+    else h = (r - g) / d + 4;
+  }
+  const l = (mx + mn) / 2;
+  return { h: Math.round(h * 60), s: d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1)) };
+}
+
+// the last palette's hues and saturation (the same palette is read every step)
+let memoKey = '';
+let memo = null;
+
+/** The hue `h`, moved `f` (0 to 1) of the shortest arc towards `to`. */
+const toward = (h, to, f) => {
+  const d = ((((to - h) % 360) + 540) % 360) - 180;
+  return (h + d * f + 360) % 360;
+};
+
+/** The neutral accent (`c3`, the theme's ink) as lit and as a peak: its rgb dimmed, and a peak mark that reads over both the fill and the track. */
+function neutral(ink) {
+  if (!isHex(ink)) return { lit: ink, peak: ink };
+  const rgb = rgbOf(ink);
+  const lit = rgb.map((v) => Math.round(v * TONE.lit));
+  // a mid grey-blue: a 2 px mark has to stand out of the lit fill and the dark track alike, and
+  // the fill is already near the top of the range, so the neutral peak is the one that goes darker
+  const peak = rgb.map((v) => Math.round(v * 0.55));
+  return { lit: `rgb(${lit.join(',')})`, peak: `rgb(${peak.join(',')})` };
+}
+
 /**
- * The three colours the panel's traces take from the scene's live palette `pair` (its two colours
- * and a third between them, as three bands' colours), and the ink of the rest. `base` is the
- * fixed part (`hair`, `gap`, `mid`, `ink`, `dim`).
+ * The colours the panel's traces take from the scene's live palette `pair` (its two colours and a
+ * third between them, as three bands' colours), and the ink of the rest. `base` is the fixed part
+ * (`hair`, `gap`, `mid`, `ink`, `dim`). The lit accents carry 12 % less light than the plain ones
+ * (`TONE`) and each has a peak colour (`p0` to `p3`): its own hue, a touch brighter. Over the scene
+ * time `t` (seconds) each accent drifts towards the next one's hue and back (`DRIFT`): slow, smooth
+ * and pure from the palette and `t` (at 0 the plain hues).
  */
-export function panelInk(pair, base) {
-  const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+export function panelInk(pair, base, t = 0) {
   const [a, b] = pair ?? [];
-  const ok = (h) => typeof h === 'string' && /^#[0-9a-f]{6}$/i.test(h);
-  if (!ok(a) || !ok(b)) return base;
-  const ra = rgb(a);
-  const rb = rgb(b);
-  const mixed = ra.map((v, i) => (v + rb[i]) / 2);
-  // Each accent is hsl(hue of the palette band, S * 95 %, 55 + 8 i %): the hue only, bright
-  const hs = (c) => {
-    const [r, g, bl] = c.map((v) => v / 255);
-    const mx = Math.max(r, g, bl);
-    const mn = Math.min(r, g, bl);
-    const d = mx - mn;
-    let h = 0;
-    if (d > 0) {
-      if (mx === r) h = ((g - bl) / d + 6) % 6;
-      else if (mx === g) h = (bl - r) / d + 2;
-      else h = (r - g) / d + 4;
-    }
-    const l = (mx + mn) / 2;
-    return { h: Math.round(h * 60), s: d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1)) };
-  };
-  const hues = [hs(ra), hs(mixed), hs(rb)];
-  // the palette's own saturation is not known here: a high one, 95 % of the usual saturation
-  const sat = Math.round(Math.min(1, Math.max(0.75, ...hues.map((x) => x.s))) * 95);
-  const [c0, c1, c2] = hues.map((x, i) => `hsl(${x.h},${sat}%,${55 + i * 8}%)`);
-  return { ...base, c0, c1, c2, c3: base.ink, frame: b };
+  if (!isHex(a) || !isHex(b)) return base;
+  const key = `${a}|${b}`;
+  if (key !== memoKey) {
+    const ra = rgbOf(a);
+    const rb = rgbOf(b);
+    const hues = [ra, ra.map((v, i) => (v + rb[i]) / 2), rb].map(hueSat);
+    // the palette's own saturation is not known here: a high one, 95 % of the usual saturation
+    const sat = Math.round(Math.min(1, Math.max(0.75, ...hues.map((x) => x.s))) * 95);
+    memo = { hues: hues.map((x) => x.h), sat };
+    memoKey = key;
+  }
+  const { hues, sat } = memo;
+  const out = { ...base, frame: b };
+  for (let i = 0; i < 3; i++) {
+    // 0 at t = 0, up to 1 and back: a raised cosine, so it never jumps
+    const w = (1 - Math.cos((2 * Math.PI * t) / DRIFT.periods[i])) / 2;
+    const h = Math.round(toward(hues[i], hues[(i + 1) % 3], w * DRIFT.reach));
+    const l = Math.round((55 + i * 8) * TONE.lit);
+    out[`c${i}`] = `hsl(${h},${sat}%,${l}%)`;
+    out[`p${i}`] = `hsl(${h},${sat}%,${l + TONE.peak}%)`;
+  }
+  const n = neutral(base.ink);
+  out.c3 = n.lit;
+  out.p3 = n.peak;
+  return out;
 }
 
 /** Where the history's tick marks stand, seconds before now. */
@@ -110,8 +160,11 @@ const ACCENT = Object.freeze({
   bass: 0, mid: 1, high: 2, l: 3, r: 3, width: 1, loud: 0, flux: 2, cent: 1, flat: 2,
 });
 
+/** A feature's peak colour: its accent's own hue, a touch brighter (the plain ink without one). */
+const peakOf = (d, key) => d.ink[`p${ACCENT[key]}`] ?? d.ink.ink;
+
 /** A bar with a peak mark. `ticked` draws five ticks under it. */
-function bar(c, x, y, w, h, v, peak, ink, col, ticked = false) {
+function bar(c, x, y, w, h, v, peak, ink, col, ticked = false, pk = ink.ink) {
   c.fillStyle = ink.hair;
   c.fillRect(x, y, w, h);
   c.fillStyle = col;
@@ -122,7 +175,7 @@ function bar(c, x, y, w, h, v, peak, ink, col, ticked = false) {
     c.fillStyle = ink.dim ?? ink.mid;
     for (let i = 0; i <= 4; i++) c.fillRect(x + Math.round(((w - 1) * i) / 4), y + h + 1, 1, i % 2 ? 2 : 3);
   }
-  c.fillStyle = ink.ink;
+  c.fillStyle = pk;
   c.fillRect(x + Math.round((w - 2) * clamp(peak)), y - 2, 2, h + 4);
 }
 
@@ -152,7 +205,7 @@ const FORMS_DRAW = {
    * (its last `d.window` seconds), with ticks at the axis' marks. */
   bars(c, b, d, key, col) {
     const L = PANEL_LAYOUT;
-    bar(c, b.x, b.y + 2, L.bar, L.barH, d.values[key], d.peaks[key], d.ink, col, true);
+    bar(c, b.x, b.y + 2, L.bar, L.barH, d.values[key], d.peaks[key], d.ink, col, true, peakOf(d, key));
     const tw = Math.max(8, b.w - L.trace);
     const tx = b.x + L.trace;
     const all = d.series[key];
@@ -165,11 +218,11 @@ const FORMS_DRAW = {
   },
   row(c, b, d, key, col) {
     if (d.compact) {
-      bar(c, b.x, b.y + 1, b.w, 5, d.values[key], d.peaks[key], d.ink, col);
+      bar(c, b.x, b.y + 1, b.w, 5, d.values[key], d.peaks[key], d.ink, col, false, peakOf(d, key));
       return;
     }
     const barW = Math.round(b.w * 0.38);
-    bar(c, b.x, b.y + 2, barW, 5, d.values[key], d.peaks[key], d.ink, col);
+    bar(c, b.x, b.y + 2, barW, 5, d.values[key], d.peaks[key], d.ink, col, false, peakOf(d, key));
     ticks(c, b.x + barW + 8, b.y + b.h - 2, b.w - barW - 8, 2, d.seconds, d.ink);
     c.fillStyle = d.ink.hair;
     c.fillRect(b.x + barW + 8, b.y + b.h, b.w - barW - 8, 1);
@@ -184,7 +237,7 @@ const FORMS_DRAW = {
     c.fillRect(b.x, b.y + mh - Math.round(mh * v), 8, Math.round(mh * v));
     c.fillStyle = d.ink.gap;
     for (let j = 1; j < 24; j++) c.fillRect(b.x, b.y + Math.round((mh * j) / 24), 8, 1);
-    c.fillStyle = d.ink.ink;
+    c.fillStyle = peakOf(d, key);
     c.fillRect(b.x - 2, b.y + mh - Math.round(mh * clamp(d.peaks[key])) - 1, 12, 2);
     const s = d.series[key];
     c.strokeStyle = col;

@@ -4,11 +4,11 @@
 // frame's tempo and phase and its drop of a flag over 120 ms late, groove hits (at most one per
 // 200 ms, hats per 70 ms), sections with hysteresis and the 3.5 s pending rule (a 3 s loud burst
 // in a quiet piece makes no drop), peak and morph triggers, the track change's fade and seed, and
-// the flash limiter (never over 3 a second at 30, 60 and 144 steps a second, the same firings at
-// each). Run: node voidgarden-director.mjs
+// the absence of any flash limit (user decision 11-28: a party screen): every peak flashes on Full
+// at 140 to 200 bpm, an explore effect flashes on Full only. Run: node voidgarden-director.mjs
 import assert from 'node:assert/strict';
 import {
-  FlashLimiter, MAX_FLASHES, SECTION, WORLDS, createDirector, seedOf,
+  SECTION, WORLDS, createDirector, seedOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { Features } from '../../../bins/svolderd/web/themes/voidgarden/features.js';
 import { frame, rmsByte, within } from './voidgarden-rig.mjs';
@@ -269,7 +269,7 @@ ok('a_hits_slow_mean_eases_by_time_so_a_hit_is_the_same_at_30_and_60_frames_a_se
   near(a[2], 1.5 * Math.exp(-1.2), 0.12, 'the third hit at the mean\'s own constant');
 });
 
-ok('peaks_come_at_most_every_400_ms_and_morphs_every_3_5_s', () => {
+ok('peaks_come_at_most_every_400_ms_at_120_bpm_and_morphs_every_3_5_s', () => {
   const peaky = (k) => (k < 600 ? frame({ t: (k * 1000) / 30, levels: [100, 100, 255, 255] }) : undefined);
   for (const rate of RATES) {
     const peaks = run({ rate, seconds: 20, frameAt: peaky }).events.filter((e) => e.type === 'peak');
@@ -291,13 +291,13 @@ ok('peaks_come_at_most_every_400_ms_and_morphs_every_3_5_s', () => {
   assert.equal(muted.length, 0);
 });
 
-ok('over_decays_in_time_the_same_at_every_step_rate', () => {
+ok('the_peak_and_groove_energy_decay_in_time_the_same_at_every_step_rate', () => {
   const at = (rate) => {
     const d = createDirector();
     const raw = { ...new Features().raw, peak: 1 };
     d.step(1 / rate, { frame: frame({ t: 0, levels: [100, 100, 255, 255] }), raw, values: new Features().values, now: 0 });
     for (let i = 1; i < rate * 0.25; i++) d.step(1 / rate, { frame: null, raw, values: new Features().values, now: 0 });
-    return [d.state.over, d.state.peak, d.state.groove.energy];
+    return [d.state.peak, d.state.groove.energy];
   };
   const ref = at(30);
   for (const rate of [60, 144]) {
@@ -335,56 +335,55 @@ ok('a_new_track_fades_out_reseeds_at_black_and_fades_back_in', () => {
   }
 });
 
-ok('the_flash_limiter_never_grants_over_3_in_any_second', () => {
-  assert.equal(MAX_FLASHES, 3);
-  const lim = new FlashLimiter();
-  const granted = [];
-  for (let i = 0; i < 2000; i++) if (lim.grant(i * 0.01)) granted.push(i * 0.01);
-  for (const t of granted) {
-    assert.ok(granted.filter((g) => g >= t && g < t + 1 - 1e-9).length <= 3, `window from ${t}`);
-  }
-  assert.ok(granted.length >= 55 && granted.length <= 60, `it still grants 3 a second: ${granted.length}`);
-  assert.equal(lim.grant(20), true, 'after a quiet spell a flash is allowed at once');
-});
-
-ok('the_director_grants_the_same_flashes_at_30_60_and_144_steps_a_second', () => {
-  // a request every 1/6 s (a time on every rate's grid), for 10 s, through the director's clock
-  const firings = (rate) => {
-    const d = createDirector();
-    const raw = new Features().raw;
-    const values = new Features().values;
-    const out = [];
-    for (let i = 1; i <= rate * 10; i++) {
-      d.step(1 / rate, { frame: null, raw, values, now: 0 });
-      if (i % (rate / 6) === 0 && d.flash()) out.push(Math.round((i * 6) / rate));
+ok('no_flash_is_refused_at_any_tempo_up_to_200_bpm_and_every_peak_flashes_on_full', () => {
+  // a peak on every beat (one hit's flag per beat), 30 s, at 120 to 200 bpm and at every step rate:
+  // none refused, none dropped for the old 0.4 s gap, the count the music's own (a beat is 0.3 s at 200)
+  for (const bpm of [120, 140, 174, 200]) {
+    for (const rate of [30, 60, 144]) {
+      const beat = 60 / bpm;
+      const d = createDirector();
+      const feat = new Features();
+      const raw = { ...feat.raw, peak: 1 };
+      const peaks = [];
+      let next = 0;
+      for (let i = 0; i < rate * 30; i++) {
+        const t = (i + 1) / rate;
+        const hit = t >= next - 1e-9;
+        if (hit) next += beat;
+        const f = hit ? frame({ t: t * 1000, levels: [100, 100, 255, 255], bpm }) : null;
+        peaks.push(...d.step(1 / rate, { frame: f, raw: hit ? raw : { ...raw, peak: 0 }, values: feat.values, now: 0 })
+          .filter((e) => e.type === 'peak'));
+      }
+      const beats = Math.floor(30 / beat);
+      assert.ok(peaks.length >= beats - 1, `${bpm} bpm at ${rate}: ${peaks.length} peaks of ${beats} beats`);
+      assert.ok(peaks.every((p) => p.flash === true), `${bpm} bpm at ${rate}: a peak without its flash`);
     }
-    return out;
-  };
-  const ref = firings(30);
-  assert.ok(ref.length >= 28 && ref.length <= 32, `3 of every 6 requests: ${ref.length}`);
-  for (const rate of [60, 144]) assert.deepEqual(firings(rate), ref, `same firings at ${rate}`);
-  for (const t of ref) assert.ok(ref.filter((g) => g >= t && g < t + 6).length <= 3, 'never over 3 in a second');
+  }
 });
 
-ok('peaks_and_drops_carry_the_limiters_answer', () => {
-  // peaks every 0.4 s want 2.5 a second: all granted; then flash() asked for in between takes the
-  // others' share, so a later peak is refused
-  const d = createDirector();
-  const raw = { ...new Features().raw, peak: 1 };
-  const values = new Features().values;
-  const peaks = [];
-  for (let i = 0; i < 400; i++) {
-    const f = i % 41 === 0 ? frame({ t: i * 10, levels: [100, 100, 255, 255] }) : null;
-    const events = d.step(0.01, { frame: f, raw: f ? raw : { ...raw, peak: 0 }, values, now: i * 10 });
-    if (i === 42) d.flash();
-    if (i === 43) d.flash();
-    peaks.push(...events.filter((e) => e.type === 'peak'));
+ok('a_clipping_master_is_no_strobe_off_the_beat_the_peak_gap_follows_the_tempo', () => {
+  // the peak flag held on every frame for 30 s: peaks come 0.8 of a beat apart, not at the frame rate
+  for (const bpm of [100, 140, 174, 200]) {
+    for (const rate of [30, 60]) {
+      const d = createDirector();
+      const feat = new Features();
+      const raw = { ...feat.raw, peak: 1 };
+      const at = [];
+      for (let i = 0; i < rate * 30; i++) {
+        const t = (i + 1) / rate;
+        const f = frame({ t: t * 1000, levels: [100, 100, 255, 255], bpm });
+        for (const e of d.step(1 / rate, { frame: f, raw, values: feat.values, now: 0 })) if (e.type === 'peak') at.push(d.state.time);
+      }
+      const gap = Math.min(0.4, 0.8 * 60 / bpm);
+      for (let i = 1; i < at.length; i++) assert.ok(at[i] - at[i - 1] >= gap - 1e-9, `${bpm} bpm at ${rate}: ${at[i] - at[i - 1]}`);
+      assert.ok(at.length <= 30 / gap + 1 && at.length >= 30 / (gap + 2 / rate) - 1, `${bpm} bpm at ${rate}: ${at.length} peaks`);
+    }
   }
-  assert.equal(peaks.length, 10);
-  assert.ok(peaks.some((p) => !p.flash), 'one is refused for a flash granted just before');
-  assert.equal(peaks[0].flash, true);
-  const all = peaks.filter((p) => p.flash).length;
-  assert.ok(all < 10);
+});
+
+ok('the_director_has_no_limiter_to_ask', () => {
+  const d = createDirector();
+  assert.equal(d.flash, undefined);
 });
 
 // ---- the explore keys (0.40.0 task 3.10) ----
@@ -437,28 +436,31 @@ ok('a_seed_depends_only_on_the_track_the_set_and_the_world', () => {
   assert.equal(d.state.seed, second, 'the same track and world, the same seed: frame(seed, t) is the seed’s alone');
 });
 
-ok('an_explore_effect_is_one_peak_or_morph_through_the_flash_limiter_and_none_flashes_when_flashing_is_off', () => {
+ok('an_explore_effect_is_one_peak_or_morph_and_flashes_on_full_only_however_often_it_is_asked', () => {
   const d = createDirector();
   quiet(d, 1);
   d.explore('effect');
   const peak = quiet(d, 0.1).filter((e) => e.type === 'peak');
   assert.equal(peak.length, 1);
-  assert.equal(peak[0].flash, true, 'the limiter granted it');
+  assert.equal(peak[0].flash, true, 'Full flashes');
   assert.equal(peak[0].explore, true);
   d.explore('effect');
   assert.equal(quiet(d, 0.1).filter((e) => e.type === 'morph').length, 1, 'the next effect is the other one');
-  // the limiter's three grants a second are shared with every other flash
+  // ten peak effects in a second, all flash
   const l = createDirector();
   quiet(l, 1);
-  for (let i = 0; i < MAX_FLASHES; i++) assert.equal(l.flash(), true);
-  l.explore('effect');
-  assert.equal(quiet(l, 0.05).find((e) => e.type === 'peak').flash, false, 'no fourth flash in the second');
-  // reduced motion or Still: the page says flash false, and the limiter keeps its grants
+  let flashes = 0;
+  for (let i = 0; i < 20; i++) {
+    l.explore('effect');
+    const e = quiet(l, 0.05).find((x) => x.type === 'peak');
+    if (e && e.flash === true) flashes++;
+  }
+  assert.equal(flashes, 10, 'every peak effect of twenty asks flashes');
+  // reduced motion or Calm or Still: the page says flash false
   const r = createDirector();
   quiet(r, 1);
   r.explore('effect', { flash: false });
   assert.equal(quiet(r, 0.1).find((e) => e.type === 'peak').flash, false);
-  assert.equal(r.flash(), true);
   const u = createDirector();
   u.explore('nonsense');
   assert.deepEqual(quiet(u, 1).filter((e) => e.type === 'peak' || e.type === 'reseed'), []);

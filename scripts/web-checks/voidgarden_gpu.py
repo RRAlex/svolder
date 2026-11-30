@@ -16,7 +16,7 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   the_probe_keeps_the_faster_tier            WebGPU cell: `?vg-probe=slow-<tier>` (that tier draws every sixth frame):
                                              the other is the scene's, kept with its key, read back unmeasured
   the_palette_is_the_covers                  the fake host's cover drawn 32x32: the scene's pair is palette.js's for it
-  the_audio_is_read_at_k_not_0               bands, spectrum and wave uploaded twice, read in a render at k != 0: the second upload
+  the_audio_is_read_at_k_not_0               bands and spectrum uploaded twice, read in a render at k != 0: the second upload
   a_neighbour_read_follows_the_uploads       a compute-written buffer follows two uploads; a CPU-written one is refused
   the_frame_is_reproducible_and_seeded       `driver.frame(7, 2)` twice the same statistics, another seed differs
   the_pixels_show_the_scene                  `driver.pixels()` has lit pixels of the live scene
@@ -24,7 +24,7 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   the_hero_stays_whole_over_the_scaled_backdrop  the frame at (7, 20) on the canvas at the top step and at the
                                              backdrop's last step (share 0.5): the hero's box (`driver.heroAt`) as bright,
                                              every part of the frame lit as much; again after a resize
-  the_analysis_is_held_only_while_shown      one holder shown; none 2 s after the page is hidden; one again
+  the_analysis_is_held_only_while_shown      the wave stream (the scene's) has one holder shown, the plain one none; none 2 s after the page is hidden; one again
   no_gpu_shows_the_still_and_the_keys_write  the still SVG, the quiet line, steps still sent, the volume key writes
   the_palette_reads_as_its_hex               three palette hexes through `lib.colour`, within 2/255; raw floats are not
   a_neighbour_read_needs_the_pbo_path        `lib.neighbours` gives the neighbour sums; a plain read is the spike's WebGL2 fault
@@ -309,8 +309,10 @@ def the_composite(b, d, cell, resize=False):
     """The hero and the beacons are drawn at the canvas's size over the backdrop drawn at its share: the
     frame at the backdrop's last step keeps the hero's box (around `driver.heroAt()`) as bright and
     every band of the frame as lit (a front pass that lost the hero, or a quad that lost the
-    backdrop, fails here)."""
-    load(b, d)
+    backdrop, fails here). The river is off (`vg-debug=noriver`): its light pulses (the ripples' thin rings
+    reflected beside the hero, 0.41.0 4.1) are drawn finer at a full share than at half, by design, so
+    they would count as the hero's own change."""
+    load(b, d, '?theme=voidgarden&vg-debug=noriver')
     scene_tier(b)
     if resize:
         b.page(SHRINK)
@@ -348,8 +350,9 @@ BACKDROP_STEPS = 18
 
 
 def the_analysis(b, cell):
-    held = '__core.analysis.holders'
+    held = '__core.analysisWave.holders'
     check(f'[{cell}] one holder while the scene shows', poll(lambda: b.page(held) == 1, 10.0), b.page(held))
+    check(f'[{cell}] and the plain stream stays shut', b.page('__core.analysis.holders') == 0)
     b.page(HIDE)
     check(f'[{cell}] none after the page is hidden', poll(lambda: b.page(held) == 0, 8.0), b.page(held))
     b.page(SHOW)
@@ -466,14 +469,12 @@ GPU_CASES = """(async () => {
   const px32 = gpu.target(AW, 1);
   const x = S.int(S.screenCoordinate.x.floor());
   const sceneA = quad(S.vec3(aud.bandL(x.mul(7).add(1)), aud.bandR(x.mul(7).add(1)), aud.spectrum(x.mul(2).add(1))));
-  const sceneB = quad(S.vec3(aud.wave(x.mul(8).add(3)), aud.wave(S.int(255).sub(x.mul(8))), 0));
   const unit = new T.OrthographicCamera(-1, 1, 1, -1, -1, 1);
   const byteAt = (px, c) => Array.from({ length: AW }, (_, i) => px[i * 4 + c]);
   out.audio = { reads: [] };
   for (const salt of [1, 2]) {
-    aud.set({ left: fill(240, salt), right: fill(240, salt + 5), bins: fill(64, salt + 9), samples: fill(256, salt + 13) });
+    aud.set({ left: fill(240, salt), right: fill(240, salt + 5), bins: fill(64, salt + 9) });
     const a = await gpu.read(sceneA, unit, px32);
-    const b = await gpu.read(sceneB, unit, px32);
     const idx = [...Array(AW).keys()];
     const want = (n, f, salt2) => idx.map((i) => Math.round(255 * val(f(i), salt2)));
     const worst = (got, w) => Math.max(...got.map((g, i) => Math.abs(g - w[i])));
@@ -482,8 +483,6 @@ GPU_CASES = """(async () => {
       l: worst(byteAt(a, 0), want(0, (i) => i * 7 + 1, salt)),
       r: worst(byteAt(a, 1), want(0, (i) => i * 7 + 1, salt + 5)),
       bin: worst(byteAt(a, 2), want(0, (i) => i * 2 + 1, salt + 9)),
-      w1: worst(byteAt(b, 0), want(0, (i) => i * 8 + 3, salt + 13)),
-      w2: worst(byteAt(b, 1), want(0, (i) => 255 - i * 8, salt + 13)),
       sample: byteAt(a, 0).slice(0, 6),
     });
   }
@@ -529,8 +528,8 @@ def gpu_cases(b, d, cell):
         check(f'[{cell}] a plain neighbour read is wrong on WebGL2 (why the helper is there)',
               nb['plain'] != nb['want'], nb)
     for second in [got['audio']['reads'][1]]:
-        check(f'[{cell}] bandL(k), bandR(k), spectrum(k), wave(k) read the second upload at k != 0',
-              all(second[k] <= 1 for k in ('l', 'r', 'bin', 'w1', 'w2')), got['audio'])
+        check(f'[{cell}] bandL(k), bandR(k), spectrum(k) read the second upload at k != 0',
+              all(second[k] <= 1 for k in ('l', 'r', 'bin')), got['audio'])
     nt = got['neighbourTwice']
     check(f'[{cell}] a neighbour read of a CPU-written buffer is refused (it would read the first upload)',
           'threw' in nt['cpu'], nt['cpu'])

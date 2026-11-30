@@ -11,8 +11,8 @@
 // pass reads); sparks leave the hero's place on each hit. The ground is `ctx.terrain` (`height`,
 // `riverX`), flat when the land layer has not set it. Optional seams the context may carry:
 // `ctx.hero.at` (`{ x, y, z, size }`, where the sparks leave from; else ahead of the camera) and
-// `ctx.fx` (the limiter the layers share when the frame hands no `flash`, made on first use).
-// A frame carries the director's `events`, `director`, `section` and `flash` (its limiter).
+// `ctx.fx` (the layers' shared scratch).
+// A frame carries the director's `events`, `director`, `section`.
 //
 //   BEACON                       the numbers of the placement
 //   placeBeacons({ seed, cells, terrain, kinds, near })   the members of the clusters in `cells`
@@ -20,13 +20,14 @@
 //   unfold(beat, calm)           the stone rings' lean, continuous across the 8-bar flips
 //   packStatic(members, slots)   the per-slot arrays the compute passes read
 //   countsOf(q, caps)            how many eruption and spark particles are drawn
+//   eruptSlice(count, at)        the quarter of the eruption pool the next eruption spawns into
 //   heightsOf(terrain, at)       the heights table an eruption lands on
 //   beaconsLayer(ctx)            the layer factory
 
 import { hashStr, mulberry } from '../rng.js';
 import { shading } from './sky.js';
 import {
-  createMix, createSurge, eventsOf, flashOf, grooveOf,
+  createMix, createSurge, eventsOf, grooveOf,
 } from '../tsl/post.js';
 
 const TAU = Math.PI * 2;
@@ -43,7 +44,7 @@ export const BEACON = Object.freeze({
 
 /** The particle pools: 520 eruption particles and 260 sparks, their gravity and drag. */
 export const POOLS = Object.freeze({
-  eruptions: 520, sparks: 260, gravity: 9, drag: 0.8, landedS: 0.6, eruptGapS: 3,
+  eruptions: 520, sparks: 260, gravity: 9, drag: 0.8, landedS: 0.6, eruptGapS: 0.25, slices: 4,
 });
 
 const FLAT = Object.freeze({ height: () => 0, riverX: () => 0 });
@@ -96,13 +97,22 @@ export function worldKinds(seed, world = 0) {
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
-/** Whether an event erupts: a drop's entry, or a peak in a drop, past the gap. The director's own
- * grant (`e.flash`, true or false) decides; only an eruption-to-be without the field asks the
- * frame's gate (`ask()`), so a beat, a kick or a hat never uses up a grant. */
-export function erupts(e, { section, gapOk, ask }) {
+/** Whether an event erupts: a drop's entry, or a peak in a drop, past the gap. No flash limit: it
+ * erupts unless the director marked it no flash (`e.flash === false`, an explore effect outside
+ * Full); a beat, a kick or a hat never erupts. */
+export function erupts(e, { section, gapOk }) {
   const entry = e.type === 'section' && e.section === 'drop';
   const peak = e.type === 'peak' && section === 'drop';
-  return (entry || peak) && gapOk && (e.flash === true || (e.flash === undefined && ask()));
+  return (entry || peak) && gapOk && e.flash !== false;
+}
+
+/** The slice of the eruption pool the next eruption spawns into: a quarter of the `count` drawn,
+ * rotating from `at`, so a new eruption never cuts the previous fountains off mid-flight (the
+ * last three stay alive: particles live 1.6 to 3.4 s). Returns `{ start, n, next }`. */
+export function eruptSlice(count, at) {
+  const n = Math.max(1, Math.floor(count / POOLS.slices));
+  const start = count > 0 ? at % count : 0;
+  return { start, n, next: count > 0 ? (start + n) % count : 0 };
 }
 
 /** The most particles of the two pools drawn under the budget's share `q` and the caps. */
@@ -271,9 +281,8 @@ export function placeBeacons({
  * cluster (6) and the cluster's size (6). */
 export const BITS = Object.freeze({ kind: 0, lm: 3, wet: 5, wq: 6, j: 11, n: 17 });
 
-/** The width class of `w` (a width of 0.7 to 1.3, or a side, -1 or 1) and back. */
+/** The width class of `w` (a width of 0.7 to 1.3, or a side, -1 or 1). */
 export const widthClass = (w) => Math.round((w + 1) * 10);
-export const classWidth = (q) => q / 10 - 1;
 
 /** The integers of a member as one float. */
 export const packInts = (m) => m.kind + m.lm * 2 ** BITS.lm + m.wet * 2 ** BITS.wet
@@ -860,7 +869,7 @@ export const beaconsLayer = (ctx) => {
     // the table's centre and the eruption's origin
     patch: U(new T.Vector3()),
     origin: U(new T.Vector3()),
-    count: U(POOLS.eruptions), salt: U(0), dt: U(0),
+    count: U(POOLS.eruptions), salt: U(0), dt: U(0), eruptStart: U(0), eruptN: U(POOLS.eruptions),
     sparkAt: U(new T.Vector3()), sparkStart: U(0), sparkN: U(0), sparkSize: U(2), sparkHi: U(0),
     sparkCount: U(POOLS.sparks), sparkSalt: U(0), bal: U(0),
   };
@@ -893,11 +902,13 @@ export const beaconsLayer = (ctx) => {
     const el = lib.h11(key.mul(2.11).add(3)).mul(1.1).add(0.35);
     const sp = lib.h11(key.mul(3.7).add(9)).mul(22).add(6);
     const life = lib.h11(key.mul(5.3).add(1)).mul(1.8).add(1.6);
-    const live = i.lessThan(fx.count);
-    ePos.element(instanceIndex).assign(vec4(fx.origin.x, fx.origin.y.add(0.5), fx.origin.z,
-      select(live, life, float(0))));
-    eVel.element(instanceIndex).assign(vec4(cos(a).mul(cos(el)).mul(sp).mul(0.55), sin(el).mul(sp),
-      sin(a).mul(cos(el)).mul(sp).mul(0.55), 0));
+    // only the slice this eruption owns is respawned; the others fly on
+    const rel = mod(i.sub(fx.eruptStart).add(fx.count), fx.count);
+    If(rel.lessThan(fx.eruptN), () => {
+      ePos.element(instanceIndex).assign(vec4(fx.origin.x, fx.origin.y.add(0.5), fx.origin.z, life));
+      eVel.element(instanceIndex).assign(vec4(cos(a).mul(cos(el)).mul(sp).mul(0.55), sin(el).mul(sp),
+        sin(a).mul(cos(el)).mul(sp).mul(0.55), 0));
+    });
   })().compute(POOLS.eruptions);
 
   const eruptStep = S.Fn(() => {
@@ -997,7 +1008,7 @@ export const beaconsLayer = (ctx) => {
   const surge = createSurge();
   const seenPeak = { peak: 0 };
   const state = {
-    seed: null, first: null, terrain: null, spawnAt: -1e9, erupts: 0, sparksAt: 0, sparkSeq: 0,
+    seed: null, first: null, terrain: null, spawnAt: -1e9, erupts: 0, eruptsAt: 0, sparksAt: 0, sparkSeq: 0,
     members: [], eruptions: 0, spinWas: 0, kinds: null,
   };
 
@@ -1051,7 +1062,7 @@ export const beaconsLayer = (ctx) => {
       mix6.reset();
       surge.reset();
       seenPeak.peak = 0;
-      Object.assign(state, { spawnAt: -1e9, sparksAt: 0, pendingSpawn: false });
+      Object.assign(state, { spawnAt: -1e9, eruptsAt: 0, sparksAt: 0, pendingSpawn: false });
       state.clear = true;
       place(seed, state.cam ?? 0);
     },
@@ -1064,6 +1075,10 @@ export const beaconsLayer = (ctx) => {
       fx.patch.value.set(x, 0, z);
       fx.origin.value.set(x, ground, z);
       fx.salt.value = ++state.erupts;
+      const slice = eruptSlice(fx.count.value, state.eruptsAt);
+      fx.eruptStart.value = slice.start;
+      fx.eruptN.value = slice.n;
+      state.eruptsAt = slice.next;
       state.pendingSpawn = true;
     },
 
@@ -1105,22 +1120,21 @@ export const beaconsLayer = (ctx) => {
         state.clear = false;
       }
 
-      // the particles: the events call for an eruption (a drop's entry, a peak in a drop, once
-      // every few seconds) and for sparks (a hit); the limiter gates the eruptions
+      // the particles: the events call for an eruption (a drop's entry, a peak in a drop, at most
+      // four a second, each into its own quarter of the pool) and for sparks (a hit)
       const counts = countsOf(frame.budget?.q ?? 1, caps);
       fx.count.value = counts.eruptions;
       fx.sparkCount.value = counts.sparks;
       eruptions.count = counts.eruptions;
       sparks.count = counts.sparks;
       fx.dt.value = dt;
-      const flash = flashOf(ctx, frame);
       const hero = ctx.hero?.at ?? null;
       let burst = 0;
       let hi = 0;
       for (const e of events) {
         if (calm) break;
         const gapOk = frame.t - state.spawnAt > POOLS.eruptGapS;
-        if (erupts(e, { section: groove.section, gapOk, ask: () => flash(frame.t) })) {
+        if (erupts(e, { section: groove.section, gapOk })) {
           state.spawnAt = frame.t;
           const at = eruptAt(frame, terrain);
           api.erupt(at.x, at.z, at.y);

@@ -20,6 +20,7 @@ fn a_view_round_trips() {
             title: "Song".into(),
             artist: "Artist".into(),
             album: "Album".into(),
+            genre: vec!["Jazz".into()],
             player: "Spotify".into(),
             status: "playing".into(),
             length_us: Some(200_000_000),
@@ -51,6 +52,7 @@ fn a_frame_view_makes_the_frame_it_came_from() {
         beat: true,
         bpm: Some(118),
         phase: 200,
+        wave: [0; svolder_host::WAVE_LEN],
     };
     frame.left[0] = 255;
     frame.right[239] = 17;
@@ -67,6 +69,36 @@ fn a_frame_view_makes_the_frame_it_came_from() {
     assert_eq!(short.to_frame(), None);
 }
 
+/// The wave is absent from the wire while empty (the bytes a joined TUI is sent stay as they
+/// were, and an old peer reads the frame), and a filled one survives the trip.
+#[test]
+fn a_frame_view_skips_an_empty_wave() {
+    let frame = svolder_host::Frame {
+        capture_ms: 5,
+        left: [0; 240],
+        right: [0; 240],
+        levels: [0; 4],
+        beat: false,
+        bpm: None,
+        phase: 0,
+        wave: [3; svolder_host::WAVE_LEN],
+    };
+    let view = FrameView::from(&frame);
+    assert!(view.wave.is_empty());
+    let json = serde_json::to_string(&view).unwrap();
+    assert!(!json.contains("wave"), "{json}");
+    let old: FrameView = serde_json::from_str(&json).unwrap();
+    assert_eq!(old, view);
+    let filled = FrameView {
+        wave: vec![-5; svolder_host::WAVE_LEN],
+        ..view
+    };
+    let json = serde_json::to_string(&filled).unwrap();
+    let back: FrameView = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, filled);
+    assert_eq!(back.to_frame().unwrap().wave, [-5; svolder_host::WAVE_LEN]);
+}
+
 /// A daemon from before the cover hash sends a track with no `cover`, and a front end from
 /// before it drops the field it does not know: both read as no art.
 #[test]
@@ -81,4 +113,22 @@ fn a_track_with_no_cover_field_is_a_track_with_no_art() {
     };
     let wire = serde_json::to_string(&new).unwrap();
     assert!(wire.contains(r#""cover":"0123456789abcdef""#), "{wire}");
+}
+
+/// A track with no genre has none on the wire (so an older TUI or daemon reads it as before), a
+/// genre list round-trips, and a track from before the field parses with none.
+#[test]
+fn a_genre_is_a_list_that_is_absent_when_empty() {
+    let old: PlayingView = serde_json::from_str(r#"{"title":"Song","status":"playing"}"#).unwrap();
+    assert!(old.genre.is_empty());
+    let line = serde_json::to_string(&old).unwrap();
+    assert!(!line.contains("genre"), "{line}");
+    let new = PlayingView {
+        genre: vec!["Jazz".into(), "Bebop".into()],
+        ..PlayingView::default()
+    };
+    let wire = serde_json::to_string(&new).unwrap();
+    assert!(wire.contains(r#""genre":["Jazz","Bebop"]"#), "{wire}");
+    let back: PlayingView = serde_json::from_str(&wire).unwrap();
+    assert_eq!(back, new);
 }

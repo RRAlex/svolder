@@ -1057,11 +1057,11 @@ its `version` answer; an older daemon sends no hint and a front end shows what i
 
 `host` (`{"cmd":"host"}`) answers what the daemon knows of the computer's music player and the route
 its sound takes to the default sink:
-`{"result":"host","available":true,"playing":{"title":…,"artist":…,"album":…,"player":…,"status":"playing","length_us":…,"progress":{"position_us":…,"rate_milli":1000,"read_at_ms":…},"cover":"<hash>"},"route":{"sink":{…},"player":{…},"player_match":"pid","others_mixing":0,"host_eq":true,"stages":{"eq":true,"crossfeed":false,"speakers":false}},"now_ms":…}`.
+`{"result":"host","available":true,"playing":{"title":…,"artist":…,"album":…,"genre":["…"],"player":…,"status":"playing","length_us":…,"progress":{"position_us":…,"rate_milli":1000,"read_at_ms":…},"cover":"<hash>"},"route":{"sink":{…},"player":{…},"player_match":"pid","others_mixing":0,"host_eq":true,"stages":{"eq":true,"crossfeed":false,"speakers":false}},"now_ms":…}`.
 `available` is `false` (and nothing else but `now_ms` follows) when the host side is off: `[host]
 enabled = false`, `SVOLDER_HOST=off` in the daemon's environment, or no session bus. `playing` is
-absent while there is no player. `route.player_match` says how the stream was found: `pid`, `name`,
-`assumed`, `elsewhere`, `not_found`, `no_player` or `no_mpris` (no MPRIS player is followed and one
+absent while there is no player; its `genre` (a list) is absent when the player gave none.
+`route.player_match` says how the stream was found: `pid`, `name`, `assumed`, `elsewhere`, `not_found`, `no_player` or `no_mpris` (no MPRIS player is followed and one
 running stream into the sink is taken). `route.stages` (`eq`, `crossfeed`, `speakers`) says which
 stages of the computer's filter chain play when `host_eq` is true and the daemon's EQ view can vouch
 for them; it is `null` otherwise, and a client then says only that a chain is on. The daemon reads
@@ -1262,7 +1262,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.40.0 on /run/user/1000/svolder.sock
+daemon: 0.41.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day

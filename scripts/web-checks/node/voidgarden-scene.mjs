@@ -44,7 +44,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value));
 function rig(model, { prefs = {} } = {}) {
   const p = domPage('<div id="voidgarden"><canvas id="vg-scene"></canvas><div id="vg-hud"></div></div>');
   const seen = { holders: 0, opened: 0, loop: null, watch: null, set: [] };
-  const control = new AbortController();
+  const control = new p.window.AbortController();
   const core = {
     prefs: {
       get: (key, fallback) => (key in prefs ? prefs[key] : fallback),
@@ -201,6 +201,22 @@ await ok('the_driver_answers_the_tier_once_the_renderer_is_up_and_a_forced_draw_
   assert.equal(r.document.getElementById('vg-still'), null, 'a GPU scene has no still');
   r.seen.loop.resize(1280, 800, 2);
   assert.deepEqual(f.log.sizes.at(-1), [2240, 1400], 'the backing store at density 1.75');
+});
+
+await ok('the_layers_get_the_feeds_step_and_the_tracks_page_model_for_the_marks', async () => {
+  const f = fakes();
+  const r = rig(() => PAGES.base);
+  const wired = r.wire(f.seams);
+  void wired;
+  await tick();
+  r.seen.loop.resize(1280, 800, 1);
+  r.draw(0.1, 1);
+  r.draw(0.1, 1.1);
+  const frame = f.log.updates.at(-1);
+  assert.ok(frame.live, 'the feed step reaches the layers as live');
+  assert.ok(frame.live.features && typeof frame.live.features.l === 'number', 'the features');
+  assert.ok(frame.live.bands?.left && frame.live.bands?.right, 'the bands');
+  assert.equal(frame.track?.headline, PAGES.base.host.track.headline, 'the page model track');
 });
 
 await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then_back_up', async () => {
@@ -831,6 +847,64 @@ await ok('the_camera_comes_nearer_with_the_volume_and_the_rig_is_a_function_of_s
   assert.deepEqual(a.cam, b.cam);
   const c = spin(60, 5, { cues: { weak: true }, aspect: 1.6 }, 12);
   assert.notEqual(c.u.static, a.u.static, 'another seed, another static');
+});
+
+await ok('the_pointer_on_the_canvas_reaches_the_rig_as_follow_swing_and_flood_and_the_chrome_gives_none', async () => {
+  const f = fakes();
+  const r = rig(() => PAGES.base);
+  const clock = { now: 1000 };
+  const wired = r.wire({ ...f.seams, clock: () => clock.now, camera: { shot: 'plain' } });
+  assert.ok(wired.driver.perf().pointer, 'the driver tells the pointer for the checks');
+  await tick();
+  const canvas = r.document.getElementById('vg-scene');
+  const chrome = r.document.getElementById('vg-hud');
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 800, height: 400 });
+  const send = (el, type, init = {}) => {
+    const e = new r.window.MouseEvent(type, { bubbles: true, clientX: 0, clientY: 0, ...init });
+    for (const [k, v] of Object.entries({ pointerId: 1, pointerType: 'mouse', ...init })) Object.defineProperty(e, k, { value: v });
+    el.dispatchEvent(e);
+  };
+  let seconds = 0;
+  const frames = (count) => { for (let i = 0; i < count; i++) { seconds += 1 / 30; clock.now += 33; r.draw(1 / 30, seconds); } };
+  frames(60);
+  const rest = f.log.updates.at(-1).cam.lookX;
+  send(chrome, 'pointermove', { clientX: 780, clientY: 20 });
+  frames(60);
+  near(f.log.updates.at(-1).cam.lookX, rest, 0.05, 'the pointer on the chrome: no follow');
+  send(canvas, 'pointermove', { clientX: 780, clientY: 20 });
+  frames(60);
+  assert.ok(f.log.updates.at(-1).cam.lookX - rest > 1, `the pointer on the canvas leans the camera (${f.log.updates.at(-1).cam.lookX - rest})`);
+  send(canvas, 'pointerleave');
+  frames(120);
+  near(f.log.updates.at(-1).cam.lookX, rest, 0.2, 'the pointer out of the canvas: the follow eases back');
+  // a drag swings, a release springs back
+  // the camera's offset from the flight's own place (the flight itself moves on)
+  const off = () => { const { cam } = f.log.updates.at(-1); return Math.hypot(cam.z - cam.anchorZ, cam.y - cam.anchorY); };
+  assert.equal(off(), 0, 'no swing at rest');
+  send(canvas, 'pointerdown', { clientX: 400, clientY: 200 });
+  send(canvas, 'pointermove', { clientX: 700, clientY: 200 });
+  frames(30);
+  assert.ok(off() > 2, `a drag swings the camera round (${off()})`);
+  send(canvas, 'pointerup', { clientX: 700, clientY: 200 });
+  frames(45);
+  near(off(), 0, 1e-6, 'and a release springs it back in 1.2 s');
+  // a click floods (Full has no limit)
+  const level = () => f.log.updates.at(-1).u.flood;
+  assert.equal(level(), 0);
+  send(canvas, 'pointerdown', { clientX: 400, clientY: 200 });
+  clock.now += 100;
+  send(canvas, 'pointerup', { clientX: 400, clientY: 200 });
+  frames(6);
+  assert.ok(level() > 0.5, `a click lights the scene (${level()})`);
+  frames(60);
+  assert.equal(level(), 0, 'and it is out within 1.5 s');
+  // a seed's frame does not see it
+  send(canvas, 'pointerdown', { clientX: 400, clientY: 200 });
+  clock.now += 100;
+  send(canvas, 'pointerup', { clientX: 400, clientY: 200 });
+  frames(3);
+  await wired.driver.frame(7, 0.5);
+  assert.equal(f.log.updates.at(-1).u.flood ?? 0, 0, 'a frame of a seed carries no flood');
 });
 
 await ok('a_readbacks_statistics_count_lit_pixels_and_their_places', async () => {

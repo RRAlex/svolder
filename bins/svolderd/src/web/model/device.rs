@@ -775,6 +775,9 @@ pub(crate) struct TrackModel {
     pub(crate) headline: String,
     pub(crate) artist: String,
     pub(crate) album: String,
+    /// The genres; absent when the player gave none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) genre: Vec<String>,
     pub(crate) source: String,
     /// `playing`, `paused` or `stopped`.
     pub(crate) status: &'static str,
@@ -855,6 +858,7 @@ impl From<&Playing> for PlayingModel {
                 headline: track.headline.clone(),
                 artist: track.artist.clone(),
                 album: track.album.clone(),
+                genre: track.genre.clone(),
                 source: track.source.clone(),
                 status: track.status,
                 cover: track.cover.clone(),

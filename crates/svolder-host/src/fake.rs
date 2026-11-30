@@ -1052,6 +1052,7 @@ mod tests {
             beat: true,
             bpm: Some(120),
             phase: 9,
+            wave: [0; crate::WAVE_LEN],
         };
         let mut capture = FakeFrames::new();
         let held = capture.clone();

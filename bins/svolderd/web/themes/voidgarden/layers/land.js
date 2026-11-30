@@ -22,6 +22,9 @@
 import { hashStr, mulberry } from '../rng.js';
 import { grooveOf } from '../tsl/post.js';
 import { createLandCache } from './land-cache.js';
+import {
+  LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedLand, createMorph, createWall,
+} from './land-morph.js';
 import { shading } from './sky.js';
 
 /** The water's height: land under it is river bed. */
@@ -64,6 +67,33 @@ export const ARCHETYPES = Object.freeze([
     wf: 0.7 },
 ]);
 
+/** The land types, one per world from the seed (the archetype's shape under it): `d` the weights of
+ * dunes, ice shelves, floating islands and blocks (read by the height), `m` the weights of the art
+ * modes wireframe, contour lines and glyph field (read by the colour), `over` the archetype's
+ * numbers it sets (terraces and canyon use the ones the archetypes already have). 0 is the plain
+ * archetype. */
+export const LANDS = Object.freeze([
+  { name: 'plain', word: LAND_WORDS[0], d: [0, 0, 0, 0], m: [0, 0, 0, 0] },
+  { name: 'dunes', word: LAND_WORDS[1], d: [1, 0, 0, 0], m: [0, 0, 0, 0] },
+  { name: 'terraces', word: LAND_WORDS[2], d: [0, 0, 0, 0], m: [0, 0, 0, 0],
+    over: { a2: 1.1, b2: 3.5 } },
+  { name: 'canyon', word: LAND_WORDS[3], d: [0, 0, 0, 0], m: [0, 0, 0, 0],
+    over: { b0: 1, b2: 3, c0: 0.8, a1: 0 } },
+  { name: 'ice shelves', word: LAND_WORDS[4], d: [0, 1, 0, 0], m: [0, 0, 0, 0] },
+  { name: 'floating islands', word: LAND_WORDS[5], d: [0, 0, 1, 0], m: [0, 0, 0, 0] },
+  { name: 'wireframe', word: LAND_WORDS[6], d: [0, 0, 0, 0], m: [1, 0, 0, 0] },
+  { name: 'contour lines', word: LAND_WORDS[7], d: [0, 0, 0, 0], m: [0, 1, 0, 0] },
+  { name: 'blocks', word: LAND_WORDS[8], d: [0, 0, 0, 1], m: [0, 0, 0, 0] },
+  { name: 'glyph field', word: LAND_WORDS[9], d: [0, 0, 0, 0], m: [0, 0, 1, 0] },
+]);
+
+/** The ids of the land types a seed draws from: plain three times, so a world is often as the
+ * archetype made it. */
+const LAND_BAG = Object.freeze([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+/** The id of the land type a `?vg-debug=land:<word>` names, or -1. */
+export const landOfWord = (word) => LANDS.findIndex((l) => l.word === word);
+
 /** The tree pairs: share of kind A, kind A, kind B (the shore kind), size. Kinds: 0 pine,
  * 1 cypress, 2 broadleaf, 3 bare, 4 palm, 5 crystal, 6 willow. */
 export const FLORA = Object.freeze([
@@ -96,6 +126,12 @@ function bagNext(bag, list, rng, avoid) {
 }
 
 const indices = (n) => Array.from({ length: n }, (_, i) => i);
+
+const NO_EVENTS = Object.freeze([]);
+
+/** The cell of the blocks land (units; not a multiple of a half, which the cache's texel centres and steps land on) and the height a block steps by. */
+const BLOCK = 2.37;
+const BLOCK_H = 1.2;
 
 /** The float lattice hash of two numbers, in [0, 1): what places a tree in a cell (a hash of the
  * shape a GPU computes without an integer, whose last digits differ from one GPU to the next, so
@@ -155,7 +191,7 @@ const RIVER_F = Object.freeze([0.0105, 0.023, 0.0047]);
  * the noise's lattice hash: the integer one the GPU reproduces bit for bit, or a stand-in (the node
  * proof hands in the reference terrain's float hash to compare against its heights).
  */
-export function createTerrain(seed, { hash = latticeHash } = {}) {
+export function createTerrain(seed, { hash = latticeHash, lands = true, forceLand = -1 } = {}) {
   const r = mulberry(hashStr(`rv${seed}`));
   const riv = [r() * TAU, r() * TAU, r() * TAU, 16 + r() * 12];
   const ter = [1 / (34 + r() * 10), 24 + r() * 10, 26 + r() * 12, 4.6 + r() * 2];
@@ -169,7 +205,34 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
     const A = ARCHETYPES[arch];
     const b = A.b.slice();
     if (A.b[1]) b[1] = rng() < 0.5 ? -1 : 1;
-    return { arch, name: A.name, a: A.a.slice(), b, c: A.c.slice(), wf: A.wf, flora };
+    return {
+      arch, name: A.name, a: A.a.slice(), b, c: A.c.slice(), wf: A.wf, flora, land: 0,
+      landName: LANDS[0].name, d: [0, 0, 0, 0], m: [0, 0, 0, 0],
+    };
+  };
+  // the land type: its own stream and bag, so the archetypes and trees a seed draws stay as they
+  // were; `lands: false` is the plain archetype (the reference terrain's)
+  const landRng = mulberry(hashStr(`rl${seed}`));
+  const landBag = [];
+  const landOf = (e, id) => {
+    const L = LANDS[id];
+    e.land = id;
+    e.landName = L.name;
+    e.d = L.d.slice();
+    e.m = L.m.slice();
+    const o = L.over;
+    if (o) {
+      if (o.a1 !== undefined) e.a[1] = o.a1;
+      if (o.a2 !== undefined) e.a[2] = o.a2;
+      if (o.b0 !== undefined) e.b[0] = o.b0;
+      if (o.b2 !== undefined) e.b[2] = o.b2;
+      if (o.c0 !== undefined) e.c[0] = o.c0;
+    }
+    return e;
+  };
+  const drawLand = (avoid) => {
+    if (forceLand >= 0) return forceLand;
+    return lands ? bagNext(landBag, LAND_BAG, landRng, avoid) : 0;
   };
   // the first two entries draw as the first world does: the side behind, the tree pair, the side
   // ahead; both take the second tree pair of the bag
@@ -179,6 +242,9 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
   const sideAhead = make(first, r, 0);
   sideBehind.flora = bagNext(floraBag, floraIds, r, pair);
   sideAhead.flora = sideBehind.flora;
+  const firstLand = drawLand(-1);
+  landOf(sideBehind, firstLand);
+  landOf(sideAhead, firstLand);
   const chain = [sideBehind, sideAhead];
   const next = mulberry(hashStr(`rw${seed}`));
   const nextFlora = [];
@@ -190,7 +256,8 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
     while (chain.length <= k) {
       const prev = chain[chain.length - 1];
       const arch = bagNext(archBag, archIds, next, prev.arch);
-      chain.push(make(arch, next, bagNext(nextFlora, floraIds, next, prev.flora)));
+      chain.push(landOf(make(arch, next, bagNext(nextFlora, floraIds, next, prev.flora)),
+        drawLand(prev.land)));
     }
     return chain[k];
   }
@@ -204,6 +271,11 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
   const ar = [0, 0, 0, 0];
   const ar2 = [0, 0, 0, 0];
   const ar3 = [0, 0, 0, 0];
+  const ar4 = [0, 0, 0, 0];
+  const ar5 = [0, 0, 0, 0];
+  // the drift's knobs (land-morph.js), rounded to 1 / MORPH_Q: the land cache redraws on a change
+  const mo = [0, 0, 0, 0];
+  const morph = { v: mo, key: 0, n: 0 };
   const nz = [0, 0, 0];
   const lo = [0, 0, 0];
 
@@ -213,6 +285,8 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
       ar[i] = lerp(ref.A.a[i], ref.B.a[i], w);
       ar2[i] = lerp(ref.A.b[i], ref.B.b[i], w);
       ar3[i] = lerp(ref.A.c[i], ref.B.c[i], w);
+      ar4[i] = lerp(ref.A.d[i], ref.B.d[i], w);
+      ar5[i] = lerp(ref.A.m[i], ref.B.m[i], w);
     }
   }
 
@@ -239,8 +313,11 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
     const reg = 0.65 + 0.6 * noise2(z * 0.0023, sz, lo, hash);
     const amp = ter[1] * reg * (1 + 0.8 * ar2[0]);
     const bw = ter[3] * (1 + ar[1] * 3);
-    let px = x * ter[0] + sz;
-    let py = z * ter[0] + sz;
+    // blocks: the noise is read at the centre of a cell, so the ground steps in squares
+    const qx = ar4[3] > 0.01 ? lerp(x, (Math.floor(x / BLOCK) + 0.5) * BLOCK, ar4[3]) : x;
+    const qz = ar4[3] > 0.01 ? lerp(z, (Math.floor(z / BLOCK) + 0.5) * BLOCK, ar4[3]) : z;
+    let px = qx * ter[0] + sz;
+    let py = qz * ter[0] + sz;
     let a = 0;
     let b = 1;
     let ddx = 0;
@@ -283,6 +360,45 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
       const rk = ar3[0] * sst(0.05, 0.022, rv) * sst(0.15, 0.6, wall);
       h = lerp(h, -3.5 + rv * 20, rk);
     }
+    return shaped(h, x, z, wall, sz);
+  }
+
+  /** The land type's shapes and the drift on `h`: dunes, ice shelves, floating islands, blocks, then
+   * the morph's ridges, flood and terrace steps. Each is skipped at a weight of zero (the GPU's
+   * twin skips it too). */
+  function shaped(hIn, x, z, wall, sz) {
+    let h = hIn;
+    if (ar4[0] > 0.01) {
+      const u = (x * 0.55 + z * 0.3) * 0.045
+        + 2.2 * noise2(x * 0.007 + sz + 60, z * 0.007 + sz + 60, lo, hash);
+      const t = TAU * u;
+      const dune = Math.pow(0.5 + 0.5 * Math.sin(t + 0.9 * Math.sin(t)), 1.6);
+      const crest = 7 * (0.6 + 0.8 * noise2(x * 0.004 + sz + 80, z * 0.004 + sz + 80, lo, hash));
+      h = lerp(h, 1.2 + crest * dune, ar4[0] * wall);
+    }
+    if (ar4[1] > 0.01) {
+      const g = noise2(x * 0.0055 + sz + 90, z * 0.0055 + sz + 90, lo, hash) * 4.2;
+      const shelf = 2.5 + 3.5 * (Math.floor(g) + sst(0.88, 1, g - Math.floor(g)));
+      const rv = Math.abs(noise2(x * 0.03 + sz + 95, z * 0.03 + sz + 95, lo, hash) - 0.5);
+      h = lerp(h, shelf - 5 * sst(0.03, 0.01, rv), ar4[1] * wall);
+    }
+    if (ar4[2] > 0.01) {
+      const q = noise2(x * 0.009 + sz + 110, z * 0.009 + sz + 110, lo, hash);
+      const mask = sst(0.535, 0.55, q);
+      const top = 20 + 8 * noise2(x * 0.02 + sz + 130, z * 0.02 + sz + 130, lo, hash);
+      h = lerp(h, -3 + (top + 3) * mask, ar4[2] * wall);
+    }
+    if (ar4[3] > 0.01) h = lerp(h, Math.floor(h / BLOCK_H) * BLOCK_H, ar4[3]);
+    if (mo[0] > 0) {
+      const rn = Math.abs(noise2(x * 0.01 + mo[3] * 0.1 + sz + 140, z * 0.01 + mo[3] * 0.04 + sz + 150,
+        lo, hash) - 0.5);
+      h += mo[0] * MORPH_AMOUNT.ridge * sst(0.14, 0, rn) * wall;
+    }
+    if (mo[1] > 0) h -= mo[1] * MORPH_AMOUNT.flood * sst(9, 1.5, h);
+    if (mo[2] > 0 && h >= 1) {
+      const hs = h / 6;
+      h = lerp(h, 6 * (Math.floor(hs) + sst(0.55, 1, hs - Math.floor(hs))), mo[2]);
+    }
     return h;
   }
 
@@ -302,6 +418,19 @@ export function createTerrain(seed, { hash = latticeHash } = {}) {
     entry,
     refAt,
     blendAt,
+    morph,
+    /** Set the drift's knobs (the four of land-morph.js): each rounded to 1 / MORPH_Q, `morph.key`
+     * a number that changes with them (the land cache redraws on it). */
+    setMorph(v) {
+      let key = 0;
+      for (let i = 0; i < 4; i++) {
+        const q = Math.round(clamp(v[i]) * MORPH_Q);
+        mo[i] = q / MORPH_Q;
+        key = key * (MORPH_Q + 1) + q;
+      }
+      if (key !== morph.key) morph.n++;
+      morph.key = key;
+    },
     heightWith,
     riverX: riverXAt,
     riverS: (z) => riverSAt(refAt(z), z),
@@ -416,7 +545,7 @@ export function terrainNodes(ctx) {
   const v4 = () => uniform(new T.Vector4());
   const W = {
     riv: v4(), ter: v4(), ter2: v4(), arA: v4(), arB: v4(), ar2A: v4(), ar2B: v4(), ar3A: v4(),
-    ar3B: v4(), arZ: uniform(0),
+    ar3B: v4(), ar4A: v4(), ar4B: v4(), ar5A: v4(), ar5B: v4(), mo: v4(), arZ: uniform(0),
   };
   const nodes = { W, lattice, nd2, forWorld: (world) => terrainFns(world, { S, sst, nd2 }) };
   Object.assign(nodes, nodes.forWorld(W));
@@ -438,7 +567,10 @@ function terrainFns(W, { S, sst, nd2 }) {
   /** The world's blend at `z`: `{ ar, ar2, ar3 }` as vec4 nodes. */
   const blend = (z) => {
     const w = sst(W.arZ.add(FLIP), W.arZ.sub(FLIP), z);
-    return { ar: mix(W.arA, W.arB, w), ar2: mix(W.ar2A, W.ar2B, w), ar3: mix(W.ar3A, W.ar3B, w) };
+    return {
+      ar: mix(W.arA, W.arB, w), ar2: mix(W.ar2A, W.ar2B, w), ar3: mix(W.ar3A, W.ar3B, w),
+      ar4: mix(W.ar4A, W.ar4B, w), ar5: mix(W.ar5A, W.ar5B, w),
+    };
   };
   const riverSIn = (ar, ar2, z) => ar.x.mul(W.ter.w).mul(3.4)
     .mul(sst(0.36, 0.68, nd2(vec2(z.mul(ar2.w), W.ter2.z.mul(1.7).add(3))).x));
@@ -453,23 +585,27 @@ function terrainFns(W, { S, sst, nd2 }) {
     const ar = b.ar.toVar();
     const ar2 = b.ar2.toVar();
     const ar3 = b.ar3.toVar();
+    const ar4 = b.ar4.toVar();
     const c = riverX(z).toVar();
     const s = riverSIn(ar, ar2, z).toVar();
     const reg = nd2(vec2(z.mul(0.0023), W.ter2.z)).x.mul(0.6).add(0.65).toVar();
     const amp = W.ter.y.mul(reg).mul(ar2.x.mul(0.8).add(1)).toVar();
     const bw = W.ter.w.mul(ar.y.mul(3).add(1)).toVar();
-    return { ar, ar2, ar3, c, s, reg, amp, bw };
+    return { ar, ar2, ar3, ar4, mo: W.mo, c, s, reg, amp, bw };
   };
   /** The height at (x, z) given the terms of z: `top` octaves of noise, or (with `oct` a float
    * node) the first `oct` of them, the rest skipped, so a far pixel pays for fewer. */
   const heightFrom = (x, z, zt, top, oct = null) => {
     const sz = W.ter2.z;
-    const { ar, ar2, ar3, c, s, reg, amp, bw } = zt;
+    const { ar, ar2, ar3, ar4, mo, c, s, reg, amp, bw } = zt;
     const dx = x.sub(c).toVar();
     const dr = min(abs(dx.sub(s)), abs(dx.add(s))).toVar();
     const isl = sst(s.sub(W.ter.w.mul(0.5)), s.sub(W.ter.w.mul(1.5)), abs(dx))
       .mul(sst(W.ter.w.mul(1.1), W.ter.w.mul(2.2), s));
-    const p = vec2(x.mul(W.ter.x).add(sz), z.mul(W.ter.x).add(sz)).toVar();
+    // blocks: the noise is read at the centre of a cell, so the ground steps in squares
+    const qx = mix(x, floor(x.div(BLOCK)).add(0.5).mul(BLOCK), ar4.w);
+    const qz = mix(z, floor(z.div(BLOCK)).add(0.5).mul(BLOCK), ar4.w);
+    const p = vec2(qx.mul(W.ter.x).add(sz), qz.mul(W.ter.x).add(sz)).toVar();
     const a = float(0).toVar();
     const d = vec2(0, 0).toVar();
     for (let i = 0; i < top; i++) {
@@ -525,6 +661,46 @@ function terrainFns(W, { S, sst, nd2 }) {
       const rk = ar3.x.mul(sst(0.05, 0.022, rv)).mul(sst(0.15, 0.6, wall));
       h.assign(mix(h, rv.mul(20).sub(3.5), rk));
     });
+    // the land type's shapes, then the drift's (the mirror's `shaped`)
+    const at = (sx, sy, ox, oy) => nd2(vec2(sx.mul(ox[0]).add(sz).add(ox[1]), sy.mul(oy[0])
+      .add(sz).add(oy[1]))).x;
+    If(ar4.x.greaterThan(0.01), () => {
+      const u = x.mul(0.55).add(z.mul(0.3)).mul(0.045)
+        .add(at(x, z, [0.007, 60], [0.007, 60]).mul(2.2));
+      const t = u.mul(TAU);
+      const dune = pow(sin(t.add(sin(t).mul(0.9))).mul(0.5).add(0.5), 1.6);
+      const crest = at(x, z, [0.004, 80], [0.004, 80]).mul(0.8).add(0.6).mul(7);
+      h.assign(mix(h, crest.mul(dune).add(1.2), ar4.x.mul(wall)));
+    });
+    If(ar4.y.greaterThan(0.01), () => {
+      const g = at(x, z, [0.0055, 90], [0.0055, 90]).mul(4.2);
+      const shelf = floor(g).add(sst(0.88, 1, fract(g))).mul(3.5).add(2.5);
+      const rv = abs(at(x, z, [0.03, 95], [0.03, 95]).sub(0.5));
+      h.assign(mix(h, shelf.sub(sst(0.03, 0.01, rv).mul(5)), ar4.y.mul(wall)));
+    });
+    If(ar4.z.greaterThan(0.01), () => {
+      const mask = sst(0.535, 0.55, at(x, z, [0.009, 110], [0.009, 110]));
+      const top = at(x, z, [0.02, 130], [0.02, 130]).mul(8).add(20);
+      h.assign(mix(h, top.add(3).mul(mask).sub(3), ar4.z.mul(wall)));
+    });
+    If(ar4.w.greaterThan(0.01), () => {
+      h.assign(mix(h, floor(h.div(BLOCK_H)).mul(BLOCK_H), ar4.w));
+    });
+    If(mo.x.greaterThan(0), () => {
+      const rn = abs(nd2(vec2(
+        x.mul(0.01).add(mo.w.mul(0.1)).add(sz).add(140),
+        z.mul(0.01).add(mo.w.mul(0.04)).add(sz).add(150),
+      )).x.sub(0.5));
+      h.addAssign(mo.x.mul(MORPH_AMOUNT.ridge).mul(sst(0.14, 0, rn)).mul(wall));
+    });
+    If(mo.y.greaterThan(0), () => {
+      h.subAssign(mo.y.mul(MORPH_AMOUNT.flood).mul(sst(9, 1.5, h)));
+    });
+    If(mo.z.greaterThan(0), () => {
+      const hs2 = h.div(6);
+      const stepped = floor(hs2).add(sst(0.55, 1, fract(hs2))).mul(6);
+      h.assign(mix(h, stepped, mo.z.mul(step(1, h))));
+    });
     return h;
   };
   const heights = new Map();
@@ -551,6 +727,11 @@ function writeWorld(W, terrain, z) {
   W.ar2B.value.set(...ref.B.b);
   W.ar3A.value.set(...ref.A.c);
   W.ar3B.value.set(...ref.B.c);
+  W.ar4A.value.set(...ref.A.d);
+  W.ar4B.value.set(...ref.B.d);
+  W.ar5A.value.set(...ref.A.m);
+  W.ar5B.value.set(...ref.B.m);
+  W.mo.value.set(...terrain.morph.v);
   W.arZ.value = ref.arZ;
   return ref;
 }
@@ -565,6 +746,15 @@ export const landLayer = (ctx) => {
     Fn, vec2, vec3, max, normalize, uniform, varying, positionLocal, positionGeometry,
   } = S;
   let terrain = createTerrain(0);
+  // the drift of the height field and the hue of the walls, per song (land-morph.js)
+  const asked = askedLand(globalThis.location?.search);
+  const momentIn = { section: null, events: [], calm: false, settled: true };
+  let drive = createMorph(0);
+  let wall = createWall(0);
+  let wallSection = null;
+  let wallEase = wall.t;
+  let lastTime = null;
+  const wallC = uniform(new T.Color());
   // the terrain's height, normal and material noise, drawn into textures as the flight reaches them
   const cache = createLandCache(ctx, nodes, sh);
   // the seam the other layers place by: it delegates, so it survives a reseed
@@ -580,6 +770,18 @@ export const landLayer = (ctx) => {
      * budget's), so a check can thin the rings and keep the shading's octaves. */
     pin: null,
     get world() { return terrain.refAt(0); },
+    /** For the checks: draw `next` (a createTerrain, with its own land types and drift) in place of
+     * the seed's. A `build` takes the seed's again. */
+    use(next) {
+      terrain = next;
+      ctx.terrain = seam;
+      writeWorld(W, terrain, 0);
+    },
+    /** The song's drift (land-morph.js `createMorph`) and the walls' hue (`createWall`). */
+    get morph() { return drive; },
+    get wall() { return wall; },
+    /** The walls' colour uniform now (the palette's two blended by the section's hue). */
+    wallColour: wallC,
     /** The terrain cache (its levels and what it has drawn), for the checks. */
     cache,
     /** For the checks: true shades the land straight from the terrain per fragment (the cache's
@@ -639,7 +841,7 @@ export const landLayer = (ctx) => {
     const vRel = varying(vec2(positionGeometry.x.add(uRel.x), positionGeometry.z.add(uRel.y)),
       'vRel');
     const colour = (direct) => Fn(() => terrainColour({
-      ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist,
+      ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
     }))();
     material.colorNode = colour(false);
     // the checks' reference: the same material reading the terrain per fragment, made when asked
@@ -686,6 +888,29 @@ export const landLayer = (ctx) => {
     gr.value.set(0, g.bar, g.energy * am, 0);
     groove.colour.value.copy(ctx.u.colA.value);
   };
+  /** The song's moments: a new section takes a new hue for the walls, and with the section and the
+   * director's morph events moves the height field's drift (in the scene's seconds, so a pause or
+   * Still holds it). The mirror and the GPU take the drift's applied knobs only when the cache has
+   * redrawn the last step. */
+  const moments = (frame) => {
+    const now = frame.u?.time ?? 0;
+    const dt = lastTime === null ? 0 : Math.min(0.25, Math.max(0, now - lastTime));
+    lastTime = now;
+    const section = frame.section ?? frame.director?.section ?? null;
+    if (section !== wallSection) {
+      if (wallSection !== null) wall.next();
+      wallSection = section;
+    }
+    wallEase += (wall.t - wallEase) * (1 - Math.exp(-dt / 1.5));
+    wallC.value.copy(ctx.u.colA.value).lerpHSL(ctx.u.colB.value, wallEase);
+    // under load (the budget has thinned the rings) the drift holds: a step redraws the cache
+    momentIn.section = section;
+    momentIn.events = frame.events ?? NO_EVENTS;
+    momentIn.calm = (frame.u?.calm ?? 0) > 0.5;
+    momentIn.settled = cache.settled() && (frame.budget?.rings ?? 1) >= 0.75;
+    const moved = drive.step(dt, momentIn);
+    if (moved) terrain.setMorph(drive.applied);
+  };
   const fit = (share) => {
     for (const r of rings) {
       if (r.share === share) continue;
@@ -707,7 +932,13 @@ export const landLayer = (ctx) => {
       hero.at.value.w = 0;
       groove.rip.value.set(0, 0, 9, 0);
       ripple.kn = null;
-      terrain = createTerrain(seed);
+      const word = asked.land ? landOfWord(asked.land) : -1;
+      terrain = createTerrain(seed, { forceLand: word });
+      drive = createMorph(seed, { forced: asked.morph });
+      wall = createWall(seed);
+      wallSection = null;
+      wallEase = wall.t;
+      lastTime = null;
       ctx.terrain = seam;
       writeWorld(W, terrain, 0);
       fit(1);
@@ -715,6 +946,7 @@ export const landLayer = (ctx) => {
     update(frame) {
       const { cam, budget } = frame;
       sh.sync(frame);
+      moments(frame);
       ctx.land.sync(frame);
       lightFromHero(frame);
       const share = budget?.rings ?? 1;
@@ -798,10 +1030,63 @@ function directSample({
   };
 }
 
+/** The art modes of a land type over the lit colour `col`: wireframe (palette lines on a dark land),
+ * contour lines, a glyph field, and the blocks' edges. Each is weighted by the blended world's
+ * weight, so a flip between worlds crossfades. */
+function artModes({
+  S, sh, nodes, ctx, col, bz, vW, h, dist, n,
+}) {
+  const { sst } = sh;
+  const { u } = ctx;
+  const {
+    float, mix, abs, min, max, step, smoothstep, floor, fract,
+  } = S;
+  let out = col;
+  const wire = bz.ar5.x;
+  const contour = bz.ar5.y;
+  const glyph = bz.ar5.z;
+  const blocks = bz.ar4.w;
+  // wireframe: a world grid of 3 units, the line a pixel or so wide at any distance
+  const gp = vW.xz.div(3);
+  const gd = abs(fract(gp.add(0.5)).sub(0.5));
+  const wdt = dist.mul(0.0012).add(0.012);
+  const wline = float(1).sub(sst(0, wdt, min(gd.x, gd.y))).mul(smoothstep(280, 60, dist));
+  const wcol = mix(u.colA, u.colB, sst(0, 18, h)).mul(u.high.mul(0.8).add(1.1));
+  out = mix(out, out.mul(0.16).add(wcol.mul(wline)), wire);
+  // contour lines: every 1.8 units of height, about a pixel wide (the height a pixel spans is the
+  // slope times the distance times a pixel's angle)
+  const hv = h.div(1.8);
+  const fw = float(1).sub(n.y.mul(n.y)).sqrt().div(max(n.y, 0.15)).mul(dist).mul(0.0016).div(1.8);
+  const cd = abs(fract(hv.add(0.5)).sub(0.5));
+  const cline = float(1).sub(sst(0, fw.mul(1.1).add(0.004), cd)).mul(sst(0, 0.6, h));
+  const ccol = mix(u.colB, u.colA, sst(0, 20, h)).mul(u.mid.mul(0.6).add(1.1));
+  out = mix(out, out.mul(0.22).add(ccol.mul(cline)), contour);
+  // the glyph field: cells of 1.4 units, each a 3 x 3 of bits that changes by its own clock
+  const cell = vW.xz.div(1.4);
+  const gid = floor(cell);
+  const gl = fract(cell);
+  const sub = floor(gl.mul(3));
+  const own = nodes.lattice(gid.x, gid.y);
+  const tick = floor(u.time.mul(1.2).add(own.mul(5)));
+  const bit = step(0.5, nodes.lattice(gid.x.mul(3).add(sub.x).add(tick.mul(7)), gid.y.mul(3).add(sub.y)));
+  const sf = fract(gl.mul(3));
+  const pip = sst(0, 0.2, sf.x).mul(sst(1, 0.8, sf.x)).mul(sst(0, 0.2, sf.y)).mul(sst(1, 0.8, sf.y));
+  const live = step(0.3, own).mul(smoothstep(110, 18, dist)).mul(step(0.2, h));
+  const gcol = mix(u.colA, u.colB, own).mul(u.mid.mul(1.1).add(0.6));
+  out = mix(out, out.mul(0.3).add(gcol.mul(bit).mul(pip).mul(live)), glyph);
+  // blocks: dark seams between the cells and a shade each
+  const bp = vW.xz.div(BLOCK);
+  const bd = abs(fract(bp.add(0.5)).sub(0.5));
+  const seam = float(1).sub(sst(0, dist.mul(0.0012).add(0.05), min(bd.x, bd.y)));
+  const shade = nodes.lattice(floor(bp.x), floor(bp.y)).sub(0.5).mul(0.35).add(1);
+  out = out.mul(float(1).sub(seam.mul(0.55).mul(blocks))).mul(mix(float(1), shade, blocks));
+  return out;
+}
+
 /** The terrain's colour at a point: rock, strata on steep faces, snow, grass on gentle ground, a
  * wet band at the shore, lit by the sun, the sky and the fill, then fogged. */
 function terrainColour({
-  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist,
+  ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
 }) {
   const { S, lib, u } = ctx;
   const { env, sst, nd2, fogCol, fog } = sh;
@@ -843,15 +1128,24 @@ function terrainColour({
   alb = mix(alb, vec3(0.1, 0.095, 0.085), float(1).sub(sst(0.4, 2.5, h)).mul(0.6));
   // strata on steep faces, grass on gentle ground, a wet band at the shore
   const sl = float(1).sub(n.y);
-  const cl = mix(vec3(0.035, 0.032, 0.03), vec3(0.15, 0.135, 0.12), c.st)
-    .mul(c.cl.mul(0.4).add(0.8));
+  const bz = nodes.blend(vW.z);
+  // the walls take the section's hue from the palette
+  const stone = mix(vec3(0.035, 0.032, 0.03), vec3(0.15, 0.135, 0.12), c.st);
+  const hued = mix(wallC.mul(0.1), wallC.mul(0.34), c.st);
+  const cl = mix(stone, hued, 0.8).mul(c.cl.mul(0.4).add(0.8));
   const rk = mix(alb, cl, sst(0.3, 0.62, sl).mul(float(1).sub(snow)));
-  const forest = nodes.blend(vW.z).ar3.w;
+  const forest = bz.ar3.w;
   const gr = sst(0.34, 0.16, sl).mul(sst(0.15, 1.3, h.sub(WATER_LEVEL)))
+    .mul(clamp(float(1).sub(bz.ar4.x.add(bz.ar4.y)), 0, 1))
     .mul(sst(W.ter2.y.sub(1), W.ter2.y.sub(8), h)).mul(clamp(forest.mul(1.4).add(0.25), 0, 1));
   const gc = env.grassC.mul(c.gc);
   alb = mix(rk, gc, gr.mul(float(1).sub(snow)))
     .mul(float(1).sub(sst(0.8, 0, h.sub(WATER_LEVEL)).mul(0.5))).mul(env.albT);
+  // dunes lie in sand and ice shelves in ice (flat tops and gentle faces)
+  alb = mix(alb, vec3(0.34, 0.26, 0.15).mul(env.albT),
+    bz.ar4.x.mul(sst(0.5, 0.85, n.y)).mul(sst(0.3, 1.2, h)).mul(0.75));
+  alb = mix(alb, vec3(0.55, 0.68, 0.8).mul(env.albT),
+    bz.ar4.y.mul(sst(0.55, 0.85, n.y)).mul(sst(0.8, 2.5, h)).mul(0.85));
   const sun = env.sunC.mul(env.sunI);
   const ambient = env.ambC.mul(n.y.mul(0.5).add(0.2).add(fill.mul(0.9))).mul(ao);
   const glare = pow(max(dot(vd, env.sunDir), 0), 5);
@@ -874,6 +1168,18 @@ function terrainColour({
     .mul(exp(rip.z.mul(-1.6))).mul(gv.z).mul(smoothstep(150, 40, dist));
   col = col.add(groove.colour.mul(0.04).add(alb.mul(groove.colour).mul(0.5)).mul(band));
   col = col.mul(gv.z.mul(0.07).mul(cos(gv.y.mul(6.2831853))).add(1));
+  const lit = col.toVar();
+  // the art modes and the blocks' seams cost nothing in a world that has none
+  If(bz.ar5.x.add(bz.ar5.y).add(bz.ar5.z).add(bz.ar4.w).greaterThan(0.001), () => {
+    lit.assign(artModes({
+      S, sh, nodes, ctx, col, bz, vW, h, dist, n,
+    }));
+  });
+  col = lit;
+  // crossfeed on: a mist of the two palette colours blended lies along the river, stereo meeting
+  const dxr = vW.x.sub(nodes.riverX(vW.z));
+  const xmist = exp(dxr.div(18).pow(2).negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
+  col = col.add(mix(u.colA, u.colB, 0.5).mul(0.1).mul(xmist));
   col = fog(col, V, dist, vW.y, direct ? null : vMist);
   return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
 }

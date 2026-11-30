@@ -12,12 +12,17 @@
 //   paletteProgram(name, hueA, hueB, t)   the program's hues and saturation
 //   colourSpec(M, program)     the colours as [hue, saturation, lightness, scale]
 //   MOODS, MOOD_FOR, PROGRAMS  the tables
+//   (the light rig's cues, light-rig.js, turn the hues, the sun and the fog on a downbeat)
 //   shading(ctx)               the shared uniforms and TSL nodes (`ctx.env` holds the uniforms):
 //                              `{ env, sst, hs2, nd2, skyBase, fogCol, mistI, fog, sync, reset }`;
 //                              `sync(frame)` writes the light (every land layer's update calls it)
 //   skyLayer(ctx)              the layer factory
 
+import { ASKED } from '../debug.js';
 import { hashStr, mulberry } from '../rng.js';
+import {
+  createLightRig, litSpec, sunOf,
+} from './light-rig.js'; // 0.41.0 4.2
 
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -209,9 +214,6 @@ export function sunDirection(yaw, az, el) {
   return [Math.cos(el) * Math.sin(ya), Math.sin(el), -Math.cos(el) * Math.cos(ya)];
 }
 
-/** The scene's exposure follows the mood (the post chain's tone reads it). */
-export const exposureOf = (M) => M.ex;
-
 /** The depth the dome is drawn at, as a share of the far plane's: behind every fragment of the land
  * up to the far plane (a 24-bit depth at 400 units reads under 1 - 3e-7), in front of the clear. */
 const SKY_DEPTH = 0.9999999;
@@ -255,6 +257,9 @@ export function shading(ctx) {
     stars: uniform(0),
     lit: uniform(0),
     exposure: uniform(1),
+    fogT: uniform(new T.Color(1, 1, 1)), // 0.41.0 4.2: the fog cue's colour (unit luma) and how far it takes the fog
+    fogK: uniform(0),
+    moonOn: uniform(0), // 0.41.0 3.4 fix 1 hook (the mood's own moon is up: objects skip theirs)
   };
 
   /** Smoothstep from `a` to `b` at `x`, either way round (WGSL leaves a reversed one undefined). */
@@ -295,7 +300,11 @@ export function shading(ctx) {
     const glow = pow(sd, 5).mul(0.3).add(pow(sd, 48).mul(0.6));
     return c.add(env.sunC.mul(env.sunI).mul(env.glowI).mul(glow));
   };
-  const fogCol = (d) => skyBase(vec3(d.x, max(d.y, 0).mul(0.4).add(0.01), d.z)).mul(0.5);
+  const fogCol = (d) => {
+    const c = skyBase(vec3(d.x, max(d.y, 0).mul(0.4).add(0.01), d.z)).mul(0.5);
+    // the fog cue turns the fog to its own colour at the sky's brightness
+    return mix(c, env.fogT.mul(dot(c, vec3(0.2126, 0.7152, 0.0722))), env.fogK);
+  };
 
   /** A height layer of mist, patchy, summed along the view ray `V` (length `dist`) in four
    * steps. */
@@ -331,7 +340,10 @@ export function shading(ctx) {
 
   // the light's numbers are written by one function every land layer's update calls, so a hidden
   // sky leaves the others with the palette, the mood and the heading
-  const light = { mood: createMood({ seed: 0 }), yaw: null, last: null, program: PROGRAMS[0] };
+  const light = {
+    mood: createMood({ seed: 0 }), yaw: null, last: null, program: PROGRAMS[0], rig: createLightRig({ seed: 0 }),
+    events: null, input: { section: 'build', events: null, loud: 0, level: 1 }, sun: [0, 0],
+  };
   const tint = new T.Color();
   const hsl = { h: 0, s: 0, l: 0 };
   const paint = (target, [h, s, l, k]) => {
@@ -343,6 +355,10 @@ export function shading(ctx) {
     light.mood = createMood({ seed });
     light.program = PROGRAMS[Math.floor(mulberry(hashStr(`program:${seed}`))() * PROGRAMS.length)];
     env.mistY.value = 1.8 + mulberry(hashStr(`mist:${seed}`))() * 5;
+    light.rig = createLightRig({ seed, force: ASKED?.light ?? null });
+    // a held palette cue belongs to the old rig: a rebuilt frame starts on the cover's own pair
+    ctx.u.palShift = 0;
+    light.events = null;
     light.yaw = null;
     light.last = null;
   };
@@ -355,11 +371,25 @@ export function shading(ctx) {
     light.last = rig.time;
     mood.step(sdt, frame.section ?? null, rig.loud);
     const M = mood.M;
+    // the light rig: a downbeat's cue (each step's events once, whichever layer syncs first), the
+    // Motion level (1 Full, 0.5 Calm, 0 Still or reduced motion: the scene's wire writes `rig.u.light`)
+    const L = light.rig.L;
+    const events = frame.events ?? null;
+    const input = light.input;
+    input.section = frame.section ?? 'build';
+    input.events = events !== light.events ? events : null;
+    input.loud = rig.loud;
+    input.level = Number.isFinite(rig.light) ? rig.light : 1;
+    light.rig.step(sdt, input);
+    light.events = events;
+    // the palette cue turns u.colA and u.colB themselves (tsl/lib.js setUniforms, from this value the
+    // next frame), so every layer follows and the hues read here are already turned: no second shift
+    ctx.u.palShift = L.pal;
     // the colours: the palette pair's hues through the seed's program
     ctx.u.colA.value.getHSL(hsl, T.SRGBColorSpace);
     const a = hsl.h;
     ctx.u.colB.value.getHSL(hsl, T.SRGBColorSpace);
-    const spec = colourSpec(M, paletteProgram(light.program, a, hsl.h, rig.time));
+    const spec = litSpec(colourSpec(M, paletteProgram(light.program, a, hsl.h, rig.time)), L);
     paint(env.horC.value, spec.hor);
     paint(env.midC.value, spec.mid);
     paint(env.zenC.value, spec.zen);
@@ -377,24 +407,35 @@ export function shading(ctx) {
     env.albT.value.copy(tint).multiplyScalar(1 / Math.max(luma, 0.05)).lerp(WHITE(T), 0.55);
     env.sunI.value = Math.min(M.sun * (0.6 + 0.8 * rig.loud), 1.45);
     env.glowI.value = Math.min(M.glow * (0.7 + 0.7 * rig.loud + 0.4 * rig.mid), 1.35);
-    env.fogD.value = M.fog;
+    // a click's light (`flood`, 0 to 1) thickens the fog the light travels through
+    const flood = Number.isFinite(rig.flood) ? rig.flood : 0;
+    env.fogD.value = M.fog * (1 + 0.5 * flood);
+    env.fogK.value = L.fogK;
+    if (L.fogK > 0.001) {
+      tint.setHSL(fr(L.fog), 0.85, 0.5, T.SRGBColorSpace);
+      const fogLuma = 0.2126 * tint.r + 0.7152 * tint.g + 0.0722 * tint.b;
+      env.fogT.value.copy(tint).multiplyScalar(1 / Math.max(fogLuma, 0.05));
+    }
     env.mist.value = M.mist;
     env.cloud.value = M.cl;
     env.stars.value = M.st;
     env.lit.value = M.lit;
-    env.exposure.value = M.ex;
+    env.moonOn.value = M.moon; // 0.41.0 3.4 fix 1 hook
+    env.exposure.value = M.ex * (1 + 0.25 * flood);
     // the sun follows the river's heading, slowly
     const t = ctx.terrain;
     const target = t ? Math.atan2(t.riverX(cam.z - 150) - t.riverX(cam.z), 150) : 0;
     const follow = 1 - Math.exp(-sdt * 0.1);
     light.yaw = light.yaw === null ? target : light.yaw + (target - light.yaw) * follow;
-    const [x, y, z] = sunDirection(light.yaw, M.az, M.el);
+    const [sunAz, sunEl] = sunOf(M.az, M.el, L, light.sun);
+    const [x, y, z] = sunDirection(light.yaw, sunAz, sunEl);
     env.sunDir.value.set(x, y, z);
   };
 
   const shared = { env, sst, hs2, nd2, skyBase, fogCol, mistI, fog, lib, sync, reset };
   ctx.env = env;
   ctx.shading = shared;
+  ctx.lightRig = () => light.rig; // 0.41.0 4.2: the driver's readout of the light cues
   return shared;
 }
 

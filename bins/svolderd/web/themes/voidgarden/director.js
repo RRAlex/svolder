@@ -3,25 +3,25 @@
 // The scene's conductor, from the features: the beat (the frame's flags, tempo and phase through
 // the core's BeatClock), groove hits from band onsets, the section (intro, build, drop, break) with
 // hysteresis and a 3.5 s pending rule, morph and peak triggers, the track change's fade and new
-// seed, and the flash limiter. Pure: no DOM, no timers, no randomness; the clock is the sum of the
+// seed. Void Garden keeps no flash limit (a party screen): every peak and drop flashes on Full.
+// Pure: no DOM, no timers, no randomness; the clock is the sum of the
 // `dt` seconds handed to `step`, so the same input gives the same events at any step rate.
 //
 //   createDirector()       the conductor: `state` (live, read by the layers), `step(dt, input)`
 //                          returns the events of this step, `track(title, artist)` starts a
-//                          reseed, `flash()` asks the limiter, `reset()` starts afresh
-//   new FlashLimiter()     at most `MAX_FLASHES` grants in any `WINDOW_S` seconds
+//                          reseed, `reset()` starts afresh
 //
 // `step` input: `{ frame, raw, values, now, offsetMs, mute, pause }`: `frame` the newly decoded
 // frame or null, `raw` and `values` the features' raw and smoothed numbers, `now` the page clock in
 // ms and `offsetMs` the daemon's minus the page's (as `VizModel` has them).
+// `state.scope` is the scope's placement (scope.js `placementOf`), picked afresh when the seed or
+// the section changes, from the seed, the section, how many sections there have been
+// (`state.sections`) and the stereo width then.
 // Events: `{ type: 'beat' | 'kick' | 'snare' | 'hat' | 'peak' | 'morph' | 'section' | 'reseed', ... }`.
 
 import { BeatClock } from '../../core/viz-model.js';
 import { hashStr } from './rng.js';
-
-/** The most full-frame luminance flashes in any `WINDOW_S` seconds (WCAG 2.3.1). */
-export const MAX_FLASHES = 3;
-export const WINDOW_S = 1;
+import { placementOf } from './scope.js';
 
 /** The section's loudness thresholds: a candidate is entered past `ENTER` and left past `LEAVE`
  * (the gap is the hysteresis). */
@@ -40,8 +40,11 @@ const ONSET_MEAN_S = 1 / 3;
 const SNARE_DECAY = 6;
 const HAT_DECAY = 16;
 
-/** The least between two peaks, and between two morphs, seconds. */
+/** The least between two peaks, and between two morphs, seconds. A peak's gap follows the tempo (0.8 of
+ * a beat, at most 0.4 s, 0.4 s at the default 120 bpm): a peak on every beat to 200 bpm passes, and a
+ * clipping master that holds the flag is no strobe off the beat. */
 const PEAK_GAP_S = 0.4;
+export const peakGapOf = (bpm) => Math.min(PEAK_GAP_S, (0.8 * 60) / Math.max(bpm, 1));
 const MORPH_GAP_S = 3.5;
 const MORPH_FLUX = 0.55;
 
@@ -58,27 +61,6 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
-/** Grants flashes: at most `MAX_FLASHES` in any `WINDOW_S` seconds of the times asked at. */
-export class FlashLimiter {
-  constructor() {
-    this.grants = [];
-  }
-
-  /** Whether a flash at time `t` seconds (not before the last asked) is allowed; if so, it counts. */
-  grant(t) {
-    // a grant exactly `WINDOW_S` ago is outside the window (the epsilon keeps that true when the
-    // clock is a sum of steps)
-    this.grants = this.grants.filter((g) => t - g < WINDOW_S - 1e-9);
-    if (this.grants.length >= MAX_FLASHES) return false;
-    this.grants.push(t);
-    return true;
-  }
-
-  clear() {
-    this.grants = [];
-  }
-}
-
 /** The section's seeds as text: a track's title and artist, the same text the same seed. */
 export function seedOf(title, artist) {
   return (hashStr(`${title ?? ''}\u0000${artist ?? ''}`) % 10000) / 100;
@@ -86,7 +68,6 @@ export function seedOf(title, artist) {
 
 export function createDirector() {
   const clock = new BeatClock();
-  const limiter = new FlashLimiter();
   const hits = [0, 1, 2].map(() => ({ since: 9, mean: 0, prev: 0, amp: 0 }));
   let state;
   let pendingSeed;
@@ -106,7 +87,6 @@ export function createDirector() {
     effects = 0;
     asked = null;
     clock.clear();
-    limiter.clear();
     for (const h of hits) Object.assign(h, { since: 9, mean: 0, prev: 0, amp: 0 });
     pendingSeed = null;
     frameGap = 1 / 30;
@@ -122,12 +102,16 @@ export function createDirector() {
       pending: null,
       pendingFor: 0,
       sawDrop: false,
+      sections: 0,
+      scope: 'above',
+      scopeSeed: null,
+      scopeSection: null,
+      scopeSections: null,
       morph: 0,
       morphs: 0,
       lastMorph: -9,
       lastPeak: -9,
       peak: 0,
-      over: 0,
       seed: 0,
       fade: 1,
       fadeDir: 0,
@@ -160,10 +144,11 @@ export function createDirector() {
     state.pendingFor += dt;
     if (state.pendingFor <= SECTION.PENDING_S) return;
     state.section = want;
+    state.sections++;
     state.pending = null;
     state.pendingFor = 0;
     if (want === 'drop') state.sawDrop = true;
-    events.push({ type: 'section', section: want, flash: want === 'drop' && limiter.grant(state.time) });
+    events.push({ type: 'section', section: want, flash: want === 'drop' });
   }
 
   function grooveStep(dt, frame, raw, still, events) {
@@ -224,11 +209,10 @@ export function createDirector() {
 
     // morph and peak
     if (!mute) {
-      if (frame && raw.peak && !pause && state.time - state.lastPeak > PEAK_GAP_S) {
+      if (frame && raw.peak && !pause && state.time - state.lastPeak > peakGapOf(state.bpm)) {
         state.lastPeak = state.time;
         state.peak = 1;
-        state.over = 1;
-        events.push({ type: 'peak', flash: limiter.grant(state.time) });
+        events.push({ type: 'peak', flash: true });
       }
       if (values.flux > MORPH_FLUX && state.time - state.lastMorph > MORPH_GAP_S) {
         state.lastMorph = state.time;
@@ -238,21 +222,29 @@ export function createDirector() {
       }
     }
     // an effect asked for from the page: one of the scene's two (a peak, a morph), the peak's flash
-    // through the same limiter as any other
+    // when the Motion level is Full
     if (asked) {
       const { flash } = asked;
       asked = null;
       if (effects++ % 2 === 0) {
         state.peak = 1;
-        events.push({ type: 'peak', flash: flash && limiter.grant(state.time), explore: true });
+        events.push({ type: 'peak', flash, explore: true });
       } else {
         state.morph = 1 - state.morph;
         state.morphs++;
         events.push({ type: 'morph', morph: state.morph, explore: true });
       }
     }
-    state.over = Math.max(0, state.over - dt * 2.5);
     state.peak *= Math.exp(-dt * 3);
+    if (state.seed !== state.scopeSeed || state.section !== state.scopeSection || state.sections !== state.scopeSections) {
+      state.scope = placementOf({
+        seed: state.seed, section: state.section, count: state.sections,
+        width: values?.width ?? 0.5, prev: state.scopeSeed === null ? null : state.scope,
+      });
+      state.scopeSeed = state.seed;
+      state.scopeSection = state.section;
+      state.scopeSections = state.sections;
+    }
 
     // the track change: fade out, take the new seed at black, fade back in
     if (state.fadeDir < 0) {
@@ -314,10 +306,6 @@ export function createDirector() {
       pendingSeed = salt === 0 && world === 0 ? base
         : (hashStr(`${base}\u0000${salt}\u0000${world}`) % 10000) / 100;
       state.fadeDir = -1;
-    },
-    /** Whether a full-frame flash may be drawn now (the limiter's, whichever the Motion level). */
-    flash() {
-      return limiter.grant(state.time);
     },
   };
 }

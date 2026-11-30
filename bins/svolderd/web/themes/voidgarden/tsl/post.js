@@ -3,7 +3,8 @@
 // The post chain, written in TSL on a `RenderPipeline`: the scene pass, a bright pass and two
 // blur levels (the second is the halation), an anamorphic streak, and one composite with the
 // chromatic split, barrel, heat haze, VHS bleed, datamosh, pixel sort, the 1-bit grade, the
-// barcode strips, film grain and the anti-banding dither. Each effect has its own strength
+// lens (a style inside a shape, tsl/lens.js; the barcode strips are its Ikeda style at the sides),
+// film grain and the anti-banding dither. Each effect has its own strength
 // uniform, so the budget and the bisect switches drop one at a time.
 //
 // The pure half (no GPU, imported by the node checks): which effects there are, which ones the
@@ -12,9 +13,8 @@
 //
 //   EFFECTS, GRIT, BLOOM2       the effect names; the grit ones; the bloom's second octave's
 //   mixOf(section)              the director's mix of a section: `{ bg, exposure, lift }`
-//   eventsOf(ctx, frame, state)  the frame's events, a peak carrying whether it was granted a flash
-//   createSurge()               the beacons' surge on a granted peak
-//   flashOf(ctx, frame)         the flash gate the accents, the eruptions and the post layer share
+//   eventsOf(ctx, frame, state)  the frame's events, a peak carrying whether it flashes
+//   createSurge()               the beacons' surge on a peak that flashes
 //   grooveOf(frame)             the groove a frame carries (the director's), or the one its numbers
 //                               give: `{ kick, snare, hat, energy, bar, down, beat, bpm, kn, sn,
 //                               section }`
@@ -25,16 +25,16 @@
 //   BACK_LAYER, PRIME_LAYER     the camera layers of the backdrop and of the quad that lays it under
 //                               the rest
 
-import { FlashLimiter } from '../director.js';
+import { createLens, createLensUniforms } from './lens.js';
 
 /** The post effects, each with a strength uniform of its own. */
 export const EFFECTS = Object.freeze([
   'bloom', 'halation', 'anamorphic', 'chroma', 'grain', 'vhs', 'mosh', 'sort', 'barcode', 'dither',
-  'barrel', 'haze',
+  'barrel', 'haze', 'lens',
 ]);
 
 /** What the budget turns off first (its `grit` step), and the bloom's second octave (its next). */
-export const GRIT = Object.freeze(['vhs', 'mosh', 'sort', 'barcode']);
+export const GRIT = Object.freeze(['vhs', 'mosh', 'sort', 'barcode', 'lens']);
 export const BLOOM2 = Object.freeze(['halation']);
 
 /** The director's mix by section: the beacons' gain (the gain a section lets the lights run at),
@@ -44,6 +44,11 @@ const MIX = Object.freeze({
   build: { bg: 0.8, exposure: 1, lift: 0.04 },
   drop: { bg: 1, exposure: 1.1, lift: 0.1 },
   break: { bg: 0.6, exposure: 0.9, lift: 0 },
+});
+
+/** The lens when the frame hands none in: at rest (layers/lens.js `createLens().state` has the rest). */
+const IDLE_LENS = Object.freeze({
+  style: 1, shape: 8, amt: 0, pure: 0, r: 0.2, cx: 0.5, cy: 0.5, rot: 0, ph: 0, pulse: 0,
 });
 
 /** The mix of `section` (an unknown one reads as a build). */
@@ -80,34 +85,25 @@ export function grooveOf(frame) {
   };
 }
 
-/** The flash gate of a frame, `(t) => granted`: the wire's (`frame.flash`, the director's own
- * limiter) when it hands one in, else one limiter the layers of this scene share (`ctx.fx`), so
- * the accents and the eruptions together never pass the limiter's count. */
-export function flashOf(ctx, frame) {
-  if (typeof frame.flash === 'function') return frame.flash;
-  ctx.fx ??= { limiter: new FlashLimiter() };
-  return (t) => ctx.fx.limiter.grant(t);
-}
-
-/** The director's events of a frame, each peak carrying whether a flash was granted for it. With
- * the director's events (`frame.events`) the grant is the director's own (`e.flash`); without
- * them a peak is made from a rise of the rig's peak number and asks the frame's gate once (the
- * answer is kept for the other layers of the same frame). */
+/** The director's events of a frame, each peak carrying whether it flashes (`flash`). With
+ * the director's events (`frame.events`) the field is the director's own (false only for an explore
+ * effect asked for outside Full); without them a peak is made from a rise of the rig's peak number
+ * and flashes (kept for the other layers of the same frame). */
 export function eventsOf(ctx, frame, state) {
   if (Array.isArray(frame.events)) return frame.events;
   const peak = frame.u?.peak ?? 0;
   const rose = peak > 0.6 && peak > state.peak + 0.2;
   state.peak = peak;
   if (!rose) return [];
-  ctx.fx ??= { limiter: new FlashLimiter() };
+  ctx.fx ??= {};
   const memo = ctx.fx.peaks;
   if (memo && memo.t === frame.t && memo.peak === peak) return memo.events;
-  const events = [{ type: 'peak', flash: flashOf(ctx, frame)(frame.t) }];
+  const events = [{ type: 'peak', flash: true }];
   ctx.fx.peaks = { t: frame.t, peak, events };
   return events;
 }
 
-/** The surge of every beacon on a peak that was granted a flash: 0.8 at the
+/** The surge of every beacon on a peak that flashes: 0.8 at the
  * peak, decaying 1.3 a second, never in Calm. `step(dt, events, calm)` returns its level. */
 export function createSurge() {
   const state = { level: 0 };
@@ -154,37 +150,47 @@ export function createMix() {
  * `energy`), `mix` (the director's, eased), `accents` (`barcode`, `mosh`, `vhs`, `sort`, `flare`,
  * `ca`: the accents' levels), `signal` (`vhs`, `block`, `sort`: the weak link's and the link drop's
  * slow levels), `budget` (`grit`, `bloom2`), `calm` (a level below Full) and `off` (the bisect set
- * of effect names). Returns `{ strengths, exposure }`. Every strength is 0 for an effect that is
+ * of effect names) and `lens` (the lens director's state: its `amt` is the lens's strength, the rest the
+ * shader's). Returns `{ strengths, exposure, lens }`. Every strength is 0 for an effect that is
  * off, and the accents' are 0 in Calm.
  */
 export function levelsOf({
-  u, groove, mix, accents, signal, budget, calm = false, off = new Set(),
+  u, groove, mix, accents, signal, budget, calm = false, off = new Set(), lens = IDLE_LENS,
 }) {
   const g = mix.bg * (0.45 + 0.75 * groove.energy);
   const loud = u.loud ?? 0.35;
   const bass = u.bass ?? 0.3;
   const quiet = calm ? 0.4 : 1;
+  // a click's light (the rig's `flood`, 0 to 1): the bloom, the streaks and the exposure lift
+  const flood = clamp(u.flood ?? 0);
   const accent = calm ? 0 : 1;
   const strengths = {
-    bloom: 0.8 + mix.lift + 0.22 * groove.kick * groove.energy * quiet,
+    bloom: 0.8 + mix.lift + 0.22 * groove.kick * groove.energy * quiet + FLOOD_BLOOM * flood,
     halation: budget.bloom2 ? (0.25 + 0.5 * g * bass) : 0,
-    anamorphic: 0.25 + 0.45 * g + accents.flare * accent,
+    anamorphic: 0.25 + 0.45 * g + accents.flare * accent + FLOOD_STREAK * flood,
     chroma: (0.2 + 0.25 * g + 1.1 * accents.ca * accent) * quiet,
     grain: 1,
     vhs: Math.max(signal.vhs, accents.vhs) * accent,
     mosh: Math.max(signal.block, accents.mosh) * accent,
     sort: Math.max(signal.sort, accents.sort) * accent,
-    barcode: accents.barcode * accent,
+    // beside the pure black-and-white Ikeda the barcode gives way, so the two never cover over half together
+    barcode: accents.barcode * accent * (lens.pure > 0.5 ? 1 - clamp(lens.amt) : 1),
     dither: clamp((u.frost ?? 0) * 0.6, 0, 0.72),
     barrel: 0.07 * g * bass * quiet,
     haze: clamp(u.haze ?? 0),
+    lens: clamp(lens.amt) * accent,
   };
   for (const name of GRIT) if (!budget.grit) strengths[name] = 0;
   for (const name of off) if (name in strengths) strengths[name] = 0;
-  const exposure = mix.exposure * (0.9 + 0.25 * loud)
+  const exposure = mix.exposure * (0.9 + 0.25 * loud) * (1 + FLOOD_EXPOSURE * flood)
     * (1 + (0.05 * (groove.down ?? 0) + 0.04 * groove.kick) * groove.energy * quiet);
-  return { strengths, exposure };
+  return { strengths, exposure, lens };
 }
+
+/** What a full flood adds: to the bloom and the anamorphic streaks, and the exposure's share. */
+const FLOOD_BLOOM = 0.7;
+const FLOOD_STREAK = 0.35;
+const FLOOD_EXPOSURE = 0.3;
 
 /** The camera layer the backdrop's objects are on (the sky, the land, the river, the trees: drawn at
  * the budget's share of the canvas's resolution), and the one of the quad that lays the backdrop
@@ -212,6 +218,10 @@ export function createPost({
   const exposure = uniform(1);
   const px = uniform(1);
   const barSeed = uniform(0);
+  const lensU = createLensUniforms(T, S);
+  // the black hole's lens (0.41.0 3.4 fix 1 hook): its centre in `screenUV`, its radius in screen
+  // heights (0: none); the picture is pulled in around it, apart from the one lens
+  const hole = { c: uniform(new T.Vector2(0.5, 0.5)), r: uniform(0) };
   const res = uniform(new T.Vector2(1, 1));
   const texel = [0, 1, 2].map(() => uniform(new T.Vector2(1, 1)));
   const [t0, t1, t2] = texel;
@@ -319,6 +329,9 @@ export function createPost({
     return bay2(mod(p, 2)).mul(4).add(bay2(floor(p.div(2)))).div(16).add(1 / 32);
   };
   const st = strengths;
+  const lens = createLens({
+    S, lib, u, L: lensU, st, sceneTex, prevTex, bloomTex: b1, res, px, tone, encode, lum, bayer4, at, barSeed,
+  });
 
   const composite = S.Fn(() => {
     const asp = vec2(res.x.div(res.y), 1);
@@ -329,6 +342,15 @@ export function createPost({
     // the warps of the picture's coordinates, one after the other; an effect at rest draws nothing
     // (each is a no-op at a strength of 0, so its taps and noise are not drawn then)
     const p = screenUV.sub(0.5).mul(float(1).sub(st.barrel.mul(r2))).add(0.5).toVar();
+    If(hole.r.greaterThan(0), () => {
+      // the picture at a radius `rho` from the hole shows what lies nearer it, by r^2 / rho: the
+      // shadow's edge (rho = r) shows the middle, and the pull falls away to nothing by 5 r
+      const d = p.sub(hole.c).mul(asp);
+      const rho = S.length(d).max(1e-4);
+      const w = float(1).sub(smoothstep(hole.r.mul(1.1), hole.r.mul(5), rho));
+      const pulled = rho.sub(w.mul(hole.r).mul(hole.r).div(max(rho, hole.r))).max(0);
+      p.assign(hole.c.add(d.mul(pulled.div(rho)).div(asp)));
+    });
     If(st.haze.greaterThan(0), () => {
       const hz = vec2(
         lib.vn(vec3(p.mul(vec2(9, 22)), u.time.mul(1.4))),
@@ -433,19 +455,13 @@ export function createPost({
         st.dither,
       ));
     });
-    // the barcode strips at the two sides
-    If(st.barcode.greaterThan(0), () => {
-      const sw = floor(px.mul(46));
-      const ex = S.min(frag.x, res.x.sub(frag.x));
-      const sdb = floor(barSeed.mul(13));
-      const blk = floor(frag.y.div(res.y.mul(0.06)));
-      const w = float(1).add(floor(lib.h11(floor(frag.x.div(px.mul(8))).add(sdb)).mul(3)));
-      const bit = step(0.5, lib.h11(floor(frag.x.div(w.mul(px))).mul(0.613).add(sdb.mul(1.7))
-        .add(blk.mul(0.1))));
-      const half = step(res.x.mul(0.5), frag.x).mul(5);
-      const on = step(0.35, lib.h11(blk.mul(0.91).add(sdb).add(half)))
-        .mul(0.85).mul(smoothstep(sw, sw.mul(0.7), ex)).mul(step(ex, sw));
-      toned.assign(mix(toned, vec3(bit), st.barcode.mul(on)));
+    // the lens: a style in a shape
+    If(st.lens.greaterThan(0.002), () => {
+      lens.apply(toned, st.lens);
+    });
+    // the barcode accent: the Ikeda field in the side strips, beside any lens
+    If(st.barcode.greaterThan(0.002), () => {
+      lens.strips(toned, st.barcode);
     });
     // the vignette, the film grain and the anti-banding dither of about one 8-bit step
     const q2 = screenUV.sub(0.5);
@@ -484,11 +500,23 @@ export function createPost({
   return {
     pipeline,
     strengths,
-    uniforms: { exposure, barSeed, px, res },
+    uniforms: { exposure, barSeed, px, res, lens: lensU, hole },
     /** Move the uniforms to a frame's: `levels` from `levelsOf`, the barcode's seed. */
     update(levels, seed) {
       resize();
       for (const name of EFFECTS) strengths[name].value = levels.strengths[name];
+      const l = levels.lens;
+      if (l) {
+        lensU.style.value = l.style;
+        lensU.shape.value = l.shape;
+        lensU.pure.value = l.pure;
+        lensU.r.value = l.r;
+        lensU.c.value.set(l.cx, l.cy);
+        lensU.rot.value = l.rot;
+        lensU.ph.value = l.ph;
+        lensU.pulse.value = l.pulse;
+        lensU.seed.value = l.sd ?? (seed * 7.31) % 1;
+      }
       exposure.value = levels.exposure;
       barSeed.value = seed;
     },

@@ -19,6 +19,12 @@
 //!
 //! With `?only=levels` a frame is just `{"t", "lv"}` (about 45 bytes instead of 700), for a
 //! page that draws meters only; the other events are the same, and any other query is ignored.
+//! With `?with=wave` a frame also carries `"w"`, the picture of its last samples for a scope:
+//! the base64 of 1024 bytes, the left channel's 512 then the right's, each a signed byte
+//! (`i8`, two's complement) at a fixed gain of 127 for full scale (see
+//! [`Frame::wave`](svolder_host::Frame::wave)); it adds about 1.4 kB. The two combine:
+//! `?only=levels&with=wave` is `{"t", "lv", "w"}`. Only the exact pairs `only=levels` and
+//! `with=wave` count; without `with=wave` a frame is the bytes it always was.
 //! In `lv` a peak byte of 255 is an over (a sample at or above 16-bit full scale).
 //!
 //! `t` is the capture's unix milliseconds on the daemon's clock, `l` and `r` the bands of the
@@ -71,8 +77,11 @@ pub(super) async fn frames(
         return error(StatusCode::NOT_FOUND, "host audio is not available");
     };
     let (tx, rx) = mpsc::channel(QUEUE);
-    let only_levels = levels_only(query.as_deref());
-    tokio::spawn(follow(web.clone(), events, signed_out, tx, only_levels));
+    let shape = Shape {
+        levels_only: levels_only(query.as_deref()),
+        with_wave: with_wave(query.as_deref()),
+    };
+    tokio::spawn(follow(web.clone(), events, signed_out, tx, shape));
     Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>))
         .keep_alive(KeepAlive::new().interval(KEEP_ALIVE).text(""))
         .into_response()
@@ -87,7 +96,7 @@ async fn follow(
     mut events: crate::fleet::FramesWatch,
     mut signed_out: watch::Receiver<u64>,
     tx: mpsc::Sender<Event>,
-    only_levels: bool,
+    shape: Shape,
 ) {
     let hello = Event::default()
         .retry(Duration::from_secs(2))
@@ -122,7 +131,7 @@ async fn follow(
             FramesEvent::Frame(frame) => {
                 let event = Event::default()
                     .event("frame")
-                    .data(frame_json(&frame, only_levels));
+                    .data(frame_json(&frame, shape));
                 !matches!(
                     tx.try_send(event),
                     Err(mpsc::error::TrySendError::Closed(_))
@@ -171,27 +180,48 @@ fn capture_json(state: &CaptureState, now_ms: Option<u64>) -> String {
     serde_json::Value::Object(json).to_string()
 }
 
-/// A frame as the page reads it; with `levels_only` just its time and levels.
-fn frame_json(frame: &Frame, levels_only: bool) -> String {
-    if levels_only {
-        return serde_json::json!({ "t": frame.capture_ms, "lv": frame.levels }).to_string();
+/// What a frames stream asks of each frame, from its query.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Shape {
+    /// `only=levels`: just the time and the levels.
+    levels_only: bool,
+    /// `with=wave`: the wave of the last samples too.
+    with_wave: bool,
+}
+
+/// A frame as the page reads it; with `levels_only` just its time and levels, and with
+/// `with_wave` its `"w"` as well.
+fn frame_json(frame: &Frame, shape: Shape) -> String {
+    let mut json = if shape.levels_only {
+        serde_json::json!({ "t": frame.capture_ms, "lv": frame.levels })
+    } else {
+        serde_json::json!({
+            "t": frame.capture_ms,
+            "l": base64(&frame.left),
+            "r": base64(&frame.right),
+            "lv": frame.levels,
+            "beat": u8::from(frame.beat),
+            "bpm": frame.bpm,
+            "phase": frame.phase,
+        })
+    };
+    if shape.with_wave {
+        // The signed bytes as they are in memory: two's complement.
+        let bytes = frame.wave.map(|b| b as u8);
+        json["w"] = base64(&bytes).into();
     }
-    serde_json::json!({
-        "t": frame.capture_ms,
-        "l": base64(&frame.left),
-        "r": base64(&frame.right),
-        "lv": frame.levels,
-        "beat": u8::from(frame.beat),
-        "bpm": frame.bpm,
-        "phase": frame.phase,
-    })
-    .to_string()
+    json.to_string()
 }
 
 /// Whether the query asks for the levels-only frames: `only=levels`; any other value or key
 /// leaves the full frames.
 fn levels_only(query: Option<&str>) -> bool {
     query.is_some_and(|q| q.split('&').any(|pair| pair == "only=levels"))
+}
+
+/// Whether the query asks for the wave: `with=wave`; any other value or key does not.
+fn with_wave(query: Option<&str>) -> bool {
+    query.is_some_and(|q| q.split('&').any(|pair| pair == "with=wave"))
 }
 
 /// `bytes` in standard base64 (RFC 4648, with padding), which `atob` reads on the page.

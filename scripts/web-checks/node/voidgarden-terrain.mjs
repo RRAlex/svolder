@@ -43,7 +43,7 @@ ok('the rng matches the reference stream', () => {
 
 ok('the first world of a seed is the reference\'s: parameters, archetype, coast sides', () => {
   for (const c of ref.cases) {
-    const t = createTerrain(c.seed, { hash: hash2 });
+    const t = createTerrain(c.seed, { hash: hash2, lands: false });
     c.riv.forEach((v, i) => near(t.params.riv[i], v, 1e-12, `riv ${i}`));
     c.ter.forEach((v, i) => near(t.params.ter[i], v, 1e-12, `ter ${i}`));
     c.ter2.forEach((v, i) => near(t.params.ter2[i], v, 1e-12, `ter2 ${i}`));
@@ -58,7 +58,7 @@ ok('the first world of a seed is the reference\'s: parameters, archetype, coast 
 ok('the mirror is the reference terrain: river x, branch half-width and heights at 3 x 49 points', () => {
   let worst = 0;
   for (const c of ref.cases) {
-    const t = createTerrain(c.seed, { hash: hash2 });
+    const t = createTerrain(c.seed, { hash: hash2, lands: false });
     for (const p of c.points) {
       near(t.riverX(p.z), p.riverX, 1e-9, `seed ${c.seed} riverX ${p.z}`);
       near(t.riverS(p.z), p.riverS, 1e-9, `seed ${c.seed} riverS ${p.z}`);
@@ -105,7 +105,7 @@ ok('the lattice hash is 24 integer bits, even, uncorrelated with its neighbours 
 ok('the default terrain is the reference land in kind: the same spread of heights', () => {
   for (const c of ref.cases) {
     const mine = createTerrain(c.seed);
-    const theirs = createTerrain(c.seed, { hash: hash2 });
+    const theirs = createTerrain(c.seed, { hash: hash2, lands: false });
     const stat = (t) => {
       let sum = 0;
       let sq = 0;
@@ -768,6 +768,55 @@ ok('a seek or a new seed draws what is shown at once; the flight then draws a fe
     } else {
       assert.ok(!order.includes('flush'));
     }
+  }
+});
+
+ok('the land\'s drift redraws every tile a few a frame, never stalls a frame, and an unchanged drift draws nothing', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  const still = flight(t, -100);
+  for (let f = 0; f < 200; f++) cache.update(still, t);
+  assert.ok(cache.settled(), 'the windows are full: the next quantum may be applied');
+  const idle = cache.stats().tiles;
+  cache.update(still, t);
+  assert.equal(cache.stats().tiles, idle);
+  const syncs = cache.stats().sync;
+  t.setMorph([0.1, 0, 0, 0]);
+  cache.update(still, t);
+  assert.ok(!cache.settled(), 'a quantum makes every tile stale: not settled until redrawn');
+  let frames = 1;
+  while (!cache.settled() && frames < 400) {
+    const before = cache.stats().tiles;
+    cache.update(still, t);
+    assert.ok(cache.stats().tiles - before <= FILL_PER_FRAME, `frame ${frames}`);
+    frames++;
+  }
+  assert.ok(cache.settled() && frames > 20 && frames < 400, `settled in ${frames} frames`);
+  assert.equal(cache.stats().sync, syncs, 'no level is drawn at once for a drift step');
+  const done = cache.stats().tiles;
+  t.setMorph([0.1, 0, 0, 0]);
+  cache.update(still, t);
+  assert.equal(cache.stats().tiles, done, 'the same knobs (rounded) are the same key: nothing drawn');
+  // a rebuilt terrain of the seed back at zero redraws too (the tiles are the drifted ones)
+  cache.update(still, createTerrain(7));
+  assert.ok(!cache.settled());
+});
+
+ok('a drift step while flying (12 to 21 u/s) never draws a level at once: stale tiles hold their place and queue, a few a frame', () => {
+  for (const speed of [12, 16, 21]) {
+    const { cache } = recordedCache('webgpu');
+    const t = createTerrain(7);
+    cache.update(flight(t, -100), t);
+    for (let f = 1; f <= 120; f++) cache.update(flight(t, -100 - f * (speed / 30)), t);
+    const syncs = cache.stats().sync;
+    let key = 0;
+    for (let f = 121; f <= 1500; f++) {
+      if (f % 30 === 0) t.setMorph([(key++ % 20) / 32 + 0.1, 0.2, 0, 0]);
+      const before = cache.stats().tiles;
+      cache.update(flight(t, -100 - f * (speed / 30), 0.3 * Math.sin(f / 50)), t);
+      assert.ok(cache.stats().tiles - before <= FILL_PER_FRAME, `speed ${speed} frame ${f}`);
+    }
+    assert.equal(cache.stats().sync, syncs, `speed ${speed}: no seek path for a drift step`);
   }
 });
 

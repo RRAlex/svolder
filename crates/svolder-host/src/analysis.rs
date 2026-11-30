@@ -117,6 +117,20 @@ const BPM_HOLD: f32 = 2.0;
 /// its equivalent noise bandwidth of 1.5 bins.
 const HANN_NOISE_BINS: f32 = 1.5;
 
+/// How many samples of each channel the last of a frame's [`Frame::wave`] is taken from: about
+/// 42.7 ms at 48 kHz: room for a scope to find a crossing in the first half and draw a period
+/// after it for a tone down to about 48 Hz.
+const WAVE_SPAN: usize = 2048;
+
+/// How many samples of the capture are averaged into one byte of a [`Frame::wave`].
+const WAVE_STEP: usize = 4;
+
+/// How many bytes a [`Frame::wave`] holds per channel: 2048 samples, four to a byte.
+pub const WAVE_HALF: usize = WAVE_SPAN / WAVE_STEP;
+
+/// How many bytes a [`Frame::wave`] holds: the left channel's [`WAVE_HALF`], then the right's.
+pub const WAVE_LEN: usize = 2 * WAVE_HALF;
+
 /// One analysed [`FRAME_RATE`]th of a second of what the sink plays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frame {
@@ -139,6 +153,13 @@ pub struct Frame {
     /// How far along the beat period this frame is, 0 at the beat to 255 just before the next;
     /// 0 without a tempo.
     pub phase: u8,
+    /// A picture of the last 2048 samples of the frame (about 42.7 ms at 48 kHz) for a live
+    /// oscilloscope: [`WAVE_HALF`] bytes of the left channel, then [`WAVE_HALF`] of the right,
+    /// each a signed byte (`i8`) of the samples taken in fours (their mean, a box low-pass) at
+    /// a fixed gain of 127 for full scale, clamped, with no automatic gain: quiet music is a
+    /// small trace. It is a picture and not a copy: not an exact one, the audio cannot be rebuilt
+    /// from it, and its rate is a quarter of the capture's.
+    pub wave: [i8; WAVE_LEN],
 }
 
 impl Frame {
@@ -372,7 +393,27 @@ impl Analyser {
             beat,
             bpm,
             phase,
+            wave: self.wave(),
         }
+    }
+
+    /// The [`Frame::wave`] of the latest [`WAVE_SPAN`] samples of each channel, read from the
+    /// ring in place: nothing is allocated.
+    fn wave(&self) -> [i8; WAVE_LEN] {
+        let mut wave = [0i8; WAVE_LEN];
+        for (channel, half) in wave.as_chunks_mut::<WAVE_HALF>().0.iter_mut().enumerate() {
+            let ring = &self.ring[channel];
+            // The oldest of the span is WAVE_SPAN samples behind the next to be written.
+            let first = self.at + WINDOW - WAVE_SPAN;
+            for (n, slot) in half.iter_mut().enumerate() {
+                let sum: f32 = (0..WAVE_STEP)
+                    .map(|k| ring[(first + WAVE_STEP * n + k) % WINDOW])
+                    .sum();
+                let mean = sum / WAVE_STEP as f32;
+                *slot = (mean * 127.0).round().clamp(-127.0, 127.0) as i8;
+            }
+        }
+        wave
     }
 
     /// The band bytes of one channel's latest [`WINDOW`] samples.
@@ -956,5 +997,89 @@ mod tests {
         let block = silent.last().unwrap().block();
         assert_eq!(block.bands, [0.0; fft::BANDS]);
         assert_eq!((block.left, block.right), (0.0, 0.0));
+    }
+
+    /// A full-scale sine reaches the signed byte's top and bottom (127 and -127) at its peaks;
+    /// a 1 kHz sine is 48 samples to the period, so the fours the decimation averages lose
+    /// a few steps (a mean of four does not reach the very peak).
+    #[test]
+    fn a_full_scale_sine_peaks_at_127_in_the_wave() {
+        let all = frames(&stereo(1_000.0, 1.0, 1.0, 0.2));
+        let wave = all.last().unwrap().wave;
+        let (left, right) = wave.split_at(WAVE_HALF);
+        assert_eq!(left, right);
+        let (max, min) = (left.iter().max().unwrap(), left.iter().min().unwrap());
+        assert!((120..=127).contains(max), "{max}");
+        assert!((-127..=-120).contains(min), "{min}");
+        // And a sine that overdrives the scale clamps there rather than wrapping.
+        let loud = frames(&stereo(1_000.0, 3.0, 3.0, 0.2));
+        let wave = loud.last().unwrap().wave;
+        assert!(wave.iter().all(|&b| b >= -127), "{wave:?}");
+        assert!(wave.contains(&127) && wave.contains(&-127));
+    }
+
+    /// The wave takes its samples in fours (their mean): a signal that alternates +0.5 / -0.5
+    /// sample by sample is a flat zero, where taking every fourth sample would show ±64; so is
+    /// a 4-sample period +, +, -, - (a whole period in every four).
+    #[test]
+    fn the_wave_takes_the_mean_of_each_four() {
+        let n = RATE as usize / 5;
+        for pattern in [[0.5, -0.5, 0.5, -0.5], [0.5, 0.5, -0.5, -0.5]] {
+            let mut samples = Vec::with_capacity(n * 2);
+            for i in 0..n {
+                let v = pattern[i % 4];
+                samples.extend([v, v]);
+            }
+            let wave = frames(&samples).last().unwrap().wave;
+            assert!(wave.iter().all(|&b| b == 0), "{pattern:?}: {wave:?}");
+        }
+    }
+
+    /// Silence is zeros, a quiet signal a small trace (no automatic gain), and the channels
+    /// stay where they were: left first, then right.
+    #[test]
+    fn the_wave_is_silent_quiet_and_not_swapped() {
+        let silent = frames(&vec![0.0; RATE as usize / 5 * 2]);
+        assert!(silent.last().unwrap().wave.iter().all(|&b| b == 0));
+        let quiet = frames(&stereo(1_000.0, 0.1, 0.0, 0.2));
+        let wave = quiet.last().unwrap().wave;
+        let peak = wave[..WAVE_HALF].iter().map(|b| b.abs()).max().unwrap();
+        assert!((11..=13).contains(&peak), "{peak}");
+        assert!(wave[WAVE_HALF..].iter().all(|&b| b == 0));
+        let other = frames(&stereo(1_000.0, 0.0, 0.5, 0.2));
+        let wave = other.last().unwrap().wave;
+        assert!(wave[..WAVE_HALF].iter().all(|&b| b == 0));
+        assert!(wave[WAVE_HALF..].iter().any(|&b| b > 60));
+    }
+
+    /// The window is the frame's last samples: a signal that is silent until the last 100 samples
+    /// of a frame (and is a level from them on) leaves the wave's head at zero and its tail on
+    /// the ramp, in order.
+    #[test]
+    fn the_wave_is_the_last_samples_of_the_frame() {
+        let hop = RATE as usize / FRAME_RATE as usize;
+        let mut samples = vec![0.0f32; hop * 4];
+        for n in 0..100 {
+            samples[(hop - 100 + n) * 2] = 0.5;
+            samples[(hop - 100 + n) * 2 + 1] = -0.5;
+        }
+        let mut analyser = Analyser::new(RATE);
+        let all = analyser.push(&samples);
+        assert_eq!(all.len(), 2);
+        let wave = all[0].wave;
+        // The last 100 samples are the last 25 bytes of each half.
+        assert!(wave[..WAVE_HALF - 25].iter().all(|&b| b == 0));
+        assert!(wave[WAVE_HALF - 25..WAVE_HALF].iter().all(|&b| b == 64));
+        assert!(wave[WAVE_HALF..2 * WAVE_HALF - 25].iter().all(|&b| b == 0));
+        assert!(wave[2 * WAVE_HALF - 25..].iter().all(|&b| b == -64));
+        // The next frame's window (2048 samples, longer than the 1600 a frame advances) still holds
+        // the pulse, now 1600 samples further back: the bytes 87 to 112 of each half, and nothing
+        // else.
+        for (half, want) in [(0, 64), (WAVE_HALF, -64)] {
+            let next = &all[1].wave[half..half + WAVE_HALF];
+            for (n, &b) in next.iter().enumerate() {
+                assert_eq!(b, if (87..112).contains(&n) { want } else { 0 }, "byte {n}");
+            }
+        }
     }
 }

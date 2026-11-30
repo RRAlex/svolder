@@ -1,0 +1,198 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The light rig: on a downbeat the whole world's light changes, like a club's rig switching scenes.
+// One of four cues: the sky jumps to another hue, the sun swings to a new angle (the shadows and
+// highlights of the land move), the fog turns another colour, the whole palette shifts a step. A cue is
+// a quick move (a few hundred ms) that then holds; the next starts from where the last left off, and
+// the palette's own drift and the land's variation go on under it. About every 8 bars in a build, every
+// 2 in a drop, never in a break; the gap and the action are the song's (its seed, the cue's number and
+// the loudness then), never a bar clock. Pure: no DOM, no clock of its own, no randomness (the seeded
+// rng.js); the same events at any step rate give the same cues, and a step with no beat events (a still
+// of a seed) changes nothing. The uniforms are written by sky.js: nothing here allocates per step.
+//
+//   ACTIONS, GAP_BARS         the four cues, and the mean gap in bars of each section
+//   gapOf(input)              the bars before the next cue: `seed`, `index`, `section`, `loud`
+//   createLightRig({ seed, force })
+//                             `L` (the live numbers), `T` (the targets), `step(sdt, input)` returns
+//                             the cue it fired or null; `input`: `section`, `events` (the conductor's),
+//                             `loud`, `level` (1 Full, 0.5 Calm, 0 Still or reduced motion)
+//   litSpec(spec, L), sunOf(az, el, L, out), levelOf(motion, reduced)   how the sky and the wire
+//                             read `L` (`L.pal` goes to `u.palShift`; tsl/lib.js turns u.colA, u.colB)
+//
+// `L`: `sky` (hue turns added to the sky's colours), `az` and `el` (radians added to the sun's side and
+// height), `fog` (the fog's hue) and `fogK` (how far the fog is turned to it, 0 to 1), `pal` (hue turns
+// added to both palette colours).
+
+import { hashStr, mulberry } from '../rng.js';
+
+export const ACTIONS = Object.freeze(['sky', 'sun', 'fog', 'palette']);
+
+/** The mean gap in bars, per section: none in a break. The quiet intro waits long. */
+export const GAP_BARS = Object.freeze({ drop: 2, build: 8, intro: 16, break: 0 });
+
+/** The gap a forced word runs at (a drop's). */
+const FORCED_GAP = GAP_BARS.drop;
+
+/** The sun's side stays within this (radians) of the mood's. */
+const AZ_MAX = 1.4;
+/** The time constant of a move (seconds): a few hundred ms to settle on Full, slower on Calm, and the
+ * slow ease back to neutral when the light is turned off. */
+const TAU = Object.freeze({ full: 0.11, calm: 0.4, off: 0.8 });
+/** How far the fog is turned toward its colour. */
+const FOG_K = 0.7;
+
+const fr = (x) => x - Math.floor(x);
+const hx = (seed, index, salt) => mulberry(hashStr(`light:${seed}:${index}:${salt}`))();
+
+/**
+ * The bars to the next cue, a whole number from 1 (`Infinity` in a break): the section's mean, times
+ * the song's own pace (0.75 to 1.35 of it, from the seed), a spread (0.35 to 1.65) per cue, and the
+ * music (a loud passage cues sooner: 0.8 to 1.2).
+ */
+export function gapOf({ seed = 0, index = 0, section = 'build', loud = 0.5, forced = false }) {
+  const mean = forced ? FORCED_GAP : GAP_BARS[section] ?? GAP_BARS.build;
+  if (mean <= 0) return Infinity;
+  const pace = 0.75 + 0.6 * hx(seed, 0, 'pace');
+  const spread = 0.35 + 1.3 * hx(seed, index, 'gap');
+  const music = 1.2 - 0.4 * Math.min(1, Math.max(0, loud));
+  return Math.max(1, Math.round(mean * pace * spread * music));
+}
+
+const ZERO = () => ({ sky: 0, az: 0, el: 0, fog: 0, fogK: 0, pal: 0 });
+const KEYS = Object.keys(ZERO());
+
+/** The hue channels: whole turns change no colour, so one that grows past a turn has it taken off both
+ * the target and the live number. */
+const TURNS = Object.freeze(['sky', 'fog', 'pal']);
+
+export function createLightRig({ seed = 0, force = null } = {}) {
+  const L = ZERO();
+  const T = ZERO();
+  const forcedOff = force === 'off';
+  const forcedAction = ACTIONS.includes(force) ? force : null;
+  // the song's direction round the hue circle, one for the sky and one for the palette
+  const skyDir = hx(seed, 0, 'sky-dir') < 0.5 ? -1 : 1;
+  const palDir = hx(seed, 0, 'pal-dir') < 0.5 ? -1 : 1;
+  const st = {
+    index: 0, bars: 0, gap: Infinity, section: null, last: null, cues: 0,
+  };
+  const regap = (loud) => {
+    st.gap = gapOf({
+      seed, index: st.index, section: st.section, loud, forced: forcedAction !== null,
+    });
+  };
+
+  /** The cue's targets: each starts from where the last left the light. */
+  function cue(action, level) {
+    const i = st.index;
+    const a = hx(seed, i, 'a');
+    const b = hx(seed, i, 'b');
+    const c = hx(seed, i, 'c');
+    if (action === 'sky') {
+      T.sky += skyDir * (0.12 + 0.28 * a) * level;
+    } else if (action === 'sun') {
+      const sign = T.az > 0.2 ? -1 : T.az < -0.2 ? 1 : (a < 0.5 ? -1 : 1);
+      T.az = Math.max(-AZ_MAX, Math.min(AZ_MAX, T.az + sign * (0.6 + 0.6 * b) * level));
+      T.el = (c * 0.2 - 0.04) * level;
+    } else if (action === 'fog') {
+      // the first turn starts at its colour: a fog not yet shown does not sweep through the hues
+      const hue = fr(a + 0.37 * (i % 3));
+      if (L.fogK < 0.02) L.fog = hue + Math.round(L.fog - hue);
+      T.fog = hue + Math.round(T.fog - hue);
+      T.fogK = FOG_K * level;
+    } else {
+      T.pal += palDir * (0.06 + 0.1 * a) * level;
+    }
+  }
+
+  function pick(loud) {
+    if (forcedAction) return forcedAction;
+    const choices = st.last === null ? ACTIONS : ACTIONS.filter((x) => x !== st.last);
+    const r = hx(seed, st.index, `act${Math.floor(Math.min(1, Math.max(0, loud)) * 4)}`);
+    return choices[Math.min(choices.length - 1, Math.floor(r * choices.length))];
+  }
+
+  return {
+    L,
+    T,
+    state: st,
+    /**
+     * Move `sdt` scene seconds. A downbeat (a `beat` event whose number is a multiple of 4) ends a
+     * bar; the cue is due when the gap's bars have passed since the last one (or the section's
+     * entry), and never in a break. Returns the action fired, or null.
+     */
+    step(sdt, { section = 'build', events = null, loud = 0.5, level = 1 } = {}) {
+      const live = level > 0 && !forcedOff;
+      if (section !== st.section) {
+        const was = st.section;
+        st.section = section;
+        if (section === 'break' && !forcedAction) st.bars = 0;
+        regap(loud);
+        // the first cue after a break waits at least two bars
+        if (was === 'break' && st.gap < 2) st.gap = 2;
+      }
+      let fired = null;
+      if (live && events) {
+        for (const e of events) {
+          if (e.type !== 'beat' || e.beat % 4 !== 0) continue;
+          if (st.gap === Infinity) continue;
+          st.bars++;
+          if (st.bars < st.gap) continue;
+          const action = pick(loud);
+          cue(action, level);
+          st.last = action;
+          st.index++;
+          st.cues++;
+          st.bars = 0;
+          regap(loud);
+          fired = action;
+        }
+      }
+      if (!live) {
+        // back to neutral by the shortest way: the sky and the palette to the nearest whole turn (the
+        // colour of neutral), the fog's colour kept while its share fades, so no hue sweeps round
+        T.sky = Math.round(L.sky);
+        T.pal = Math.round(L.pal);
+        T.fog = L.fog;
+        T.fogK = 0;
+        T.az = 0;
+        T.el = 0;
+        st.bars = 0;
+      }
+      const tau = !live ? TAU.off : level >= 1 ? TAU.full : TAU.calm;
+      const k = sdt > 0 ? 1 - Math.exp(-sdt / tau) : 0;
+      for (const key of KEYS) L[key] += (T[key] - L[key]) * k;
+      for (const key of TURNS) {
+        const w = live ? Math.trunc(T[key]) : 0;
+        if (w !== 0) {
+          T[key] -= w;
+          L[key] -= w;
+        }
+      }
+      return fired;
+    },
+  };
+}
+
+/** Turn the sky's four hues of `spec` (colourSpec's) by the sky cue, in place. The sun and the light
+ * keep theirs: a sky of another hue behind the same sun is the cue. */
+export function litSpec(spec, L) {
+  if (L.sky === 0) return spec;
+  spec.hor[0] += L.sky;
+  spec.mid[0] += L.sky;
+  spec.zen[0] += L.sky;
+  spec.skyB[0] += L.sky;
+  return spec;
+}
+
+/** The sun's side and height of the mood's `az` and `el` with the sun cue's swing; never under the
+ * horizon. Written into `out` (a pair kept by the caller) so nothing is allocated per frame. */
+export function sunOf(az, el, L, out = [0, 0]) {
+  out[0] = az + L.az;
+  out[1] = Math.max(0.005, el + L.el);
+  return out;
+}
+
+/** The light's level for the Motion level `motion` (full, calm, still): Full 1, Calm 0.5, Still 0;
+ * prefers-reduced-motion (`reduced`) turns it off at any level. */
+export const levelOf = (motion, reduced = false) => (reduced || motion === 'still' ? 0 : motion === 'calm' ? 0.5 : 1);

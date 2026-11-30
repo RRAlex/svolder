@@ -76,7 +76,11 @@
 
 /* scene, dash, card, states */
 
-#vg-scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#vg-scene {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  /* a finger's drag on the scene swings the camera (pointer.js): the browser keeps no pan or zoom of it */
+  touch-action: none;
+}
 /* a scene with no GPU: the still of the valley and its quiet line */
 #vg-still { position: absolute; inset: 0; }
 #vg-still svg { width: 100%; height: 100%; display: block; }
@@ -313,6 +317,11 @@
 #vg-hud .vg-h-chip:hover { background: rgba(79, 209, 197, .14); }
 #vg-hud .vg-h-chip:focus-visible { outline: 2px solid var(--vg-teal-key); outline-offset: 2px; }
 
+/* the pointer goes with the controls: hidden over the scene, its still, the faded HUD and the unpinned
+   panel while the chrome is faded, back on any move (which takes `vg-dim` off); the menus, lists and the
+   sheet keep the dash up (no `vg-dim`), so they keep theirs */
+#voidgarden.vg-dim :is(#vg-scene, #vg-still, #vg-hud, #vg-hud *),
+#voidgarden.vg-dim:not([data-pinned="1"]) :is(#vg-panel, #vg-panel *) { cursor: none; }
 /* the HUD fades with the dash (the page root carries `vg-dim`): opacity only, the words stay in the page */
 #voidgarden.vg-dim #vg-hud { opacity: 0; transition: opacity .6s ease; }
 @media (prefers-reduced-motion: reduce) { #vg-hud, #voidgarden.vg-dim #vg-hud { transition: none; } }

@@ -8,6 +8,8 @@ of the canvas read in the draw's own task, never golden images and never a frame
   the_materials_compile                 `compileAsync` of the scene and a draw through the chain: no error or warning
   the_beacons_draw_and_the_switch_clears  beacons on: lit pixels in their region; off: fewer
   the_beacons_move_with_the_groove      a kick of 0 against 1 changes the readback
+  the_marks_draw_and_shed                a forced beat + a horizon moment change the picture against marks off; grit=false equals off
+  the_objects_draw_and_shed              a kept black hole (shadow body, lens aimed) changes the picture against objects off; grit=false equals off
   each_post_effect_changes_the_picture  strength 0 against 1 of every effect changes the readback; one render twice is equal
   the_budget_drops_grit_then_bloom2     the grit step and the bloom's second octave change the readback
   the_haze_follows_the_changed_path     u.haze 0 against 1: the strength and the readback
@@ -126,7 +128,7 @@ CASES = """(async (shotNames) => {
   // an eruption lands where the heights table puts it (the terrain read on a 1-unit grid, bilinear, as
   // the compute pass reads it): the check compares with that, within 0.05, not with the terrain between
   // the cells, which the table is up to a few tenths off by design on the real land
-  const { BEACON } = await import(base + 'layers/beacons.js');
+  const { BEACON, POOLS } = await import(base + 'layers/beacons.js');
   const patch = { x: 10, z: -40 };
   // the table is made here from the terrain, not by the scene's own helper: a ground the scene makes
   // flat or off-centre is then a difference
@@ -145,7 +147,8 @@ CASES = """(async (shotNames) => {
   const pos = await rd(bl.buffers.ePos), vel = await rd(bl.buffers.eVel);
   let landed = 0, worst = 0;
   for (let i = 0; i < pos.length / 4; i++) if (vel[i * 4 + 3] === 1) { landed++; worst = Math.max(worst, Math.abs(pos[i * 4 + 1] - landsAt(pos[i * 4], pos[i * 4 + 2]))); }
-  out.erupt = { landed, worst };
+  // an eruption owns one quarter of the pool, and a particle whose life ends in the air never lands
+  out.erupt = { landed, worst, slice: Math.floor(POOLS.eruptions / POOLS.slices) };
   // sparks on a kick
   layers.update(frame({ dt: 0.05, events: [{ type: 'kick', amp: 1 }] })); layers.update(frame({ dt: 0.05 }));
   const sp = await rd(bl.buffers.sPos);
@@ -190,6 +193,50 @@ CASES = """(async (shotNames) => {
   const f1 = await shot(frame({ cam: aim, dt: 0, u: { fade: 1 } }));
   const f5 = await shot(frame({ cam: aim, dt: 0, u: { fade: 0.5 } }));
   out.fade = { full: mean(f1), half: mean(f5) };
+  // the marks: a forced beat and a horizon moment (a section's change) over the same state, against
+  // the layer switched off; the effects rung (grit false) takes the layer whole and matches off
+  {
+    const mk = layers.list.find((l) => l.name === 'marks');
+    const bands = new Float32Array(240); for (const i of [60, 90, 120]) bands[i] = 1;
+    const live = { running: true, silent: false, bands: { left: bands, right: bands }, features: { l: .8, r: .6, loud: .6 } };
+    const mz = 0, mcam = (z) => ({ x: terrain.riverX(z), y: 9, z, lookX: terrain.riverX(z - 60), lookY: 6, lookZ: z - 60, fov: 55, roll: 0, aspect: W / H, dist: 1 });
+    let tt = 40, zz = mz;
+    const mframe = (o = {}) => frame({ t: tt, dt: 0.1, cam: mcam(zz), live, ...o });
+    layers.build(7);
+    layers.update(mframe({ events: [{ type: 'beat', beat: 1, bpm: 120 }, { type: 'section', section: 'build' }] }));
+    for (let i = 0; i < 25; i++) { tt += 0.1; zz -= 1; layers.update(mframe({ events: [] })); }
+    const n = { ...mk.probe().shown };
+    const still = (o = {}) => { layers.update(mframe({ dt: 0, ...o })); layers.draw(); return grab()[1]; };
+    await still(); await new Promise((r) => setTimeout(r, 0));
+    const with_ = await still();
+    layers.setOff(['marks']); const without = await still(); layers.setOff([]);
+    const shed = await still({ budget: { grit: false, bloom2: false, q: 1 } });
+    const hidden = { visible: mk.object.visible, shedLights: mk.probe().shown.lights };
+    layers.setOff(['marks']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
+    out.marks = { lights: n.lights, glyphs: n.glyphs, diff: diff(with_, without), shed: diff(shed, offGrit), ...hidden };
+  }
+  // the objects: a kept black hole (a shaded shadow, the lens pulled in around it) over the same
+  // state, against the layer switched off; the effects rung takes the layer whole
+  {
+    const ob = layers.list.find((l) => l.name === 'objects');
+    const oz = 0, ocam = (z) => ({ x: terrain.riverX(z), y: 9, z, lookX: terrain.riverX(z - 60), lookY: 12, lookZ: z - 60, fov: 55, roll: 0, aspect: W / H, dist: 1 });
+    let tt = 60, zz = oz;
+    const oframe = (o = {}) => frame({ t: tt, dt: 0.1, cam: ocam(zz), ...o });
+    layers.build(7);
+    ob.probe().plan.force('blackhole', true);
+    for (let i = 0; i < 60; i++) { tt += 0.1; zz -= 0.5; layers.update(oframe({ events: [] })); }
+    const n = { ...ob.probe().shown };
+    const lens = { ...ob.probe().lensHole };
+    const still = (o = {}) => { layers.update(oframe({ dt: 0, ...o })); layers.draw(); return grab()[1]; };
+    await still(); await new Promise((r) => setTimeout(r, 0));
+    const with_ = await still();
+    layers.setOff(['objects']); const without = await still(); layers.setOff([]);
+    const shed = await still({ budget: { grit: false, bloom2: false, q: 1 } });
+    const hidden = { visible: ob.object.visible, shedLights: ob.probe().shown.lights, shedHole: ob.probe().lensHole.on };
+    layers.setOff(['objects']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
+    out.objects = { lights: n.lights, bodies: n.bodies, lens, diff: diff(with_, without), shed: diff(shed, offGrit), ...hidden };
+    ob.probe().plan.force(null);
+  }
   out.csp = window.__vg.csp;
   for (const n of shotNames) { /* stills */ }
   return out;
@@ -260,6 +307,16 @@ def cases(b, cell):
     bc = got['beacons']
     check(f'[{cell}] the beacons draw pixels, and the bisect switch removes them',
           bc['on'] > bc['off'] + 200 and bc['diff'] > 0.05, bc)
+    mk = got['marks']
+    check(f'[{cell}] marks: a forced beat and a horizon moment draw (lights and letters) and change the picture against off',
+          mk['lights'] > 0 and mk['glyphs'] > 0 and mk['diff'] > 0.003, mk)
+    check(f'[{cell}] marks: the effects rung takes the layer whole and the picture equals off',
+          mk['visible'] is False and mk['shedLights'] == 0 and mk['shed'] < mk['diff'] / 4, mk)
+    ob = got['objects']
+    check(f'[{cell}] objects: a kept black hole draws (its shadow body, its lights), the lens is aimed and the picture changes against off',
+          ob['lights'] > 0 and ob['bodies'] >= 1 and ob['lens']['on'] and ob['diff'] > 0.002, ob)
+    check(f'[{cell}] objects: the effects rung takes the layer and the lens whole and the picture equals off',
+          ob['visible'] is False and ob['shedLights'] == 0 and ob['shedHole'] is False and ob['shed'] < ob['diff'] / 4, ob)
     check(f'[{cell}] the beacons move with the groove', got['groove']['diff'] > 0.02, got['groove'])
     for name, e in got['effects'].items():
         check(f'[{cell}] post effect {name}: strength 1 changes the picture, a repeat is far closer',
@@ -270,7 +327,7 @@ def cases(b, cell):
     hz = got['haze']
     check(f'[{cell}] the heat haze follows the changed path', hz['l0'] == 0 and hz['l1'] == 1 and hz['diff'] > 0.01, hz)
     er = got['erupt']
-    check(f'[{cell}] eruption particles land on the terrain within 0.05', er['landed'] > 100 and er['worst'] <= 0.05, er)
+    check(f'[{cell}] eruption particles land on the terrain within 0.05', er['landed'] > 0.4 * er['slice'] and er['worst'] <= 0.05, er)
     check(f'[{cell}] spectral light follows the spectrum (a quiet slice dims it)',
           got['spectral'] is not None and got['spectral']['diff'] > 0.02, got['spectral'])
     check(f'[{cell}] a seed\'s start reads nothing the live frames left', got['repro']['same'] and got['repro']['lit'] > 0, got['repro'])

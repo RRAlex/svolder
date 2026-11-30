@@ -1110,6 +1110,7 @@ fn loud(beat: bool) -> FrameView {
         beat,
         bpm: None,
         phase: 0,
+        wave: Vec::new(),
     }
 }
 

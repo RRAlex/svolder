@@ -14,10 +14,13 @@
 // (0 or 1), the tempo (a number or null) and the beat's phase (0 to 255 of the period since the
 // last beat). Peak byte 255 is an over (a sample peak of 32767/32768 of full scale or more), never
 // a peak below it; the VU meter's model (`vu-model.js`) reads the levels, and `?only=levels`
-// sends them alone.
+// sends them alone. With `?with=wave` a frame also has `w`: the base64 of 1024 bytes, the left
+// channel's 512 signed bytes then the right's (two's complement, 127 is full scale, a picture of
+// the frame's last ~42.7 ms, the capture averaged in fours, and not a copy); `decode` gives it as `wave`.
 //
-//   decode(wire)         the frame as `{ t, left, right, levels, beat, bpm, phase }` (`left`,
-//                        `right` and `levels` are `Uint8Array`s, `beat` a boolean), or null for
+//   decode(wire)         the frame as `{ t, left, right, levels, beat, bpm, phase, wave }` (`left`,
+//                        `right` and `levels` are `Uint8Array`s, `wave` an `Int8Array(1024)`, left
+//                        then right, or null when the frame has none, `beat` a boolean), or null for
 //                        anything that is not a frame; `wire` is the parsed object or its text
 //   new VizModel()       what the card draws, fed with the stream's events:
 //     .hello(daemonNowMs, pageNowMs)  the stream's `hello` event, read at `pageNowMs`: sets the
@@ -28,6 +31,8 @@
 //                        and how many older ones were left out; updates the curves and the hold
 //     .clear()           back to silence (the capture ended, or the card closed)
 //     .left, .right      the smoothed bands, `Float32Array(240)` of 0 to 1
+//     .wave              the last frame's sample window (`Int8Array(1024)`), held between frames,
+//                        or null (no frame yet, none with `w`, or the capture ended)
 //     .holdLeft, .holdRight  the max hold of each band, 0 to 1, as of the last `step`
 //     .levels            `[rmsL, rmsR, peakL, peakR]`, 0 to 1, of the frame last drawn
 //     .beatDue(now)      true once for each beat that is due on the page clock at `now`
@@ -96,6 +101,24 @@ const SILENCE = Object.freeze({
 /** A level byte, 0 to 255, as 0 to 1. */
 const unit = (byte) => byte / 255;
 
+/** How many bytes a frame's sample window has: the left channel's 512, then the right's. */
+export const WAVE_BYTES = 1024;
+
+/** `text` (base64) as the signed sample window, or null when it is not `WAVE_BYTES` long. */
+function windowOf(text) {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  let raw;
+  try {
+    raw = atob(text);
+  } catch {
+    return null;
+  }
+  if (raw.length !== WAVE_BYTES) return null;
+  const out = new Int8Array(WAVE_BYTES);
+  for (let i = 0; i < WAVE_BYTES; i++) out[i] = raw.charCodeAt(i) << 24 >> 24;
+  return out;
+}
+
 /** `text` (base64) as `BANDS` bytes, or null when it is not that. */
 function bytes(text) {
   if (typeof text !== 'string' || text.length === 0) return null;
@@ -139,6 +162,7 @@ export function decode(wire) {
     beat: w.beat === 1 || w.beat === true,
     bpm,
     phase: Number.isFinite(w.phase) ? w.phase : 0,
+    wave: windowOf(w.w),
   };
 }
 
@@ -280,6 +304,7 @@ export class VizModel {
     this.peakAtLeft = new Float64Array(BANDS);
     this.peakAtRight = new Float64Array(BANDS);
     this.levels = new Float32Array(4);
+    this.wave = null;
     this.offsetMs = null;
     this.delays = new DelayMedian();
     this.beats = new BeatClock();
@@ -290,6 +315,7 @@ export class VizModel {
   clear() {
     for (const a of [this.left, this.right, this.holdLeft, this.holdRight, this.peakLeft,
       this.peakRight, this.levels]) a.fill(0);
+    this.wave = null;
     this.queue = [];
     this.newest = -Infinity;
     this.lastFrameAt = null;
@@ -379,6 +405,7 @@ export class VizModel {
       this.right[i] = this.right[i] * keep + unit(frame.right[i]) * (1 - keep);
     }
     for (let i = 0; i < 4; i++) this.levels[i] = unit(frame.levels[i]);
+    this.wave = frame.wave ?? null;
   }
 
   /** The hold of one channel at `now`: a band's peak is the highest the curve reached, kept for

@@ -1766,6 +1766,7 @@ fn playing_of(now: &NowPlaying, cover: Option<String>) -> PlayingView {
         title: now.title.clone(),
         artist: now.artist.clone(),
         album: now.album.clone(),
+        genre: now.genre.clone(),
         player: now.identity.clone(),
         status: match now.status {
             Status::Playing => "playing",

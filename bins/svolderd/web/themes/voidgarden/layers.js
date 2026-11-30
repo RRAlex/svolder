@@ -19,6 +19,8 @@ import { beaconsLayer } from './layers/beacons.js';
 import { floraLayer } from './layers/flora.js';
 import { heroLayer } from './layers/hero.js';
 import { landLayer } from './layers/land.js';
+import { marksLayer } from './layers/marks.js';
+import { objectsLayer } from './layers/objects.js'; // 0.41.0 3.4 hook
 import { particlesLayer } from './layers/particles.js';
 import { postLayer } from './layers/post.js';
 import { riverLayer } from './layers/river.js';
@@ -32,6 +34,7 @@ const GROUND = '#030406';
 const FACTORIES = [
   ['sky', skyLayer], ['land', landLayer], ['river', riverLayer], ['flora', floraLayer],
   ['beacons', beaconsLayer], ['hero', heroLayer], ['particles', particlesLayer],
+  ['marks', marksLayer], ['objects', objectsLayer], // 0.41.0 3.4 hook
   ['post', postLayer],
 ];
 

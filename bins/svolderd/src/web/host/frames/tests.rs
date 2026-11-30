@@ -53,9 +53,11 @@ fn a_frame_is_json_in_the_wire_shape() {
         beat: true,
         bpm: None,
         phase: 9,
+        wave: [0; svolder_host::WAVE_LEN],
     };
     frame.left[0] = 1;
-    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, false)).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&frame_json(&frame, Shape::default())).unwrap();
     assert_eq!(json["t"], 1_700_000_000_123u64);
     assert!(json["l"].as_str().unwrap().starts_with("AQAA"), "{json}");
     assert!(json["r"].as_str().unwrap().starts_with("////"), "{json}");
@@ -65,7 +67,8 @@ fn a_frame_is_json_in_the_wire_shape() {
     assert_eq!(json["phase"], 9);
     frame.beat = false;
     frame.bpm = Some(120);
-    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, false)).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&frame_json(&frame, Shape::default())).unwrap();
     assert_eq!(
         (json["beat"].clone(), json["bpm"].clone()),
         (0.into(), 120.into())
@@ -145,7 +148,13 @@ async fn a_rotated_token_ends_a_stream_stuck_on_a_state_event() {
     // A queue of one that nobody reads: the hello fills it and the next state waits for room.
     let (tx, _rx) = mpsc::channel(1);
     let signed_out = web.signed_out.subscribe();
-    let following = tokio::spawn(follow(web.clone(), events, signed_out, tx, false));
+    let following = tokio::spawn(follow(
+        web.clone(),
+        events,
+        signed_out,
+        tx,
+        Shape::default(),
+    ));
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!following.is_finished(), "it waits on the full queue");
     assert!(!released.load(Ordering::SeqCst));
@@ -190,16 +199,119 @@ fn a_levels_only_frame_has_exactly_t_and_lv() {
         beat: true,
         bpm: Some(120),
         phase: 9,
+        wave: [0; svolder_host::WAVE_LEN],
     };
-    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, true)).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, LIGHT)).unwrap();
     assert_eq!(
         json,
         serde_json::json!({"t": 1_700_000_000_123u64, "lv": [10, 20, 255, 254]})
     );
-    let full: serde_json::Value = serde_json::from_str(&frame_json(&frame, false)).unwrap();
+    let full: serde_json::Value =
+        serde_json::from_str(&frame_json(&frame, Shape::default())).unwrap();
     let mut keys: Vec<&String> = full.as_object().unwrap().keys().collect();
     keys.sort();
     assert_eq!(keys, ["beat", "bpm", "l", "lv", "phase", "r", "t"]);
+}
+
+/// Without `with=wave` a frame is the bytes it was before the wave existed, taken from the daemon
+/// before the change: the full frame and the levels-only one, whatever the frame's wave holds.
+#[test]
+fn a_frame_without_the_wave_is_byte_identical_to_before() {
+    let frame = Frame {
+        capture_ms: 1_700_000_000_123,
+        left: [7; 240],
+        right: [8; 240],
+        levels: [10, 20, 255, 254],
+        beat: true,
+        bpm: Some(120),
+        phase: 9,
+        wave: [5; svolder_host::WAVE_LEN],
+    };
+    assert_eq!(
+        frame_json(&frame, Shape::default()),
+        format!(
+            r#"{{"beat":1,"bpm":120,"l":"{}","lv":[10,20,255,254],"phase":9,"r":"{}","t":1700000000123}}"#,
+            "BwcH".repeat(80),
+            "CAgI".repeat(80),
+        )
+    );
+    assert_eq!(
+        frame_json(&frame, LIGHT),
+        r#"{"lv":[10,20,255,254],"t":1700000000123}"#
+    );
+}
+
+const LIGHT: Shape = Shape {
+    levels_only: true,
+    with_wave: false,
+};
+
+/// `with=wave` is read from the query as `only=levels` is: the exact pair, anywhere, alone or
+/// with others; any other value or key is ignored.
+#[test]
+fn with_wave_is_read_from_the_query() {
+    assert!(with_wave(Some("with=wave")));
+    assert!(with_wave(Some("only=levels&with=wave")));
+    assert!(with_wave(Some("with=wave&x=1")));
+    for query in [
+        None,
+        Some(""),
+        Some("with="),
+        Some("with=waves"),
+        Some("with=Wave"),
+        Some("with=bands"),
+        Some("with"),
+        Some("wave=1"),
+        Some("xwith=wave"),
+    ] {
+        assert!(!with_wave(query), "{query:?}");
+    }
+}
+
+/// `w` is the 1024 bytes of the wave in base64, signed bytes as two's complement, left then
+/// right; it joins the full frame, and the levels-only one as `{"t", "lv", "w"}`.
+#[test]
+fn the_wave_joins_a_frame_as_w() {
+    let mut frame = Frame {
+        capture_ms: 7,
+        left: [0; 240],
+        right: [0; 240],
+        levels: [1, 2, 3, 4],
+        beat: false,
+        bpm: None,
+        phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
+    };
+    frame.wave[0] = -1;
+    frame.wave[511] = 127;
+    frame.wave[512] = -128;
+    frame.wave[1023] = 5;
+    let with = Shape {
+        levels_only: false,
+        with_wave: true,
+    };
+    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, with)).unwrap();
+    let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["beat", "bpm", "l", "lv", "phase", "r", "t", "w"]);
+    let w = json["w"].as_str().unwrap();
+    assert_eq!(w.len(), 1368);
+    assert!(w.starts_with("/wAA"), "{w}");
+    let mut bytes = [0u8; 1024];
+    bytes[0] = 255;
+    bytes[511] = 127;
+    bytes[512] = 128;
+    bytes[1023] = 5;
+    assert_eq!(w, base64(&bytes));
+    let both = Shape {
+        levels_only: true,
+        with_wave: true,
+    };
+    let json: serde_json::Value = serde_json::from_str(&frame_json(&frame, both)).unwrap();
+    let mut keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["lv", "t", "w"]);
+    assert_eq!(json["w"], w);
 }
 
 /// The route's events up to the third frame, for the query `query`.
@@ -262,6 +374,49 @@ async fn no_query_or_a_bad_value_streams_full_frames() {
             keys,
             ["beat", "bpm", "l", "lv", "phase", "r", "t"],
             "{query}"
+        );
+    }
+}
+
+/// Through the route, `?with=wave` gives every frame a `w` of 1024 bytes (1368 characters of
+/// base64) that is not flat (the fake host's music moves), alone or with `only=levels`; the
+/// plain stream has none.
+#[tokio::test]
+async fn with_wave_streams_frames_that_carry_w() {
+    for (query, keys) in [
+        (
+            "?with=wave",
+            vec!["beat", "bpm", "l", "lv", "phase", "r", "t", "w"],
+        ),
+        ("?only=levels&with=wave", vec!["lv", "t", "w"]),
+        (
+            "?with=other",
+            vec!["beat", "bpm", "l", "lv", "phase", "r", "t"],
+        ),
+    ] {
+        let seen = route_events(query).await;
+        let frames: Vec<serde_json::Value> = seen
+            .iter()
+            .filter(|(name, _)| name == "frame")
+            .map(|(_, data)| serde_json::from_str(data).unwrap())
+            .collect();
+        assert!(frames.len() >= 3, "{query}: {seen:?}");
+        let mut moving = false;
+        for frame in &frames {
+            let mut got: Vec<&String> = frame.as_object().unwrap().keys().collect();
+            got.sort();
+            assert_eq!(got, keys, "{query}: {frame}");
+            if let Some(w) = frame.get("w") {
+                let w = w.as_str().unwrap();
+                assert_eq!(w.len(), 1368, "{query}");
+                // 1024 zero bytes are all `A` in base64: anything else is a wave that moves
+                moving |= w.chars().any(|c| c != 'A' && c != '=');
+            }
+        }
+        assert_eq!(
+            moving,
+            keys.contains(&"w"),
+            "{query}: a moving wave exactly when asked"
         );
     }
 }

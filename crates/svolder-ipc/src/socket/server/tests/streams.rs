@@ -161,6 +161,7 @@ impl Handler for Framing {
                 beat: false,
                 bpm: None,
                 phase: 0,
+                wave: Vec::new(),
             }),
         ])
         .chain(futures::stream::pending());

@@ -2125,3 +2125,14 @@ async fn the_route_is_read_again_at_once_when_the_eq_view_starts_to_vouch_for_st
     );
     drop(watcher);
 }
+
+/// The followed player's genres reach the view a page and a TUI are told; none is an empty list.
+#[test]
+fn the_playing_view_carries_the_genres() {
+    let said = NowPlaying {
+        genre: vec!["Jazz".to_string(), "Bebop".to_string()],
+        ..track("So What", None)
+    };
+    assert_eq!(playing_of(&said, None).genre, vec!["Jazz", "Bebop"]);
+    assert!(playing_of(&track("So What", None), None).genre.is_empty());
+}
