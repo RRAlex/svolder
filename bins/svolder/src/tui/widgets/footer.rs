@@ -218,6 +218,7 @@ fn screen_name(screen: Screen) -> &'static str {
         Screen::Tone => "Tone",
         Screen::Telemetry => "Telemetry",
         Screen::Devices => "Devices",
+        Screen::Visualizer => "Visualizer",
         Screen::Settings => "Settings",
         Screen::Setup => "Setup",
     }

@@ -258,8 +258,12 @@ impl Client {
     /// daemon's capture of the default sink for as long as the stream lives (consumes the
     /// client). A daemon that cannot give them (one from before them, or one with no host audio)
     /// answers with an error instead of an event, and so does this.
-    pub async fn host_frames(self) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
-        self.stream(Request::HostFrames).await
+    /// With `wave` the frames carry the sample window of their last moments too.
+    pub async fn host_frames(
+        self,
+        wave: bool,
+    ) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
+        self.stream(Request::HostFrames { wave }).await
     }
 }
 
@@ -709,7 +713,7 @@ mod tests {
             .unwrap();
             let serve = answer_with(&path, refusal).await;
             let client = Client::connect(&path).await.unwrap();
-            let Err(err) = client.host_frames().await else {
+            let Err(err) = client.host_frames(false).await else {
                 panic!("an old daemon gave a stream");
             };
             assert!(err.to_string().contains("host_frames"), "{err}");
@@ -738,7 +742,7 @@ mod tests {
             .unwrap();
             let serve = answer_with(&path, lines).await;
             let client = Client::connect(&path).await.unwrap();
-            let mut events = client.host_frames().await.unwrap();
+            let mut events = client.host_frames(false).await.unwrap();
             assert_eq!(events.next().await, Some(capture));
             let _keep = serve.await;
             let _ = std::fs::remove_file(&path);
@@ -753,7 +757,10 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             let server = start_server(Arc::new(Fake::new())).await;
             let mut client = Client::connect(&server.path).await.unwrap();
-            let err = client.request(Request::HostFrames).await.unwrap_err();
+            let err = client
+                .request(Request::HostFrames { wave: false })
+                .await
+                .unwrap_err();
             assert!(matches!(err, IpcError::Protocol(_)), "{err}");
         })
         .await

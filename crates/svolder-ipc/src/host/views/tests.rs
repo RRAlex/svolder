@@ -132,3 +132,24 @@ fn a_genre_is_a_list_that_is_absent_when_empty() {
     let back: PlayingView = serde_json::from_str(&wire).unwrap();
     assert_eq!(back, new);
 }
+
+/// The sample window goes into the view only when the request asked for it.
+#[test]
+fn frame_view_of_carries_wave_only_when_asked() {
+    let frame = svolder_host::Frame {
+        capture_ms: 5,
+        left: [0; 240],
+        right: [0; 240],
+        levels: [0; 4],
+        beat: false,
+        bpm: None,
+        phase: 0,
+        wave: [7; svolder_host::WAVE_LEN],
+    };
+    assert_eq!(
+        FrameView::of(&frame, true).wave,
+        vec![7; svolder_host::WAVE_LEN]
+    );
+    assert!(FrameView::of(&frame, false).wave.is_empty());
+    assert_eq!(FrameView::of(&frame, false), FrameView::from(&frame));
+}

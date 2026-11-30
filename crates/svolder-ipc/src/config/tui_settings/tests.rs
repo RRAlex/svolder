@@ -260,7 +260,7 @@ fn a_word_for_a_switch_is_tomls_own_error() {
     }
 }
 
-/// The table holds the twenty keys in the order the template lists them.
+/// The table holds the plain keys in the order the template lists them.
 #[test]
 fn the_table_lists_the_keys_in_template_order() {
     let names: Vec<&str> = TUI_SETTINGS.iter().map(|key| key.key).collect();
@@ -283,6 +283,9 @@ fn the_table_lists_the_keys_in_template_order() {
             "confirm_quit",
             "host_audio",
             "visualizer",
+            "visualizer_mode",
+            "meter_glow",
+            "visualizer_pictures",
             "cover_art",
             "vu_reference",
             "graphs",
@@ -421,6 +424,15 @@ fn the_words_are_the_lists_the_box_steps_through() {
         ["1m", "2m", "3m", "5m", "10m", "15m", "30m", "60m"]
     );
     assert_eq!(words(&LINK_SPAN), ["1h", "3h", "6h", "12h", "24h"]);
+    assert_eq!(
+        words(&VISUALIZER_MODE),
+        ["studio", "scope", "bars", "waterfall", "meters", "auto"]
+    );
+    assert_eq!(words(&METER_GLOW), ["subtle", "filament", "backlight"]);
+    assert_eq!(words(&VISUALIZER_PICTURES), ["auto", "off"]);
+    assert_eq!(VISUALIZER_MODE.label, "Visualizer mode");
+    assert_eq!(METER_GLOW.label, "Meter glow");
+    assert_eq!(VISUALIZER_PICTURES.label, "Visualizer pictures");
 }
 
 /// A value of the wrong kind is a bug the debug build stops at.

@@ -493,6 +493,25 @@ impl Theme {
         }
     }
 
+    /// The palette this theme draws from.
+    pub fn preset(&self) -> &'static Preset {
+        self.preset
+    }
+
+    /// The stops the glow travels: the palette's own, or the ones `[tui.spectrum]` names.
+    pub fn stops(&self) -> &[Rgb] {
+        &self.stops
+    }
+
+    /// What `family` accents with: the config's override for it, else the palette's own.
+    pub fn family_rgb(&self, family: Family) -> Rgb {
+        self.slot_rgb(match family {
+            Family::Dac => 0,
+            Family::Amp => 1,
+            Family::Preamp => 2,
+        })
+    }
+
     /// `rgb` as the colour this theme's depth draws it in.
     pub fn quantised(&self, rgb: Rgb) -> Color {
         quantise(rgb, self.depth)

@@ -5,8 +5,8 @@
 //! its own so no `wpctl` call ever holds up a frame, and the media players on the session bus,
 //! followed once the bus has answered.
 //!
-//! The sink is read every [`POLL`] while the device screen shows the Host group, and at once
-//! after every write; its operations run one at a time on that task, in the order they were
+//! The sink is read every [`POLL`] while the device screen shows the Host group or the
+//! Visualizer tab shows, and at once after every write; its operations run one at a time on that task, in the order they were
 //! asked for, so two quick writes reach the sink in the order the keys were pressed. The bus is
 //! connected to the first time host audio is on; one that was found and goes away is looked for
 //! again every [`BUS_RETRY`], and so is one that took the connection and has not answered
@@ -47,7 +47,8 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use svolder_host::players::Changes;
 use svolder_host::{
-    Block, Button, Capture, Mpris, NoBus, NowPlaying, Players, PwRecord, Sink, SinkState, Wpctl,
+    Block, Button, Capture, Frame, FrameCapture, Mpris, NoBus, NowPlaying, Players, PwFrames,
+    PwRecord, Sink, SinkState, Wpctl,
 };
 use svolder_ipc::Response;
 use tokio::sync::mpsc;
@@ -99,6 +100,19 @@ impl<T> Drop for Aborting<T> {
     }
 }
 
+/// The capture of the host's monitor as analysed frames, which runs in place of the blocks
+/// capture while the Visualizer tab shows and no daemon feeds it.
+#[derive(Default)]
+pub(super) struct OwnFrames {
+    /// The capture, `None` on a host it cannot reach.
+    pub(super) capture: Option<Box<dyn FrameCapture>>,
+    /// The sink it runs on, while it runs.
+    sink: Option<String>,
+    /// The sink it last could not start on, or stopped on by itself, and when: not started
+    /// there again until [`CAPTURE_RETRY`] has passed.
+    refused: Option<(String, Instant)>,
+}
+
 /// The host's own audio as the loop reaches it.
 ///
 /// Each field the loop waits on is a field of its own, so each `select!` arm borrows only
@@ -137,6 +151,9 @@ pub(in crate::tui) struct HostLink {
     pub(super) capture: Option<Box<dyn Capture>>,
     /// The sink the capture runs on, while it runs.
     capturing: Option<String>,
+    /// The capture of the same monitor as analysed frames (boxed, as the loop carries the link
+    /// by value).
+    pub(super) own_frames: Box<OwnFrames>,
     /// The sink the capture last could not start on, or stopped on by itself, and when: it is
     /// not started there again until [`CAPTURE_RETRY`] has passed.
     refused: Option<(String, Instant)>,
@@ -148,6 +165,10 @@ pub(in crate::tui) struct HostLink {
     /// Whether a frame of the daemon has landed since the connection opened, which is when the
     /// loop's own capture stops: until then it feeds the row.
     fed: bool,
+    /// Whether the connection in `frames` that is open carries the sample window.
+    wave_open: bool,
+    /// Whether the latest request for the connection asked for the sample window.
+    wave_asked: bool,
     /// Whether the daemon was the authority for the player when the loop last looked, which is
     /// what a change of authority is found against.
     deferring: bool,
@@ -157,6 +178,8 @@ pub(in crate::tui) struct HostLink {
     refuse: Option<mpsc::UnboundedSender<String>>,
     /// The cover art of the track the daemon follows, fetched and sized off the loop.
     pub(super) art: Box<crate::tui::art::Art>,
+    /// The canvases of the Visualizer's picture panes.
+    pub(super) pictures: Box<pictures::Panes>,
 }
 
 impl HostLink {
@@ -180,8 +203,12 @@ impl HostLink {
             })
         });
         let link = HostLink::over(sink, connect);
-        match PwRecord::from_env() {
+        let link = match PwRecord::from_env() {
             Some(capture) => link.with_capture(Box::new(capture)),
+            None => link,
+        };
+        match PwFrames::from_env() {
+            Some(capture) => link.with_frame_capture(Box::new(capture)),
             None => link,
         }
     }
@@ -195,12 +222,20 @@ impl HostLink {
             && self.poll.is_none()
             && self.connect.is_none()
             && self.capture.is_none()
+            && self.own_frames.capture.is_none()
     }
 
     /// This link, capturing the default sink's monitor through `capture` whenever the app
     /// needs it.
     pub(in crate::tui) fn with_capture(mut self, capture: Box<dyn Capture>) -> HostLink {
         self.capture = Some(capture);
+        self
+    }
+
+    /// This link, capturing the default sink's monitor as analysed frames through `capture`
+    /// while the Visualizer tab shows and no daemon feeds it.
+    pub(in crate::tui) fn with_frame_capture(mut self, capture: Box<dyn FrameCapture>) -> HostLink {
+        self.own_frames.capture = Some(capture);
         self
     }
 
@@ -284,10 +319,11 @@ impl HostLink {
     }
 
     /// Whether the sink is due a read on the poll's clock: host audio shows, the device screen
-    /// is up, and nothing asked of the sink is still waiting on its read.
+    /// or the Visualizer tab is up (the tab's capture needs the sink's node), and nothing asked
+    /// of the sink is still waiting on its read.
     pub(super) fn polls(&self, app: &App) -> bool {
         app.host_shown()
-            && app.screen == Screen::Device
+            && matches!(app.screen, Screen::Device | Screen::Visualizer)
             && self.ops.is_some()
             && self.outstanding == 0
     }
@@ -410,9 +446,6 @@ impl HostLink {
     /// that stops being needed forgets that, so needing it again tries again at once.
     pub(super) fn steer(&mut self, app: &mut App) {
         let feeds = self.daemon_feeds();
-        let Some(capture) = self.capture.as_mut() else {
-            return;
-        };
         // The daemon's capture feeds the row once its first frame has landed: the host is not
         // recorded twice. Before that the own capture runs, so the row never waits on a daemon.
         // A demo whose daemon has ended has nothing to take the row over from: no analysis runs
@@ -420,6 +453,34 @@ impl HostLink {
         let wanted = match feeds || app.session.daemon_gone {
             true => None,
             false => app.capture_target().map(str::to_string),
+        };
+        // The Visualizer tab reads analysed frames, every other want reads blocks; one kind
+        // runs at a time, and a switch between them keeps what the row holds.
+        let as_frames = app.visualizer_on_screen() && self.own_frames.capture.is_some();
+        let (blocks, frames) = match as_frames {
+            true => (None, wanted),
+            false => (wanted, None),
+        };
+        if frames.is_some()
+            && self.capturing.take().is_some()
+            && let Some(capture) = self.capture.as_mut()
+        {
+            capture.stop();
+        }
+        if blocks.is_some()
+            && self.own_frames.sink.take().is_some()
+            && let Some(capture) = self.own_frames.capture.as_mut()
+        {
+            capture.stop();
+        }
+        self.steer_blocks(app, blocks);
+        self.steer_frames_capture(app, frames);
+    }
+
+    /// Run the blocks capture on `wanted`, move it or stop it.
+    fn steer_blocks(&mut self, app: &mut App, wanted: Option<String>) {
+        let Some(capture) = self.capture.as_mut() else {
+            return;
         };
         let Some(sink) = wanted else {
             self.refused = None;
@@ -454,6 +515,47 @@ impl HostLink {
         }
     }
 
+    /// Run the analysed-frames capture on `wanted`, move it or stop it, with the rules of
+    /// [`HostLink::steer`]'s blocks capture.
+    fn steer_frames_capture(&mut self, app: &mut App, wanted: Option<String>) {
+        let Some(capture) = self.own_frames.capture.as_mut() else {
+            return;
+        };
+        let Some(sink) = wanted else {
+            self.own_frames.refused = None;
+            if self.own_frames.sink.take().is_some() {
+                capture.stop();
+                app.host.capture_stopped();
+            }
+            return;
+        };
+        if self.own_frames.sink.as_deref() == Some(sink.as_str()) {
+            return;
+        }
+        let now = Instant::now();
+        let refused = self
+            .own_frames
+            .refused
+            .as_ref()
+            .is_some_and(|(refused, at)| {
+                *refused == sink && now.saturating_duration_since(*at) < CAPTURE_RETRY
+            });
+        if refused {
+            return;
+        }
+        if capture.start(&sink) {
+            self.own_frames.refused = None;
+            if self.own_frames.sink.replace(sink).is_some() {
+                app.host.capture_stopped();
+            }
+            app.host.capturing = true;
+        } else {
+            self.own_frames.refused = Some((sink, now));
+            self.own_frames.sink = None;
+            app.host.capture_stopped();
+        }
+    }
+
     /// Stop the own capture, if it runs, without forgetting what the row holds: the daemon's
     /// frames replace it.
     fn stop_own_capture(&mut self) {
@@ -462,12 +564,41 @@ impl HostLink {
         {
             capture.stop();
         }
+        if let Some(capture) = self.own_frames.capture.as_mut()
+            && self.own_frames.sink.take().is_some()
+        {
+            capture.stop();
+        }
         self.refused = None;
+        self.own_frames.refused = None;
     }
 
     /// Whether a capture runs, which is while the loop waits on its blocks.
     pub(super) fn capturing(&self) -> bool {
         self.capturing.is_some()
+    }
+
+    /// Whether a frame capture runs, which is while the loop waits on its frames.
+    pub(super) fn framing(&self) -> bool {
+        self.own_frames.sink.is_some()
+    }
+
+    /// The frame capture read `frame`, folded into `app` as the Visualizer tab's; or — `None` —
+    /// it stopped by itself, and the sink it ran on is left alone until [`CAPTURE_RETRY`] has
+    /// passed.
+    pub(super) fn took_frame(&mut self, frame: Option<Box<Frame>>, app: &mut App) {
+        match frame {
+            Some(frame) => {
+                app.heard_vis_frame(&frame, true, std::time::Instant::now());
+                app.host.from_daemon = false;
+            }
+            None => {
+                if let Some(sink) = self.own_frames.sink.take() {
+                    self.own_frames.refused = Some((sink, Instant::now()));
+                }
+                app.host.capture_stopped();
+            }
+        }
     }
 
     /// The capture read `block`, folded into `app`; or — `None` — it stopped by itself, and
@@ -492,6 +623,11 @@ impl HostLink {
         {
             capture.stop();
         }
+        if let Some(capture) = self.own_frames.capture.as_mut()
+            && self.own_frames.sink.take().is_some()
+        {
+            capture.stop();
+        }
         app.host.capture_stopped();
     }
 }
@@ -501,6 +637,17 @@ impl HostLink {
 pub(super) async fn next_block(capture: &mut Option<Box<dyn Capture>>) -> Option<Block> {
     match capture {
         Some(capture) => capture.next_block().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The frame capture's next frame — `None` once, when it has stopped by itself — or never while
+/// none runs.
+pub(super) async fn next_own_frame(
+    capture: &mut Option<Box<dyn FrameCapture>>,
+) -> Option<Box<Frame>> {
+    match capture {
+        Some(capture) => capture.next_frame().await.map(Box::new),
         None => std::future::pending().await,
     }
 }
@@ -594,7 +741,10 @@ pub(super) async fn tick(poll: &mut Option<Interval>) {
 }
 
 mod frames;
+mod pictures;
 pub(super) use frames::{Step, next_step as next_frames};
+#[cfg(test)]
+pub(in crate::tui) use pictures::Panes as PicturePanes;
 
 #[cfg(test)]
 mod joined;

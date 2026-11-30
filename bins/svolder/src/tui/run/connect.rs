@@ -575,6 +575,9 @@ pub(super) fn daemon_answered(
     info: Option<DaemonInfo>,
     own_config: &std::path::Path,
 ) {
+    watching.app.wave_offered = info
+        .as_ref()
+        .is_some_and(|info| info.supports(svolder_ipc::FEATURE_HOST_WAVE));
     if let Some(info) = &info {
         watching
             .host

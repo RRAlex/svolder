@@ -15,10 +15,13 @@ pub(super) mod filter;
 pub(super) mod probe;
 
 pub(super) use engine::{Art, Picture};
+pub(super) use probe::Probed;
 
-/// Ask the terminal what it draws when `tui` asks for cover art, which is once, as the TUI
-/// starts, on the alternate screen and before any input is read; `None` for art that is off,
-/// which asks the terminal nothing.
-pub(super) fn probe_for(tui: &svolder_ipc::TuiConfig) -> Option<ratatui_image::picker::Picker> {
-    (tui.cover_art == svolder_ipc::CoverArt::Auto).then(probe::probe)
+/// Ask the terminal what it draws when `tui` asks for cover art or for the Visualizer's pictures,
+/// which is once, as the TUI starts, on the alternate screen and before any input is read;
+/// `None` when both are off, which asks the terminal nothing.
+pub(super) fn probe_for(tui: &svolder_ipc::TuiConfig) -> Option<Probed> {
+    let wanted = tui.cover_art == svolder_ipc::CoverArt::Auto
+        || tui.visualizer_pictures == svolder_ipc::VisualizerPictures::Auto;
+    wanted.then(probe::probe)
 }

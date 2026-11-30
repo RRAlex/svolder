@@ -154,6 +154,7 @@ fn the_picker_takes_the_protocol_and_the_cell_size() {
     let picker = picker_of(Drawn {
         protocol: ProtocolType::Kitty,
         cell: Some((8, 16)),
+        zlib: false,
     });
     assert_eq!(picker.protocol_type(), ProtocolType::Kitty);
     assert_eq!(
@@ -163,6 +164,32 @@ fn the_picker_takes_the_protocol_and_the_cell_size() {
     let picker = picker_of(Drawn {
         protocol: ProtocolType::Halfblocks,
         cell: None,
+        zlib: false,
     });
     assert_eq!(picker.protocol_type(), ProtocolType::Halfblocks);
+}
+
+const ZLIB: &str = "\x1b_Gi=32;OK\x1b\\";
+
+/// The probe the TUI runs asks for zlib itself (the picker holds no capabilities), and a kitty
+/// terminal that answers for it says so.
+#[test]
+fn the_probe_asks_for_zlib_and_reports_the_answer() {
+    let mut line = Scripted::answering(&[(1, KITTY), (2, ZLIB), (3, CELL), (4, STATUS)]);
+    let probed = probe_on(&mut line, None, WAIT);
+    let written = String::from_utf8(line.written).expect("text");
+    assert!(
+        written.contains("i=32,") && written.contains("o=z"),
+        "{written:?}"
+    );
+    assert_eq!(probed.picker.protocol_type(), ProtocolType::Kitty);
+    assert!(probed.zlib);
+    // A kitty terminal that does not inflate answers the first query only.
+    let mut line = Scripted::answering(&[(1, KITTY), (3, CELL), (4, STATUS)]);
+    assert!(!probe_on(&mut line, None, WAIT).zlib);
+    // Silence, and a terminal that is not kitty, have no zlib to use.
+    let mut line = Scripted::answering(&[]);
+    assert!(!probe_on(&mut line, None, WAIT).zlib);
+    let mut line = Scripted::answering(&[(1, ZLIB), (3, CELL), (4, STATUS)]);
+    assert!(!probe_on(&mut line, None, WAIT).zlib);
 }

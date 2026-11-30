@@ -461,6 +461,15 @@ schema = 1
 # Whether the device screen draws a spectrum of what the host plays.
 # visualizer = true
 
+# Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto.
+# visualizer_mode = "studio"
+
+# How the Visualizer tab's VU meters glow: subtle, filament or backlight.
+# meter_glow = "subtle"
+
+# Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto or off.
+# visualizer_pictures = "auto"
+
 # Whether the Now playing row shows the track's cover art: auto (the best the terminal draws) or off.
 # cover_art = "auto"
 

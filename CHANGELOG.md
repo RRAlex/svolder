@@ -8,6 +8,31 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.42.0
+
+A release of the terminal UI's Visualizer tab: what the computer plays, drawn in the palette's colours.
+
+- **A Visualizer tab in the terminal UI (`v`).** What the computer plays, drawn in the palette's colours
+  in five modes: *Studio* (the two waveforms, the spectrum and a readout of peak, RMS, crest, loudness,
+  correlation, width, balance, spectral centre and tempo), *Scope* (the two traces large), *Bars* (26
+  thin segmented bars with held peaks), *Waterfall* (the spectrum falling) and *Meters* (two VU faces
+  with the same needles and reference as the device screen's, and a subtle, filament or backlight
+  glow). `←` and `→` step the mode, `g` the glow, `-` and `+` the VU reference, and each choice is
+  written to `[tui]` (`visualizer_mode`, `meter_glow`, `vu_reference`); the Settings box's Host audio tab
+  has a row for each. `svolder tui --demo` draws its simulated music there.
+- **Auto picks the mode from the music.** A drop shows Bars, a breakdown Scope, and a start, a new
+  track or a change of section the next mode in turn, on the beat, never twice within 16 beats.
+- **Kitty pictures.** On a terminal that speaks the kitty graphics protocol (kitty, Ghostty) the modes are
+  drawn as pictures that fit their cells, at every colour depth but monochrome and inside tmux only at
+  true colour; `visualizer_pictures = "off"` keeps text, and a terminal that is slow to take pictures is
+  given text.
+- **The Settings row for the device screen's spectrum is now called Spectrum row** (it was Visualizer), so
+  the name is free for the new tab; its key, `visualizer`, is unchanged.
+- **A joined TUI gets the oscilloscope's samples** from the daemon, only while the tab is open. Against
+  an older daemon the scope and the stereo readings say `needs svolderd 0.42.0` and the other modes
+  draw as usual.
+- **The README's Terminal pictures sit two by two**, with two Visualizer pictures (Studio and Meters).
+
 ## 0.41.0
 
 A release of Void Garden, the web page's fifth theme: it answers the mouse, draws the sound itself and

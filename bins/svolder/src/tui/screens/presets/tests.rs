@@ -66,7 +66,7 @@ fn the_list_over_the_tone_screen_at_80_by_24() {
         &buffer,
         &[
             " svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on",
-            "─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─",
+            "─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─",
             "┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐",
             "│ +6 │                                                                         │",
             "│    │                                                                         │",

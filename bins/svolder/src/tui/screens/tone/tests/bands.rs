@@ -71,7 +71,7 @@ fn the_edit_line_takes_the_place_of_its_bands_row_at_80_by_24() {
         &buffer,
         &[
             " svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on",
-            "─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─",
+            "─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─",
             "┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐",
             "│ +6 │                                                                         │",
             "│    │                                                                         │",

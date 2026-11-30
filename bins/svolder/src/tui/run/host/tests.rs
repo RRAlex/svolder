@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream};
 use ratatui::Terminal;
-use svolder_host::fake::{CaptureCall, FakeCapture, FakePlayers, FakeSink};
+use svolder_host::fake::{CaptureCall, FakeCapture, FakeFrames, FakePlayers, FakeSink};
 use svolder_host::{NoBus, Status};
 
 use crate::tui::decoration::title::TITLE_PERIOD;
@@ -789,6 +789,23 @@ fn usb() -> CaptureCall {
     CaptureCall::Start("alsa_output.usb-dac".into())
 }
 
+/// The sink is read on the poll's clock while the Visualizer tab shows too, not on the device
+/// screen alone: a tab opened before the first read would otherwise never learn the sink, and its
+/// capture would never start.
+#[test]
+fn the_sink_is_polled_while_the_visualizer_tab_shows() {
+    let mut link = HostLink::none();
+    let (ops, _asked) = mpsc::unbounded_channel();
+    link.ops = Some(ops);
+    let mut app = dac();
+    app.screen = Screen::Device;
+    assert!(link.polls(&app), "not polled on the device screen");
+    app.screen = Screen::Visualizer;
+    assert!(link.polls(&app), "not polled on the Visualizer tab");
+    app.screen = Screen::Tone;
+    assert!(!link.polls(&app), "polled on a screen that needs no sink");
+}
+
 /// The demo's daemon ending for good ends the TUI's own capture too, and nothing starts it again:
 /// the daemon's frames were the row's source, and no daemon is coming back to take it over from
 /// a loop that would analyse the host in-process for the rest of the run.
@@ -1486,4 +1503,493 @@ async fn a_volume_write_hands_its_reading_to_the_loops_loudness() {
     assert!((level.linear - 0.25f64.powi(3)).abs() < 1e-9, "{level:?}");
     assert!(!level.muted);
     task.abort();
+}
+
+/// A frame of the loop's own capture, every band and level at `level`, with a sample window.
+fn own_frame(level: u8) -> svolder_host::Frame {
+    svolder_host::Frame {
+        capture_ms: 0,
+        left: [level; svolder_host::analysis::BANDS],
+        right: [level; svolder_host::analysis::BANDS],
+        levels: [level; 4],
+        beat: false,
+        bpm: None,
+        phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
+    }
+}
+
+/// A frame of the daemon with a sample window.
+fn waved_frame(level: u8) -> svolder_ipc::host::FrameView {
+    let mut view = analysed(level, false);
+    view.wave = vec![level as i8 / 2; svolder_host::WAVE_LEN];
+    view
+}
+
+/// What a case waits for at most on the stub daemon's real socket.
+const WITHIN: Duration = Duration::from_secs(10);
+
+/// The next frame of the own capture, which a case fails on instead of hanging for when none
+/// comes.
+async fn own_frame_within(link: &mut HostLink) -> Option<Box<svolder_host::Frame>> {
+    tokio::time::timeout(WITHIN, next_own_frame(&mut link.own_frames.capture))
+        .await
+        .expect("no frame came from the own capture")
+}
+
+/// The loop joined to the stub daemon, which speaks for the host and gives frames, over a host
+/// whose sink reads; `offered` is whether the daemon lists `host_wave`.
+async fn waved(daemon: &crate::test_support::stub_daemon::StubServer, offered: bool) -> Watching {
+    daemon.frames(svolder_ipc::host::CaptureView {
+        state: svolder_ipc::host::CaptureKind::Running,
+        sink: None,
+        why: None,
+    });
+    let opener = Opener::new(
+        globals(false),
+        TuiConfig::default(),
+        scratch_config(),
+        Stubbed(daemon.socket.clone()),
+    );
+    let mut watching = opener
+        .reopen(None, None)
+        .await
+        .expect("the stub daemon opens");
+    watching.app.host.linked = true;
+    watching
+        .app
+        .host
+        .fold_read(Some(sink_state(0.54, false)), true);
+    watching.app.host.daemon = Some(crate::tui::host::FromDaemon { route: None });
+    watching.app.wave_offered = offered;
+    watching
+}
+
+/// Take what the frames connection brings next into the app, and say whether it was a frame.
+async fn step(watching: &mut Watching) -> bool {
+    let step = tokio::time::timeout(WITHIN, frames::next_step(&mut watching.host.frames))
+        .await
+        .expect("the frames connection brought nothing");
+    watching.host.framed(step, &mut watching.app)
+}
+
+/// Steer the frames connection and the own capture as the loop does after a frame.
+fn steer(watching: &mut Watching) {
+    watching
+        .host
+        .steer_frames(&mut watching.app, watching.backend.as_ref());
+    watching.host.steer(&mut watching.app);
+}
+
+/// Take steps until the frames connection is plainly open.
+async fn until_open(watching: &mut Watching) {
+    while !matches!(watching.host.frames, frames::FramesLink::Open(_)) {
+        step(watching).await;
+    }
+}
+
+/// Take steps until a frame has landed.
+async fn until_frame(watching: &mut Watching) {
+    while !step(watching).await {}
+}
+
+/// From the device screen, whose Spectrum row holds a plain stream the daemon feeds, the tab
+/// opening asks for a stream with the wave: the old one keeps feeding until the new one's first
+/// event, and no own capture starts for the switch.
+#[tokio::test]
+async fn opening_the_tab_asks_wave_true() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    let blocks = FakeCapture::new();
+    let own = FakeFrames::new();
+    watching.host = std::mem::take(&mut watching.host)
+        .with_capture(Box::new(blocks.clone()))
+        .with_frame_capture(Box::new(own.clone()));
+    watching.app.screen = Screen::Device;
+    watching.app.host.spectrum_on_screen = true;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    daemon.sends_frame(analysed(200, false));
+    until_frame(&mut watching).await;
+    steer(&mut watching);
+    assert_eq!(daemon.frames_waves(), [false]);
+    assert_eq!(blocks.calls(), [usb(), CaptureCall::Stop]);
+
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    assert!(
+        matches!(watching.host.frames, frames::FramesLink::Swapping(..)),
+        "the old stream was not kept while the new one opens"
+    );
+    assert!(
+        watching.host.daemon_feeds(),
+        "the old stream stopped feeding"
+    );
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    assert_eq!(daemon.frames_waves(), [false, true]);
+    daemon.sends_frame(waved_frame(200));
+    until_frame(&mut watching).await;
+    tokio::time::timeout(WITHIN, async {
+        while daemon.frames_open() != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the old connection did not close");
+    assert!(
+        watching.app.vis_signal.has_wave(),
+        "the wave did not arrive"
+    );
+    steer(&mut watching);
+    assert_eq!(
+        blocks.calls(),
+        [usb(), CaptureCall::Stop],
+        "the own capture started for the switch"
+    );
+    assert_eq!(
+        own.calls(),
+        [],
+        "the own frame capture started for the switch"
+    );
+}
+
+/// The tab opened with no stream asks for one, with the wave, once.
+#[tokio::test]
+async fn opening_the_tab_from_nothing_asks_wave_once() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    steer(&mut watching);
+    steer(&mut watching);
+    assert_eq!(daemon.frames_waves(), [true]);
+}
+
+/// A loop that reads no sink of its own (`SVOLDER_HOST=fake`, as the demo's TUI runs, or a
+/// `wpctl` that named no node) still asks the daemon that speaks for the host for its frames
+/// when the tab opens: the daemon captures its own sink, so the loop's read is not needed. Off
+/// the tab nothing else asks for them without that read.
+#[tokio::test]
+async fn the_tab_asks_the_daemon_for_frames_with_no_sink_read_of_its_own() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    watching.app.host.fold_read(None, true);
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    assert!(
+        watching.host.frames.active(),
+        "the frames were not asked for"
+    );
+    until_open(&mut watching).await;
+    daemon.sends_frame(waved_frame(200));
+    until_frame(&mut watching).await;
+    assert_eq!(daemon.frames_waves(), [true]);
+    assert!(
+        watching.app.vis_signal.has_wave(),
+        "no frame reached the tab"
+    );
+    watching.app.screen = Screen::Device;
+    watching.app.host.spectrum_on_screen = true;
+    steer(&mut watching);
+    assert!(
+        !watching.host.frames.active(),
+        "the frames outlived the tab with no sink read"
+    );
+}
+
+/// Leaving the tab asks for the stream without the wave while something else still wants the
+/// capture, and lets go of it, and of the own capture, when nothing does.
+#[tokio::test]
+async fn leaving_the_tab_drops_the_wave() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    let blocks = FakeCapture::new();
+    let own = FakeFrames::new();
+    watching.host = std::mem::take(&mut watching.host)
+        .with_capture(Box::new(blocks.clone()))
+        .with_frame_capture(Box::new(own.clone()));
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    daemon.sends_frame(waved_frame(200));
+    until_frame(&mut watching).await;
+    steer(&mut watching);
+
+    // the title meter still wants a level: a stream without the wave takes the place
+    watching.app.screen = Screen::Device;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    assert_eq!(daemon.frames_waves(), [true, false]);
+
+    watching.app.tui.title_meter = false;
+    steer(&mut watching);
+    assert!(
+        !watching.host.frames.active(),
+        "the stream outlived what wanted it"
+    );
+    assert!(!watching.host.capturing() && !watching.host.framing());
+    // it ran only until the daemon's first frame, and never again
+    assert_eq!(own.calls(), [usb(), CaptureCall::Stop]);
+    assert_eq!(blocks.calls(), []);
+}
+
+/// A box over the tab keeps the stream with the wave: the daemon is not asked again, and no
+/// connection is swapped, as the tab is still the screen.
+#[tokio::test]
+async fn a_box_over_the_tab_keeps_the_wave_stream() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    daemon.sends_frame(waved_frame(200));
+    until_frame(&mut watching).await;
+    steer(&mut watching);
+
+    watching.app.overlays.help_open = true;
+    steer(&mut watching);
+    steer(&mut watching);
+    assert!(
+        matches!(watching.host.frames, frames::FramesLink::Open(_)),
+        "a box swapped the stream"
+    );
+    watching.app.overlays.help_open = false;
+    steer(&mut watching);
+    assert_eq!(
+        daemon.frames_waves(),
+        [true],
+        "a box asked for another stream"
+    );
+}
+
+/// A box over the tab leaves the own frame capture running.
+#[tokio::test]
+async fn a_box_over_the_tab_keeps_the_own_frames_running() {
+    let blocks = FakeCapture::new();
+    let own = FakeFrames::new();
+    let mut link = HostLink::none()
+        .with_capture(Box::new(blocks.clone()))
+        .with_frame_capture(Box::new(own.clone()));
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    link.steer(&mut app);
+    app.overlays.help_open = true;
+    link.steer(&mut app);
+    app.overlays.help_open = false;
+    link.steer(&mut app);
+    assert_eq!(own.calls(), [usb()], "a box restarted the frame capture");
+    assert_eq!(blocks.calls(), [], "a box started the blocks capture");
+}
+
+/// A daemon without `host_wave` is never asked for the wave.
+#[tokio::test]
+async fn old_daemon_never_asked_wave() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, false).await;
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    daemon.sends_frame(analysed(200, false));
+    until_frame(&mut watching).await;
+    steer(&mut watching);
+    assert_eq!(daemon.frames_waves(), [false]);
+    assert!(!watching.app.vis_signal.has_wave());
+}
+
+/// The daemon's stream ends with the tab open: the signal goes stale after half a second, and
+/// the loop is no longer redrawn fast for it.
+#[tokio::test]
+async fn daemon_gone_goes_stale_and_idle() {
+    let mut link = HostLink::none();
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    let effects = crate::tui::decoration::effects::Effects::new(
+        false,
+        &svolder_ipc::EffectsConfig::default(),
+    );
+    let at = std::time::Instant::now();
+    link.frames = frames::FramesLink::Open(Box::pin(stream::pending()));
+    app.heard_vis_frame(&own_frame(200), true, at);
+    assert!(app.visualizer_moving());
+    assert!(look::tick_period(&app, &effects) < app.tick_period());
+
+    assert!(!link.framed(Step::Event(None), &mut app));
+    assert!(!link.frames.active());
+    app.tick(at + crate::tui::visualizer::signal::STALE);
+    assert!(!app.visualizer_moving(), "a stale signal still moves");
+    assert_eq!(look::tick_period(&app, &effects), app.tick_period());
+}
+
+/// Frames that carry no sound are not motion: after 3.5 s of them the loop is back at the idle
+/// pace, and music brings the fast one back at once.
+#[tokio::test]
+async fn silent_frames_idle_the_loop() {
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    let effects = crate::tui::decoration::effects::Effects::new(
+        false,
+        &svolder_ipc::EffectsConfig::default(),
+    );
+    let mut at = std::time::Instant::now();
+    app.tick(at);
+    app.heard_vis_frame(&own_frame(200), true, at);
+    assert!(app.visualizer_moving());
+    // four seconds of frames at 30 per second, every one of level zero
+    for _ in 0..120 {
+        at += Duration::from_millis(33);
+        app.tick(at);
+        app.heard_vis_frame(&own_frame(0), true, at);
+    }
+    assert!(app.vis_signal.fresh(app.now), "the frames stopped");
+    assert!(!app.visualizer_moving(), "silence still moves");
+    assert_eq!(look::tick_period(&app, &effects), app.tick_period());
+
+    at += Duration::from_millis(33);
+    app.tick(at);
+    app.heard_vis_frame(&own_frame(200), true, at);
+    assert!(app.visualizer_moving());
+    assert!(look::tick_period(&app, &effects) < app.tick_period());
+}
+
+/// The own frame capture feeds the tab and the daemon's stream opens `Unavailable` before any
+/// frame: the row keeps its capture, which still runs.
+#[tokio::test]
+async fn unavailable_stream_keeps_the_own_frame_capture_held() {
+    use svolder_ipc::host::CaptureKind::Unavailable;
+    let own = FakeFrames::new();
+    let mut link = HostLink::none().with_frame_capture(Box::new(own.clone()));
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    link.steer(&mut app);
+    assert!(link.framing());
+    assert!(own.push(own_frame(200)));
+    let frame = own_frame_within(&mut link).await;
+    link.took_frame(frame, &mut app);
+    assert!(app.host.capturing);
+
+    link.frames = frames::FramesLink::Open(Box::pin(stream::pending()));
+    let unavailable = Step::Event(Some(Box::new(svolder_ipc::Event::HostCapture(
+        svolder_ipc::host::CaptureView {
+            state: Unavailable,
+            sink: None,
+            why: None,
+        },
+    ))));
+    assert!(!link.framed(unavailable, &mut app));
+    assert!(!link.frames.active());
+    assert!(
+        app.host.capturing && app.host.level.is_some(),
+        "the own capture still runs and the row read no capture"
+    );
+}
+
+/// A daemon that comes back after the stream ended is asked again with the wave.
+#[tokio::test]
+async fn reconnect_asks_wave_again() {
+    let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+    let mut watching = waved(&daemon, true).await;
+    watching.app.screen = Screen::Visualizer;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    let ended = Step::Event(None);
+    assert!(!watching.host.framed(ended, &mut watching.app));
+    assert!(!watching.host.frames.active());
+    assert!(matches!(watching.host.barred, frames::Barred::Until(_)));
+
+    // the wait for another try, passed
+    watching.host.barred = frames::Barred::No;
+    steer(&mut watching);
+    until_open(&mut watching).await;
+    assert_eq!(daemon.frames_waves(), [true, true]);
+}
+
+/// With no daemon feeding, the loop's own capture is the frame capture while the tab shows, and
+/// its frames reach the tab's signal with the wave.
+#[tokio::test]
+async fn own_capture_runs_frames_while_tab_shows() {
+    let blocks = FakeCapture::new();
+    let own = FakeFrames::new();
+    let mut link = HostLink::none()
+        .with_capture(Box::new(blocks.clone()))
+        .with_frame_capture(Box::new(own.clone()));
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    link.steer(&mut app);
+    assert_eq!(own.calls(), [usb()]);
+    assert_eq!(blocks.calls(), [], "the blocks capture ran under the tab");
+    assert!(link.framing() && !link.capturing());
+
+    assert!(own.push(own_frame(200)));
+    let frame = own_frame_within(&mut link).await;
+    link.took_frame(frame, &mut app);
+    assert!(app.vis_signal.fresh(app.now));
+    assert!(app.vis_signal.has_wave());
+    assert!(!app.host.from_daemon, "the row says the daemon fed it");
+}
+
+/// Leaving the tab hands the own capture back to blocks, and the row keeps what it held.
+#[tokio::test]
+async fn own_capture_back_to_blocks() {
+    let blocks = FakeCapture::new();
+    let own = FakeFrames::new();
+    let mut link = HostLink::none()
+        .with_capture(Box::new(blocks.clone()))
+        .with_frame_capture(Box::new(own.clone()));
+    let mut app = dac();
+    app.screen = Screen::Visualizer;
+    link.steer(&mut app);
+    assert!(own.push(own_frame(200)));
+    let frame = own_frame_within(&mut link).await;
+    link.took_frame(frame, &mut app);
+    assert!(app.host.level.is_some());
+
+    app.screen = Screen::Device;
+    link.steer(&mut app);
+    assert_eq!(own.calls(), [usb(), CaptureCall::Stop]);
+    assert_eq!(blocks.calls(), [usb()]);
+    assert!(link.capturing() && !link.framing());
+    assert!(app.host.capturing && app.host.level.is_some());
+
+    app.screen = Screen::Visualizer;
+    link.steer(&mut app);
+    assert_eq!(blocks.calls(), [usb(), CaptureCall::Stop]);
+    assert_eq!(own.calls(), [usb(), CaptureCall::Stop, usb()]);
+}
+
+/// What the daemon's `version` answer lists decides whether its frames are asked for with the
+/// wave: `host_wave` listed, offered; a daemon from before it, not.
+#[tokio::test]
+async fn host_wave_listed_by_the_daemon_is_offered() {
+    let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
+    let mut watching = watching(backend, app, None);
+    let said = |features: &[&str]| svolder_ipc::socket::daemon_version::DaemonInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        mqtt: None,
+        mcp: None,
+        config: None,
+        mcp_token: None,
+        web: None,
+        web_token: None,
+        features: features.iter().map(|f| (*f).to_string()).collect(),
+        config_changed: false,
+        config_missing: false,
+        adapter: None,
+        adapter_pinned: false,
+        activity: None,
+    };
+    let path = std::path::Path::new("config.toml");
+    assert!(!watching.app.wave_offered);
+    connect::daemon_answered(&mut watching, Some(said(&["host_wave"])), path);
+    assert!(watching.app.wave_offered);
+    connect::daemon_answered(&mut watching, Some(said(&["scenes"])), path);
+    assert!(!watching.app.wave_offered, "a daemon without it is offered");
+    connect::daemon_answered(&mut watching, Some(said(&["host_wave"])), path);
+    connect::daemon_answered(&mut watching, None, path);
+    assert!(
+        !watching.app.wave_offered,
+        "a silent daemon keeps the last offer"
+    );
+    watching.close().await;
 }

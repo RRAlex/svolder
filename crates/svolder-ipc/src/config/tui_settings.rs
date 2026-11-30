@@ -30,7 +30,10 @@ use std::fmt;
 use svolder_host::vu::Reference;
 
 use super::parse::PALETTES;
-use super::{ColorDepth, CoverArt, GraphSpan, IntroEffect, LinkSpan, Transition, TuiConfig};
+use super::{
+    ColorDepth, CoverArt, GraphSpan, IntroEffect, LinkSpan, MeterGlow, Transition, TuiConfig,
+    VisualizerMode, VisualizerPictures,
+};
 
 /// One plain key of the `[tui]` table: how it is written, what the template says about it, and
 /// how the Settings box names and explains it.
@@ -412,16 +415,87 @@ pub static HOST_AUDIO: TuiSetting = TuiSetting {
     kind: switch!(host_audio),
 };
 
-/// `visualizer`: whether the device screen draws a spectrum of what the host plays.
+/// `visualizer`: whether the device screen's Spectrum row draws what the host plays.
 pub static VISUALIZER: TuiSetting = TuiSetting {
     key: "visualizer",
-    label: "Visualizer",
+    label: "Spectrum row",
     help: text!(
         "Whether the device screen's Spectrum row draws what the host plays in sixteen \
          bands. It needs host audio on."
     ),
     template: text!("Whether the device screen draws a spectrum of what the host plays."),
     kind: switch!(visualizer),
+};
+
+/// `visualizer_mode`: which mode the Visualizer tab opens on.
+pub static VISUALIZER_MODE: TuiSetting = TuiSetting {
+    key: "visualizer_mode",
+    label: "Visualizer mode",
+    help: text!(
+        "Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto, which picks a mode at the music's moments. The left and right keys on the tab change it and write it here."
+    ),
+    template: text!(
+        "Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto."
+    ),
+    kind: TuiSettingKind::Word {
+        get: |tui| tui.visualizer_mode.name(),
+        set: |tui, word| match VisualizerMode::named(word) {
+            Some(value) => {
+                tui.visualizer_mode = value;
+                true
+            }
+            None => false,
+        },
+        words: || VisualizerMode::ALL.map(VisualizerMode::name).to_vec(),
+    },
+};
+
+/// `meter_glow`: how the Visualizer tab's VU meters glow.
+pub static METER_GLOW: TuiSetting = TuiSetting {
+    key: "meter_glow",
+    label: "Meter glow",
+    help: text!(
+        "How the Visualizer tab's VU meters glow: subtle, filament or backlight. The g key on the Meters mode changes it and writes it here."
+    ),
+    template: text!("How the Visualizer tab's VU meters glow: subtle, filament or backlight."),
+    kind: TuiSettingKind::Word {
+        get: |tui| tui.meter_glow.name(),
+        set: |tui, word| match MeterGlow::named(word) {
+            Some(value) => {
+                tui.meter_glow = value;
+                true
+            }
+            None => false,
+        },
+        words: || MeterGlow::ALL.map(MeterGlow::name).to_vec(),
+    },
+};
+
+/// `visualizer_pictures`: whether the Visualizer tab draws kitty pictures where the terminal takes them.
+pub static VISUALIZER_PICTURES: TuiSetting = TuiSetting {
+    key: "visualizer_pictures",
+    label: "Visualizer pictures",
+    help: text!(
+        "Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto, or off for text only. The terminal is asked once, as the TUI starts: auto turned on later draws text until the next start."
+    ),
+    template: text!(
+        "Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto or off."
+    ),
+    kind: TuiSettingKind::Word {
+        get: |tui| tui.visualizer_pictures.name(),
+        set: |tui, word| match VisualizerPictures::named(word) {
+            Some(value) => {
+                tui.visualizer_pictures = value;
+                true
+            }
+            None => false,
+        },
+        words: || {
+            VisualizerPictures::ALL
+                .map(VisualizerPictures::name)
+                .to_vec()
+        },
+    },
 };
 
 /// `cover_art`: whether the Now playing row shows the track's cover art.
@@ -431,8 +505,9 @@ pub static COVER_ART: TuiSetting = TuiSetting {
     help: text!(
         "Whether the Now playing row shows the track's cover art, from the daemon. auto draws \
          it as the terminal allows (the kitty graphics protocol, else sixel, else half-block \
-         cells); off draws none and asks the terminal nothing. The terminal is asked once, as \
-         the TUI starts: auto turned on later draws half-block cells until the next start."
+         cells); off draws none, and asks the terminal nothing unless Visualizer pictures is auto. \
+         The terminal is asked once, as the TUI starts: auto turned on later draws half-block \
+         cells until the next start."
     ),
     template: text!(
         "Whether the Now playing row shows the track's cover art: auto (the best the terminal draws) or off."
@@ -553,7 +628,7 @@ pub static LINK_SPAN: TuiSetting = TuiSetting {
 
 /// Every plain key of the `[tui]` table, in the order the template lists them and the writer
 /// appends them.
-pub static TUI_SETTINGS: [&TuiSetting; 21] = [
+pub static TUI_SETTINGS: [&TuiSetting; 24] = [
     &PALETTE,
     &ACCENT,
     &COLORS,
@@ -570,6 +645,9 @@ pub static TUI_SETTINGS: [&TuiSetting; 21] = [
     &CONFIRM_QUIT,
     &HOST_AUDIO,
     &VISUALIZER,
+    &VISUALIZER_MODE,
+    &METER_GLOW,
+    &VISUALIZER_PICTURES,
     &COVER_ART,
     &VU_REFERENCE,
     &GRAPHS,

@@ -59,13 +59,13 @@ pub use scenes::Scene;
 pub use template::DEFAULT_SPECTRUM;
 pub use tui_config::{
     ColorDepth, CoverArt, EffectsConfig, FamilyAccents, GraphSpan, IntroEffect, LinkSpan,
-    Transition, TuiConfig,
+    MeterGlow, Transition, TuiConfig, VisualizerMode, VisualizerPictures,
 };
 pub use tui_settings::{
     COLORS, CONFIRM_QUIT, COVER_ART, GRAPH_SPAN, GRAPHS, HOST_AUDIO, INTRO, INTRO_EFFECT,
-    INTRO_SOUND, LINK_SPAN, MONOCHROME, MOUSE, PALETTE, SCROLL_LONG_LINES, THEME_BACKGROUND,
-    TITLE_METER, TOOLTIPS, TRANSITION, TUI_SETTINGS, TuiSetting, TuiSettingKind, TuiValue,
-    VISUALIZER, VU_REFERENCE,
+    INTRO_SOUND, LINK_SPAN, METER_GLOW, MONOCHROME, MOUSE, PALETTE, SCROLL_LONG_LINES,
+    THEME_BACKGROUND, TITLE_METER, TOOLTIPS, TRANSITION, TUI_SETTINGS, TuiSetting, TuiSettingKind,
+    TuiValue, VISUALIZER, VISUALIZER_MODE, VISUALIZER_PICTURES, VU_REFERENCE,
 };
 
 use parse::DEFAULT_PALETTE;

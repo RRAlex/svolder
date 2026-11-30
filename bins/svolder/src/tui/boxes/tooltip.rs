@@ -447,6 +447,15 @@ fn text(hit: Hit, app: &App) -> Option<Vec<String>> {
             "← → strength · ␣ on/off · r: reference = current volume",
         ]),
         Hit::Curve => lines(&["Response curve", "drag · right-drag widens · wheel sets Q"]),
+        Hit::VisMode => lines(&[
+            "Visualizer mode",
+            "a click steps on · ←→ · written to [tui]",
+        ]),
+        Hit::VuRef(_) => lines(&[
+            "VU reference",
+            "a click steps a dB · - + · written to [tui]",
+        ]),
+        Hit::Glow => lines(&["Meter glow", "a click steps on · g · written to [tui]"]),
         Hit::Divider => lines(&["Pane divider", "drag · double-click resets · < > nudge"]),
         Hit::Transport(button) => {
             let name = Button::ALL.get(button)?.method();
@@ -504,6 +513,7 @@ fn tab(screen: Screen) -> Option<Vec<String>> {
         Screen::Tone => lines(&["EQ · the tone control · e"]),
         Screen::Telemetry => lines(&["Telemetry · every reading · t"]),
         Screen::Devices => lines(&["Devices · add, change, switch · d"]),
+        Screen::Visualizer => lines(&["Visualizer · the music, drawn · v"]),
         Screen::Settings | Screen::Setup => None,
     }
 }

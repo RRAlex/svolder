@@ -105,13 +105,20 @@ pub struct FrameView {
     /// A picture of the frame's last samples for a scope, as [`svolder_host::Frame::wave`]
     /// holds it: 1024 signed bytes, the left channel's 512 then the right's. Empty, and then
     /// absent from the wire, unless the sender filled it: the daemon does not for a joined TUI
-    /// yet, and a peer that does not know it ignores it.
+    /// unless the frames request asked, and a peer that does not know it ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wave: Vec<i8>,
 }
 
 impl From<&svolder_host::Frame> for FrameView {
     fn from(frame: &svolder_host::Frame) -> Self {
+        FrameView::of(frame, false)
+    }
+}
+
+impl FrameView {
+    /// The view of `frame`, with its sample window when `wave` is set and without otherwise.
+    pub fn of(frame: &svolder_host::Frame, wave: bool) -> FrameView {
         FrameView {
             t: frame.capture_ms,
             left: frame.left.to_vec(),
@@ -120,12 +127,14 @@ impl From<&svolder_host::Frame> for FrameView {
             beat: frame.beat,
             bpm: frame.bpm,
             phase: frame.phase,
-            wave: Vec::new(),
+            wave: if wave {
+                frame.wave.to_vec()
+            } else {
+                Vec::new()
+            },
         }
     }
-}
 
-impl FrameView {
     /// The frame this view was made from; `None` when a channel does not hold exactly the
     /// bands a frame has (a peer that analyses differently).
     pub fn to_frame(&self) -> Option<svolder_host::Frame> {

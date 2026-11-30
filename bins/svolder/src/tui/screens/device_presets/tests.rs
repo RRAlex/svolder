@@ -73,7 +73,7 @@ fn the_loki_max_preset_list_draws_at_80_by_24() {
         &buffer,
         &[
             " svolder  Loki Max  ● connected                                       mouse:on  ",
-            "─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─",
+            "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─",
             "┌ Controls ───────────────────────────────────────── mute ─ 0 centre ─ refresh ┐",
             "│ ▶ Input  —                                                                   │",
             "│   Mode   —                                                                   │",

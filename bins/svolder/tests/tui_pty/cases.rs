@@ -118,11 +118,13 @@ fn wait_settings_closed(tui: &Tui) {
     });
 }
 
-/// What the start-up probe asks a terminal, in order: the kitty graphics query, primary device
-/// attributes (sixel), the cell size and the status report that ends the answers.
+/// What the start-up probe asks a terminal, in order: the kitty graphics query, the same query
+/// with a zlib payload (the Visualizer's pictures are sent compressed where it answers), primary
+/// device attributes (sixel), the cell size and the status report that ends the answers.
 fn probe_queries() -> Vec<Query> {
     vec![
         Query::KittyGraphics("31".into()),
+        Query::KittyGraphics("32".into()),
         Query::Da1,
         Query::CellSize,
         Query::Status,
@@ -130,13 +132,13 @@ fn probe_queries() -> Vec<Query> {
 }
 
 /// How many answers a terminal gives the probe: none for silence, the device attributes and the
-/// status report for a plain one, and the cell size and the kitty answer where it has them.
+/// status report for a plain one, and the cell size and the two kitty answers where it has them.
 fn probe_answers(responder: Responder) -> usize {
     match responder {
         Responder::None => 0,
         Responder::Plain => 2,
         Responder::Sixel => 3,
-        Responder::Kitty => 4,
+        Responder::Kitty | Responder::Ghostty => 5,
     }
 }
 
@@ -178,13 +180,19 @@ fn start_up_draws_no_stray_bytes_and_reads_no_key_under_every_responder() {
     }
 }
 
-/// `cover_art = "off"` asks the terminal nothing at all, and `"auto"` asks it as the probe does,
-/// the same TUI, direct on the fake device, either way.
+/// With `cover_art` and `visualizer_pictures` both `"off"` the terminal is asked nothing at all, and
+/// with either one `"auto"` it is asked as the probe does, the same TUI, direct on the fake
+/// device, either way.
 #[test]
 #[ignore = "runs the real binary in a pty: make tui-harness"]
 fn cover_art_off_sends_no_query_and_auto_sends_the_probe() {
     for responder in RESPONDERS {
-        let off = Tui::start_plain(SMALL.0, SMALL.1, responder, "cover_art = \"off\"");
+        let off = Tui::start_plain(
+            SMALL.0,
+            SMALL.1,
+            responder,
+            "cover_art = \"off\"\nvisualizer_pictures = \"off\"",
+        );
         off.wait_ready();
         assert_clean_device_screen(&off);
         assert_eq!(off.queries(), [], "{responder:?}: off asked something");
@@ -196,6 +204,17 @@ fn cover_art_off_sends_no_query_and_auto_sends_the_probe() {
         assert_clean_device_screen(&auto);
         assert_eq!(auto.queries(), probe_queries(), "{responder:?}");
         auto.quit();
+
+        // The Visualizer's pictures ask on their own.
+        let pictures = Tui::start_plain(
+            SMALL.0,
+            SMALL.1,
+            responder,
+            "cover_art = \"off\"\nvisualizer_pictures = \"auto\"",
+        );
+        pictures.wait_ready();
+        assert_eq!(pictures.queries(), probe_queries(), "{responder:?}");
+        pictures.quit();
     }
 }
 
@@ -224,7 +243,7 @@ fn a_silent_terminal_costs_the_probes_wait_and_no_more_at_start_up() {
             .min()
             .expect("five starts")
     };
-    let off = fastest("cover_art = \"off\"");
+    let off = fastest("cover_art = \"off\"\nvisualizer_pictures = \"off\"");
     let auto = fastest("cover_art = \"auto\"");
     eprintln!("start-up to the first cell, silent terminal: off {off:?}, auto {auto:?}");
     assert!(
@@ -618,7 +637,7 @@ fn settled_art_cells(tui: &Tui) -> usize {
 /// protocol's picture and its placeholders, a sixel picture, or half-blocks.
 fn art_drawn(tap: &Tap, responder: Responder) -> bool {
     match responder {
-        Responder::Kitty => {
+        Responder::Kitty | Responder::Ghostty => {
             count_bytes(&tap.raw, b"a=T,U=1") > 0 && art_cells(tap.parser.screen()) > 0
         }
         Responder::Sixel => sixels_in(&tap.raw) > 0,
@@ -664,7 +683,9 @@ fn the_cover_is_drawn_with_the_protocol_the_terminal_answers_for() {
             assert_clean_device_screen(&tui);
             let (kitty, sixel) = (tui.count_in_raw(b"a=T,U=1"), tui.sixel_count());
             match responder {
-                Responder::Kitty => assert_eq!((kitty, sixel), (1, 0), "{responder:?}"),
+                Responder::Kitty | Responder::Ghostty => {
+                    assert_eq!((kitty, sixel), (1, 0), "{responder:?}");
+                }
                 Responder::Sixel => assert_eq!((kitty, sixel), (0, 1), "{responder:?}"),
                 Responder::None | Responder::Plain => {
                     assert_eq!((kitty, sixel), (0, 0), "{responder:?}");
@@ -709,9 +730,11 @@ fn a_track_change_redraws_the_cover() {
         std::fs::write(&file, b"").expect("the cue");
         tui.wait_for_text("Now playing: Second Pressing");
         match responder {
-            Responder::Kitty => tui.wait_tap("the second picture", WAIT, |tap| {
-                count_bytes(&tap.raw, b"a=T,U=1") == 2
-            }),
+            Responder::Kitty | Responder::Ghostty => {
+                tui.wait_tap("the second picture", WAIT, |tap| {
+                    count_bytes(&tap.raw, b"a=T,U=1") == 2
+                })
+            }
             Responder::Sixel => {
                 tui.wait_tap("the second picture", WAIT, |tap| sixels_in(&tap.raw) >= 2)
             }

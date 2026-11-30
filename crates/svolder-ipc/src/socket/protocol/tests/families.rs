@@ -57,7 +57,7 @@ fn only_the_stream_requests_are_streams() {
             device: Some("amp".into()),
             host: true,
         },
-        Request::HostFrames,
+        Request::HostFrames { wave: false },
         Request::Walk { op: WalkOp::Follow },
         Request::AutoEq {
             op: AutoEqOp::Follow,
@@ -101,7 +101,7 @@ fn only_the_new_streams_acknowledge_their_opening() {
         }
         .stream_acks()
     );
-    assert!(!Request::HostFrames.stream_acks());
+    assert!(!Request::HostFrames { wave: false }.stream_acks());
     assert!(!Request::Devices.stream_acks());
 }
 
@@ -267,7 +267,10 @@ fn the_ack_and_wait_rules_hold_for_every_stream() {
         host: true,
     };
     assert!(!sub.stream_acks() && !sub.stream_waits());
-    assert!(!Request::HostFrames.stream_acks() && Request::HostFrames.stream_waits());
+    assert!(
+        !Request::HostFrames { wave: false }.stream_acks()
+            && Request::HostFrames { wave: false }.stream_waits()
+    );
     assert!(!Request::Devices.stream_waits());
 }
 

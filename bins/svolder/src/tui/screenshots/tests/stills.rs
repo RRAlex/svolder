@@ -247,14 +247,48 @@ fn the_readme_device_still_draws_the_vu_rows() {
 }
 
 #[test]
-fn only_the_device_still_is_drawn_tall_and_the_others_stay_120_by_40() {
+fn only_the_device_still_is_drawn_tall() {
     for s in Still::ALL {
-        let want = if s == Still::Dac {
-            (120, 45)
-        } else {
-            (120, 40)
+        let want = match s {
+            Still::Dac => (120, 45),
+            _ => (120, 40),
         };
         assert_eq!(s.size(), want, "{}", s.name());
+    }
+}
+
+/// The Visualizer stills draw their mode from the seeded signal: Studio's three panes with a
+/// readout that has every figure, Meters' two faces with both needles off their stop.
+#[test]
+fn the_visualizer_stills_draw_their_mode_from_the_seeded_signal() {
+    let studio = says(Still::VisualizerStudio);
+    for word in [
+        "Visualizer · Studio · Scope",
+        " Spectrum ",
+        " Readout ",
+        "120.0 BPM",
+    ] {
+        assert!(studio.contains(word), "studio lacks {word}\n{studio}");
+    }
+    assert!(
+        !studio.contains("needs svolderd") && !studio.contains("No frames"),
+        "{studio}"
+    );
+    let readout: Vec<&str> = studio.lines().filter(|l| l.contains('│')).collect();
+    for label in ["Peak", "RMS", "LUFS≈ M", "Corr", "Width", "Cent"] {
+        let row = readout
+            .iter()
+            .find(|l| l.contains(label))
+            .unwrap_or_else(|| panic!("no {label} row\n{studio}"));
+        assert!(!row.contains("—"), "{label} has no figure: {row}");
+    }
+    let meters = says(Still::VisualizerMeters);
+    assert!(
+        meters.contains("Visualizer · Meters") && meters.contains("L · VU"),
+        "{meters}"
+    );
+    for line in meters.lines().filter(|l| l.contains("PEAK")) {
+        assert!(!line.contains("< -20"), "a needle on its stop: {line}");
     }
 }
 

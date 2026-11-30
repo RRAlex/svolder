@@ -1034,7 +1034,8 @@ fn sample_requests() -> Vec<Request> {
         Request::HostEq {
             op: HostEqOp::Mode { on: true },
         },
-        Request::HostFrames,
+        Request::HostFrames { wave: false },
+        Request::HostFrames { wave: true },
     ]
 }
 
@@ -1612,12 +1613,12 @@ fn sample_capture_view() -> crate::host::CaptureView {
 #[test]
 fn host_frames_request_and_events_round_trip() {
     assert_eq!(
-        serde_json::to_string(&Request::HostFrames).unwrap(),
+        serde_json::to_string(&Request::HostFrames { wave: false }).unwrap(),
         r#"{"cmd":"host_frames"}"#
     );
     assert_eq!(
         serde_json::from_str::<Request>(r#"{"cmd":"host_frames"}"#).unwrap(),
-        Request::HostFrames
+        Request::HostFrames { wave: false }
     );
     let capture = Event::HostCapture(sample_capture_view());
     let line = serde_json::to_string(&capture).unwrap();
@@ -2112,4 +2113,52 @@ fn the_daemons_adapter_is_sent_only_when_known_and_an_older_reply_reads_none() {
         "{reply:?}"
     );
     assert_eq!(serde_json::to_string(&reply).unwrap(), said);
+}
+
+/// A frames request that does not ask for the wave is the line an older daemon reads, both ways.
+#[test]
+fn host_frames_without_wave_is_the_old_line() {
+    assert_eq!(
+        serde_json::to_string(&Request::HostFrames { wave: false }).unwrap(),
+        r#"{"cmd":"host_frames"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(r#"{"cmd":"host_frames"}"#).unwrap(),
+        Request::HostFrames { wave: false }
+    );
+}
+
+/// The wave flag is on the line only when set, and comes back as it went.
+#[test]
+fn host_frames_with_wave_round_trips() {
+    let line = r#"{"cmd":"host_frames","wave":true}"#;
+    assert_eq!(
+        serde_json::to_string(&Request::HostFrames { wave: true }).unwrap(),
+        line
+    );
+    assert_eq!(
+        serde_json::from_str::<Request>(line).unwrap(),
+        Request::HostFrames { wave: true }
+    );
+}
+
+/// A daemon from before the flag reads the new line as the plain request and ignores the flag.
+#[test]
+fn old_unit_variant_reads_the_new_line() {
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(tag = "cmd", rename_all = "snake_case")]
+    enum Old {
+        HostFrames,
+    }
+    assert_eq!(
+        serde_json::from_str::<Old>(r#"{"cmd":"host_frames","wave":true}"#).unwrap(),
+        Old::HostFrames
+    );
+}
+
+/// The daemon lists the wave feature, so a client knows whether the flag is honoured.
+#[test]
+fn features_list_host_wave() {
+    assert_eq!(FEATURE_HOST_WAVE, "host_wave");
+    assert!(FEATURES.contains(&FEATURE_HOST_WAVE));
 }

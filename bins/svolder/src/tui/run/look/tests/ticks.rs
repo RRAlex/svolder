@@ -436,3 +436,34 @@ fn a_scrolling_path_row_asks_for_no_faster_tick() {
     }
     assert_eq!(crate::tui::widgets::slow_scroll::CELL, slow);
 }
+
+/// The Visualizer tab redraws a frame at a time while its signal is fresh, and at the idle rate
+/// once the frames have stopped for half a second.
+#[test]
+fn idle_tab_redraws_at_the_idle_rate() {
+    let mut app = App::new(
+        Registry::generic(0),
+        "fake".into(),
+        &TuiConfig::default(),
+        Vec::new(),
+    );
+    app.host.linked = true;
+    app.screen = Screen::Visualizer;
+    let off = Effects::new(false, &EffectsConfig::default());
+    let at = std::time::Instant::now();
+    let frame = svolder_host::Frame {
+        capture_ms: 0,
+        left: [200; svolder_host::analysis::BANDS],
+        right: [200; svolder_host::analysis::BANDS],
+        levels: [200; 4],
+        beat: false,
+        bpm: None,
+        phase: 0,
+        wave: [0; svolder_host::WAVE_LEN],
+    };
+    assert_eq!(tick_period(&app, &off), app.tick_period(), "no frame yet");
+    app.heard_vis_frame(&frame, true, at);
+    assert_eq!(tick_period(&app, &off), FAST_TICK);
+    app.tick(at + crate::tui::visualizer::signal::STALE);
+    assert_eq!(tick_period(&app, &off), app.tick_period());
+}

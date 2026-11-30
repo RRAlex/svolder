@@ -154,6 +154,12 @@ pub enum Hit {
     /// The Status pane's two VU rows, which a click does nothing on; a pointer resting on them says
     /// what the meter is.
     Vu,
+    /// The Visualizer pane's `←→ mode`, which a click steps on as `→` does.
+    VisMode,
+    /// The Meters mode's `[ − ]` (`-1`) or `[ + ]` (`1`): a click steps the VU reference a dB that way.
+    VuRef(i8),
+    /// The Meters mode's glow word, which a click steps on as `g` does.
+    Glow,
     /// The squirrel, which a click makes hop and the wheel does nothing on.
     Mascot,
     /// The bar between the device screen's Controls and Tone panes, on every row of it: a left
@@ -792,6 +798,12 @@ fn resolve_click(hits: &HitMap, x: u16, y: u16, app: &App) -> Option<MouseAction
         Hit::Key(code) => Some(MouseAction::Key(code)),
         // The setup wizard answers the clicks on its own key row.
         Hit::Footer(_) => None,
+        Hit::VisMode => Some(MouseAction::Key(KeyCode::Right)),
+        Hit::VuRef(by) => Some(MouseAction::Key(KeyCode::Char(match by < 0 {
+            true => '-',
+            false => '+',
+        }))),
+        Hit::Glow => Some(MouseAction::Key(KeyCode::Char('g'))),
         Hit::Mascot => Some(MouseAction::Mascot),
         Hit::Divider => Some(match app.pointer.double_click {
             true => MouseAction::DividerReset,

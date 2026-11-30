@@ -518,7 +518,7 @@ async fn a_stream_opens_on_its_own_connection_and_a_refused_one_is_an_error() {
             .await
             .expect("the stub daemon answers");
         let mut frames = backend
-            .open_stream(Request::HostFrames)
+            .open_stream(Request::HostFrames { wave: false })
             .await
             .expect("the stub gives frames");
         assert!(matches!(frames.next().await, Some(Event::HostCapture(_))));
@@ -542,6 +542,54 @@ async fn a_stream_opens_on_its_own_connection_and_a_refused_one_is_an_error() {
             panic!("the stub streams no AutoEq job");
         };
         assert!(error.to_string().contains("auto_eq"), "{error}");
+    })
+    .await
+    .expect("the case finished in time");
+}
+
+/// The stub daemon records each frames request's wave flag and sends the wave only to a stream
+/// that asked.
+#[tokio::test]
+async fn the_stub_sends_the_wave_only_to_a_stream_that_asked() {
+    tokio::time::timeout(DEADLINE, async {
+        let daemon = stub_daemon().await;
+        daemon.frames(svolder_ipc::host::CaptureView {
+            state: svolder_ipc::host::CaptureKind::Running,
+            sink: None,
+            why: None,
+        });
+        let backend = RemoteBackend::open(&daemon.socket, None, true)
+            .await
+            .expect("the stub daemon answers");
+        let mut plain = backend
+            .open_stream(Request::HostFrames { wave: false })
+            .await
+            .expect("the stub gives frames");
+        let mut waved = backend
+            .open_stream(Request::HostFrames { wave: true })
+            .await
+            .expect("the stub gives frames");
+        assert!(matches!(plain.next().await, Some(Event::HostCapture(_))));
+        assert!(matches!(waved.next().await, Some(Event::HostCapture(_))));
+        assert_eq!(daemon.frames_waves(), [false, true]);
+        let frame = svolder_host::Frame {
+            capture_ms: 1,
+            left: [0; 240],
+            right: [0; 240],
+            levels: [0; 4],
+            beat: false,
+            bpm: None,
+            phase: 0,
+            wave: [4; svolder_host::WAVE_LEN],
+        };
+        daemon.sends_frame(svolder_ipc::host::FrameView::of(&frame, true));
+        let (Some(Event::HostFrame(plain)), Some(Event::HostFrame(waved))) =
+            (plain.next().await, waved.next().await)
+        else {
+            panic!("both streams get the frame");
+        };
+        assert!(plain.wave.is_empty());
+        assert_eq!(waved.wave.len(), svolder_host::WAVE_LEN);
     })
     .await
     .expect("the case finished in time");

@@ -666,6 +666,10 @@ that branch rather than listed here.
   Status pane carries no word for it, and the TUI's player watcher and sink poll still start for a
   daemon that is gone, so the screen keeps what it last drew (`bins/svolder/src/tui/start.rs`,
   `bins/svolder/src/commands/demo.rs`).
+- [limit] **Ghostty 1.3.0-dev crashes inflating level-1 zlib streams.** Its input thread segfaults on a
+  kitty picture whose `o=z` payload was deflated by zlib-rs at level 1 (zlib-ng's "quick" mode), taking
+  every window with it. The Visualizer builds its own transmission and deflates at level 2, which that
+  Ghostty inflates; the cover art never compresses (`bins/svolder/src/tui/visualizer/kitty.rs`).
 - [limit] **The own-file prompt of the virtual speakers' set list has no path completion.** `Tab`
   there switches the file's room, so a path is typed whole, and the daemon reads it on its own
   machine (`bins/svolder/src/tui/boxes/speakers.rs`).
@@ -769,6 +773,12 @@ that branch rather than listed here.
   Space panel's side box with the two curves needs 7 inner rows from 120 columns, which it always
   has, and a crossfeed model with no curve in the view draws no box
   (`bins/svolder/src/tui/screens/tone/stages.rs`, `draw_space`).
+
+- [limit] **The Visualizer's `LUFS≈` reads up to about 1 dB high on bass-heavy music.** Below about 170
+  Hz the 1/24-octave bands are narrower than an FFT bin and interpolate their neighbours, so a low
+  sine counts about twice in the sum of the band powers the K-weighting is applied to. The reading
+  is named `LUFS≈` for that and for being the filter's response at the bands' centres, not on the
+  samples (`bins/svolder/src/tui/music/measures.rs`).
 
 ### Web UI
 
@@ -1264,7 +1274,7 @@ that branch rather than listed here.
   request has no levels-only form, so a joined TUI whose visualizer, title meter and effects are
   all off still receives the bands (about 700 bytes a frame) when only the VU rows want a level;
   the web route has `?only=levels` for this
-  (`bins/svolder/src/tui/run/host/frames.rs`, `Backend::host_frames`).
+  (`bins/svolder/src/tui/run/host/frames.rs`, `Backend::host_frames_with`).
 - [trade-off] **The VU rows hold the host's capture from 100 by 45, with everything else off.** The
   capture runs while the rows show, which is a size-only rule: a terminal of 100 columns by 45 rows
   or more starts `pw-record` even when the visualizer, the title meter and the effects are off and

@@ -35,9 +35,9 @@ pub mod token;
 pub use config::scenes;
 pub use config::{
     ColorDepth, Config, CoverArt, DaemonConfig, DeviceConfig, EffectsConfig, FamilyAccents,
-    GraphSpan, HostConfig, IntroEffect, LinkSpan, McpConfig, TUI_SETTINGS, Transition, TuiConfig,
-    TuiSetting, TuiSettingKind, TuiValue, WebAuth, WebConfig, WebGuest, normal_origin,
-    passphrase_from, profile_for_advert,
+    GraphSpan, HostConfig, IntroEffect, LinkSpan, McpConfig, MeterGlow, TUI_SETTINGS, Transition,
+    TuiConfig, TuiSetting, TuiSettingKind, TuiValue, VisualizerMode, VisualizerPictures, WebAuth,
+    WebConfig, WebGuest, normal_origin, passphrase_from, profile_for_advert,
 };
 pub use error::{ConfigError, IpcError};
 pub use host::{
@@ -55,17 +55,17 @@ pub use socket::protocol::{
     ConfiguredDevice, Connect, ConnectFailure, CoverReader, DAY_SECS, DEFAULT_REQUEST_TIMEOUT,
     DeviceConfigOp, DeviceInfo, Event, FEATURE_ADAPTER_HINT, FEATURE_ADAPTER_SWITCH,
     FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD, FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER,
-    FEATURE_MQTT_SET, FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH,
-    FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, HostEqOp,
-    JOB_RESULT_MAX_BYTES, JOB_STOP_BOUND, JobEvent, JobId, JobState, LinkChange, MAX_SCAN_WINDOW,
-    McpStatus, MqttOp, MqttProblem, MqttStatus, NO_DEVICES_CONFIGURED, NOT_CONNECTED,
-    NOT_FOUND_YET, PartOutcome, PartRow, PartStatus, PassphraseKind, PresetOp, ProfileChoice,
-    READINGS_SPAN_SECS, RELOAD_TIMEOUT, RUNTIME_STOP_BOUND, Reason, RecallOut, Reply, Request,
-    RequestLine, Response, SERIES_SIGNAL, SPEAKERS_OFF_PREFIX, ScanEntry, SceneOp, SceneRow,
-    ScenesView, SeriesOut, Server, ServerActivity, SpeakersAngles, SpeakersCatalogue, SpeakersOp,
-    SpeakersProgress, SpeakersRoom, SpeakersSaved, SpeakersSet, TokenInfo, TokenKind, ValueObject,
-    WALK_IDLE_BOUND, WEB_OFF, WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk, not_found_yet,
-    raw_json, to_line,
+    FEATURE_HOST_WAVE, FEATURE_MQTT_SET, FEATURE_PRESET_WRITE, FEATURE_SCENES,
+    FEATURE_SERVER_SWITCH, FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES,
+    HostEqOp, JOB_RESULT_MAX_BYTES, JOB_STOP_BOUND, JobEvent, JobId, JobState, LinkChange,
+    MAX_SCAN_WINDOW, McpStatus, MqttOp, MqttProblem, MqttStatus, NO_DEVICES_CONFIGURED,
+    NOT_CONNECTED, NOT_FOUND_YET, PartOutcome, PartRow, PartStatus, PassphraseKind, PresetOp,
+    ProfileChoice, READINGS_SPAN_SECS, RELOAD_TIMEOUT, RUNTIME_STOP_BOUND, Reason, RecallOut,
+    Reply, Request, RequestLine, Response, SERIES_SIGNAL, SPEAKERS_OFF_PREFIX, ScanEntry, SceneOp,
+    SceneRow, ScenesView, SeriesOut, Server, ServerActivity, SpeakersAngles, SpeakersCatalogue,
+    SpeakersOp, SpeakersProgress, SpeakersRoom, SpeakersSaved, SpeakersSet, TokenInfo, TokenKind,
+    ValueObject, WALK_IDLE_BOUND, WEB_OFF, WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk,
+    not_found_yet, raw_json, to_line,
 };
 pub use socket::server::{Bound, Handler, bind, listen_fds, serve, serve_bound, serve_on};
 pub use socket::signal::{

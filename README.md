@@ -77,28 +77,35 @@ the strip with − Mute +, the input, the track, the transport and Device">
 
 ### Terminal
 
-<img src="docs/images/dac.webp" width="100%" alt="The device screen of a Gungnir 2: its controls
+<img src="docs/images/dac.webp" width="49%" alt="The device screen of a Gungnir 2: its controls
 with the volume bar's clipping-risk zone, transport with the track's time, the Path row with its
 hops and the DAC's volume and tone control in yellow, and spectrum, the tone control, and the
 status with the link history, the level's source, Now playing So What by Miles Davis and the L and
-R VU meters with their needles on the 0 VU scale">
+R VU meters with their needles on the 0 VU scale"> <img src="docs/images/tone.webp" width="49%"
+alt="The tone-control screen of a Gungnir 2 with the Sennheiser HD 800 S correction from AutoEq,
+measured by oratory1990, fitted to its five bands: the response curve, the correction's target and
+its filters">
 
-<img src="docs/images/tone.webp" width="100%" alt="The tone-control screen of a Gungnir 2 with the
-Sennheiser HD 800 S correction from AutoEq, measured by oratory1990, fitted to its five bands: the
-response curve, the correction's target and its filters">
-
-<img src="docs/images/computer.webp" width="100%" alt="The tone-control screen on the computer side,
+<img src="docs/images/computer.webp" width="49%" alt="The tone-control screen on the computer side,
 the target switch set to Computer: the response curve of the Bass preset with its correction pane, the
 stages strip under it with EQ, Loudness, Space and Bypass and the EQ's panel open on its table of
-nine points, the first one selected">
-
-<img src="docs/images/amp.webp" width="100%" alt="The device screen of an Aegir 2 amplifier,
-powered on: its controls, its L and R meters as bars with a class-A block, the live part filled and
-a percentage beside each, five minutes of their mirrored history, and the host's audio">
+nine points, the first one selected"> <img src="docs/images/amp.webp" width="49%" alt="The device
+screen of an Aegir 2 amplifier, powered on: its controls, its L and R meters as bars with a class-A
+block, the live part filled and a percentage beside each, five minutes of their mirrored history, and
+the host's audio">
 
 <img src="docs/images/telemetry.webp" width="49%" alt="The Telemetry screen: every reading an Aegir
 2 sends, with its type, value, age, rate and recent history"> <img src="docs/images/devices.webp"
 width="49%" alt="The Devices screen listing a Gungnir and an Aegir 2, both connected">
+
+<img src="docs/images/visualizer-studio.webp" width="49%" alt="The Visualizer screen in Studio mode:
+the left and right channels' waveforms across the top, a filled spectrum on a dBFS axis below them on
+the left, and on the right a readout of peak, RMS, crest, loudness, correlation, stereo width,
+spectral centre and tempo, with Now playing So What by Miles Davis under it"> <img
+src="docs/images/visualizer-meters.webp" width="49%" alt="The Visualizer screen in Meters mode: two
+VU faces, L and R, with their needles near -3 VU on the scale from -20 to +3 with its red zone,
+their peak lamps and readings under them, the 0 VU reference of -18 dBFS with its minus and plus
+buttons and the glow word subtle, and Now playing So What by Miles Davis under them">
 
 ## Install
 

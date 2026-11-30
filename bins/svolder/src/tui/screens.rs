@@ -14,6 +14,7 @@
 //! - [`telemetry`]: every reading the device has sent, with its wire type and raw value.
 //! - [`setup`]: the PipeWire config box over the device screen.
 //! - [`tone`]: the tone-control screen: the response the bands add up to, and the bands.
+//! - [`visualizer`]: the Visualizer screen: the music playing through the host, drawn.
 //! - [`wizard`]: one step of the setup wizard.
 
 pub mod device;
@@ -30,4 +31,5 @@ pub mod speakers;
 pub mod switch;
 pub mod telemetry;
 pub mod tone;
+pub mod visualizer;
 pub mod wizard;

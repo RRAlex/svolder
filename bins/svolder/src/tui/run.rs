@@ -106,6 +106,8 @@ use events::{
 };
 pub(in crate::tui) use host::HostLink;
 #[cfg(test)]
+pub(in crate::tui) use host::PicturePanes;
+#[cfg(test)]
 use input::take_intent;
 use input::{apply_action, take_intents, take_key};
 pub(in crate::tui) use look::Look;
@@ -533,11 +535,14 @@ where
         .terminal
         .size()
         .map(|size| Rect::new(0, 0, size.width, size.height));
+    // The pictures that finished since the last frame are drawn by this one.
+    watching.app.vis_pictures.fold();
     let cost = Instant::now();
     let drawn = seams.terminal.draw(|frame| {
         areas = render::draw(frame, &watching.app, &look.theme, &mut turns.hits);
         paint_over(frame, &areas, &look.theme, &mut look.effects, last_tick);
     });
+    let flush_took = cost.elapsed();
     // The box the cover had in this frame sizes its picture after it, from the same layout.
     if let Ok(area) = area
         && let (Some(hash), Some(font)) = (
@@ -561,6 +566,10 @@ where
     match drawn {
         // What the terminal shows now is the old screen the next screen change melts.
         Ok(shown) => {
+            // A frame that carried a picture's first transmission and was slow to flush counts
+            // against pictures.
+            let carried = watching.app.vis_pictures.settle_frame(shown.buffer);
+            watching.app.vis_pictures.flushed(flush_took, carried);
             look.effects.keep_shown(shown.buffer);
             // The Web UI box's link, made a terminal hyperlink over the cells just drawn.
             let link = hyperlink::web_link(&watching.app, &turns.hits, shown.buffer);
@@ -597,6 +606,12 @@ where
         .steer_frames(&mut watching.app, watching.backend.as_ref());
     watching.host.steer(&mut watching.app);
     if let Ok(size) = seams.terminal.size() {
+        watching.host.pictures.steer(
+            &mut watching.app,
+            Rect::new(0, 0, size.width, size.height),
+            &look.theme,
+            Instant::now(),
+        );
         watching.host.art.steer(
             &mut watching.app,
             watching.backend.as_ref(),
@@ -858,6 +873,9 @@ where
         }
         block = host::next_block(&mut watching.host.capture), if watching.host.capturing() => {
             turns.quiet = on_capture_block(block, &mut watching, look, turns.timers.period);
+        }
+        frame = host::next_own_frame(&mut watching.host.own_frames.capture), if watching.host.framing() => {
+            turns.quiet = on_own_frame(frame, &mut watching, look, turns.timers.period);
         }
         step = host::next_frames(&mut watching.host.frames), if watching.host.listening() => {
             turns.quiet = on_capture_frames(step, &mut watching, look, turns.timers.period);
@@ -1207,6 +1225,19 @@ fn on_capture_block(
     // puts the loop on the fast tick); the capture stopping by itself always does.
     let landed = block.is_some();
     watching.host.took(block, &mut watching.app);
+    landed && tick_period(&watching.app, &look.effects) == period
+}
+
+/// Folds a frame the loop's own frame capture read into the app, and says whether the turn is
+/// quiet, as [`on_capture_block`] does for a block.
+fn on_own_frame(
+    frame: Option<Box<svolder_host::Frame>>,
+    watching: &mut Watching,
+    look: &Look,
+    period: Duration,
+) -> bool {
+    let landed = frame.is_some();
+    watching.host.took_frame(frame, &mut watching.app);
     landed && tick_period(&watching.app, &look.effects) == period
 }
 

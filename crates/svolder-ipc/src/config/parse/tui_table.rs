@@ -5,7 +5,7 @@
 
 use super::super::{
     ColorDepth, ConfigError, CoverArt, EffectsConfig, FamilyAccents, GraphSpan, IntroEffect,
-    LinkSpan, Transition, TuiConfig,
+    LinkSpan, MeterGlow, Transition, TuiConfig, VisualizerMode, VisualizerPictures,
 };
 use super::is_named;
 
@@ -31,6 +31,9 @@ pub(super) struct RawTui {
     confirm_quit: bool,
     host_audio: bool,
     visualizer: bool,
+    visualizer_mode: String,
+    meter_glow: String,
+    visualizer_pictures: String,
     cover_art: String,
     graphs: bool,
     graph_span: String,
@@ -67,6 +70,9 @@ impl Default for RawTui {
             confirm_quit,
             host_audio,
             visualizer,
+            visualizer_mode,
+            meter_glow,
+            visualizer_pictures,
             cover_art,
             graphs,
             graph_span,
@@ -94,6 +100,9 @@ impl Default for RawTui {
             confirm_quit,
             host_audio,
             visualizer,
+            visualizer_mode: visualizer_mode.name().into(),
+            meter_glow: meter_glow.name().into(),
+            visualizer_pictures: visualizer_pictures.name().into(),
             cover_art: cover_art.name().into(),
             graphs,
             graph_span: graph_span.name().into(),
@@ -279,6 +288,9 @@ pub(super) fn tui(raw: RawTui) -> Result<TuiConfig, ConfigError> {
     validate_palette(&raw.palette)?;
     let transition = parse_transition(&raw.transition)?;
     let intro_effect = parse_intro_effect(&raw.intro_effect)?;
+    let visualizer_mode = parse_visualizer_mode(&raw.visualizer_mode)?;
+    let meter_glow = parse_meter_glow(&raw.meter_glow)?;
+    let visualizer_pictures = parse_visualizer_pictures(&raw.visualizer_pictures)?;
     let cover_art = parse_cover_art(&raw.cover_art)?;
     let graph_span = parse_graph_span(&raw.graph_span)?;
     let link_span = parse_link_span(&raw.link_span)?;
@@ -311,6 +323,9 @@ pub(super) fn tui(raw: RawTui) -> Result<TuiConfig, ConfigError> {
         confirm_quit,
         host_audio,
         visualizer,
+        visualizer_mode: _,
+        meter_glow: _,
+        visualizer_pictures: _,
         cover_art: _,
         graphs,
         graph_span: _,
@@ -338,6 +353,9 @@ pub(super) fn tui(raw: RawTui) -> Result<TuiConfig, ConfigError> {
         confirm_quit,
         host_audio,
         visualizer,
+        visualizer_mode,
+        meter_glow,
+        visualizer_pictures,
         cover_art,
         graphs,
         graph_span,
@@ -371,6 +389,42 @@ fn parse_transition(word: &str) -> Result<Transition, ConfigError> {
         let words: Vec<&str> = Transition::ALL.iter().map(|t| t.name()).collect();
         ConfigError::Parse(format!(
             "tui.transition must be one of {}",
+            words.join(", ")
+        ))
+    })
+}
+
+/// A `[tui]` `visualizer_mode` names one of the Visualizer tab's modes.
+fn parse_visualizer_mode(word: &str) -> Result<VisualizerMode, ConfigError> {
+    VisualizerMode::named(word).ok_or_else(|| {
+        let words: Vec<&str> = VisualizerMode::ALL.iter().map(|item| item.name()).collect();
+        ConfigError::Parse(format!(
+            "tui.visualizer_mode must be one of {}",
+            words.join(", ")
+        ))
+    })
+}
+
+/// A `[tui]` `meter_glow` names one of the ways the VU meters glow.
+fn parse_meter_glow(word: &str) -> Result<MeterGlow, ConfigError> {
+    MeterGlow::named(word).ok_or_else(|| {
+        let words: Vec<&str> = MeterGlow::ALL.iter().map(|item| item.name()).collect();
+        ConfigError::Parse(format!(
+            "tui.meter_glow must be one of {}",
+            words.join(", ")
+        ))
+    })
+}
+
+/// A `[tui]` `visualizer_pictures` names one of the two ways the Visualizer tab is drawn.
+fn parse_visualizer_pictures(word: &str) -> Result<VisualizerPictures, ConfigError> {
+    VisualizerPictures::named(word).ok_or_else(|| {
+        let words: Vec<&str> = VisualizerPictures::ALL
+            .iter()
+            .map(|item| item.name())
+            .collect();
+        ConfigError::Parse(format!(
+            "tui.visualizer_pictures must be one of {}",
             words.join(", ")
         ))
     })

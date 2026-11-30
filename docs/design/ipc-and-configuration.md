@@ -43,8 +43,8 @@ The capture crosses the wire on its own request, `HostFrames`, answered with eve
 connection holds the daemon's capture for its life ([host-capture.md](host-capture.md)). A handler
 that has no frames (`Handler::stream` refuses `HostFrames` by default, as does a daemon from before
 the request) answers an error `Response` and the connection serves on; `Client::host_frames` returns
-it as an error. A client from before the events skips them as events it does not know. Both new
-types are in `crates/svolder-ipc/src/host/views.rs`; none of their fields is required of a later peer.
+it as an error. `HostFrames { wave: true }` (`host_wave`) adds the sample window, asked for only
+while the TUI's Visualizer tab shows. The types are in `crates/svolder-ipc/src/host/views.rs`.
 
 The cover's bytes cross the wire on their own request, `HostCover { hash, offset }`
 (`protocol/host_cover.rs`, feature `host_cover`), so a TUI on another machine shows the art too.

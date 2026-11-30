@@ -151,11 +151,12 @@ const MARK_GAP: u16 = 2;
 
 /// The tabs of the strip in order, each with the screen it shows, its name and the key that
 /// shows it.
-const TABS: [(Screen, &str, Option<char>); 4] = [
+const TABS: [(Screen, &str, Option<char>); 5] = [
     (Screen::Device, "Controls", Some('c')),
     (Screen::Tone, "EQ", Some('e')),
     (Screen::Telemetry, "Telemetry", Some('t')),
     (Screen::Devices, "Devices", Some('d')),
+    (Screen::Visualizer, "Visualizer", Some('v')),
 ];
 
 /// The rule under the header, across a screen `width` columns wide, and the cells of it a click

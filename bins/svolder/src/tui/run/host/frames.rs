@@ -62,6 +62,10 @@ pub(in crate::tui::run) enum FramesLink {
     Opening(Aborting<Opened>),
     /// The connection is open and its events are read.
     Open(BoxStream<'static, Event>),
+    /// The connection is open and its events are read, while its replacement (asked for with
+    /// another sample-window setting) is opened: the old one keeps feeding until the new one's
+    /// first event has come, so nothing is left without frames between the two.
+    Swapping(BoxStream<'static, Event>, Aborting<Opened>),
 }
 
 impl FramesLink {
@@ -99,6 +103,10 @@ pub(in crate::tui::run) async fn next_step(frames: &mut FramesLink) -> Step {
             Step::Opened((&mut opening.0).await.unwrap_or(Opened::Failed))
         }
         FramesLink::Open(events) => Step::Event(events.next().await.map(Box::new)),
+        FramesLink::Swapping(events, opening) => tokio::select! {
+            opened = &mut opening.0 => Step::Opened(opened.unwrap_or(Opened::Failed)),
+            event = events.next() => Step::Event(event.map(Box::new)),
+        },
     }
 }
 
@@ -115,52 +123,96 @@ async fn open(
 }
 
 impl HostLink {
-    /// Open the daemon's frames connection while the daemon speaks for the host and a capture is
-    /// wanted ([`App::capture_target`]), and drop it when either stops holding; called after
+    /// Open the daemon's frames connection while the daemon speaks for the host and its frames
+    /// are wanted ([`App::frames_wanted`]), and drop it when either stops holding; called after
     /// every frame, before [`HostLink::steer`], which keeps the loop's own capture running until
     /// the daemon's first frame has landed.
     pub(in crate::tui::run) fn steer_frames(&mut self, app: &mut App, backend: Option<&Backend>) {
         let wanted = backend.is_some_and(Backend::through_daemon)
             && app.host.daemon_owns()
-            && app.capture_target().is_some();
+            && app.frames_wanted();
         if !wanted {
             // a bar set for a time keeps until then, however briefly the frames are not wanted
             self.drop_frames(app);
             return;
         }
-        if self.frames.active() {
-            return;
-        }
+        // The sample window comes with the frames only while the Visualizer tab shows and the
+        // daemon offers it.
+        let wave = app.visualizer_on_screen() && app.wave_offered;
         let barred = match self.barred {
             Barred::No => false,
             Barred::Daemon => true,
             Barred::Until(until) => Instant::now() < until,
         };
-        if barred {
-            return;
+        match std::mem::take(&mut self.frames) {
+            FramesLink::Off if barred => {}
+            FramesLink::Off => {
+                self.frames = self.ask(backend, wave).unwrap_or_default();
+            }
+            FramesLink::Opening(opening) if wave == self.wave_asked => {
+                self.frames = FramesLink::Opening(opening);
+            }
+            // nothing was fed from a connection still opening: ask again as wanted now
+            FramesLink::Opening(_) => {
+                self.frames = self.ask(backend, wave).unwrap_or_default();
+            }
+            FramesLink::Open(events) | FramesLink::Swapping(events, _)
+                if wave == self.wave_open =>
+            {
+                // wanted as it is again: the replacement is dropped
+                self.frames = FramesLink::Open(events);
+            }
+            FramesLink::Swapping(events, opening) if wave == self.wave_asked => {
+                self.frames = FramesLink::Swapping(events, opening);
+            }
+            FramesLink::Open(events) | FramesLink::Swapping(events, _) if barred => {
+                self.frames = FramesLink::Open(events);
+            }
+            FramesLink::Open(events) | FramesLink::Swapping(events, _) => {
+                self.frames = match self.ask(backend, wave) {
+                    Some(FramesLink::Opening(opening)) => FramesLink::Swapping(events, opening),
+                    _ => FramesLink::Open(events),
+                };
+            }
         }
-        let Some(asked) = backend.and_then(Backend::host_frames) else {
-            return;
-        };
+    }
+
+    /// Ask the daemon for its frames with the sample window as `wave` says, and the link that
+    /// waits for the answer; `None` for a session with no daemon.
+    fn ask(&mut self, backend: Option<&Backend>, wave: bool) -> Option<FramesLink> {
+        let asked = backend.and_then(|backend| backend.host_frames_with(wave))?;
         self.barred = Barred::No;
-        self.frames = FramesLink::Opening(Aborting(tokio::spawn(open(asked))));
+        self.wave_asked = wave;
+        Some(FramesLink::Opening(Aborting(tokio::spawn(open(asked)))))
     }
 
     /// Let go of the frames connection, if there is one: the daemon's capture is no longer held
     /// by this loop, and nothing it read is left to draw.
     pub(in crate::tui::run) fn drop_frames(&mut self, app: &mut App) {
         // What the row holds is the own capture's, which keeps running, until a frame landed.
-        let held = self.fed || self.capturing.is_none();
+        let held = self.fed || (self.capturing.is_none() && self.own_frames.sink.is_none());
         self.fed = false;
         if std::mem::take(&mut self.frames).active() && held {
             app.host.capture_stopped();
         }
     }
 
+    /// A request for the connection came to nothing, and the loop bars it as `barred` says: a
+    /// connection that was feeding while its replacement was asked for goes on feeding, with the
+    /// sample window it had.
+    fn opening_ended(&mut self, barred: Barred) {
+        self.frames = match std::mem::take(&mut self.frames) {
+            FramesLink::Swapping(events, _) => FramesLink::Open(events),
+            _ => FramesLink::Off,
+        };
+        self.wave_asked = self.wave_open;
+        self.barred = barred;
+    }
+
     /// Whether the daemon's frames feed the row, which is when the loop's own capture is not the
     /// one that does: the connection is open and its first frame has landed.
     pub(in crate::tui::run) fn daemon_feeds(&self) -> bool {
-        self.fed && matches!(self.frames, FramesLink::Open(_))
+        self.fed && matches!(self.frames, FramesLink::Open(_) | FramesLink::Swapping(..))
     }
 
     /// Whether the loop waits on the frames connection.
@@ -173,25 +225,31 @@ impl HostLink {
     pub(in crate::tui::run) fn framed(&mut self, step: Step, app: &mut App) -> bool {
         match step {
             Step::Opened(Opened::Stream(events)) => {
+                // The replacement's first event has come: the old connection goes.
                 self.frames = FramesLink::Open(events);
+                self.wave_open = self.wave_asked;
             }
             Step::Opened(Opened::Refused) => {
-                self.frames = FramesLink::Off;
-                self.barred = Barred::Daemon;
+                self.opening_ended(Barred::Daemon);
             }
             Step::Opened(Opened::Failed) => {
-                self.frames = FramesLink::Off;
-                self.barred = Barred::Until(Instant::now() + CAPTURE_RETRY);
+                self.opening_ended(Barred::Until(Instant::now() + CAPTURE_RETRY));
             }
             Step::Opened(Opened::Mute) => {
-                self.frames = FramesLink::Off;
-                self.barred = Barred::Until(Instant::now() + FRAMES_RETRY);
+                self.opening_ended(Barred::Until(Instant::now() + FRAMES_RETRY));
             }
             Step::Event(Some(event)) => match *event {
                 Event::HostCapture(view) => match view.state {
-                    CaptureKind::Running => app.host.capturing = true,
-                    CaptureKind::Starting => {}
+                    CaptureKind::Running => {
+                        app.capture_why = None;
+                        app.host.capturing = true;
+                    }
+                    CaptureKind::Starting => app.capture_why = None,
                     CaptureKind::Unavailable => {
+                        app.capture_why = Some(
+                            view.why
+                                .unwrap_or_else(|| "the daemon cannot capture".to_string()),
+                        );
                         self.drop_frames(app);
                         self.barred = Barred::Until(Instant::now() + FRAMES_RETRY);
                     }
@@ -201,7 +259,8 @@ impl HostLink {
                         return false;
                     };
                     app.host.capturing = true;
-                    app.heard_frame(&frame, std::time::Instant::now());
+                    app.capture_why = None;
+                    app.heard_vis_frame(&frame, self.wave_open, std::time::Instant::now());
                     // The first frame hands the row over: what the own capture read stays
                     // drawn, as the daemon's frames now replace it.
                     self.fed = true;

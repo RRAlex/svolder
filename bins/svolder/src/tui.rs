@@ -17,6 +17,7 @@
 //! - [`keys`]: the one table of the keys every screen listens for.
 //! - [`layout_tier`]: the two size tiers a screen is laid out in.
 //! - [`mouse`]: where the last frame drew what, so a click can ask for what a key does.
+//! - [`music`]: the figures Studio reads out and the moments Auto changes mode on.
 //! - [`palette`]: the xterm colour tables the theme reduces through.
 //! - [`render`]: which screen one frame shows.
 //! - [`mod@run`]: the event loop.
@@ -25,6 +26,7 @@
 //! - [`start`]: the start of a run: claim the terminal, play the intro, hand over to the loop.
 //! - [`terminal`]: raw-mode setup and teardown.
 //! - [`theme`]: what the pieces of a screen mean, and the styles a theme gives them.
+//! - [`visualizer`]: the Visualizer tab's signal, braille canvas, colours, renderers and painters.
 //! - [`waiting`]: waiting on work with the alternate screen up.
 //! - [`widgets`]: the row widgets a control screen is made of.
 //! - [`wizard`]: the setup wizard on the terminal.
@@ -39,6 +41,7 @@ mod host;
 mod keys;
 mod layout_tier;
 mod mouse;
+mod music;
 mod palette;
 mod render;
 mod run;
@@ -50,6 +53,7 @@ mod terminal;
 #[cfg(test)]
 mod test_support;
 mod theme;
+mod visualizer;
 pub(crate) mod waiting;
 mod widgets;
 pub(crate) mod wizard;

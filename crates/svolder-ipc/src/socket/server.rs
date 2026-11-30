@@ -46,7 +46,7 @@ pub trait Handler: Send + Sync + 'static {
     {
         match request {
             Request::Subscribe { device, .. } => Ok(self.subscribe(device).await),
-            Request::HostFrames => Err(Box::new(Response::error(
+            Request::HostFrames { .. } => Err(Box::new(Response::error(
                 CODE_USAGE,
                 "this daemon has no host frames",
             ))),

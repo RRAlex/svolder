@@ -6,7 +6,7 @@ resolver = "3"
 members = ["crates/*", "bins/*"]
 
 [workspace.package]
-version = "0.41.0"
+version = "0.42.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -91,6 +91,10 @@ tachyonfx = "0.25"
 # format). `image` decodes the three formats the daemon sniffs a cover as, and nothing else.
 ratatui-image = { version = "=11.1.0", default-features = false, features = ["crossterm"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# The Visualizer's own kitty transmission (bins/svolder/src/tui/visualizer/kitty.rs): zlib for
+# the `o=z` payload (the zlib-rs backend `zip` already builds) and base64 for the chunks.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+base64 = "0.22"
 # The Model Context Protocol server svolderd hosts on `/mcp`: rmcp's streamable-HTTP service
 # (stateless, JSON responses), served over plain HTTP/1 by hyper on the daemon's own runtime.
 # TLS and an HTTP client live in svolder-autoeq's `net` feature only, which svolderd enables

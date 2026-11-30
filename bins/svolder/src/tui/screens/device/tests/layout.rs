@@ -11,7 +11,7 @@ fn the_device_screen_draws_the_controls_the_tone_summary_and_the_status() {
         &screen(&mockup_app()),
         &[
             " svolder  Gungnir 2 · fw 3 · 0102…08  ● connected                mouse:on 14:02 ",
-            "─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─",
+            "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─",
             "┌ Controls ─────────── mute ─ 0 centre ┐┌ Tone control ──────── flat ─ presets ┐",
             "│ ▶ Input        ‹ 3 · Optical ›       ││   Mode      ‹ EQ ›                   │",
             "│   Phase invert [ ] off               ││   Loudness  ░░░░░░░░░░░░░░░░░░░░░ 0  │",
@@ -167,8 +167,8 @@ fn a_very_wide_terminal_centres_the_body_and_keeps_the_header_full_width() {
     assert_eq!(
         rows[2],
         format!(
-            "─┤ Controls ├── EQ ── Telemetry ── Devices {} ? help ─ esc menu ─",
-            "─".repeat(300 - 63)
+            "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer {} ? help ─ esc menu ─",
+            "─".repeat(300 - 77)
         ),
         "the tab strip is not full width"
     );

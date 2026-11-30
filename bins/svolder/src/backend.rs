@@ -1157,8 +1157,11 @@ impl Backend {
     /// as the stream it gives lives: `None` for a direct session. An error is the daemon's
     /// refusal (a daemon from before the frames, or with no host audio:
     /// [`svolder_ipc::IpcError::Refused`]) or the connection's failure.
-    pub fn host_frames(
+    /// The sample window is in the frames when `wave` is set (the Visualizer tab's scope draws
+    /// from it).
+    pub fn host_frames_with(
         &self,
+        wave: bool,
     ) -> Option<
         impl Future<
             Output = Result<
@@ -1168,7 +1171,7 @@ impl Backend {
         > + Send
         + 'static,
     > {
-        self.daemon_stream(Request::HostFrames)
+        self.daemon_stream(Request::HostFrames { wave })
     }
 
     /// A future that opens the stream `request` asks for, one for which

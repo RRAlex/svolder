@@ -8,7 +8,7 @@ use super::*;
 /// The tab strip a screen of the device draws across a terminal `width` columns wide, with the
 /// current tab marked and `end` after the help mark.
 fn strip(current: &str, width: usize, end: &str) -> String {
-    let names = ["Controls", "EQ", "Telemetry", "Devices"];
+    let names = ["Controls", "EQ", "Telemetry", "Devices", "Visualizer"];
     let mut tabs = String::from("─");
     for (n, name) in names.iter().enumerate() {
         if n > 0 {
@@ -50,12 +50,12 @@ fn the_rule_is_the_tab_strip_at_every_width() {
     let mut app = mockup_app();
     assert_eq!(
         text(&frame(&app, 80, 24))[1],
-        "─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─"
+        "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─"
     );
     app.show(Screen::Devices);
     assert_eq!(
         text(&frame(&app, 80, 24))[1],
-        "─ Controls ── EQ ── Telemetry ──┤ Devices ├───────────────── ? help ─ esc back ─"
+        "─ Controls ── EQ ── Telemetry ──┤ Devices ├── Visualizer ─── ? help ─ esc back ─"
     );
 }
 
@@ -179,4 +179,42 @@ fn the_strip_records_its_tabs_and_marks() {
     assert_eq!(hits.hit_at(col("? help"), 1), Some(&Hit::HelpMark));
     assert_eq!(hits.hit_at(col("esc menu") + 7, 1), Some(&Hit::EscMark));
     assert_eq!(hits.hit_at(col("Controls"), 1), None);
+}
+
+/// At 80 columns the strip holds the five tabs, the Visualizer last, whichever tab is current.
+#[test]
+fn tab_strip_has_five_tabs_at_80() {
+    assert_eq!(
+        text(&frame(&mockup_app(), 80, 24))[1],
+        "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─"
+    );
+}
+
+/// With the Visualizer shown it is the current tab and the rule's last word is `esc back`.
+#[test]
+fn tab_strip_on_visualizer() {
+    let mut app = mockup_app();
+    app.show(Screen::Visualizer);
+    assert_eq!(
+        text(&frame(&app, 80, 24))[1],
+        "─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─"
+    );
+}
+
+/// A click on the Visualizer's name in the strip asks for that screen.
+#[test]
+fn click_on_visualizer_tab() {
+    let theme = Theme::new(false);
+    let app = mockup_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
+    let mut hits = HitMap::default();
+    terminal
+        .draw(|f| {
+            render::draw(f, &app, &theme, &mut hits);
+        })
+        .expect("the frame draws");
+    let row = text(terminal.backend().buffer())[1].clone();
+    let at = row.find("Visualizer").expect("on the strip");
+    let col = u16::try_from(row[..at].chars().count()).expect("a column");
+    assert_eq!(hits.hit_at(col, 1), Some(&Hit::Tab(Screen::Visualizer)));
 }

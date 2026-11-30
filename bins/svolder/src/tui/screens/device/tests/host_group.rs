@@ -14,7 +14,7 @@ fn the_device_screen_draws_the_host_group_and_now_playing() {
         &screen(&host_mockup_app()),
         &[
             " svolder  Gungnir 2 · fw 3 · 0102…08  ● connected                mouse:on 14:02 ",
-            "─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─",
+            "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─",
             "┌ Controls ─────────── mute ─ 0 centre ┐┌ Tone control ──────── flat ─ presets ┐",
             "│ ▶ Input        ‹ 3 · Optical ›       ││   Mode      ‹ EQ ›                   │",
             "│   Phase invert [ ] off               ││   Loudness  ░░░░░░░░░░░░░░░░░░░░░ 0  │",

@@ -162,9 +162,9 @@ help overlay's own first lines:
 - Uppercase letters toggle a TUI mode and save it to the config.
 - Symbols and navigation keys are the same on every screen.
 
-The rule under the header is the tab strip: `Controls`, `EQ`, `Telemetry` and `Devices`, the screen
+The rule under the header is the tab strip: `Controls`, `EQ`, `Telemetry`, `Devices` and `Visualizer`, the screen
 showing between `┤ ├` with its name bold in the accent. Each other tab carries the key that shows it
-as its first letter, bold (`c`, `e`, `t`, `d`); `Controls` is the device screen, which `Esc` leads
+as its first letter, bold (`c`, `e`, `t`, `d`, `v`); `Controls` is the device screen, which `Esc` leads
 back to as well. A device with no tone control draws `EQ` faint, and the tab does nothing there, as
 `e` does nothing. At the right end the strip names two keys, `? help` and `esc menu` on the device
 screen, where `Esc` opens the menu, or `esc back` on the others, where it goes back to the device
@@ -196,6 +196,7 @@ These keys work on every screen:
 - `t` open the telemetry screen
 - `d` open the device list — where a device is added, changed and removed as well as switched to, so
   it is worth reaching whatever is configured
+- `v` open the Visualizer screen
 - `s` open the Settings box over the screen (see "Settings box" below)
 - `z` open the Scenes box over the screen, while the daemon keeps scenes (see "Scenes box" below)
 - `M` toggle mouse capture (see "Mouse" below); a terminal that refuses leaves it as it was and says
@@ -245,7 +246,7 @@ sink:
 
 ```
  svolder  Gungnir 2 · fw 3 · 0102…08  ● connected                mouse:on 14:02 
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─
 ┌ Controls ─────────── mute ─ 0 centre ┐┌ Tone control ──────── flat ─ presets ┐
 │ ▶ Input        ‹ 3 · Optical ›       ││   Mode      ‹ EQ ›                   │
 │   Phase invert [ ] off               ││   Loudness  ░░░░░░░░░░░░░░░░░░░░░ 0  │
@@ -602,7 +603,7 @@ while the wait lasts. An 80×24 terminal waiting for the device `amp`:
 
 ```
  svolder  amp  ○ disconnected                                    mouse:on 14:02 
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─
 ┌ Waiting ──────────────────────────────────────────────────────────── refresh ┐
 │ amp not found yet                                                            │
 │ svolderd keeps looking (since 14:02).                                        │
@@ -697,7 +698,7 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
   and get half-blocks. Inside tmux the questions and the pictures go through `allow-passthrough`,
   which the TUI turns on for its own pane. There is no setting to force a protocol: forcing one the
   terminal does not draw could only show garbage, so `"auto"` is the one choice and `"off"` is the
-  other, which also asks the terminal nothing. The answers are read once: a `cover_art` turned from
+  other, which asks the terminal nothing unless Visualizer pictures is `auto`. The answers are read once: a `cover_art` turned from
   `off` to `auto` in the Settings box draws half-blocks until the next start. A terminal's answer
   that comes late is not a key press: the TUI takes the strings terminals answer in out of its input
   (an answer cut in two by a slow link can still show as one stray Esc).
@@ -872,16 +873,17 @@ into its sixteen bands and two levels; nothing is written, kept or sent.
 
 Joined to a daemon whose host side is available (`svolderd` with `[host]` on and its capture
 possible), the TUI does not record the host itself: it asks the daemon for its analysed frames over
-a connection of its own, which the daemon holds its one capture for, and draws the Spectrum row,
-the level and the beats from them (the frames' 240 bands taken down to the same sixteen). That
+a connection of its own, which the daemon holds its one capture for, and draws the Spectrum row, the
+level and the beats from them (the frames' 240 bands taken down to the same sixteen). That
 connection is open only while the same need holds as for the TUI's own capture, and is let go with
-it; the TUI's own `pw-record` keeps feeding the row until the daemon's first frame lands, then
-stops. A daemon that cannot give frames (one
-from before them, a host with no capture tool or `[host]` off) leaves the TUI recording for itself
-as it always has, and so does one whose capture stops: the TUI asks again after half a minute, and
-after five seconds if the connection broke. A beat in the frames pulses what is drawn for a moment
-(see "Breathing borders" below): the Spectrum row's bars go bold and the borders' level lifts. A
-session on no daemon (`--transport` direct) never asks.
+it, and while the Visualizer tab shows it is open even when the TUI reads no sink of its own (the
+demo's TUI, which reaches no host of its own, draws the daemon's simulated music there); the TUI's
+own `pw-record` keeps feeding the row until the daemon's first frame lands, then stops. A daemon
+that cannot give frames (one from before them, a host with no capture tool or `[host]` off) leaves
+the TUI recording for itself as it always has, and so does one whose capture stops: the TUI asks
+again after half a minute, and after five seconds if the connection broke. A beat in the frames
+pulses what is drawn for a moment (see "Breathing borders" below): the Spectrum row's bars go bold
+and the borders' level lifts. A session on no daemon (`--transport` direct) never asks.
 
 The capture runs only while something needs it: the Spectrum row on the screen — the device screen,
 in the wide or tall tier, the visualizer on, the row inside the Controls pane and no box open over
@@ -911,7 +913,7 @@ carries, on a device whose profile has a tone control
 
 ```
  svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │                                                                         │
 │    │                                                                         │
@@ -1089,7 +1091,7 @@ never a box over the panel. On a screen of 80×24 with the EQ open:
 
 ```
  svolder    Target ‹ Gungnir 2 | Computer ›                             mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
               Preset Bass                                    Mode ‹ Off | EQ ›
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │⠤⠔⠒⠒⠉⠁     •    ⠈⠑⠢⠤⣀⣀                                                   │
@@ -1306,7 +1308,7 @@ mode applies none of it — on an 80×24 terminal:
 
 ```
  svolder  Gungnir 2  Preset custom    Mode ‹ Flat ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │                     ⡰•                                                  │
 │    │                    ⢠⠃⠈⡆                                                 │
@@ -1366,7 +1368,7 @@ shelf and a -3 dB notch at 3 kHz, on an 80×24 terminal:
 
 ```
  svolder  Gungnir 2  Preset Phones*     Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │▖▖▖▖▖▖▖▖▖▖▖          ⡰•                                                  │
 │    │░░░░░░░░░░░▘▘▘▘▖▖   ⢠⠃⠈⡆                                                 │
@@ -1426,7 +1428,7 @@ a Gungnir 2, band 2's gain being typed as `1.5`, the graph already showing the c
 
 ```
  svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │                                                                         │
 │    │                                                                         │
@@ -1525,7 +1527,7 @@ configuration file holds one preset, `HD650 warm`:
 
 ```
  svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │                                                                         │
 │    │                                                                         │
@@ -1641,7 +1643,7 @@ list, which focuses it and says it in a toast. The preset is saved, not loaded.
 
 ```
  svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐
 │ +6 │                                                                         │
 │    │                                                                         │
@@ -1688,7 +1690,7 @@ dimmed as around the other list; an 80×24 terminal on a Loki Max whose bands re
 
 ```
  svolder  Loki Max  ● connected                                       mouse:on  
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─
 ┌ Controls ───────────────────────────────────────── mute ─ 0 centre ─ refresh ┐
 │ ▶ Input  —                                                                   │
 │   Mode   —                                                                   │
@@ -1747,7 +1749,7 @@ hidden above it, and a `▼` beside the last while readings are hidden below:
 
 ```
  svolder  Gungnir 2 · fw 3  ● connected                          mouse:on 14:02 
-─ Controls ── EQ ──┤ Telemetry ├── Devices ───────────────── ? help ─ esc back ─
+─ Controls ── EQ ──┤ Telemetry ├── Devices ── Visualizer ─── ? help ─ esc back ─
 ┌ Telemetry ──────────────────────────────────────────── refresh ─ 6 functions ┐
 │   ID       Type  Value       Label           History             Age  Rate   │
 │ ▶ 6        u8    2           Sample rate (4… ⣀⣀⣀⣀⣀⣀⣸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿   1s   1/s   │
@@ -1795,6 +1797,256 @@ across the graph.
 - `←→` nudge the focused reading's raw value by one, within its wire type's range — only for a
   reading no writable control already handles from the device screen
 
+### Visualizer screen (`v`)
+
+What the computer is playing, drawn as music: five modes of the same signal and a sixth, Auto, that
+picks one at the music's moments. The tab is always in the strip; the pane draws only while host audio
+shows (`s`, Host audio) and a capture of the default sink delivers frames. A TUI joined to a daemon
+reads the daemon's frames, and asks it for the sample window (the oscilloscope's samples, which Scope
+and Studio's scope and stereo readings need) only while this tab is on the screen; a TUI on its own
+records the sink itself while the tab shows, with the same analyser. Leaving the tab stops asking for
+the sample window, and the capture stops with it unless something else on the screen wants it.
+
+The frames below are drawn at 80 by 24 from one fixed signal (a tone with its third harmonic on the
+scope, a hump at 80 Hz sloping away above it, 120 BPM) and without colour, so the glyphs carry the
+picture; on a colour terminal the same cells are inked by the palette (see Colour below). The first is
+Studio, the mode the tab opens on:
+
+```
+ svolder  Gungnir 2  ● connected                                      mouse:on  
+─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
+┌ Visualizer · Studio · Scope ──────────── L over R ─ 21 ms ─ trig ↑ ─ ←→ mode ┐
+│L    ⢀⡀      ⢀                      ⡀      ⢀                      ⣀       ⡀   │
+│  ⠴⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁⠉⠉⠒⢤⣀            ⣀⠤⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠓⠤⣄⡀           ⣀⡠⠔⠋⠉⠁⠉⠉⠉⠉⠉⠉⠉⠈⠉⠙⠢│
+│                   ⠉⠙⠋⠉⠉⠉⠉⠉⠉⠑⠉⠉                  ⠉⠉⠋⠉⠉⠉⠉⠉⠉⠉⠋⠉⠁                │
+│R                                                                             │
+│  ⠴⠒⠋⠉⠉⠉⠉⠒⠚⠉⠉⠉⠉⠑⠒⠤⣀⡀    ⣀⣀    ⢀⣀⠤⠖⠊⠉⠉⠉⠉⠑⠒⠋⠉⠉⠉⠉⠒⠤⣄⡀    ⢀⣀⡀    ⣀⡤⠔⠊⠉⠉⠉⠉⠑⠒⠊⠉⠉⠉⠉⠒⠢│
+│                   ⠉⠉⠉⠉⠉⠁⠈⠉⠉⠉⠉⠉                  ⠈⠉⠉⠉⠉⠁ ⠉⠉⠉⠉⠉                 │
+│  ▲0                5                10                15               20 ms │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Spectrum ──────────────────────────────── dBFS ┐┌ Readout ───────────── host ┐
+│  0                                             ││ Peak  L  -7.1  R  -9.0 dB  │
+│                                                ││ RMS   L -16.9  R -18.9 dB  │
+│-24                                             ││ Crest 9.9 dB   TP≈  -7.1   │
+│        ⣀⢀⣶⣀⣿⣦⣿⣄⣶⡄⣠⡀⢀⡀⢀⡀                        ││ LUFS≈ M -19.0  S -19.0     │
+│-48 ⣄⣰⣷⣼⣿⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣿⣷⣾⣷⣰⣧⢠⣦⢀⣄ ⣀                ││ Corr -1─────────┃──+1  0.71│
+│    ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣾⣿⣶⣿⣤⣾⡄⣴⡄⣠⡀⢀⡀     ││ Width 15 %   Bal L +2.0    │
+│-72 ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣿⣷⣿⣷⣾⣧⣴⣦⢠││ Cent  0.2 kHz  Flat 0.15   │
+│    20    50 100 200   500  1k   2k   5k 10k 20k││ 120.0 BPM  ○●○○  bar 2     │
+└────────────────────────────────────────────────┘└────────────────────────────┘
+┌ Now playing ─────────────────────────────────────────────────────────────────┐
+│ —                                                                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The header and the strip are the other screens'. The pane under them is one bordered block titled
+`Visualizer · <mode>` with `←→ mode` on its right (Studio draws three panes of its own, and titles the
+first `Visualizer · Studio · Scope`), and under it the Now playing pane: the followed track as
+`Title — Artist · Genres` with the player's name on the right of its border, a dash with no player on
+the bus, cut with `…` or scrolled as `scroll_long_lines` says when it is longer than the line.
+A larger terminal gives the mode pane every spare row.
+
+The modes, in the order `←` and `→` step through them (the order wraps from Auto back to Studio):
+
+- **Studio**: a technical view in three panes. *Scope*, across the top, draws the left channel over the
+  right on a 21 ms window that starts at a rising zero crossing (`trig ↑`). *Spectrum* draws the
+  bands as a filled curve, the loudest band in each column, on a dBFS axis (`0`, `-24`, `-48`, `-72`) and a
+  log frequency row from 50 Hz to 20 kHz. *Readout* is 30 columns wide and reads, over the last few seconds:
+  - `Peak` the highest sample peak of each channel in the last second, in the alert colour once a
+    channel has been at full scale; `RMS` over the last 300 ms.
+  - `Crest` the louder channel's peak less its RMS; `TP≈` the highest sample peak of the last 3 s. It is
+    the sample peak and not an oversampled true peak, hence the `≈`.
+  - `LUFS≈ M` and `S`, the momentary (400 ms) and short-term (3 s) loudness: ITU-R BS.1770's
+    K-weighting applied to the 240 band levels, not to the samples, so they are close to a loudness
+    meter's reading and not one. `S` reads `—` until three seconds of frames have been heard.
+  - `Corr` the correlation of the two channels from the sample window over 300 ms, from -1 to +1, with a
+    marker on a line; `Width` the share of the energy that is side (left less right) rather than mid
+    plus side, in percent; `Bal` which channel is louder and by how many dB (`L +2.0`, or `C` when they
+    are within 0.05 dB). Without the sample window the `Corr` row says `needs svolderd 0.42.0` and
+    `Width` reads `—`.
+  - `Cent` the spectrum's centre of mass in kHz and `Flat` its flatness from 0 (a tone) to 1 (noise).
+  - The tempo in `BPM`, the beat in the bar as `○●○○` and the bar number, `—` and `○○○○` while the frames
+    carry no tempo. The bar count starts again at the first beat after two seconds of silence and after
+    a change of track.
+  The tall tier puts a blank row between the readout's groups while rows allow. Below 38 columns or 6 rows
+  Studio draws no panes.
+- **Scope**: the two traces large in braille, the left in the top half and the right in the bottom, an odd
+  row left blank between them. Without the sample window the pane says `needs svolderd 0.42.0`.
+- **Bars**: 26 bars from 25 Hz to 20 kHz spaced evenly in log frequency, each the loudest band inside
+  it. A bar is a stack of thin segments (up to 30 rows, whatever the pane has spare under a floor line
+  and a row of Hz labels), with a peak marker `▁▁` that holds 0.6 s and then falls:
+```
+ svolder  Gungnir 2  ● connected                                      mouse:on  
+─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
+┌ Visualizer · Bars ────────────────────────────────────────────────── ←→ mode ┐
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│            ▁▁ ▁▁                                                             │
+│      ▁▁ ▁▁ ▃▃ ▃▃ ▁▁ ▁▁ ▁▁                                                    │
+│▁▁ ▁▁ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▁▁ ▁▁ ▁▁                                           │
+│   ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃    ▁▁ ▁▁ ▁▁                                  │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃    ▁▁ ▁▁ ▁▁                         │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▁▁ ▁▁                   │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▁▁ ▁▁ ▁▁          │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▁▁ ▁▁ ▁▁ │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃    │
+│▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ ▃▃ │
+│──────────────────────────────────────────────────────────────────────────────│
+│31                125            500               2k             8k       16k│
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Now playing ─────────────────────────────────────────────────────────────────┐
+│ —                                                                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+  An unlit segment is a ghost at colour depths and blank without colour, which is why the frame above
+  shows only the lit ones.
+- **Waterfall**: the spectrum falling, the newest line at the top. Each row holds two steps, a step
+  being the larger of two frames, about 15 steps a second. A cell is a `▀` in two colours at colour
+  depths, and a shade (`░ ▒ ▓ █`) at 16 colours and without colour.
+- **Meters**: two VU faces, left and right, the needles those of the device screen's VU rows (the
+  same engine, the same ballistics, [the VU meter](../design/vu-meter.md)), a lamp for each channel that
+  lights at full scale and stays lit for 1.2 s, the reading in VU, and a row naming the reference and
+  the glow. With no capture running the needles rest on the left stop. The frame, with music:
+```
+ svolder  Gungnir 2  ● connected                                      mouse:on  
+─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
+┌ Visualizer · Meters ──────────────────────────────────────────────── ←→ mode ┐
+│╭────────────────────────────────────╮  ╭────────────────────────────────────╮│
+││                                    │  │                                    ││
+││        -7 -5   -3       0          │  │        -7 -5   -3       0          ││
+││    -10   ⣀⡠⠤⢶⠒⠋⠉⡏⠉⠏⠉⡳⠒⠦⡤⣀⡀         │  │    -10   ⣀⡠⠤⢶⠒⠋⠉⡏⠉⠏⠉⣳⠒⠦⡤⣀⡀         ││
+││       ⣠⡔⠋⠉⡆ ⠘   ⠁     ⠸⠉⠛⢩⠓⢤⡀      │  │       ⣠⡔⠋⠉⡆ ⠘   ⠁   ⡎ ⠸⠉⠛⠉⠓⢤⡀      ││
+││-20 ⢀⡴⠊ ⠱                ⡠⠃ ⠙⠈⠲⣄  +3│  │-20 ⢀⡴⠊ ⠱           ⢠⠃      ⠙⠈⠲⣄  +3││
+││   ⠰⡏                   ⡰⠁    ⠈⠈⠳   │  │   ⠰⡏               ⣸         ⠈⠈⠳   ││
+││    ⠈⠁                 ⡰⠁      ⠉    │  │    ⠈⠁              ⡇          ⠉    ││
+││               L · VU ⡰⠁            │  │               R · VU               ││
+││  ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⡴⠥⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄ │  │  ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⡮⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠄ ││
+│╰────────────────────────────────────╯  ╰────────────────────────────────────╯│
+│ L  ○ PEAK                      +1.1     R  ○ PEAK                      -0.9  │
+│                                                                              │
+│ 0 VU = −18 dBFS  [ − ] [ + ]      g  glow: subtle                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Now playing ─────────────────────────────────────────────────────────────────┐
+│ —                                                                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+- **Auto** picks one of the other five (below) and titles the pane `Visualizer · Auto · Bars`, naming the
+  one showing. Chosen, it opens on Bars, and it follows the music while the tab is away.
+
+Keys, which write to `[tui]` as they change something, as the Settings box does:
+
+- `←` `→` step the mode, Studio, Scope, Bars, Waterfall, Meters, Auto and round again, and write
+  `visualizer_mode`
+- `g` (in Meters, and in Auto while it shows Meters) steps the glow, `subtle`, `filament`, `backlight`,
+  and writes `meter_glow`: `subtle` washes the face faintly in the palette, `filament` leaves the pane
+  showing through, `backlight` lights the face strongly with dark ink on it
+- `-` and `+` (or `=`), in the same modes, move the reference, the level that reads 0 VU, a dB at a time
+  within -30 to -6 dBFS, and write `vu_reference`
+
+A click on `←→ mode` steps the mode on as `→` does, and in Meters a click on `[ − ]`, `[ + ]` or the glow
+word presses `-`, `+` or `g`. Mode, glow and reference are the Settings box's Visualizer mode, Meter
+glow and VU reference rows under Host audio, beside Visualizer pictures. The Spectrum row of the device screen is a different
+thing, switched by the Spectrum row setting (`visualizer` in the file).
+
+#### Auto's moments
+
+Auto reads the music and Now playing only, never a clock, and acts on the moments below. A moment
+that lands under any other mode waits and is dropped when the tab is entered or Auto is
+chosen, so Auto never jumps on entry. A *level* is the power mean of both channels' RMS.
+
+- **Start**: music after at least 2 s of silence (a second's level under -55 dBFS).
+- **NewTrack**: the title, the artist or the album of Now playing changed (the first track the tab meets is
+  not a change). It survives a short gap of silence and lands when the music is back.
+- **Drop**: the last second's mean level is at least 6 dB above the mean of the 8 s before it.
+- **Breakdown**: the last second's mean is at least 8 dB under that mean, and still above -55 dBFS.
+- **Section**: the spectrum, folded into 12 bands of 20, differs between the last 4 s and the 8 s before it
+  by a mean of at least 5 dB a band, for a second.
+
+Drop and Breakdown need 9 s of music since the last silence, and Section 12 s, so that they compare what
+they say; each fires once and is armed again only when its condition has passed. A moment lands on the
+next beat when the frames carry a tempo, and no moment follows another within 16 beats (8 s when there is
+no tempo). Silence raises none. What each does: a Drop shows Bars, a Breakdown Scope, and a Start, a
+NewTrack or a Section the next of Bars, Waterfall, Meters, Scope and Studio after the one showing.
+
+#### Colour
+
+The colours come from the palette (amber, ice, red or neon, `[tui] palette`) at the depth the terminal
+has. Bars on the amber palette are the classic analyzer's toned colours by height, green through amber
+to red; on the others the palette's own ramp with the top two segments of every bar in its alert colour.
+At 256 colours the colours are the nearest of the palette and the ghosts are kept apart from the pane's
+grey. At 16 colours every colour is the theme's role (ok, hot and clipping for the bar's segments), and
+without colour the glyphs speak alone: shades for the waterfall, `L` and `R` marks on the scope, `○` for
+a lamp that is off, no ghost segments.
+
+#### Pictures
+
+On a terminal that speaks the kitty graphics protocol (kitty, Ghostty) the curves, the bars, the
+waterfall and the meter faces are drawn as pictures instead of braille and block glyphs. Each of the
+mode pane's panes is painted on the loop into an image of at most 1024 by 512 pixels, encoded off it,
+and handed to the terminal over a fixed image id, so a new picture replaces the last and nothing piles
+up, once a frame while the music moves, about 30 times a second a pane; it is zlib-compressed when
+the terminal said at start-up that it inflates it. The picture is placed over exactly the cells it was
+built for (`c=` and `r=` on its transmission), so the terminal scales it to fill them; the borders,
+Studio's axes and labels, the Bars floor and Hz row, and the Meters lamp and reference rows stay text.
+
+Pictures are drawn at every colour depth except monochrome (`NO_COLOR` included), and inside tmux only
+at true colour. They are made only while the Visualizer tab shows, and cleared when it is left. After a
+resize or a change of mode the pane draws text until a picture for the new cells has landed. Sixel,
+iTerm2 and half-block terminals, and a terminal that did not answer the start-up question in time,
+draw text, and the keys are never held up by either. `visualizer_pictures` set to
+`off` draws text at once, on a kitty terminal too; set back to `auto`, it draws text until the next
+start, when the terminal is asked again. A terminal that is slow to take pictures is given
+text for the rest of the session: three frame flushes in a row that carried a picture and took over
+40 ms each turn pictures off, and the pane's bottom border says `text: the terminal is slow to take
+pictures`.
+
+#### What the pane says instead
+
+With nothing to draw the pane says why, in the middle, and draws no mode:
+
+- `Host audio is held off by SVOLDER_HOST=off`
+- `Host audio is off — s, Host audio, to turn it on`
+- `No capture: <why>`, when the daemon says its capture cannot run
+- `No frames from the daemon` (joined) or `No frames from the capture` (own capture), when no frame came in
+  the last half second:
+
+```
+ svolder  Gungnir 2  ● connected                                      mouse:on  
+─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─── ? help ─ esc back ─
+┌ Visualizer · Bars ────────────────────────────────────────────────── ←→ mode ┐
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                          No frames from the capture                          │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+┌ Now playing ─────────────────────────────────────────────────────────────────┐
+│ —                                                                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The loop redraws the tab about thirty times a second while music is moving, and at its idle pace (a
+tick every 250 ms) once 3.5 s have passed since the last frame above -55 dBFS, or half a second after the frames
+stop.
+
 ### Devices screen (`d`)
 
 The configured devices, to switch between, add to, change and remove — always reachable, whether one
@@ -1802,7 +2054,7 @@ device is configured or several (`↑↓ Enter n u b x r`):
 
 ```
  svolder  Gungnir 2  ● connected                                 mouse:on 14:02 
-─ Controls ── EQ ── Telemetry ──┤ Devices ├───────────────── ? help ─ esc back ─
+─ Controls ── EQ ── Telemetry ──┤ Devices ├── Visualizer ─── ? help ─ esc back ─
 ┌ Devices ───────────────────── new ─ update ─ b identify ─ x remove ─ refresh ┐
 │ ▶ bifrost   Bifrost 3   connected                                            │
 │   gungnir   Gungnir 2   disconnected (current)                               │
@@ -1982,7 +2234,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.41.0 │
+│                          v0.42.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2002,7 +2254,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.41.0 │
+│                          v0.42.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │
@@ -2145,7 +2397,9 @@ the current one between `┤ ├`:
   short sound plays with it, how often the AutoEq index is fetched again
   (`[autoeq] refresh_weeks`), and the Bluetooth adapter svolder connects through (`adapter`; see
   "Bluetooth adapter" below).
-- **Host audio**: whether the TUI reaches the host's own audio, its visualizer, the cover art and the VU reference.
+- **Host audio**: whether the TUI reaches the host's own audio, the device screen's Spectrum row
+  (`visualizer`), the Visualizer tab's mode, meter glow and kitty pictures, the cover art and the VU
+  reference.
 - **Connect** (the Connections category): the daemon's `[web]`, `[mcp]` and `[mqtt]` sections and
   what the daemon says of them, described under "Connect" below.
 
@@ -2861,7 +3115,7 @@ The Telemetry tab's, on an 80×24 terminal:
 
 ```
  svolder  Gungnir 2  ● connected                                      mouse:on  
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─
 ┌ Controls ─────────── m Telemetry · every reading · t ──────── flat ─ presets ┐
 │   Input        —                     ││   Mode      ‹ — ›                    │
 │ ▶ Phase invert [ ] —                 ││   Loudness  —                        │
@@ -2973,7 +3227,7 @@ computer`). A column's descriptions are as wide as the longest ordinary one (`sc
 inside)`, 25 cells), so two columns fit a 120-column terminal; a longer description (more than
 thirty cells) wraps under its own text in the column, and the three rules at the top wrap to
 the box. At 120×40 the overlay holds two columns; with the computer's controls on there are more keys
-than two columns of that height hold, so it scrolls two rows (the `Telemetry` section is the last
+than two columns of that height hold, so it scrolls three rows (the `Telemetry` section is the last
 in the first column), and without them it never scrolls.
 
 The sections run down two columns wherever two fit across the terminal, filling the first before the

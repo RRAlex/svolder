@@ -5,13 +5,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # The terminal UI
 
 `svolder tui` (and bare `svolder`) is the terminal front end. This page is how it is built: the
-state it keeps, the screens and boxes it draws, the key table and the three rules every key follows,
-the look (roles, palettes, size tiers), and the decoration laid over the screens (the intro, the
-squirrel, the animation layer with its glow). It sits one level below [the map](../architecture.md),
-whose life of a volume change follows one key press through this code; what each screen shows and
-each key does for a user is in the [TUI guide](../usage/tui.md), and the words (role, tier, intent)
-are in the [glossary](../glossary.md). The web page's decoration and the effects it shares a name
-with are in [themes-and-effects.md](themes-and-effects.md).
+state it keeps, the screens and boxes it draws, the key table and the three key rules, the look
+(roles, palettes, size tiers), and the decoration laid over the screens (the intro, the squirrel,
+the animation layer with its glow). It sits one level below [the map](../architecture.md), whose
+life of a volume change follows one key press through this code; what each screen shows and each
+key does for a user is in the [TUI guide](../usage/tui.md), and the words (role, tier, intent) are
+in the [glossary](../glossary.md). The Visualizer tab has [its own page](tui-visualizer.md); the web
+page's decoration and the effects it shares a name with: [themes-and-effects.md](themes-and-effects.md).
 
 ## How it is built
 
@@ -52,7 +52,7 @@ empty Devices screen.
 
 ## Screens and boxes
 
-`Screen` (`app.rs`) names four screens the user moves between, and two names that are never shown:
+`Screen` (`app.rs`) names five screens the user moves between, and two names that are never shown:
 
 | Screen | Tab | Key | What it is |
 | --- | --- | --- | --- |
@@ -60,6 +60,7 @@ empty Devices screen.
 | `Tone` | EQ | `e` | Response curve and band table (`screens/tone.rs`); needs a tone control. |
 | `Telemetry` | Telemetry | `t` | Every reading with its age and rate (`screens/telemetry.rs`). |
 | `Devices` | Devices | `d` | The configured devices, to switch, add, edit (`screens/devices.rs`). |
+| `Visualizer` | Visualizer | `v` | The host's music as five modes and Auto ([tui-visualizer.md](tui-visualizer.md)). |
 | `Settings`, `Setup` | none | `s` | Names for the key table only: a box and the wizard. |
 
 A box is modal: it is drawn over the screen, which is dimmed round it, and it takes every key until
@@ -385,16 +386,15 @@ place (`decoration/transition.rs`), so a test can say what a frame draws.
   every exit); tests in `start/tests.rs`, `waiting/tests.rs` and `terminal/tests.rs`.
 - The setup wizard: `wizard.rs` (keys; a daemon's walk: [device-walk.md](device-walk.md)),
   `screens/wizard.rs`; tests: `wizard/{tests,remote_tests}.rs`, `screens/wizard/tests.rs`.
-- Clicks and hovers: `mouse.rs`, the hit map each screen fills as it draws; tests in
-  `mouse/tests.rs`.
+- Clicks and hovers: `mouse.rs`, the hit map each screen fills as it draws; tests in `mouse/tests.rs`.
 - Boxes: `boxes/` (`editor.rs`, `edit_line.rs`, `presets.rs` and `presets/`, `scenes.rs`,
   `connections.rs`, `web_box.rs`, `toast.rs`, `tooltip.rs`), each with its `tests.rs`.
 - Decoration: `decoration/` (`effects.rs` and `effects/`, `transition.rs`, `intro.rs` and `intro/`,
   `mascot.rs` and `mascot/`, `title.rs`); tests in `decoration/effects/tests.rs`,
   `decoration/transition/tests.rs`, `decoration/mascot/tests.rs`.
+- The Visualizer tab: [tui-visualizer.md](tui-visualizer.md#where-the-code-and-tests-live).
 - The `[tui]` table: `crates/svolder-ipc/src/config/tui_config.rs` (`TuiConfig`, `EffectsConfig`),
   `config/tui_settings.rs`; tests in `config/tui_settings/tests.rs`.
-- Screenshots for the README are drawn from the same renderer by `tui/screenshots/` (`make
-  screenshots`).
+- README screenshots: `tui/screenshots/`, same renderer (`make screenshots`).
 
 [Back to the map](../architecture.md).

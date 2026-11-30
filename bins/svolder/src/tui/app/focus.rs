@@ -117,7 +117,14 @@ impl App {
                 | ToneRow::Bypass => None,
             },
             (Screen::Device, Pane::Status) => None,
-            (Screen::Telemetry | Screen::Devices | Screen::Settings | Screen::Setup, _) => None,
+            (
+                Screen::Telemetry
+                | Screen::Devices
+                | Screen::Visualizer
+                | Screen::Settings
+                | Screen::Setup,
+                _,
+            ) => None,
         }
     }
 
@@ -276,7 +283,11 @@ impl App {
                 panes
             }
             Screen::Tone => vec![Pane::Tone],
-            Screen::Telemetry | Screen::Devices | Screen::Settings | Screen::Setup => {
+            Screen::Telemetry
+            | Screen::Devices
+            | Screen::Visualizer
+            | Screen::Settings
+            | Screen::Setup => {
                 vec![Pane::Controls]
             }
         }

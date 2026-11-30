@@ -77,10 +77,10 @@ Each says how a part works now and the principles behind it.
 - [Computer controls](design/host-control.md), [preamp](design/host-control-preamp.md),
   [crossfeed](design/crossfeed.md), [loudness](design/loudness.md),
   [virtual speakers](design/virtual-speakers.md).
-- [The life of one volume change](design/volume-change.md): a key press on the TUI to the reading
-  that comes back, step by step.
+- [The life of one volume change](design/volume-change.md): a TUI key press to the reading back.
 - [The terminal UI](design/tui.md): the app and its loop, screens and boxes, the key table and the
-  three key rules, roles and palettes, the intro, the squirrel and the animation layer.
+  three key rules, roles and palettes, the intro, the squirrel and the animation layer; [the Visualizer
+  tab](design/tui-visualizer.md).
 - [The web UI](design/web-ui.md): the request's way in, sign-in and tokens, view models, the stream,
   the components, writes, meters and the strip.
 - [The web page's visualizer](design/web-visualizer.md): the looks, cost, the sink label, timing.

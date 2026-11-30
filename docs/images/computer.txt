@@ -1,6 +1,6 @@
  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀
  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █      Target ‹ Gungnir 2 | Computer ›                                              mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc back ─
                                      Preset Bass                                                     Mode ‹ Off | EQ ›
 ┌ Response ─────────────────────────────────────────────── flat ─ presets ─ refresh ┐ ┌ Correction ────────────────────┐
 │                                                                                   │ │ Bass                           │

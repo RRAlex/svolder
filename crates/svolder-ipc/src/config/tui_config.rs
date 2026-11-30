@@ -63,6 +63,12 @@ pub struct TuiConfig {
     /// Whether the device screen draws a spectrum of what the host's sink plays, while host
     /// audio is on.
     pub visualizer: bool,
+    /// The mode the Visualizer tab opens on, and the one the tab writes back when it changes.
+    pub visualizer_mode: VisualizerMode,
+    /// How the Visualizer tab's VU meters glow.
+    pub meter_glow: MeterGlow,
+    /// Whether the Visualizer tab draws kitty pictures where the terminal takes them.
+    pub visualizer_pictures: VisualizerPictures,
     /// Whether the Now playing row shows the track's cover art, and drawn how the terminal
     /// allows.
     pub cover_art: CoverArt,
@@ -205,6 +211,132 @@ impl CoverArt {
     /// The setting `word` names, or `None` for a word that names none of them.
     pub fn named(word: &str) -> Option<CoverArt> {
         CoverArt::ALL.into_iter().find(|art| art.name() == word)
+    }
+}
+
+/// The mode of the TUI's Visualizer tab, from `visualizer_mode` under `[tui]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerMode {
+    /// Scope, spectrum and readout together.
+    #[default]
+    Studio,
+    /// The two sample traces, large.
+    Scope,
+    /// The spectrum as block-glyph bars.
+    Bars,
+    /// The spectrum's history, newest at the top.
+    Waterfall,
+    /// The VU needles.
+    Meters,
+    /// Picks a mode at the music's moments.
+    Auto,
+}
+
+impl VisualizerMode {
+    /// Every setting, in the order the configuration error and the Settings box list them.
+    pub const ALL: [VisualizerMode; 6] = [
+        VisualizerMode::Studio,
+        VisualizerMode::Scope,
+        VisualizerMode::Bars,
+        VisualizerMode::Waterfall,
+        VisualizerMode::Meters,
+        VisualizerMode::Auto,
+    ];
+
+    /// What `visualizer_mode` under `[tui]` writes this as, which is the word it is read back from.
+    pub fn name(self) -> &'static str {
+        match self {
+            VisualizerMode::Studio => "studio",
+            VisualizerMode::Scope => "scope",
+            VisualizerMode::Bars => "bars",
+            VisualizerMode::Waterfall => "waterfall",
+            VisualizerMode::Meters => "meters",
+            VisualizerMode::Auto => "auto",
+        }
+    }
+
+    /// The setting `word` names, or `None` for a word that names none of them.
+    pub fn named(word: &str) -> Option<VisualizerMode> {
+        VisualizerMode::ALL
+            .into_iter()
+            .find(|item| item.name() == word)
+    }
+
+    /// The mode after this one in [`VisualizerMode::ALL`], the first after the last.
+    pub fn next(self) -> VisualizerMode {
+        let at = VisualizerMode::ALL.iter().position(|mode| *mode == self);
+        VisualizerMode::ALL[(at.unwrap_or(0) + 1) % VisualizerMode::ALL.len()]
+    }
+
+    /// The mode before this one in [`VisualizerMode::ALL`], the last before the first.
+    pub fn prev(self) -> VisualizerMode {
+        let at = VisualizerMode::ALL.iter().position(|mode| *mode == self);
+        let len = VisualizerMode::ALL.len();
+        VisualizerMode::ALL[(at.unwrap_or(0) + len - 1) % len]
+    }
+}
+
+/// How the Visualizer tab's VU meters glow, from `meter_glow` under `[tui]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MeterGlow {
+    /// A faint glow on the face.
+    #[default]
+    Subtle,
+    /// The needle glows like a lit filament.
+    Filament,
+    /// The whole face is backlit.
+    Backlight,
+}
+
+impl MeterGlow {
+    /// Every setting, in the order the configuration error and the Settings box list them.
+    pub const ALL: [MeterGlow; 3] = [MeterGlow::Subtle, MeterGlow::Filament, MeterGlow::Backlight];
+
+    /// What `meter_glow` under `[tui]` writes this as, which is the word it is read back from.
+    pub fn name(self) -> &'static str {
+        match self {
+            MeterGlow::Subtle => "subtle",
+            MeterGlow::Filament => "filament",
+            MeterGlow::Backlight => "backlight",
+        }
+    }
+
+    /// The setting `word` names, or `None` for a word that names none of them.
+    pub fn named(word: &str) -> Option<MeterGlow> {
+        MeterGlow::ALL.into_iter().find(|item| item.name() == word)
+    }
+}
+
+/// Whether the Visualizer tab draws kitty pictures, from `visualizer_pictures` under `[tui]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VisualizerPictures {
+    /// Draw pictures where the terminal takes the kitty graphics protocol, text elsewhere.
+    #[default]
+    Auto,
+    /// Draw text only, and ask the terminal nothing about graphics for it.
+    Off,
+}
+
+impl VisualizerPictures {
+    /// Every setting, in the order the configuration error and the Settings box list them.
+    pub const ALL: [VisualizerPictures; 2] = [VisualizerPictures::Auto, VisualizerPictures::Off];
+
+    /// What `visualizer_pictures` under `[tui]` writes this as, which is the word it is read back from.
+    pub fn name(self) -> &'static str {
+        match self {
+            VisualizerPictures::Auto => "auto",
+            VisualizerPictures::Off => "off",
+        }
+    }
+
+    /// The setting `word` names, or `None` for a word that names none of them.
+    pub fn named(word: &str) -> Option<VisualizerPictures> {
+        VisualizerPictures::ALL
+            .into_iter()
+            .find(|item| item.name() == word)
     }
 }
 
@@ -543,6 +675,9 @@ impl Default for TuiConfig {
             confirm_quit: true,
             host_audio: true,
             visualizer: true,
+            visualizer_mode: VisualizerMode::default(),
+            meter_glow: MeterGlow::default(),
+            visualizer_pictures: VisualizerPictures::default(),
             cover_art: CoverArt::default(),
             graphs: true,
             graph_span: GraphSpan::default(),

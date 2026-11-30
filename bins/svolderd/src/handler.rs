@@ -1252,7 +1252,7 @@ impl Daemon {
                 "subscribe is not a request/response verb".to_string(),
             ),
             // And `HostFrames` the same.
-            Request::HostFrames => Response::error(
+            Request::HostFrames { .. } => Response::error(
                 CODE_USAGE,
                 "host_frames is not a request/response verb".to_string(),
             ),
@@ -1331,8 +1331,8 @@ impl Handler for Daemon {
                 true => self.subscribe_with_host(device).await,
                 false => self.subscribe(device).await,
             }),
-            Request::HostFrames => self
-                .host_frames()
+            Request::HostFrames { wave } => self
+                .host_frames(wave)
                 .await
                 .map_err(|message| Box::new(Response::error(CODE_USAGE, message))),
             Request::Walk { op } => self.walk.stream(op),
@@ -1357,17 +1357,20 @@ impl Daemon {
 
     /// The stream of a `HostFrames` request: the daemon's capture state and its analysed
     /// frames, held for as long as the stream lives; an error in words when there is no host
-    /// audio.
-    pub(crate) async fn host_frames(&self) -> Result<BoxStream<'static, Event>, String> {
+    /// audio. With `wave` its frames carry the sample window.
+    pub(crate) async fn host_frames(
+        &self,
+        wave: bool,
+    ) -> Result<BoxStream<'static, Event>, String> {
         let hold = self
             .host
             .frames()
             .ok_or_else(|| "host audio is not available".to_string())?;
         Ok(hold
             .events()
-            .map(|event| match event {
+            .map(move |event| match event {
                 FramesEvent::Capture(state) => Event::HostCapture(state.view()),
-                FramesEvent::Frame(frame) => Event::HostFrame(FrameView::from(&*frame)),
+                FramesEvent::Frame(frame) => Event::HostFrame(FrameView::of(&frame, wave)),
             })
             .boxed())
     }

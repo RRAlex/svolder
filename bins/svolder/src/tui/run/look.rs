@@ -613,14 +613,17 @@ fn row_rect(areas: &FrameAreas, id: FunctionId) -> Option<Rect> {
 /// How long the loop waits between ticks: [`FAST_TICK`] while an animation is running, a screen
 /// change's noise or melt is playing, a value is gliding to what the device confirmed, the
 /// volume is climbing to a target ([`App::climbing`]), a meter's peak marker is falling, the tone
-/// curve's spectrum is drifting, or a beat of the daemon's frames is pulsing the row or the
-/// borders; [`SPECTRUM_TICK`] while the Spectrum row of what the host plays is the only thing
-/// moving, or the VU rows are on the screen with the capture running and a needle off rest or a
-/// lamp lit; a hundred milliseconds or faster while a spinner is turning; the meters' own pace
-/// ([`METER_PERIOD`]) while the host's capture is the level's source and the breathing borders
-/// or hue drift follow it (the pace an amp's meter readings redraw the same decoration at, since
-/// a capture block draws no frame of its own); and the app's own slow tick otherwise, which it
-/// stays at for the whole run whenever effects are off and nothing is waiting.
+/// curve's spectrum is drifting, a beat of the daemon's frames is pulsing the row or the
+/// borders, or the Visualizer tab shows with music in the frames coming in (once they stop for
+/// half a second, or carry only silence for 3.5 s, it is drawn still, at the pace below that
+/// fits what else moves); [`SPECTRUM_TICK`] while the Spectrum row of what the host plays is
+/// the only thing moving, or the VU rows are on the screen with the capture running and a
+/// needle off rest or a lamp lit; a hundred milliseconds or faster while a spinner is turning;
+/// the meters' own pace ([`METER_PERIOD`]) while the host's capture is the level's source and
+/// the breathing borders or hue drift follow it (the pace an amp's meter readings redraw the
+/// same decoration at, since a capture block draws no frame of its own); and the app's own slow
+/// tick otherwise, which it stays at for the whole run whenever effects are off and nothing is
+/// waiting.
 ///
 /// The hue-drift mode is not among the fast-tick reasons: the glow steps with every tick, so it
 /// travels at whatever pace the loop already runs at rather than demanding a faster one (the
@@ -652,6 +655,7 @@ fn base_period(app: &App, effects: &Effects) -> Duration {
         || app.climbing()
         || app.peaking(app.now)
         || app.pulsing()
+        || app.visualizer_moving()
         || app.mascot_animating();
     if moving {
         return FAST_TICK;

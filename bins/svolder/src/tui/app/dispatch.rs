@@ -197,6 +197,7 @@ impl App {
             Screen::Tone => self.tone_key(code),
             Screen::Telemetry => self.telemetry_key(code),
             Screen::Devices => self.devices_key(code),
+            Screen::Visualizer => self.visualizer_key(code),
             // The Settings box takes its keys before any screen's, and no app shows its name.
             Screen::Settings => Vec::new(),
             // The wizard reads its own keys against the step it is on, and no app is ever
@@ -425,6 +426,7 @@ impl App {
             KeyCode::Char('e') if self.profile.eq.is_some() => self.go(Screen::Tone),
             KeyCode::Char('t') => self.go(Screen::Telemetry),
             KeyCode::Char('d') => self.go(Screen::Devices),
+            KeyCode::Char('v') => self.go(Screen::Visualizer),
             KeyCode::Char('s') => {
                 self.open_settings();
                 Vec::new()
@@ -528,6 +530,11 @@ impl App {
             }
             self.tone.xf_line = None;
             self.screen = screen;
+            // A moment raised while the tab was away would jump Auto the moment it opens.
+            if screen == Screen::Visualizer {
+                self.pending_moment = None;
+                self.vis_entered = Some(self.now);
+            }
             self.frame_flags.screen_changed = true;
             self.frame_flags.navigated = true;
             // The curve a drag holds a point of is not on the screen any more, nor the bar.
@@ -548,7 +555,7 @@ impl App {
             Screen::Device => self.focus_memory.device = self.selected(),
             Screen::Devices => self.focus_memory.devices = self.selected(),
             Screen::Telemetry => self.focus_memory.reading = self.telemetry_focus(),
-            Screen::Tone | Screen::Settings | Screen::Setup => {}
+            Screen::Tone | Screen::Visualizer | Screen::Settings | Screen::Setup => {}
         }
     }
 
@@ -565,7 +572,7 @@ impl App {
                     .unwrap_or(0),
                 self.readings.values.len(),
             ),
-            Screen::Tone | Screen::Settings | Screen::Setup => (0, 1),
+            Screen::Tone | Screen::Visualizer | Screen::Settings | Screen::Setup => (0, 1),
         };
         self.set_selected(row.min(len.saturating_sub(1)));
         self.leave_target();

@@ -357,12 +357,12 @@ fn config_lines_write_the_table_key_and_value() {
     );
 }
 
-/// The categories group the 35 `[tui]` rows, the AutoEq refresh, the Bluetooth adapter and the 13
+/// The categories group the 38 `[tui]` rows, the AutoEq refresh, the Bluetooth adapter and the 13
 /// Connect rows, each once, and every row has an explanation that with its config line fits the box at 80×24.
 #[test]
 fn every_setting_is_in_one_category_and_its_explanation_fits_the_box() {
     let all = every_setting();
-    assert_eq!(all.len(), 50);
+    assert_eq!(all.len(), 53);
     for (at, setting) in all.iter().enumerate() {
         assert!(
             !all[at + 1..].contains(setting),
@@ -1444,4 +1444,100 @@ fn the_vu_reference_row_steps_by_one_and_stops_at_its_ends() {
     app.tui.vu_reference = -6;
     assert_eq!(press(&mut app, KeyCode::Left), set(-7));
     assert_eq!(reference.value(&app), "-6 dBFS");
+}
+
+/// Host audio lists the host switch, the device screen's Spectrum row, the three Visualizer
+/// rows, the cover art and the VU reference, in that order, and the old `visualizer` row is
+/// labelled `Spectrum row` under the same key.
+#[test]
+fn host_audio_lists_the_visualizer_rows_and_names_the_spectrum_row() {
+    assert_eq!(
+        rows(3),
+        &[
+            Setting::HostAudio,
+            key("visualizer"),
+            key("visualizer_mode"),
+            key("meter_glow"),
+            key("visualizer_pictures"),
+            key("cover_art"),
+            key("vu_reference"),
+        ]
+    );
+    assert_eq!(VISUALIZER.key, "visualizer");
+    assert_eq!(VISUALIZER.label, "Spectrum row");
+    assert!((VISUALIZER.help)().contains("Spectrum row"));
+    assert!((VISUALIZER.help)().contains("device screen"));
+    let mut app = app();
+    select(&mut app, key("visualizer"));
+    assert!(
+        box_rows(&app)[2].starts_with("│ ▶ Spectrum row"),
+        "{}",
+        box_rows(&app)[2]
+    );
+}
+
+/// `←→` on each of the three new rows steps through its words, wrapping, and the intent
+/// writes that key; `Space` steps on too, and each row says its word and its config line.
+#[test]
+fn the_visualizer_rows_step_through_their_words_and_write_their_keys() {
+    fn walk<T: Copy>(
+        app: &mut App,
+        name: &str,
+        setting: &'static svolder_ipc::TuiSetting,
+        all: &[T],
+        word: fn(T) -> &'static str,
+        put: fn(&mut TuiConfig, T),
+    ) {
+        select(app, key(name));
+        for (from, to) in all.iter().zip(all.iter().cycle().skip(1)) {
+            put(&mut app.tui, *from);
+            assert_eq!(key(name).value(app), word(*from));
+            assert_eq!(
+                config_line(key(name), &app.tui),
+                format!("[tui] {name} = \"{}\"", word(*from))
+            );
+            assert_eq!(
+                press(app, KeyCode::Right),
+                vec![Intent::Tui(TuiChange::Set(
+                    setting,
+                    TuiValue::Word(word(*to))
+                ))],
+                "{name} right"
+            );
+            put(&mut app.tui, *to);
+            assert_eq!(
+                press(app, KeyCode::Left),
+                vec![Intent::Tui(TuiChange::Set(
+                    setting,
+                    TuiValue::Word(word(*from))
+                ))],
+                "{name} left"
+            );
+        }
+    }
+    let mut app = app();
+    walk(
+        &mut app,
+        "visualizer_mode",
+        &VISUALIZER_MODE,
+        &svolder_ipc::VisualizerMode::ALL,
+        |m| m.name(),
+        |t, m| t.visualizer_mode = m,
+    );
+    walk(
+        &mut app,
+        "meter_glow",
+        &METER_GLOW,
+        &svolder_ipc::MeterGlow::ALL,
+        |m| m.name(),
+        |t, m| t.meter_glow = m,
+    );
+    walk(
+        &mut app,
+        "visualizer_pictures",
+        &VISUALIZER_PICTURES,
+        &svolder_ipc::VisualizerPictures::ALL,
+        |m| m.name(),
+        |t, m| t.visualizer_pictures = m,
+    );
 }

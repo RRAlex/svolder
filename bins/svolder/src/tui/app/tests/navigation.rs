@@ -419,3 +419,29 @@ fn b_in_the_device_editor_identifies_that_device_unless_the_name_row_takes_it() 
         vec![Intent::Identify(Some("bifrost".into()))]
     );
 }
+
+/// `v` shows the Visualizer from every screen, and `Esc` from it goes back to the device screen.
+#[test]
+fn v_shows_the_visualizer_from_every_screen() {
+    for screen in [
+        Screen::Device,
+        Screen::Tone,
+        Screen::Telemetry,
+        Screen::Devices,
+        Screen::Visualizer,
+    ] {
+        let mut app = app();
+        app.show(screen);
+        ch(&mut app, 'v');
+        assert_eq!(app.screen, Screen::Visualizer, "from {screen:?}");
+    }
+}
+
+/// `Esc` on the Visualizer goes back to the device screen, as it does from every other screen.
+#[test]
+fn esc_from_visualizer_goes_to_device() {
+    let mut app = app();
+    ch(&mut app, 'v');
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Device);
+}

@@ -1,6 +1,6 @@
  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀
  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    Gungnir 2  Preset Sennheiser HD 800 S          Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc back ─
 ┌ Response ─────────────────────────────────────────────── flat ─ presets ─ refresh ┐ ┌ Correction ────────────────────┐
 │                                                                                   │ │ AutoEq · oratory1990 · over-e… │
 │   +6 │ ⢀⠤⠒⠉•⠒⠤⡀                                                                   │ │ LSC   105 +6.60 0.70           │

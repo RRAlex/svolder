@@ -20,6 +20,9 @@ pub enum Responder {
     /// The kitty graphics queries answered `OK`, the cell and window size, beside the plain
     /// answers.
     Kitty,
+    /// Ghostty as it answered the probe on a look run: the kitty graphics queries `OK`, DA1 with
+    /// attributes 22 and 52, and cells of 19 by 42 pixels.
+    Ghostty,
 }
 
 impl Responder {
@@ -29,7 +32,18 @@ impl Responder {
     pub fn pixels(self, cols: u16, rows: u16) -> (u16, u16) {
         match self {
             Responder::None | Responder::Plain => (0, 0),
-            Responder::Sixel | Responder::Kitty => (cols * CELL_PX.0, rows * CELL_PX.1),
+            Responder::Sixel | Responder::Kitty | Responder::Ghostty => {
+                let (w, h) = self.cell_px();
+                (cols * w, rows * h)
+            }
+        }
+    }
+
+    /// The pixel size of one cell this responder's terminal reports.
+    pub fn cell_px(self) -> (u16, u16) {
+        match self {
+            Responder::Ghostty => GHOSTTY_CELL_PX,
+            _ => CELL_PX,
         }
     }
 }
@@ -63,6 +77,9 @@ pub enum Query {
 
 /// The pixel size of one cell the sixel responder reports.
 pub const CELL_PX: (u16, u16) = (8, 16);
+
+/// The pixel size of one cell Ghostty reported on the look run.
+pub const GHOSTTY_CELL_PX: (u16, u16) = (19, 42);
 
 /// What the tap shares with the harness, behind one lock.
 pub struct Tap {
@@ -193,9 +210,14 @@ impl Tap {
         self.asked.push(query.clone());
         let (cols, rows) = self.size;
         let sixel = matches!(self.responder, Responder::Sixel);
-        let sized = matches!(self.responder, Responder::Sixel | Responder::Kitty);
+        let sized = matches!(
+            self.responder,
+            Responder::Sixel | Responder::Kitty | Responder::Ghostty
+        );
+        let cell = self.responder.cell_px();
         let reply: Option<Vec<u8>> = match (self.responder, &query) {
             (Responder::None, _) => None,
+            (Responder::Ghostty, Query::Da1) => Some(b"\x1b[?62;22;52c".to_vec()),
             (_, Query::Da1) => Some(if sixel {
                 b"\x1b[?62;4;22c".to_vec()
             } else {
@@ -207,19 +229,19 @@ impl Tap {
                 Some(format!("\x1b[{};{}R", row + 1, col + 1).into_bytes())
             }
             (_, Query::CellSize) if sized => {
-                Some(format!("\x1b[6;{};{}t", CELL_PX.1, CELL_PX.0).into_bytes())
+                Some(format!("\x1b[6;{};{}t", cell.1, cell.0).into_bytes())
             }
             (_, Query::WindowPixels) if sized => Some(
                 format!(
                     "\x1b[4;{};{}t",
-                    u32::from(rows) * u32::from(CELL_PX.1),
-                    u32::from(cols) * u32::from(CELL_PX.0)
+                    u32::from(rows) * u32::from(cell.1),
+                    u32::from(cols) * u32::from(cell.0)
                 )
                 .into_bytes(),
             ),
             (_, Query::TextArea) if sized => Some(format!("\x1b[8;{rows};{cols}t").into_bytes()),
             (_, Query::Background) => Some(b"\x1b]11;rgb:0000/0000/0000\x07".to_vec()),
-            (Responder::Kitty, Query::KittyGraphics(id)) => {
+            (Responder::Kitty | Responder::Ghostty, Query::KittyGraphics(id)) => {
                 Some(format!("\x1b_Gi={id};OK\x1b\\").into_bytes())
             }
             _ => None,
@@ -379,6 +401,20 @@ mod tests {
         );
     }
 
+    /// The Ghostty terminal answers the TUI's start-up probe with the bytes Ghostty wrote back on
+    /// the look run, in order.
+    #[test]
+    fn the_ghostty_terminal_answers_the_probe_as_ghostty_did() {
+        const TUI_PROBE: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\
+            \x1b_Gi=32,s=1,v=1,a=q,t=d,f=24,o=z;eJxjYGAAAAADAAE=\x1b\\\
+            \x1b[c\x1b[16t\x1b[5n";
+        let (_, answered, _) = replies(Responder::Ghostty, &[TUI_PROBE]);
+        assert_eq!(
+            answered.concat(),
+            b"\x1b_Gi=31;OK\x1b\\\x1b_Gi=32;OK\x1b\\\x1b[?62;22;52c\x1b[6;42;19t\x1b[0n".to_vec()
+        );
+    }
+
     /// The query string ratatui-image 11.1.0's picker writes (kitty probes with and without
     /// compression, DA1, cell size, background colour, the text-sizing cursor probes, status
     /// report), in its order; the sizes it needs to pick kitty are answered.
@@ -420,6 +456,7 @@ mod tests {
         assert_eq!(Responder::Sixel.pixels(120, 40), (960, 640));
         assert_eq!(Responder::None.pixels(80, 24), (0, 0));
         assert_eq!(Responder::Plain.pixels(80, 24), (0, 0));
+        assert_eq!(Responder::Ghostty.pixels(83, 26), (1577, 1092));
     }
 
     #[test]

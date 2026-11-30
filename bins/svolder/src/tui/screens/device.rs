@@ -945,7 +945,7 @@ fn char_cells(c: char) -> usize {
 /// The `room` cells of `text` from its cell `from` on. A wide character the window's left edge
 /// cuts leaves its cells inside the window blank, so what follows stays where the marquee put
 /// it; one that would run past the right edge is left out.
-fn cell_window(text: &str, from: usize, room: usize) -> String {
+pub(super) fn cell_window(text: &str, from: usize, room: usize) -> String {
     let mut shown = String::new();
     let mut at = 0;
     let mut used = 0;

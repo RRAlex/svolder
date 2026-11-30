@@ -17,4 +17,6 @@ mod crossfeed;
 mod loudness;
 mod scenes;
 mod speakers;
+mod visualizer;
+mod visualizer_pictures;
 mod vu;

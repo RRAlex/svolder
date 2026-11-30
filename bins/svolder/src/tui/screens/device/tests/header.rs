@@ -37,8 +37,8 @@ fn a_hundred_column_screen_carries_the_small_wordmark_in_its_header() {
     assert_eq!(
         rows[2],
         format!(
-            "─┤ Controls ├── EQ ── Telemetry ── Devices {} ? help ─ esc menu ─",
-            "─".repeat(100 - 63)
+            "─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer {} ? help ─ esc menu ─",
+            "─".repeat(100 - 77)
         ),
         "the tab strip does not sit on row 3"
     );

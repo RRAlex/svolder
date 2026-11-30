@@ -28,11 +28,12 @@ use crate::tui::widgets;
 use crate::tui::widgets::scroll::{MORE_DOWN, MORE_UP};
 
 /// The screens the overlay lists, in the order it lists them after the one being shown.
-const SCREENS: [Screen; 5] = [
+const SCREENS: [Screen; 6] = [
     Screen::Device,
     Screen::Tone,
     Screen::Telemetry,
     Screen::Devices,
+    Screen::Visualizer,
     Screen::Settings,
 ];
 
@@ -746,6 +747,7 @@ fn name(screen: Screen) -> &'static str {
         Screen::Tone => "EQ",
         Screen::Telemetry => "Telemetry",
         Screen::Devices => "Devices",
+        Screen::Visualizer => "Visualizer",
         Screen::Settings => "Settings",
         Screen::Setup => "Setup",
     }
@@ -779,6 +781,8 @@ fn reason(hint: &KeyHint, app: &App) -> Option<&'static str> {
         When::HasSetup => "needs a DAC",
         // The key is hidden, never dimmed, where scenes are not offered.
         When::HasScenes => return None,
+        // Likewise the Meters keys, listed only while Meters shows.
+        When::Meters => return None,
         When::Choosing => "not while typing",
         When::Typing => "only while typing",
         When::Backable => "nothing to go back to",

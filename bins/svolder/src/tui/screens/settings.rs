@@ -27,8 +27,9 @@ use ratatui::widgets::{Block, Paragraph};
 use svolder_ipc::config::RefreshWeeks;
 use svolder_ipc::config::{
     COLORS, CONFIRM_QUIT, COVER_ART, GRAPH_SPAN, GRAPHS, HOST_AUDIO, INTRO, INTRO_EFFECT,
-    INTRO_SOUND, LINK_SPAN, MONOCHROME, MOUSE, PALETTE, SCROLL_LONG_LINES, THEME_BACKGROUND,
-    TITLE_METER, TOOLTIPS, TRANSITION, VISUALIZER, VU_REFERENCE,
+    INTRO_SOUND, LINK_SPAN, METER_GLOW, MONOCHROME, MOUSE, PALETTE, SCROLL_LONG_LINES,
+    THEME_BACKGROUND, TITLE_METER, TOOLTIPS, TRANSITION, VISUALIZER, VISUALIZER_MODE,
+    VISUALIZER_PICTURES, VU_REFERENCE,
 };
 use svolder_ipc::token::TokenSource;
 use svolder_ipc::{
@@ -217,6 +218,9 @@ pub const CATEGORIES: [(&str, &[Setting]); 5] = [
         &[
             Setting::HostAudio,
             Setting::Key(&VISUALIZER),
+            Setting::Key(&VISUALIZER_MODE),
+            Setting::Key(&METER_GLOW),
+            Setting::Key(&VISUALIZER_PICTURES),
             Setting::Key(&COVER_ART),
             Setting::Key(&VU_REFERENCE),
         ],

@@ -96,6 +96,8 @@ pub enum When {
     Typing,
     /// Only on a wizard step the wizard can still go back from.
     Backable,
+    /// Only while the Visualizer shows its Meters mode.
+    Meters,
     /// Only while the Settings box is on its MCP token row.
     TokenRow,
     /// Only on a wizard step with more to say than the screen is showing.
@@ -159,6 +161,8 @@ pub struct KeyContext {
     pub confirms_quit: bool,
     /// Whether the Settings box is on its MCP token row.
     pub on_token_row: bool,
+    /// Whether the Visualizer is showing its Meters mode.
+    pub in_meters: bool,
 }
 
 impl KeyContext {
@@ -188,6 +192,8 @@ impl KeyContext {
             can_go_back: false,
             bands: app.profile.eq.as_ref().map_or(0, |eq| eq.bands.len()),
             confirms_quit: app.tui.confirm_quit,
+            in_meters: app.screen == Screen::Visualizer
+                && app.vis_mode() == svolder_ipc::VisualizerMode::Meters,
             on_token_row: app
                 .overlays
                 .settings
@@ -204,6 +210,7 @@ const EVERY_SCREEN: &[Screen] = &[
     Screen::Tone,
     Screen::Telemetry,
     Screen::Devices,
+    Screen::Visualizer,
 ];
 
 /// The screens and the Settings box, which is the section `Settings` names: where the keys the
@@ -213,6 +220,7 @@ const EVERY_SCREEN_AND_BOX: &[Screen] = &[
     Screen::Tone,
     Screen::Telemetry,
     Screen::Devices,
+    Screen::Visualizer,
     Screen::Settings,
 ];
 
@@ -310,6 +318,36 @@ static HINTS: &[KeyHint] = &[
         group: NAV,
         toggles: None,
         long: None,
+    },
+    KeyHint {
+        code: KeyCode::Right,
+        label: "←→",
+        does: "mode",
+        screens: &[Screen::Visualizer],
+        when: When::Always,
+        group: NAV,
+        toggles: None,
+        long: None,
+    },
+    KeyHint {
+        code: KeyCode::Char('g'),
+        label: "g",
+        does: "glow",
+        screens: &[Screen::Visualizer],
+        when: When::Meters,
+        group: ACTIONS,
+        toggles: None,
+        long: None,
+    },
+    KeyHint {
+        code: KeyCode::Char('-'),
+        label: "-/+",
+        does: "VU ref",
+        screens: &[Screen::Visualizer],
+        when: When::Meters,
+        group: ACTIONS,
+        toggles: None,
+        long: Some("VU reference"),
     },
     KeyHint {
         code: KeyCode::Down,
@@ -841,6 +879,7 @@ static HINTS: &[KeyHint] = &[
             Screen::Tone,
             Screen::Telemetry,
             Screen::Devices,
+            Screen::Visualizer,
             Screen::Settings,
         ],
         when: When::Always,
@@ -864,7 +903,12 @@ static HINTS: &[KeyHint] = &[
         code: KeyCode::Char('c'),
         label: "c",
         does: "controls",
-        screens: &[Screen::Tone, Screen::Telemetry, Screen::Devices],
+        screens: &[
+            Screen::Tone,
+            Screen::Telemetry,
+            Screen::Devices,
+            Screen::Visualizer,
+        ],
         when: When::Always,
         group: SCREENS,
         toggles: None,
@@ -874,7 +918,12 @@ static HINTS: &[KeyHint] = &[
         code: KeyCode::Char('e'),
         label: "e",
         does: "tone",
-        screens: &[Screen::Device, Screen::Telemetry, Screen::Devices],
+        screens: &[
+            Screen::Device,
+            Screen::Telemetry,
+            Screen::Devices,
+            Screen::Visualizer,
+        ],
         when: When::HasEq,
         group: SCREENS,
         toggles: None,
@@ -884,7 +933,12 @@ static HINTS: &[KeyHint] = &[
         code: KeyCode::Char('t'),
         label: "t",
         does: "telem",
-        screens: &[Screen::Device, Screen::Tone, Screen::Devices],
+        screens: &[
+            Screen::Device,
+            Screen::Tone,
+            Screen::Devices,
+            Screen::Visualizer,
+        ],
         when: When::Always,
         group: SCREENS,
         toggles: None,
@@ -896,11 +950,31 @@ static HINTS: &[KeyHint] = &[
         code: KeyCode::Char('d'),
         label: "d",
         does: "devs",
-        screens: &[Screen::Device, Screen::Tone, Screen::Telemetry],
+        screens: &[
+            Screen::Device,
+            Screen::Tone,
+            Screen::Telemetry,
+            Screen::Visualizer,
+        ],
         when: When::Always,
         group: SCREENS,
         toggles: None,
         long: Some("devices"),
+    },
+    KeyHint {
+        code: KeyCode::Char('v'),
+        label: "v",
+        does: "visual",
+        screens: &[
+            Screen::Device,
+            Screen::Tone,
+            Screen::Telemetry,
+            Screen::Devices,
+        ],
+        when: When::Always,
+        group: SCREENS,
+        toggles: None,
+        long: Some("visualizer"),
     },
     KeyHint {
         code: KeyCode::Char('s'),
@@ -911,6 +985,7 @@ static HINTS: &[KeyHint] = &[
             Screen::Tone,
             Screen::Telemetry,
             Screen::Devices,
+            Screen::Visualizer,
         ],
         when: When::Always,
         group: SCREENS,
@@ -1223,6 +1298,8 @@ pub fn hidden_in(hint: &KeyHint, context: KeyContext) -> bool {
         // The scenes key is not listed where the daemon keeps none: the key still says so in a
         // toast, as the menu has no row.
         When::HasScenes => !context.has_scenes,
+        // The Meters mode's keys are listed while Meters shows.
+        When::Meters => !context.in_meters,
         _ => false,
     }
 }
@@ -1260,6 +1337,7 @@ pub fn available_in(hint: &KeyHint, context: KeyContext) -> bool {
         When::Typing => context.typing,
         When::Backable => context.can_go_back,
         When::Scrolling => context.scrolls,
+        When::Meters => context.in_meters,
         When::TokenRow => context.on_token_row,
     }
 }

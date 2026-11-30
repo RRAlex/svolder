@@ -75,7 +75,7 @@ pub(super) async fn run_on(
         Ok(guard) => guard,
         Err(failure) => return failure.report(),
     };
-    guard.picker = super::art::probe_for(&config.tui);
+    guard.probed = super::art::probe_for(&config.tui);
     let mut events = super::art::filter::events();
     let opening = opener.reopen(g.device, None);
     tokio::pin!(opening);
@@ -368,7 +368,10 @@ where
     watching.app.set_look(&look.tui, &look.effects);
     watching.app.mascot.capable = look.mascot_capable();
     watching.reach_host();
-    watching.show_art(guard.picker.take());
+    // The pictures are built first: the cover art takes the picker.
+    let probed = guard.probed.take();
+    watching.show_pictures(probed.as_ref());
+    watching.show_art(probed.map(|probed| probed.picker));
     let mut title = TitleMeter::new(Box::new(TerminalTitle));
     let end = run::event_loop(run::LoopParts {
         opener,

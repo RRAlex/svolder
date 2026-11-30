@@ -73,7 +73,7 @@ fn the_tone_screen_draws_the_response_and_the_bands() {
         &screen(&flat_app()),
         &[
             " svolder  Gungnir 2  Preset Flat        Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on",
-            "─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─",
+            "─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─",
             "┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐",
             "│ +6 │                                                                         │",
             "│    │                                                                         │",

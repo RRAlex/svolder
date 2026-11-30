@@ -163,7 +163,7 @@
                                          Copyright (C) 2026 the svolder authors
                          Free software under the GNU GPL, version 3 or later, with NO WARRANTY.
                                  Gungnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ─────────── mute ─ 0 centre ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │                                                          │ │                                                         │
 │  ▶ Input        ‹ 3 · Optical ›                          │ │    Mode      ‹ EQ ›                                     │
@@ -311,7 +311,7 @@
 │    Spectrum     ▇▆▅▅▅▄▃▃▂▂▃▃▃▃ ▂ ▂  ▂▂      ▃  ▃▃ ▃        │                                                         │
 │                                                            │                                                         │
 │  VU L ───────────────────────────┼┄┄┄┄┄┃┄┄┄┄┄┄   +1.8  ○                                                             │
-─┤ Co  ro     ─ EQ ── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Co  ro     ─ EQ ── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌  o t     ─ ─  ── ─── mute ─ 0 centre ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │                        ptic l                            │ │    Mode      ‹ EQ ›                                     │
 │             e                                            │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -327,7 +327,7 @@
 │    Spectrum     ▇▆▅▅▅▄▃▂▂▂▃▃▃▃▂▂▂▂▂▂ ▂ ▂▂    ▃ ▃  ▃  w                                                               │
 │    host                                                  │                                                           │
 │  VU L ───────────────────────────┼┄┄┄┄┄┄┄┄┃┄┄┄   +2.4  ○                                                             │
-─┤           ── EQ ── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤           ── EQ ── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌  o                ──   te ─ 0 centre ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │                       Op i    ›                          │ │    Mode      ‹ EQ ›                                     │
 │                                                          │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -342,7 +342,7 @@
 │    Transport    ◀◀  ▶  ▮▮  ▶▶  2 39    : 2  ━━━ ──  ───                                                              │
 │    Spectrum     ▇▆▅▅▅▄▃▂▂▂▂▃▃▂▂▂▂▂▂▂▂▂▂▂ ▃▃▃▃     ▃        │                                                         │
 │  VU L ───────────────────────────┼┄┄┄┄┄┄┄┄┄┄┄┃   +3.1  ○                                                             │
-─┤              EQ ── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤              EQ ── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌                   ─    t    0 cen  e ─ re resh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │                                                          │ │    Mode      ‹ EQ ›                                     │
 │    P                                                     │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -357,7 +357,7 @@
 │    Transport    ◀◀  ▶  ▮▮  ▶▶  2:39   9:     ━━─      ─                                                              │
 │    Spectrum     ▇▆▅▅▅▄▃▂▂▂▂▃▃▂▂▂▂▂▂▂▂▂ ▂▂▃▃▃▃    ▃  ow     │                                                         │
 │    host                                                  │ │                                                         │
-─┤              E     T  emetry ── Devi es ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤              E     T  emetry ── Devi es ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌                                           re h ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │                               ›                          │ │    Mode      ‹ EQ ›                                     │
 │    Pha                                                     │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -369,7 +369,7 @@
 │    Transport    ◀◀  ▶  ▮▮  ▶▶  2:39 / 9:2   ━  ─ ─  ───  │ │                                                         │
 │    Spectrum     ▇▆▅▅▅▅▃▂▂▂▂▃▃▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▄▄  ▃▃ own  │ │                                                         │
                                  Gu gnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤                     e  me       De  c s ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤                     e  me       De  c s ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌                   ─       ─          ─ r  r s  ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │    Inp                                                   │ │    Mode      ‹ EQ ›                                     │
 │    Pha e  nv r                                             │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -382,7 +382,7 @@
 │    Spectrum     ▇▆▅▅▅▅▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▄▄▄▄▃▃ own  │ │                                                         │
 │  VU R ───────────────────────────┼┄┄┄┄┄┄┄┄┄┄┄┃   +3.0  ○                                                             │
                                    ngnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─                                  D v  e   ──────────────────────────────────────────────────────── ? help ─ esc menu ─
+─                                  D v  e   ─ Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌                                  t      e    h   k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ In u                                                  │ │    Mode      ‹ EQ ›                                     │
 │    Phase in er                                             │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -393,7 +393,7 @@
 │    Spectrum     ▇▆▅▅▅▅▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▄▄▃▃ own  │ │                                                         │
 │  VU R ───────────────────────────┼┄┄┄┄┄┄┄┄┄┃┄┄   +2.6  ○                                                             │
                                     gnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─                                   e i    ─ ─── ─────────────────────────────────────────────────── ? help ─ esc menu ─
+─                                   e i    ─  Vi ualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌    tr                                   e          c eck ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ Input                                                 │ │    Mode      ‹ EQ ›                                     │
 │    Phase invert      f                                   │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -404,7 +404,7 @@
 │    Spectrum     ▇▆▅▅▅▅▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▄▄▄▃ own  │ │                                                         │
 │  VU R ───────────────────────────┼┄┄┄┄┄┄┄┃┄┄┄┄   +2.1  ○                                                             │
                                      n   2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤                               ─ D  i     ─  ── ────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤                               ─ D  i     ─  is alizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Contr                                ─ r    s  ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ Input        ‹      p                                 │ │    Mode      ‹ EQ ›                                     │
 │    Phase invert [    f                                   │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -412,7 +412,7 @@
 │    Volume       ███████████55/127  ░░░░┃░░░░   -30.1 dB  │ │  ▶ 1   31.2 Hz    +6.0 dB   0.5                         │
 │  VU R ───────────────────────────┼┄┄┄┄┃┄┄┄┄┄┄┄   +1.5  ○                                                             │
                                       ir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Co                                v        ── ─────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Co                                v        Vi ualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ──                              f e     k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ Input        ‹     O                                  │ │    Mode      ‹ EQ ›                                     │
 │    Phase invert [    ff                                  │ │    Loudness  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ 0   │
@@ -421,40 +421,40 @@
 │  VU R ───────────────────────────┼┄┃┄┄┄┄┄┄┄┄┄┄   +0.7  ○                                                             │
  █
   ▄▄                                       · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Co t                             e       ─ ────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Co t                             e       ─ Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ──   ─                         e r sh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ Input        ‹ 3 · O ti                               │ │    Mode      ‹ EQ ›                                     │
 │    Spectrum     ▇▆▆▅▅▄▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▄▄▄▄ own  │ │                                                         │
 │  VU R ───────────────────────────┃┄┄┄┄┄┄┄┄┄┄┄┄   -0.1  ○                                                             │
  █▀▀▀
  ▄▄▄                                     2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls                            c   ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls                            c   ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ──── ─                  t   ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │  ▶ Input        ‹ 3 · O tic   ›                          │ │    Mode      ‹ EQ ›                                     │
 │    Spectrum     ▆▆▅▅▅▄▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▄▃▄▄ own  │ │                                                         │
 │  VU R ────────────────────────┃──┼┄┄┄┄┄┄┄┄┄┄┄┄   -0.8  ○                                                             │
  █▀▀▀ █    █
  ▄▄▄█  ██                                2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls                      ─  e  ces ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls                      ─  e  ces ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ───────────  ut      ce  re ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │    Spectrum     ▆▆▅▅▄▄▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▄▃▄▄ own  │ │                                                         │
 │  VU R ──────────────────────┃────┼┄┄┄┄┄┄┄┄┄┄┄┄   -1.6  ○                                                             │
  █▀▀▀ █  █ █ ▀█
  ▄▄▄█  ██  █                         nir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls ├─  E                  Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls ├─  E                  Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ───────────  ute ─ 0 c  tre ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │    Spectrum     ▆▆▅▅▄▄▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▃▃▃▄ own  │ │                                                         │
 │  VU R ────────────────────┃──────┼┄┄┄┄┄┄┄┄┄┄┄┄   -2.2  ○                                                             │
  █▀▀▀ █  █ █▀▀█   ▄
  ▄▄▄█  ██  █▄▄█ █ █              G ngnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls ├── EQ ──  e e         Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ──  e e         Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Controls ─────────── mut  ─ 0 ce tre ─ refresh ─ k check ┐ ┌ Tone control ─────────────────────────── flat ─ presets ┐
 │    Spectrum     ▅▅▅▅▄▃▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▄▄▃▃▃▄ own  │ │                                                         │
 │  VU L ───────────────────────────┼┄┄┄┄┄┄┄┃┄┄┄┄   +2.1  ○                                                             │
 │  VU R ───────────────────┃───────┼┄┄┄┄┄┄┄┄┄┄┄┄   -2.7  ○                                                             │
  █▀▀▀ █  █ █▀▀█ █ ▄    █
  ▄▄▄█  ██  █▄▄█ █ █▄             Gungnir 2 · fw 3 · 0102030405060708  ● connected  ▂▄▆█ −58 dBm          mouse:on 14:02
-─┤ Controls ├── EQ ──  el  etry    Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ──  el  etry    Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 │    Spectrum     ▅▅▅▄▄▃▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▃▃▄▃▃▃▄ own  │ │                                                         │
 │  VU L ───────────────────────────┼┄┄┄┄┃┄┄┄┄┄┄┄   +1.4  ○                                                             │
 │  VU R ──────────────────┃────────┼┄┄┄┄┄┄┄┄┄┄┄┄   -3.1  ○                                                             │
@@ -608,7 +608,7 @@
 │    Spectrum     ▃▂▂▂▂▂▂▂▂▃▃▃▄▃▄▅▅▅▅▅▅▅▅▅▄▄▄▄▄▃▃▃▃▂▂ own  │ │                                                         │
 │  VU R ─────┃─────────────────────┼┄┄┄┄┄┄┄┄┄┄┄┄  -11.9  ○                                                             │
  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    Gungnir 2  Preset Sennheiser HD 800 S          Mode ‹ EQ ›   Loudness ░░░░░ 0  mouse:on
-─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc back ─
+─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc back ─
 ┌ Response ─────────────────────────────────────────────── flat ─ presets ─ refresh ┐ ┌ Correction ────────────────────┐
 │                                                                                   │ │ AutoEq · oratory1990 · over-e… │
 │   +6 │     •                                                                      │ │ LSC   105 +6.60 0.70           │

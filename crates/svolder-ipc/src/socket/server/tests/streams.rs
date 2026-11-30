@@ -146,7 +146,7 @@ impl Handler for Framing {
         &self,
         request: Request,
     ) -> Result<futures::stream::BoxStream<'static, Event>, Box<Response>> {
-        assert_eq!(request, Request::HostFrames);
+        assert_eq!(request, Request::HostFrames { wave: false });
         let events = futures::stream::iter(vec![
             Event::HostCapture(crate::host::CaptureView {
                 state: crate::host::CaptureKind::Starting,
@@ -183,7 +183,7 @@ async fn a_handler_with_no_host_frames_answers_an_error_and_keeps_serving() {
         let mut lines = BufReader::new(read).lines();
         let frames = to_line(&RequestLine {
             id: 3,
-            request: Request::HostFrames,
+            request: Request::HostFrames { wave: false },
         })
         .unwrap();
         write.write_all(frames.as_bytes()).await.unwrap();
@@ -232,7 +232,7 @@ async fn a_host_frames_request_streams_events_until_the_client_goes() {
         let client = crate::socket::client::Client::connect(&server.path)
             .await
             .unwrap();
-        let mut events = client.host_frames().await.unwrap();
+        let mut events = client.host_frames(false).await.unwrap();
         assert!(matches!(events.next().await, Some(Event::HostCapture(_))));
         assert!(matches!(events.next().await, Some(Event::HostFrame(frame)) if frame.t == 5));
         assert_eq!(
@@ -424,7 +424,7 @@ async fn the_default_stream_serves_subscribe_and_refuses_the_rest() {
             .await
             .is_ok()
         );
-        let Err(frames) = fake.stream(Request::HostFrames).await else {
+        let Err(frames) = fake.stream(Request::HostFrames { wave: false }).await else {
             panic!("no frames to give");
         };
         assert!(

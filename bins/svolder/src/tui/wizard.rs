@@ -1155,7 +1155,7 @@ async fn setup_on<E: Effects>(
             return Err(wizard);
         }
     };
-    guard.picker = super::art::probe_for(&config.tui);
+    guard.probed = super::art::probe_for(&config.tui);
     let mut events = super::art::filter::events();
     let end = event_loop(
         &mut guard.terminal,

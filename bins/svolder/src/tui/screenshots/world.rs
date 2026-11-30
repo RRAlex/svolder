@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use svolder_autoeq::Entry;
 use svolder_fake::signal::Signal;
+use svolder_host::analysis::{BYTE_FLOOR_DB, LOW_HZ, WAVE_HALF, WAVE_LEN};
 use svolder_host::fft::BANDS;
 use svolder_host::{
-    AlsaFacts, Block, ClockFacts, Dither, HwState, KernelOffer, Layout, NowPlaying, PlayerMatch,
-    Rates, RouteFacts, SetupFacts, SinkFacts, SinkOffer, SinkState, Status, StreamFacts,
+    AlsaFacts, Block, ClockFacts, Dither, Frame, HwState, KernelOffer, Layout, NowPlaying,
+    PlayerMatch, Rates, RouteFacts, SetupFacts, SinkFacts, SinkOffer, SinkState, Status,
+    StreamFacts,
 };
 use svolder_ipc::{ColorDepth, TuiConfig, ValueObject};
 use svolder_profiles::convert::display_to_raw;
@@ -413,6 +415,67 @@ pub(in crate::tui::screenshots) fn block(t: Duration) -> Block {
             rms,
             peak: rms.map(|rms| (rms * 1.9).min(1.0)),
         },
+    }
+}
+
+/// The byte a level of `db` dBFS is on the analysed bands' scale.
+fn band_byte(db: f32) -> u8 {
+    ((db - BYTE_FLOOR_DB) / -BYTE_FLOOR_DB * 255.0)
+        .round()
+        .clamp(0.0, 255.0) as u8
+}
+
+/// The spectrum's shape in dB at analysed band `b`, before its level is set: a hump at 80 Hz,
+/// steeper under it than over it.
+fn band_shape(b: usize) -> f32 {
+    let octaves = (b as f32 / 24.0) - (80.0 / LOW_HZ).log2();
+    match octaves < 0.0 {
+        true => 8.0 * octaves,
+        false => -4.5 * octaves,
+    }
+}
+
+/// The analysed frame `n` (the turn's number, 30 to the second) of the seeded signal at `t`, as a
+/// daemon would send it: each band rides the signal a little later than the one below it, the
+/// bands' power sums to the channel's RMS, the wave is a tone with its third harmonic that
+/// drifts, and the beat falls every 15 frames.
+pub(in crate::tui::screenshots) fn vis_frame(t: Duration, n: u32) -> Frame {
+    let rms_db = |channel: usize| -24.0 + 14.0 * level(t, channel) as f32;
+    let bands = |channel: usize| {
+        let shape: [f32; svolder_host::analysis::BANDS] = std::array::from_fn(|b| {
+            let swing = level(t + BAND_LAG * (b as u32 % 24), channel) as f32;
+            band_shape(b) + 10.0 * (swing - 0.5)
+        });
+        let power: f32 = shape.iter().map(|db| 10f32.powf(db / 10.0)).sum();
+        let offset = rms_db(channel) - 10.0 * power.log10();
+        shape.map(|db| band_byte(db + offset))
+    };
+    let mut wave = [0i8; WAVE_LEN];
+    for i in 0..WAVE_HALF {
+        let phase = std::f32::consts::TAU * 5.0 * i as f32 / WAVE_HALF as f32
+            + 0.05 * (t.as_millis() % 1000) as f32;
+        let sample = |lag: f32, level: f32| {
+            let p = phase - lag;
+            (level * (p.sin() + 0.35 * (3.0 * p).sin()) * 127.0) as i8
+        };
+        wave[i] = sample(0.0, 0.3 + 0.35 * level(t, 0) as f32);
+        wave[WAVE_HALF + i] = sample(0.6, 0.27 + 0.32 * level(t, 1) as f32);
+    }
+    let peak = |db: f32| band_byte(db + 10.0).min(254);
+    Frame {
+        capture_ms: t.as_millis() as u64,
+        left: bands(0),
+        right: bands(1),
+        levels: [
+            band_byte(rms_db(0)),
+            band_byte(rms_db(1)),
+            peak(rms_db(0)),
+            peak(rms_db(1)),
+        ],
+        beat: n.is_multiple_of(15),
+        bpm: Some(120),
+        phase: ((n % 15) * 17) as u8,
+        wave,
     }
 }
 

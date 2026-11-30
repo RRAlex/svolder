@@ -232,7 +232,14 @@ pub enum Request {
     /// (`Event::HostCapture` once and on each change of the capture, `Event::HostFrame` while it
     /// runs), holding the daemon's capture of the default sink for as long as the connection
     /// lives. A daemon from before it, or one with no host audio, answers an error instead.
-    HostFrames,
+    /// With `wave` the frames carry the sample window of their last moments too
+    /// ([`FEATURE_HOST_WAVE`](super::FEATURE_HOST_WAVE)); a daemon without the feature ignores
+    /// the flag and sends none. The TUI asks for it only while its Visualizer tab shows.
+    HostFrames {
+        /// whether the frames carry the sample window; absent from the line when false
+        #[serde(default, skip_serializing_if = "is_false")]
+        wave: bool,
+    },
     /// One step of the device walk: stop one of its jobs by id, or follow them. The ops that
     /// start work come with the walk
     Walk {
@@ -314,7 +321,7 @@ impl Request {
     /// The server and a client branch on this and never on the kind.
     pub fn is_stream(&self) -> bool {
         match self {
-            Request::Subscribe { .. } | Request::HostFrames => true,
+            Request::Subscribe { .. } | Request::HostFrames { .. } => true,
             Request::Walk { op } => op.is_stream(),
             Request::AutoEq { op } => op.is_stream(),
             Request::Speakers { op } => op.is_stream(),
@@ -326,7 +333,7 @@ impl Request {
     /// event, so a client knows the daemon took the request even when no event comes for a
     /// while. A subscription and the host's frames send none, so their wire is unchanged.
     pub(crate) fn stream_acks(&self) -> bool {
-        self.is_stream() && !matches!(self, Request::Subscribe { .. } | Request::HostFrames)
+        self.is_stream() && !matches!(self, Request::Subscribe { .. } | Request::HostFrames { .. })
     }
 
     /// Whether a client waits for the daemon's first line before it takes the connection for an
@@ -348,4 +355,9 @@ impl Request {
             })
             .unwrap_or_default()
     }
+}
+
+/// `skip_serializing_if` for a flag that is on the line only when set.
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }

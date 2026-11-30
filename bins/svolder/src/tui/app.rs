@@ -90,6 +90,8 @@ pub(crate) mod speakers;
 mod stages;
 mod tone;
 mod tone_state;
+mod vis_feed;
+mod visualizer;
 
 pub use computer_loudness::Ld;
 pub(crate) use controls::row_group;
@@ -141,6 +143,8 @@ pub enum Screen {
     Telemetry,
     /// The configured devices, to switch between.
     Devices,
+    /// The visualizer of the music playing through the host.
+    Visualizer,
     /// The name of the Settings box's keys, for the key table and the help overlay. The box is
     /// a modal over a screen ([`Overlays::settings`]); no app ever shows this as its screen.
     Settings,
@@ -529,6 +533,32 @@ pub struct App {
     /// The moment of the last tick or update: what ages and rates are measured against, and
     /// how far along a bar's easing the screens draw it.
     pub now: Instant,
+    /// What the Visualizer tab's renderers read out of the stream of frames (boxed: it holds
+    /// several kilobytes of traces, which every future that holds the app would carry).
+    pub(crate) vis_signal: Box<super::visualizer::signal::Signal>,
+    /// The Visualizer's kitty pictures: encoded off the loop after each frame, drawn by the screen
+    /// when they are ready.
+    pub(crate) vis_pictures: Box<super::visualizer::pictures::Pictures>,
+    /// The figures Studio's readout shows, over the same frames.
+    pub(crate) measures: super::music::measures::Measures,
+    /// The finder of the moments Auto changes mode on, over the same frames.
+    pub(crate) moments: super::music::moments::Moments,
+    /// The moment the frames last raised, until the screen takes it.
+    pub(crate) pending_moment: Option<super::music::moments::Moment>,
+    /// Why the daemon says no capture is possible, while it says so.
+    pub(crate) capture_why: Option<String>,
+    /// The mode Auto shows now: one of Bars, Waterfall, Meters, Scope, Studio.
+    pub(crate) auto_mode: svolder_ipc::VisualizerMode,
+    /// Whether the joined daemon lists `host_wave`, which is when its frames can carry the
+    /// sample window.
+    pub(crate) wave_offered: bool,
+    /// When the last frame above the silence floor was folded into the tab's signal.
+    vis_loud: Option<std::time::Instant>,
+    /// When the Visualizer tab last became the screen.
+    pub(crate) vis_entered: Option<Instant>,
+    /// The title, artist and album of the track the measures and the moments have followed
+    /// (`Some(None)`: nothing played), `None` before the first frame.
+    vis_track: Option<Option<(String, String, String)>>,
     /// When this session began, which the header's and the Devices screen's spinner turn from:
     /// whichever of them draws, it draws the same glyph at the same moment, from the one clock.
     spinner_epoch: Instant,
@@ -660,6 +690,20 @@ impl App {
             mascot: Mascot::new(now),
             clock: String::new(),
             now,
+            vis_signal: Default::default(),
+            vis_pictures: Box::new(super::visualizer::pictures::Pictures::new(
+                None,
+                svolder_ipc::VisualizerPictures::Off,
+            )),
+            measures: Default::default(),
+            moments: Default::default(),
+            pending_moment: None,
+            capture_why: None,
+            auto_mode: svolder_ipc::VisualizerMode::Bars,
+            wave_offered: false,
+            vis_loud: None,
+            vis_entered: None,
+            vis_track: None,
             spinner_epoch: now,
         };
         app.set_animations(&tui.effects, false);
@@ -715,12 +759,13 @@ impl App {
             true => 0,
             false => device::art_reserved(self),
         };
+        // The Visualizer's Now playing line has its own room and no picture beside it.
+        let room = match self.screen {
+            Screen::Visualizer => crate::tui::screens::visualizer::now_playing_room(self.size),
+            _ => device::now_playing_room(self.size).saturating_sub(reserved),
+        };
         match self.tui.scroll_long_lines {
-            true => self.host.marquee.advance(
-                now,
-                words,
-                device::now_playing_room(self.size).saturating_sub(reserved),
-            ),
+            true => self.host.marquee.advance(now, words, room),
             false => self.host.marquee.reset(now),
         }
     }
@@ -805,6 +850,13 @@ impl App {
     /// among them (`M` turns it, as the Settings box does too); the seam that turns it lives
     /// in the event loop, which sets [`App::mouse`] there.
     pub(crate) fn set_look(&mut self, tui: &TuiConfig, effects: &Effects) {
+        // Auto, once chosen by any path, opens on Bars with no moment waiting.
+        if tui.visualizer_mode == svolder_ipc::VisualizerMode::Auto
+            && self.tui.visualizer_mode != svolder_ipc::VisualizerMode::Auto
+        {
+            self.auto_mode = svolder_ipc::VisualizerMode::Bars;
+            self.pending_moment = None;
+        }
         self.tui = tui.clone();
         self.set_animations(&tui.effects, effects.capable());
         // Host audio switched off takes the Host group's rows away, so a Controls cursor on one

@@ -83,3 +83,12 @@ that has no block for 500 ms reads its input as 0, the stream having stalled. Th
 the rows show (not under a Settings box, help or a menu) and the loop redraws every 50 ms while a
 needle is off rest or a lamp is lit, never otherwise. A joined TUI takes the daemon's full frames
 stream (its Spectrum row wants the bands), not the levels-only form.
+
+The Visualizer tab's Meters mode ([the tab](tui-visualizer.md#layout-and-geometry)) draws two faces
+of the same needles and lamps: `host.vu` and `[tui] vu_reference` are the ones the Status pane's rows
+read, so the two always agree. A face is a braille dial in a rounded box, the arc over 100 degrees
+with the 0 to +3 VU zone doubled in the alert colour, and its reading under it is the needle's VU to a
+tenth (`< -20` below the scale). `[ − ]` and `[ + ]` (the keys `-` and `+`) move the reference a dB
+within -30 to -6 and write it, and the glow (`g`) sets how the face is lit. With no capture running the
+needles rest on the left stop. The tab's loop runs at its own pace while music moves; the 50 ms rule
+above is the Status pane's.

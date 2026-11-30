@@ -648,7 +648,10 @@ async fn a_host_frames_connection_holds_the_capture_and_lets_go_when_dropped() {
         0,
         "nobody holds, nothing captures"
     );
-    let mut events = daemon.host_frames().await.expect("the fake host captures");
+    let mut events = daemon
+        .host_frames(false)
+        .await
+        .expect("the fake host captures");
     assert_eq!(daemon.host().frame_holds(), 1);
     assert!(matches!(
         events.next().await,
@@ -681,17 +684,44 @@ async fn a_host_frames_connection_holds_the_capture_and_lets_go_when_dropped() {
     );
 }
 
+/// Through the socket's stream arm, the first frame of a `host_frames` stream that asked for the
+/// wave carries its 1024 bytes as the view holds them on the wire, and a plain stream's frames
+/// carry none.
+#[tokio::test(start_paused = true)]
+async fn frames_carry_the_wave_only_to_a_stream_that_asked() {
+    for (wave, expected) in [(true, svolder_host::WAVE_LEN), (false, 0)] {
+        let daemon = fake_host_daemon();
+        settle().await;
+        let mut events = Handler::stream(&daemon, Request::HostFrames { wave })
+            .await
+            .unwrap_or_else(|_| panic!("the fake host captures"));
+        let frame = loop {
+            let event = tokio::time::timeout(Duration::from_secs(1), events.next())
+                .await
+                .expect("an event within a second")
+                .expect("the stream goes on");
+            if let Event::HostFrame(frame) = event {
+                break frame;
+            }
+        };
+        assert_eq!(frame.wave.len(), expected, "wave: {wave}");
+        let line = serde_json::to_string(&Event::HostFrame(frame)).unwrap();
+        assert_eq!(line.contains("\"wave\""), wave, "{line}");
+    }
+}
+
 /// A daemon whose host is off has no frames to give and says so, which a TUI reads as a daemon
 /// that cannot capture and captures on its own.
 #[tokio::test(start_paused = true)]
 async fn host_frames_with_no_host_is_an_error() {
     let daemon = daemon();
     settle().await;
-    let Err(message) = daemon.host_frames().await else {
+    let Err(message) = daemon.host_frames(false).await else {
         panic!("a host that is off gave a stream");
     };
     assert!(message.contains("not available"), "{message}");
-    let Response::Error { message, .. } = daemon.handle(Request::HostFrames).await else {
+    let Response::Error { message, .. } = daemon.handle(Request::HostFrames { wave: false }).await
+    else {
         panic!("host_frames is not a request/response verb");
     };
     assert!(message.contains("host_frames"), "{message}");

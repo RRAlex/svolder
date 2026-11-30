@@ -214,6 +214,11 @@ pub(super) fn surfaces_256(greys: [(u8, u8, u8); 3]) -> [Color; 3] {
     [ground, pane, raised].map(Color::Indexed)
 }
 
+/// The 256-colour entry nearest `rgb`, among all 240 above the ANSI sixteen.
+pub(super) fn nearest_256(rgb: (u8, u8, u8)) -> Color {
+    Color::Indexed(nearest_256_of(rgb, |_| true).unwrap_or(16))
+}
+
 /// The 256-colour entry nearest the grey `level`, among all 240 above the ANSI sixteen, so a grey
 /// keeps the ramp's steps rather than the cube's few.
 pub(super) fn nearest_grey_256(level: u8) -> Color {

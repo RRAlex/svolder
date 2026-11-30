@@ -267,12 +267,12 @@ fn the_settings_vu_row_writes_the_reference_and_the_level_from_row_follows() {
     let rig = Rig::new();
     let tui = rig.start(100, 45);
     tui.wait_for_text("(0 VU = -18 dBFS)");
-    // Settings (`s`), Host audio (`4`), down to the row after Cover art: VU reference.
+    // Settings (`s`), Host audio (`4`), down past the Visualizer rows and Cover art: VU reference.
     tui.send_keys("s");
     tui.wait_for_text("Palette");
     tui.send_keys("4");
     tui.wait_for_text("VU reference");
-    tui.send_keys("\x1b[B\x1b[B\x1b[B");
+    tui.send_keys("\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B\x1b[B");
     tui.wait_for("the VU reference row's explanation", WAIT, |s| {
         s.contents().contains("[tui] vu_reference = -18")
     });

@@ -225,7 +225,7 @@ pub fn peak_byte(amplitude: f32) -> u8 {
 }
 
 /// The amplitude a byte stands for; 0 is silence, not the floor.
-fn byte_amplitude(byte: u8) -> f32 {
+pub fn byte_amplitude(byte: u8) -> f32 {
     if byte == 0 {
         return 0.0;
     }
@@ -234,7 +234,7 @@ fn byte_amplitude(byte: u8) -> f32 {
 }
 
 /// The amplitude a peak byte stands for: 255, an over, is exactly [`OVER`].
-fn peak_amplitude(byte: u8) -> f32 {
+pub fn peak_amplitude(byte: u8) -> f32 {
     if byte == 255 {
         OVER
     } else {

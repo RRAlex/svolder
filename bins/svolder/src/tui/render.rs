@@ -42,6 +42,10 @@ pub enum FrameId {
     Bands,
     /// The one block a screen draws round everything it shows.
     Screen,
+    /// One of the Visualizer's Studio panes: 0 the Scope, 1 the Spectrum, 2 the Readout.
+    Studio(u8),
+    /// The Visualizer's Now playing block.
+    NowPlaying,
 }
 
 /// Where a frame's header drew svolder's own logo.
@@ -188,6 +192,10 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, hits: &mut HitMap) -> F
                 // question the list under them does not answer.
                 hits.deselect();
             }
+            Vec::new()
+        }
+        Screen::Visualizer => {
+            screens::visualizer::draw(frame, area, app, theme, hits);
             Vec::new()
         }
         // The Settings box is a modal over a screen, drawn below; no app shows its name as a
@@ -354,6 +362,7 @@ fn screen_frames(area: Rect, app: &App) -> Vec<(FrameId, Rect)> {
         Screen::Tone => screens::tone::frames_of(area, app),
         Screen::Telemetry => screens::telemetry::frames_of(area),
         Screen::Devices => screens::devices::frames_of(area, app),
+        Screen::Visualizer => screens::visualizer::frames_of(area, app),
         // No app shows the Settings name as a screen, and the wizard is over before this loop
         // starts: neither has a contour to trace.
         Screen::Settings | Screen::Setup => Vec::new(),
@@ -710,6 +719,7 @@ mod tests {
             Screen::Tone,
             Screen::Telemetry,
             Screen::Devices,
+            Screen::Visualizer,
         ] {
             for size in [
                 (80, 24),
@@ -870,6 +880,7 @@ mod tests {
                 Screen::Tone,
                 Screen::Telemetry,
                 Screen::Devices,
+                Screen::Visualizer,
             ] {
                 let (buffer, areas) = drawn_with(&app_showing(screen), &theme);
                 assert_all_bg(

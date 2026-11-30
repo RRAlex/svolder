@@ -427,7 +427,7 @@ pub(super) fn app_showing_on(profile: &str, screen: Screen) -> App {
         Screen::Device => app.set_selected(1),
         Screen::Tone => hear_band_zero(&mut app),
         Screen::Telemetry => hear_two_raws(&mut app),
-        Screen::Devices | Screen::Settings | Screen::Setup => {}
+        Screen::Devices | Screen::Visualizer | Screen::Settings | Screen::Setup => {}
     }
     app
 }

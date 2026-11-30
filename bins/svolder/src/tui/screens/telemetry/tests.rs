@@ -85,7 +85,7 @@ fn the_telemetry_screen_lists_every_reading_labelled_aged_and_rated() {
     ];
     let mut expected = vec![
         " svolder  Gungnir 2 · fw 3  ● connected                          mouse:on 14:02 ",
-        "─ Controls ── EQ ──┤ Telemetry ├── Devices ───────────────── ? help ─ esc back ─",
+        "─ Controls ── EQ ──┤ Telemetry ├── Devices ── Visualizer ─── ? help ─ esc back ─",
         "┌ Telemetry ──────────────────────────────────────────── refresh ─ 6 functions ┐",
         "│   ID       Type  Value       Label                               Age  Rate   │",
         "│ ▶ 6        u8    2           Sample rate (48 kHz)                12s     -   │",
@@ -656,7 +656,7 @@ fn graph_app() -> App {
 fn the_telemetry_screen_draws_a_graph_column_at_80_by_24() {
     let expected = [
         " svolder  Gungnir 2  ● connected                                 mouse:on 14:02 ",
-        "─ Controls ── EQ ──┤ Telemetry ├── Devices ───────────────── ? help ─ esc back ─",
+        "─ Controls ── EQ ──┤ Telemetry ├── Devices ── Visualizer ─── ? help ─ esc back ─",
         "┌ Telemetry ──────────────────────────────────────────── refresh ─ 4 functions ┐",
         "│   ID       Type  Value       Label           History             Age  Rate   │",
         "│ ▶ 6        u8    2           Sample rate (4… ⣀⣀⣀⣀⣀⣰⣶⣶⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿   1s   1/s   │",
@@ -689,7 +689,7 @@ fn the_telemetry_screen_draws_a_wider_graph_column_at_120_by_24() {
     let expected = [
         " █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀                                                                                         ",
         " ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    Gungnir 2  ● connected                                                  mouse:on 14:02 ",
-        "─ Controls ── EQ ──┤ Telemetry ├── Devices ───────────────────────────────────────────────────────── ? help ─ esc back ─",
+        "─ Controls ── EQ ──┤ Telemetry ├── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc back ─",
         "┌ Telemetry ──────────────────────────────────────────────────────────────────────────────────── refresh ─ 4 functions ┐",
         "│    ID       Type  Value       Label                           History                                   Age  Rate    │",
         "│  ▶ 6        u8    2           Sample rate (48 kHz)            ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿   1s   1/s    │",

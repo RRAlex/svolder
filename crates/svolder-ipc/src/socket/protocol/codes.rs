@@ -109,6 +109,10 @@ pub const FEATURE_ADAPTER_SWITCH: &str = "adapter_switch";
 /// to connect on one adapter and another adapter hears it, the row says so.
 pub const FEATURE_ADAPTER_HINT: &str = "adapter_hint";
 
+/// The feature a daemon lists when its host frames carry the sample window on request
+/// (`Request::HostFrames { wave: true }`): what a scope draws from.
+pub const FEATURE_HOST_WAVE: &str = "host_wave";
+
 /// Everything this build's daemon supports, as its `version` answer lists it: the one place the
 /// list is kept. A front end asks through `DaemonInfo::supports`.
 pub const FEATURES: &[&str] = &[
@@ -126,6 +130,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_SCENES,
     FEATURE_ADAPTER_SWITCH,
     FEATURE_ADAPTER_HINT,
+    FEATURE_HOST_WAVE,
 ];
 
 /// The message of the code-3 [`Response::Error`] a daemon answers a command with while it holds no

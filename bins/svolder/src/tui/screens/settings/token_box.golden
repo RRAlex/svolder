@@ -1,6 +1,6 @@
 === 80 columns
  svolder  Gungnir 2  ● connected                                      mouse:on  
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─── ? help ─ esc menu ─
 ┌ Settings ─ tab→ ─ ¹Look ─ ²Effects ─ ³Behaviour ─ ⁴Host audio ─┤ ⁵Connect ├──┐
 │   Web UI             …                    │                                  │
 │   MCP server       ‹ off | on ›           │                                  │
@@ -26,7 +26,7 @@
 === 120 columns
  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀                                                                                         
  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    Gungnir 2  ● connected                                                       mouse:on  
-─┤ Controls ├── EQ ── Telemetry ── Devices ───────────────────────────────────────────────────────── ? help ─ esc menu ─
+─┤ Controls ├── EQ ── Telemetry ── Devices ── Visualizer ─────────────────────────────────────────── ? help ─ esc menu ─
 ┌ Settings ─ tab→ ─ ¹Look ─ ²Effects ─ ³Behaviour ─ ⁴Host audio ─┤ ⁵Connect ├──────────────────────────────────────────┐
 │   Web UI             …                    │                                                                          │
 │   MCP server       ‹ off | on ›           │                                                                          │

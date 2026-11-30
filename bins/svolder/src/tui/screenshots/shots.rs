@@ -6,13 +6,14 @@
 //!
 //! - [`record`]: the Particles intro as a first launch plays it, recorded frame by frame.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
+use svolder_ipc::VisualizerMode;
 use svolder_profiles::tone::apo::Correction;
 
 use crate::tui::app::{App, Screen, Space, Stage};
@@ -22,7 +23,7 @@ use crate::tui::screenshots::raster::{Palette, ink, mix};
 use crate::tui::screenshots::world::{
     ANIMATION_SIGNAL_AT, START_VOLUME_DB, STILL_SIGNAL_AT, STILL_VOLUME_DB, World, aegir2, block,
     feed_host_history, feed_meter, feed_meter_history, gungnir, on_usb_with_path, rise, runtime,
-    set_volume,
+    set_volume, vis_frame,
 };
 
 mod record;
@@ -58,17 +59,23 @@ pub(in crate::tui::screenshots) enum Still {
     Telemetry,
     /// The Devices screen.
     Devices,
+    /// The Visualizer screen in Studio, drawn as text.
+    VisualizerStudio,
+    /// The Visualizer screen in Meters, drawn as text.
+    VisualizerMeters,
 }
 
 impl Still {
     /// Every still, in the order the README shows them.
-    pub(in crate::tui::screenshots) const ALL: [Still; 6] = [
+    pub(in crate::tui::screenshots) const ALL: [Still; 8] = [
         Still::Dac,
         Still::Amp,
         Still::Tone,
         Still::Computer,
         Still::Telemetry,
         Still::Devices,
+        Still::VisualizerStudio,
+        Still::VisualizerMeters,
     ];
 
     /// The terminal the still is drawn on: the device screen of the Gungnir 2 is tall enough for
@@ -89,6 +96,17 @@ impl Still {
             Still::Computer => "computer",
             Still::Telemetry => "telemetry",
             Still::Devices => "devices",
+            Still::VisualizerStudio => "visualizer-studio",
+            Still::VisualizerMeters => "visualizer-meters",
+        }
+    }
+
+    /// The Visualizer mode the still shows, for the stills of that screen.
+    fn mode(self) -> Option<VisualizerMode> {
+        match self {
+            Still::VisualizerStudio => Some(VisualizerMode::Studio),
+            Still::VisualizerMeters => Some(VisualizerMode::Meters),
+            _ => None,
         }
     }
 
@@ -104,6 +122,7 @@ impl Still {
             Still::Tone | Still::Computer => Screen::Tone,
             Still::Telemetry => Screen::Telemetry,
             Still::Devices => Screen::Devices,
+            Still::VisualizerStudio | Still::VisualizerMeters => Screen::Visualizer,
         }
     }
 }
@@ -169,6 +188,10 @@ pub(in crate::tui::screenshots) fn still_sized(
         if still == Still::Computer {
             app.enter_stage(Stage::Eq);
         }
+        if let Some(mode) = still.mode() {
+            app.tui.visualizer_mode = mode;
+            warm_visualizer(&mut app, t0);
+        }
         tweak(&mut app);
 
         let World { mut look, .. } = world;
@@ -178,7 +201,10 @@ pub(in crate::tui::screenshots) fn still_sized(
             let now = t0 + FRAME * n;
             let t = still_signal_at(n);
             app.tick(now);
-            app.heard_block(&block(t), now);
+            match still.mode() {
+                Some(_) => app.heard_vis_frame(&vis_frame(t, n), true, now),
+                None => app.heard_block(&block(t), now),
+            }
             if still.on_the_amp() && n % METER_TURNS == 0 {
                 feed_meter(&mut app, t, now);
             }
@@ -193,6 +219,21 @@ pub(in crate::tui::screenshots) fn still_sized(
             clip_step: app.clip_step(),
         }
     })
+}
+
+/// How many frames a Visualizer still hears before it settles: three seconds, which the
+/// short-term loudness and the bars' held peaks need.
+const WARM_FRAMES: u32 = 90;
+
+/// Let the Visualizer screen of `app` hear [`WARM_FRAMES`] frames of the seeded signal that end
+/// where the settling turns begin, so its readout has what it averages over.
+fn warm_visualizer(app: &mut App, t0: Instant) {
+    for k in (1..=WARM_FRAMES).rev() {
+        let at = t0 - FRAME * k;
+        let t = still_signal_at(0) - FRAME * k;
+        app.tick(at);
+        app.heard_vis_frame(&vis_frame(t, WARM_FRAMES - k), true, at);
+    }
 }
 
 /// The animation's random seed: the Particles intro's scatter and its exit are drawn from it.

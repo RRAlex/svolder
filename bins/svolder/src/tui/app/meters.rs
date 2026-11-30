@@ -333,17 +333,26 @@ impl App {
     }
 
     /// The sink the capture of its monitor runs on now, or `None` while nothing needs one:
-    /// while host audio shows, and either the Spectrum row is on the screen or something wants
-    /// a level no meter of the device's streams. Only ever the node the host's default sink
-    /// named itself by: before the sink has read, and for a sink that named no node, there is
-    /// nothing to capture.
+    /// while host audio shows, and either the Spectrum row or the Visualizer tab is on the
+    /// screen or something wants a level no meter of the device's streams. Only ever the node
+    /// the host's default sink named itself by: before the sink has read, and for a sink that
+    /// named no node, there is nothing to capture.
     pub fn capture_target(&self) -> Option<&str> {
         if !self.host_shown() {
             return None;
         }
         let target = self.host.sink.as_ref()?.target.as_deref()?;
         let for_level = self.wants_level() && !self.meters_streaming();
-        (self.spectrum_shown() || self.vu_shown() || for_level).then_some(target)
+        (self.spectrum_shown() || self.vu_shown() || self.visualizer_on_screen() || for_level)
+            .then_some(target)
+    }
+
+    /// Whether the joined daemon's frames are wanted: whenever the loop's own capture would run
+    /// ([`App::capture_target`]), and while the Visualizer tab is on the screen with host audio
+    /// shown even before or without a read of the sink by the loop itself (the daemon captures
+    /// its own sink; the demo's TUI, which reaches no host of its own, reads none).
+    pub fn frames_wanted(&self) -> bool {
+        self.capture_target().is_some() || self.visualizer_on_screen()
     }
 
     /// Whether the device screen draws the VU rows of the Status pane: host audio shows and the

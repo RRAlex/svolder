@@ -190,6 +190,17 @@ impl Watching {
         );
     }
 
+    /// Draw the Visualizer's pictures as the terminal `probed` says it does, under the setting the
+    /// app holds (`None`: nothing was asked, which is text). Called before [`Watching::show_art`]
+    /// takes the picker.
+    pub(in crate::tui) fn show_pictures(&mut self, probed: Option<&crate::tui::art::Probed>) {
+        let engine = crate::tui::visualizer::pictures::Pictures::new(
+            probed.map(|probed| &probed.picker),
+            self.app.tui.visualizer_pictures,
+        );
+        *self.app.vis_pictures = engine.compressing(probed.is_some_and(|p| p.zlib));
+    }
+
     /// Draw the cover art of the track the daemon follows as `picker` says the terminal does
     /// (the probe's answer; `None` where none was asked).
     pub(in crate::tui) fn show_art(&mut self, picker: Option<ratatui_image::picker::Picker>) {

@@ -442,6 +442,7 @@ fn the_overlay_lists_every_screens_keys_with_the_one_being_shown_first() {
                 "Controls",
                 "EQ",
                 "Devices",
+                "Visualizer",
                 "Settings",
             ],
         ),
@@ -453,6 +454,7 @@ fn the_overlay_lists_every_screens_keys_with_the_one_being_shown_first() {
                 "Controls",
                 "EQ",
                 "Devices",
+                "Visualizer",
                 "Settings",
             ],
         ),
@@ -464,6 +466,7 @@ fn the_overlay_lists_every_screens_keys_with_the_one_being_shown_first() {
                 "EQ",
                 "Controls",
                 "Devices",
+                "Visualizer",
                 "Settings",
             ],
         ),
@@ -475,6 +478,7 @@ fn the_overlay_lists_every_screens_keys_with_the_one_being_shown_first() {
                 "Devices",
                 "Controls",
                 "EQ",
+                "Visualizer",
                 "Settings",
             ],
         ),
@@ -1072,13 +1076,12 @@ fn a_120_by_40_overlay_keeps_two_columns_one_f_row_and_one_line_notes() {
             );
         }
     }
-    // The keys are many with the computer's controls on: 67 lines into two columns of 32 rows,
-    // so the box scrolls exactly two rows at 120×40 (Telemetry's heading and key, last in the
-    // first column). The user accepted that scroll.
-    assert_eq!(scroll_of(&app), (32, 2), "rows and rows past the box");
-    let tall = with_computer(120, 43);
+    // The keys are many with the computer's controls on: two columns of 32 rows, so the box
+    // scrolls exactly four rows at 120×40 (the end of the first column).
+    assert_eq!(scroll_of(&app), (32, 4), "rows and rows past the box");
+    let tall = with_computer(120, 44);
     assert_eq!(scroll_of(&tall).1, 0, "no scrolling where the keys fit");
-    let rows = inner(&tall, 120, 43);
+    let rows = inner(&tall, 120, 44);
     assert!(
         rows.iter().any(|row| row.starts_with("Telemetry")),
         "{rows:#?}"
@@ -1228,5 +1231,21 @@ fn a_key_and_its_lines_move_together_with_their_heading_and_leave_no_empty_colum
             .first()
             .is_some_and(|entry| matches!(entry, Entry::Heading("B"))),
         "{columns:?}"
+    );
+}
+
+/// The overlay lists `v` as the key that shows the Visualizer, in a row of the overlay itself.
+#[test]
+fn help_lists_v() {
+    let mut app = app_showing(Screen::Device);
+    app.overlays.help_open = true;
+    let rows = inner(&app, 140, 70);
+    assert!(
+        rows.iter().any(|row| row
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| w == ["v", "visualizer"])),
+        "{rows:#?}"
     );
 }

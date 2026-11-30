@@ -29,6 +29,9 @@ fn tui_defaults_when_the_block_is_absent() {
             confirm_quit: true,
             host_audio: true,
             visualizer: true,
+            visualizer_mode: VisualizerMode::Studio,
+            meter_glow: MeterGlow::Subtle,
+            visualizer_pictures: VisualizerPictures::Auto,
             cover_art: CoverArt::Auto,
             graphs: true,
             graph_span: GraphSpan::M5,
@@ -850,6 +853,129 @@ fn the_cover_art_is_written_alone_and_sits_after_the_visualizer() {
         usage.contains(block),
         "usage/config.md's template block lacks the cover art"
     );
+}
+
+/// The three Visualizer keys default to Studio, subtle and auto, each word of each reads as its
+/// own setting, and an unknown word is refused with the whole list.
+#[test]
+fn the_visualizer_keys_default_and_read_each_word() {
+    let tui = Config::parse("schema = 1\n").unwrap().tui;
+    assert_eq!(tui.visualizer_mode, VisualizerMode::Studio);
+    assert_eq!(tui.meter_glow, MeterGlow::Subtle);
+    assert_eq!(tui.visualizer_pictures, VisualizerPictures::Auto);
+    for (word, mode) in [
+        ("studio", VisualizerMode::Studio),
+        ("scope", VisualizerMode::Scope),
+        ("bars", VisualizerMode::Bars),
+        ("waterfall", VisualizerMode::Waterfall),
+        ("meters", VisualizerMode::Meters),
+        ("auto", VisualizerMode::Auto),
+    ] {
+        let text = format!("schema = 1\n[tui]\nvisualizer_mode = \"{word}\"\n");
+        let read = Config::parse(&text).unwrap().tui.visualizer_mode;
+        assert_eq!(read, mode, "{word}");
+        assert_eq!(read.name(), word);
+        assert_eq!(VisualizerMode::named(word), Some(mode));
+    }
+    for (word, glow) in [
+        ("subtle", MeterGlow::Subtle),
+        ("filament", MeterGlow::Filament),
+        ("backlight", MeterGlow::Backlight),
+    ] {
+        let text = format!("schema = 1\n[tui]\nmeter_glow = \"{word}\"\n");
+        let read = Config::parse(&text).unwrap().tui.meter_glow;
+        assert_eq!(read, glow, "{word}");
+        assert_eq!(read.name(), word);
+        assert_eq!(MeterGlow::named(word), Some(glow));
+    }
+    for (word, pictures) in [
+        ("auto", VisualizerPictures::Auto),
+        ("off", VisualizerPictures::Off),
+    ] {
+        let text = format!("schema = 1\n[tui]\nvisualizer_pictures = \"{word}\"\n");
+        let read = Config::parse(&text).unwrap().tui.visualizer_pictures;
+        assert_eq!(read, pictures, "{word}");
+        assert_eq!(read.name(), word);
+        assert_eq!(VisualizerPictures::named(word), Some(pictures));
+    }
+    for (key, list) in [
+        (
+            "visualizer_mode",
+            "studio, scope, bars, waterfall, meters, auto",
+        ),
+        ("meter_glow", "subtle, filament, backlight"),
+        ("visualizer_pictures", "auto, off"),
+    ] {
+        let text = format!("schema = 1\n[tui]\n{key} = \"sixel\"\n");
+        let error = Config::parse(&text).unwrap_err().to_string();
+        assert!(
+            error.contains(&format!("tui.{key} must be one of {list}")),
+            "{error}"
+        );
+    }
+    assert_eq!(VisualizerMode::named("sixel"), None);
+}
+
+/// The mode steps on and back through the list, wrapping at both ends.
+#[test]
+fn the_visualizer_mode_steps_and_wraps() {
+    use VisualizerMode::*;
+    assert_eq!(
+        VisualizerMode::ALL,
+        [Studio, Scope, Bars, Waterfall, Meters, Auto]
+    );
+    assert_eq!(Studio.next(), Scope);
+    assert_eq!(Meters.next(), Auto);
+    assert_eq!(Auto.next(), Studio);
+    assert_eq!(Studio.prev(), Auto);
+    assert_eq!(Auto.prev(), Meters);
+    for mode in VisualizerMode::ALL {
+        assert_eq!(mode.next().prev(), mode);
+    }
+}
+
+/// The keys are written alone into a file, after the visualizer and before the cover art, in
+/// the template with their comment lines, and docs/usage/config.md carries the same lines.
+#[test]
+fn the_visualizer_keys_are_written_alone_and_sit_in_the_templates_order() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "schema = 1\n[tui]\nvisualizer = true\n").unwrap();
+    Config::update_tui(&path, |t| {
+        t.visualizer_mode = VisualizerMode::Waterfall;
+        t.meter_glow = MeterGlow::Backlight;
+        t.visualizer_pictures = VisualizerPictures::Off;
+    })
+    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text,
+        "schema = 1\n[tui]\nvisualizer = true\nvisualizer_mode = \"waterfall\"\n\
+         meter_glow = \"backlight\"\nvisualizer_pictures = \"off\"\n",
+        "{text}"
+    );
+    let template = Config::template();
+    let usage = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/usage/config.md"),
+    )
+    .expect("docs/usage/config.md reads");
+    let lines = [
+        "# Which mode the Visualizer tab opens on: studio, scope, bars, waterfall, meters or auto.\n\
+         # visualizer_mode = \"studio\"\n",
+        "# How the Visualizer tab's VU meters glow: subtle, filament or backlight.\n\
+         # meter_glow = \"subtle\"\n",
+        "# Whether the Visualizer tab draws kitty pictures where the terminal takes them: auto or off.\n\
+         # visualizer_pictures = \"auto\"\n",
+    ];
+    for block in lines {
+        assert!(template.contains(block), "{block}\n{template}");
+        assert!(usage.contains(block), "usage/config.md lacks {block}");
+    }
+    let at = |key: &str| template.find(key).unwrap();
+    assert!(at("# visualizer = ") < at("# visualizer_mode = "));
+    assert!(at("# visualizer_mode = ") < at("# meter_glow = "));
+    assert!(at("# meter_glow = ") < at("# visualizer_pictures = "));
+    assert!(at("# visualizer_pictures = ") < at("# cover_art = "));
 }
 
 /// The split of the device screen is an even one while the file says nothing, reads a number

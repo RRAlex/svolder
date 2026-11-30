@@ -130,7 +130,10 @@ only when they apply), once at the start and on each change of the capture, and
 `Event::HostFrame(FrameView)` (`{"event":"host_frame","t":<unix ms>,"left":[240 bytes],
 "right":[240 bytes],"levels":[rmsL,rmsR,peakL,peakR],"beat":bool,"bpm":n,"phase":n}`) about 30
 times a second while it runs. `FrameView::to_frame` gives the `Frame` back, and `Frame::block()`
-the TUI's own block.
+the TUI's own block. `{"cmd":"host_frames","wave":true}` (`Client::host_frames(true)`; the line
+is the plain `{"cmd":"host_frames"}` when the flag is false) adds `"wave"` to each frame, the 1024
+signed bytes of `Frame::wave`; a daemon lists `host_wave` among its features when it honours it, and
+one without it ignores the flag. The TUI asks for the wave only while its Visualizer tab shows ([the tab](tui-visualizer.md)).
 
 A daemon that cannot give them (one from before the request, or a host that is off) answers with
 an error `Response` and the connection goes on serving; `Client::host_frames` returns that as an
@@ -150,6 +153,15 @@ level for the title meter, the breathing borders, the hue drift or the focus run
 stops holding the connection is dropped, which lets the daemon's hold go; a device switch, the
 add-device walk and the loop's end drop it too, and the first frame after restarts it where it is
 still wanted.
+
+The sample window rides on the same connection while the Visualizer tab shows: `steer_frames` asks
+with `wave` set when the tab is on the screen with host audio shown and the daemon lists `host_wave`
+(`App::wave_offered`), and asks again without it when the tab is left. A change of that answer
+opens a replacement connection while the old one keeps feeding, and the old one goes when the new
+one's first event has come (make before break), so the loop's own capture never restarts for it. A
+daemon without `host_wave` ignores the flag and its frames carry no wave. A TUI with no daemon runs
+the same `Analyser` on its own capture while the tab shows, so its frames have a wave too; how the
+tab reads them is in [the Visualizer tab](tui-visualizer.md#the-wave-rule).
 
 Only the TUI's own `wpctl` read of the sink says there is one to record, so a TUI with no `wpctl`
 never asks the daemon. In direct mode the TUI records for itself and bins the audio into its 16

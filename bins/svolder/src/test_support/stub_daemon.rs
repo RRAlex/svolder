@@ -198,6 +198,8 @@ pub(crate) struct StubDaemon {
     /// been asked, answered or refused.
     frames_open: Arc<std::sync::atomic::AtomicUsize>,
     frames_asked: std::sync::atomic::AtomicUsize,
+    /// The `wave` flag of each `host_frames` request, in order.
+    frames_waves: Mutex<Vec<bool>>,
 }
 
 #[async_trait::async_trait]
@@ -583,8 +585,8 @@ impl Handler for StubDaemon {
             Request::Speakers {
                 op: svolder_ipc::SpeakersOp::Follow,
             } => Ok(self.speakers.follow()),
-            Request::HostFrames => self
-                .open_frames()
+            Request::HostFrames { wave } => self
+                .open_frames(wave)
                 .await
                 .map_err(|message| Box::new(Response::error(CODE_USAGE, message))),
             other => Err(Box::new(Response::error(
@@ -706,10 +708,12 @@ impl StubDaemon {
     }
 
     /// The frames of the capture, once a case turned them on: the capture's state, then whatever
-    /// the case sends, until the connection is dropped. Counted while it lives.
-    async fn open_frames(&self) -> Result<BoxStream<'static, Event>, String> {
+    /// the case sends, until the connection is dropped. Counted while it lives. The frames carry
+    /// their wave only when the request asked for it.
+    async fn open_frames(&self, wave: bool) -> Result<BoxStream<'static, Event>, String> {
         self.frames_asked
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.frames_waves.lock().expect("the waves").push(wave);
         if self.frames_mute.load(std::sync::atomic::Ordering::SeqCst) {
             futures::future::pending::<()>().await;
         }
@@ -722,8 +726,15 @@ impl StubDaemon {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let live = LiveConnection(Arc::clone(&self.frames_open));
         Ok(Box::pin(stream::once(async move { first }).chain(
-            stream::unfold((rx, live), |(mut rx, live)| async move {
-                rx.recv().await.ok().map(|event| (event, (rx, live)))
+            stream::unfold((rx, live), move |(mut rx, live)| async move {
+                let event = match rx.recv().await.ok()? {
+                    Event::HostFrame(mut view) if !wave => {
+                        view.wave.clear();
+                        Event::HostFrame(view)
+                    }
+                    other => other,
+                };
+                Some((event, (rx, live)))
             }),
         )))
     }
@@ -1061,6 +1072,11 @@ impl StubServer {
         self.handler
             .frames_asked
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The `wave` flag of every `host_frames` request, in order.
+    pub(crate) fn frames_waves(&self) -> Vec<bool> {
+        self.handler.frames_waves.lock().expect("the waves").clone()
     }
 
     /// Refuse every `host_press` request from now on with `message`.
@@ -1452,6 +1468,7 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         frames_mute: std::sync::atomic::AtomicBool::new(false),
         frames_open: Arc::default(),
         frames_asked: std::sync::atomic::AtomicUsize::new(0),
+        frames_waves: Mutex::new(Vec::new()),
     });
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let path = socket.clone();

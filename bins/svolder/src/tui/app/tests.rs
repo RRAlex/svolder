@@ -46,6 +46,8 @@ mod meters;
 mod host_rows;
 // flags for the animation layer and the mascot
 mod effects;
+// the Visualizer tab's feed of frames
+mod vis_feed;
 
 /// One configured device.
 fn row(name: &str) -> DeviceRow {

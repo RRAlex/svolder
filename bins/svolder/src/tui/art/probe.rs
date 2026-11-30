@@ -40,12 +40,26 @@ pub(super) struct Drawn {
     pub protocol: ProtocolType,
     /// The size of a cell in pixels `(width, height)`, when it said, or the window's size says.
     pub cell: Option<(u16, u16)>,
+    /// Whether a kitty terminal answered that it inflates zlib-compressed transmissions.
+    pub zlib: bool,
 }
 
-/// The query's options: a terminal known to draw kitty or sixel badly is not asked for either.
+/// What the probe found: the picker for the cover art and whether the terminal inflates
+/// zlib-compressed kitty pictures, which the picker cannot say (a picker made from a cell size
+/// holds no capabilities).
+pub struct Probed {
+    pub picker: Picker,
+    pub zlib: bool,
+}
+
+/// The query's options: the terminal is asked for zlib too, and one known to draw kitty or sixel
+/// badly is not asked for either.
 fn options() -> QueryStdioOptions {
     let set = |name: &str| std::env::var(name).is_ok_and(|value| !value.is_empty());
-    let mut options = QueryStdioOptions::default();
+    let mut options = QueryStdioOptions {
+        kitty_compression: true,
+        ..QueryStdioOptions::default()
+    };
     if set("WEZTERM_EXECUTABLE") || set("KONSOLE_VERSION") {
         options.blacklist_protocols = vec![ProtocolType::Kitty, ProtocolType::Sixel];
     }
@@ -88,9 +102,11 @@ pub(super) fn ask(line: &mut impl Line, query: &str, wait: Duration) -> Vec<Resp
 pub(super) fn interpret(answers: &[Response], window: Option<(u16, u16)>) -> Drawn {
     let mut protocol = ProtocolType::Halfblocks;
     let mut cell = None;
+    let mut zlib = false;
     for answer in answers {
         match answer {
             Response::Kitty => protocol = ProtocolType::Kitty,
+            Response::KittyCompression => zlib = true,
             Response::Sixel if protocol != ProtocolType::Kitty => protocol = ProtocolType::Sixel,
             Response::CellSize(Some(size)) => cell = Some(*size),
             _ => {}
@@ -100,7 +116,11 @@ pub(super) fn interpret(answers: &[Response], window: Option<(u16, u16)>) -> Dra
     if cell.is_none() {
         protocol = ProtocolType::Halfblocks;
     }
-    Drawn { protocol, cell }
+    Drawn {
+        protocol,
+        cell,
+        zlib: zlib && protocol == ProtocolType::Kitty,
+    }
 }
 
 /// The picker for what the terminal drew: its protocol and cell size, or half-blocks.
@@ -121,18 +141,22 @@ pub(super) fn picker_of(drawn: Drawn) -> Picker {
 }
 
 /// Ask the terminal behind `line` what it draws, giving up after `wait`.
-pub(super) fn probe_on(line: &mut impl Line, window: Option<(u16, u16)>, wait: Duration) -> Picker {
+pub(super) fn probe_on(line: &mut impl Line, window: Option<(u16, u16)>, wait: Duration) -> Probed {
     // The tmux a terminal runs inside is learnt from the environment, and its queries are
     // wrapped for it to pass them on.
     let tmux = Picker::halfblocks().tmux_detected();
     let query = Parser::query(tmux, options());
     let answers = ask(line, &query, wait);
-    picker_of(interpret(&answers, window))
+    let drawn = interpret(&answers, window);
+    Probed {
+        picker: picker_of(drawn),
+        zlib: drawn.zlib,
+    }
 }
 
 /// Ask the process's own terminal what it draws: its input and output are the ones the probe
 /// reads and writes, and the input is read non-blocking for as long as the probe lasts.
-pub fn probe() -> Picker {
+pub fn probe() -> Probed {
     let mut line = Tty::new();
     probe_on(&mut line, window_cell(), WAIT)
 }

@@ -383,7 +383,7 @@ fn in_flat_mode_the_graph_is_the_stored_curve_muted_and_the_bands_are_dimmed() {
         &buffer,
         &[
             " svolder  Gungnir 2  Preset custom    Mode ‹ Flat ›   Loudness ░░░░░ 0  mouse:on",
-            "─ Controls ──┤ EQ ├── Telemetry ── Devices ───────────────── ? help ─ esc back ─",
+            "─ Controls ──┤ EQ ├── Telemetry ── Devices ── Visualizer ─── ? help ─ esc back ─",
             "┌ Response ────────────────────────────────────────── flat ─ presets ─ refresh ┐",
             "│ +6 │                     ⡰•                                                  │",
             "│    │                    ⢠⠃⠈⡆                                                 │",
