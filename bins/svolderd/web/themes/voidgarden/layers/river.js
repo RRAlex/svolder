@@ -20,7 +20,8 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { shading } from './sky.js';
-import { WATER, WATER_LEVEL, terrainNodes } from './land.js';
+import { WATER, waterIndexOf, waterRowOf } from './water-kinds.js';
+import { WATER_LEVEL, terrainNodes } from './land.js';
 import { ASKED } from '../debug.js';
 import { noisyOf } from './lens.js';
 import {
@@ -124,16 +125,26 @@ function sheetGeometry(T) {
   return geometry;
 }
 
+// 0.43.0 2.2a hook: the widest lake (the terrain's `lakeAt`) between depths `z0` and `z1`, 0 where the form has none
+export function lakeIn(terrain, z0, z1) { // 0.43.0 2.2a hook
+  if (!terrain.lakeAt) return 0; // 0.43.0 2.2a hook
+  let lake = 0; // 0.43.0 2.2a hook
+  for (let i = 0; i <= LAKE_PROBES; i++) lake = Math.max(lake, terrain.lakeAt(z0 + ((z1 - z0) * i) / LAKE_PROBES)); // 0.43.0 2.2a hook
+  return lake; // 0.43.0 2.2a hook
+} // 0.43.0 2.2a hook
+
+const LAKE_PROBES = 12; // 0.43.0 2.2a hook
+
 /** How far the water reaches from the river's centre to each side where the worlds around `z`
- * need it: the branch and the basin, and a coast out to the horizon. `{ left, right }` (positive
- * numbers). */
-export function waterReach(terrain, z) {
+ * need it: the branch and the basin (widened by the lake `lake` there, the terrain's by default: 0.43.0 2.2a hook),
+ * and a coast out to the horizon. `{ left, right }` (positive numbers). */
+export function waterReach(terrain, z, lake = terrain.lakeAt?.(z) ?? 0) { // 0.43.0 2.2a hook
   const ref = terrain.refAt(z);
   const width = terrain.params.ter[3];
   let left = 0;
   let right = 0;
   for (const e of [ref.A, ref.B]) {
-    const basin = e.a[0] * width * 3.4 + width * (1 + e.a[1] * 3) * 1.45 + 8;
+    const basin = (e.a[0] * width * 3.4 + width * (1 + e.a[1] * 3) * 1.45 + 8) * (1 + lake); // 0.43.0 2.2a hook
     left = Math.max(left, basin);
     right = Math.max(right, basin);
     if (Math.abs(e.b[1]) > 0.01) {
@@ -162,6 +173,9 @@ function fillGroove(out, frame) {
   out.energy = Math.min(Math.max((u.loud ?? 0.35) * 1.6, 0), 1);
 }
 
+/** The coverage each surface kind (water-kinds.js `k`) forces over the bed: ice, oil sheen, lava, data stream. */
+const SURFACE_COVER = [0, 0.97, 0, 1, 0.75];
+
 /** The factory of the layer. */
 export const riverLayer = (ctx) => {
   const { T, S, lib, u, sprites } = ctx;
@@ -184,125 +198,176 @@ export const riverLayer = (ctx) => {
   const pulseA = Array.from({ length: MAX_PULSES }, () => uniform(new T.Vector4()));
   const pulseB = Array.from({ length: MAX_PULSES }, () => uniform(new T.Vector4()));
 
-  // the water
-  const material = new T.MeshBasicNodeMaterial();
-  material.transparent = true;
-  material.side = T.DoubleSide;
-  material.depthWrite = false;
-  material.polygonOffset = true;
-  material.polygonOffsetFactor = -2;
-  material.polygonOffsetUnits = -2;
-  const z = reach.zBase.sub(positionLocal.z.mul(RIBBON.spacing));
-  const rx = nodes.riverX(z);
-  const x = rx.add(mix(reach.left.negate(), reach.right, positionLocal.x));
-  const world = vec3(x, WATER_LEVEL, z);
-  material.positionNode = world;
-  const fp = varying(vec2(x, z), 'fp');
-  const centre = varying(rx, 'centre');
-  // (from the geometry's own place: positionLocal is the moved one once the position node is set)
-  const gz = reach.zBase.sub(positionGeometry.z.mul(RIBBON.spacing));
-  const gx = nodes.riverX(gz).add(mix(reach.left.negate(), reach.right, positionGeometry.x));
-  const rel = varying(
-    vec2(gx.sub(cameraPosition.x), reach.zRel.sub(positionGeometry.z.mul(RIBBON.spacing))), 'fpRel',
-  );
-  // the shading is built at the first draw (the land cache's targets exist by then)
-  material.colorNode = Fn(() => {
-    const V = vec3(fp.x, WATER_LEVEL, fp.y).sub(cameraPosition);
-    const dist = length(V);
-    const vd = V.div(dist);
-    // the bed's depth: the land cache's height (the land's own shading reads it), or the terrain's
-    // five octaves per fragment where the land layer is off (the bisect) and nothing is cached
-    const cache = ctx.land?.cache ?? null;
-    const depth = float(WATER_LEVEL).sub(cache?.ready()
-      ? cache.sample(rel, 'h').h : nodes.height(5)(fp.x, fp.y)).toVar();
-    const t = u.time.mul(style.y.mul(0.6).add(0.7));
-    const r1 = nd2(vec2(fp.x.mul(0.5), fp.y.mul(0.18).add(t.mul(0.8))));
-    const r2 = nd2(vec2(fp.x.mul(1.6).add(3), fp.y.mul(0.7).add(t.mul(1.6))));
-    // the finer ripples follow the budget's water detail (1, 0.5, 0): the finest goes at 0.5, the
-    // next at 0, each standing in at its mean (a value of 0.5, no slope)
-    const ripple = (above, at) => {
-      const r = vec3(0.5, 0, 0).toVar();
-      If(detail.greaterThan(above), () => {
-        r.assign(nd2(at));
-      });
-      return r;
-    };
-    const r3 = ripple(0.25, fp.mul(vec2(3.1, 2.3)).add(vec2(t.mul(1.1), t.mul(-0.7))));
-    const r4 = ripple(0.75, fp.mul(vec2(7.3, 6.1)).add(vec2(t.mul(-1.9), t.mul(2.3))));
-    const near = exp(dist.mul(-0.018));
-    const slope = r1.yz.mul(vec2(0.04, 0.009)).add(r2.yz.mul(vec2(0.04, 0.018)))
-      .add(r3.yz.mul(0.012).add(r4.yz.mul(0.006)).mul(near)).mul(style.x.add(0.5));
-    const normal = normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
-    const mirrored = reflect(vd, normal);
-    const bounce = vec3(mirrored.x, abs(mirrored.y), mirrored.z);
-    const fresnel = pow(float(1).sub(max(dot(vd.negate(), normal), 0)), 5).mul(0.98).add(0.02);
-    const mirror = mix(fogCol(bounce).mul(0.4), skyBase(bounce), sst(0.02, 0.22, bounce.y));
-    const body = mix(
-      env.wsC.mul(max(env.sunDir.y, 0).mul(0.65).add(0.35).add(env.sunI.mul(0.3))), env.wdC,
-      float(1).sub(exp(depth.mul(-0.6))),
+  // the water: one material per surface kind (water-kinds.js `k`), each built only when a seed first
+  // needs it, so a surface's shading is in the graph only where that surface is shown
+  const materials = new Map();
+  const makeMaterial = (k) => {
+    const material = new T.MeshBasicNodeMaterial();
+    material.transparent = true;
+    material.side = T.DoubleSide;
+    material.depthWrite = false;
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = -2;
+    material.polygonOffsetUnits = -2;
+    const z = reach.zBase.sub(positionLocal.z.mul(RIBBON.spacing));
+    const rx = nodes.riverX(z);
+    const x = rx.add(mix(reach.left.negate(), reach.right, positionLocal.x));
+    const world = vec3(x, WATER_LEVEL, z);
+    material.positionNode = world;
+    const fp = varying(vec2(x, z), 'fp');
+    const centre = varying(rx, 'centre');
+    // (from the geometry's own place: positionLocal is the moved one once the position node is set)
+    const gz = reach.zBase.sub(positionGeometry.z.mul(RIBBON.spacing));
+    const gx = nodes.riverX(gz).add(mix(reach.left.negate(), reach.right, positionGeometry.x));
+    const rel = varying(
+      vec2(gx.sub(cameraPosition.x), reach.zRel.sub(positionGeometry.z.mul(RIBBON.spacing))), 'fpRel',
     );
-    let water = mix(body, mirror.mul(0.85), fresnel.mul(0.8))
-      .add(env.sunC.mul(env.sunI).mul(pow(max(dot(bounce, env.sunDir), 0), 220)).mul(2.5));
-    // foam at the shore
-    const foam = sst(0.5, 0, depth.add(r3.x.sub(0.5).mul(0.3)))
-      .mul(sst(0.3, 0.8, nd2(fp.mul(2.3).add(vec2(t.mul(0.4), t.mul(-0.3)))).x.add(r4.x.mul(0.3))));
-    water = water.add(env.ambC.mul(1.5).add(env.sunC.mul(env.sunI).mul(0.4)).add(env.horC.mul(0.6))
-      .mul(foam).mul(0.3).mul(exp(dist.mul(-0.01))));
-    // flow lines along the channel and the bass's light on it
-    const lateral = fp.x.sub(centre).div(nodes.W.ter.w);
-    const wq = lateral.mul(5).add(r1.x.mul(0.7)).add(nd2(fp.mul(0.04).add(vec2(0, t.mul(0.1)))).x);
-    const line = float(1).sub(sst(0, fwidth(fp.x).div(nodes.W.ter.w).mul(6).add(0.05),
-      abs(fract(wq).sub(0.5))));
-    const dash = sst(0.35, 0.7,
-      fract(fp.y.mul(0.035).add(t.mul(0.5)).add(hs2(vec2(floor(wq), 3)))));
-    water = water.add(env.light2C.mul(line).mul(dash).mul(0.5).mul(u.mid.mul(0.6).add(0.25))
-      .mul(sst(1.3, 0.6, abs(lateral))));
-    const channel = exp(fp.x.sub(centre).div(2).pow(2).negate());
-    water = water.add(env.lightC.mul(u.bass.mul(1.6).add(0.6)).mul(channel)
-      .mul(r1.x.mul(r2.x).mul(0.7).add(0.3)).mul(0.16));
-    // the music's light: the pulses on the beat (a front along the river, or a ring), the colour of
-    // their band; the flux packs the rings closer
-    const glowP = vec3(0, 0, 0).toVar();
-    If(detail.greaterThan(0.25), () => {
-      const midC = mix(u.colA, u.colB, 0.5);
-      const highC = mix(u.colA, vec3(1, 1, 1), 0.35);
-      const spacing = float(3.2).sub(u.flux.mul(2.2));
-      pulseA.forEach((pa, i) => {
-        const pb = pulseB[i];
-        If(pa.w.greaterThan(0.002), () => {
-          const prof = float(0).toVar();
-          If(pb.x.lessThan(0.5), () => {
-            const front = abs(rel.y.sub(pa.y.sub(pa.z)));
-            prof.assign(exp(front.div(pb.z).pow(2).negate()).mul(sst(1.3, 0.5, abs(lateral))));
-          }).Else(() => {
-            const delta = length(rel.sub(vec2(pa.x, pa.y))).sub(pa.z);
-            const trail = pb.z.mul(u.flux.mul(6).add(1.5)).mul(TRAIN_STRETCH);
-            // only near the rings: the one ring's reach, or the train's
-            If(delta.abs().lessThan(trail.mul(float(1).sub(pb.w)).add(pb.z.mul(3))), () => {
-              prof.assign(exp(delta.div(pb.z).pow(2).negate()));
-              If(pb.w.lessThan(0.5), () => {
-                const wave = cos(delta.mul(6.2832).div(spacing)).mul(0.5).add(0.5);
-                prof.assign(sst(trail.negate(), trail.mul(-0.3), delta).mul(sst(pb.z.mul(1.5), 0, delta))
-                  .mul(wave.mul(wave).mul(wave).mul(0.8).add(0.2)));
+    // the shading is built at the first draw (the land cache's targets exist by then)
+    material.colorNode = Fn(() => {
+      const V = vec3(fp.x, WATER_LEVEL, fp.y).sub(cameraPosition);
+      const dist = length(V);
+      const vd = V.div(dist);
+      // the bed's depth: the land cache's height (the land's own shading reads it), or the terrain's
+      // five octaves per fragment where the land layer is off (the bisect) and nothing is cached
+      const cache = ctx.land?.cache ?? null;
+      const depth = float(WATER_LEVEL).sub(cache?.ready()
+        ? cache.sample(rel, 'h').h : nodes.height(5)(fp.x, fp.y)).toVar();
+      const t = u.time.mul(style.y.mul(0.6).add(0.7));
+      const r1 = nd2(vec2(fp.x.mul(0.5), fp.y.mul(0.18).add(t.mul(0.8))));
+      const r2 = nd2(vec2(fp.x.mul(1.6).add(3), fp.y.mul(0.7).add(t.mul(1.6))));
+      // the finer ripples follow the budget's water detail (1, 0.5, 0): the finest goes at 0.5, the
+      // next at 0, each standing in at its mean (a value of 0.5, no slope)
+      const ripple = (above, at) => {
+        const r = vec3(0.5, 0, 0).toVar();
+        If(detail.greaterThan(above), () => {
+          r.assign(nd2(at));
+        });
+        return r;
+      };
+      const r3 = ripple(0.25, fp.mul(vec2(3.1, 2.3)).add(vec2(t.mul(1.1), t.mul(-0.7))));
+      const r4 = ripple(0.75, fp.mul(vec2(7.3, 6.1)).add(vec2(t.mul(-1.9), t.mul(2.3))));
+      const near = exp(dist.mul(-0.018));
+      const slope = r1.yz.mul(vec2(0.04, 0.009)).add(r2.yz.mul(vec2(0.04, 0.018)))
+        .add(r3.yz.mul(0.012).add(r4.yz.mul(0.006)).mul(near)).mul(style.x.add(0.5));
+      const normal = normalize(vec3(slope.x.negate(), 1, slope.y.negate()));
+      const mirrored = reflect(vd, normal);
+      const bounce = vec3(mirrored.x, abs(mirrored.y), mirrored.z);
+      const fresnel = pow(float(1).sub(max(dot(vd.negate(), normal), 0)), 5).mul(0.98).add(0.02);
+      const mirror = mix(fogCol(bounce).mul(0.4), skyBase(bounce), sst(0.02, 0.22, bounce.y));
+      const body = mix(
+        env.wsC.mul(max(env.sunDir.y, 0).mul(0.65).add(0.35).add(env.sunI.mul(0.3))), env.wdC,
+        float(1).sub(exp(depth.mul(-0.6))),
+      );
+      let water = mix(body, mirror.mul(0.85), fresnel.mul(0.8))
+        .add(env.sunC.mul(env.sunI).mul(pow(max(dot(bounce, env.sunDir), 0), 220)).mul(2.5));
+      // foam at the shore
+      const foam = sst(0.5, 0, depth.add(r3.x.sub(0.5).mul(0.3)))
+        .mul(sst(0.3, 0.8, nd2(fp.mul(2.3).add(vec2(t.mul(0.4), t.mul(-0.3)))).x.add(r4.x.mul(0.3))));
+      water = water.add(env.ambC.mul(1.5).add(env.sunC.mul(env.sunI).mul(0.4)).add(env.horC.mul(0.6))
+        .mul(foam).mul(0.3).mul(exp(dist.mul(-0.01))));
+      // flow lines along the channel and the bass's light on it
+      const lateral = fp.x.sub(centre).div(nodes.W.ter.w);
+      const wq = lateral.mul(5).add(r1.x.mul(0.7)).add(nd2(fp.mul(0.04).add(vec2(0, t.mul(0.1)))).x);
+      const line = float(1).sub(sst(0, fwidth(fp.x).div(nodes.W.ter.w).mul(6).add(0.05),
+        abs(fract(wq).sub(0.5))));
+      const dash = sst(0.35, 0.7,
+        fract(fp.y.mul(0.035).add(t.mul(0.5)).add(hs2(vec2(floor(wq), 3)))));
+      water = water.add(env.light2C.mul(line).mul(dash).mul(0.5).mul(u.mid.mul(0.6).add(0.25))
+        .mul(sst(1.3, 0.6, abs(lateral))));
+      const channel = exp(fp.x.sub(centre).div(2).pow(2).negate());
+      water = water.add(env.lightC.mul(u.bass.mul(1.6).add(0.6)).mul(channel)
+        .mul(r1.x.mul(r2.x).mul(0.7).add(0.3)).mul(0.16));
+      // the music's light: the pulses on the beat (a front along the river, or a ring), the colour of
+      // their band; the flux packs the rings closer
+      const glowP = vec3(0, 0, 0).toVar();
+      If(detail.greaterThan(0.25), () => {
+        const midC = mix(u.colA, u.colB, 0.5);
+        const highC = mix(u.colA, vec3(1, 1, 1), 0.35);
+        const spacing = float(3.2).sub(u.flux.mul(2.2));
+        pulseA.forEach((pa, i) => {
+          const pb = pulseB[i];
+          If(pa.w.greaterThan(0.002), () => {
+            const prof = float(0).toVar();
+            If(pb.x.lessThan(0.5), () => {
+              const front = abs(rel.y.sub(pa.y.sub(pa.z)));
+              prof.assign(exp(front.div(pb.z).pow(2).negate()).mul(sst(1.3, 0.5, abs(lateral))));
+            }).Else(() => {
+              const delta = length(rel.sub(vec2(pa.x, pa.y))).sub(pa.z);
+              const trail = pb.z.mul(u.flux.mul(6).add(1.5)).mul(TRAIN_STRETCH);
+              // only near the rings: the one ring's reach, or the train's
+              If(delta.abs().lessThan(trail.mul(float(1).sub(pb.w)).add(pb.z.mul(3))), () => {
+                prof.assign(exp(delta.div(pb.z).pow(2).negate()));
+                If(pb.w.lessThan(0.5), () => {
+                  const wave = cos(delta.mul(6.2832).div(spacing)).mul(0.5).add(0.5);
+                  prof.assign(sst(trail.negate(), trail.mul(-0.3), delta).mul(sst(pb.z.mul(1.5), 0, delta))
+                    .mul(wave.mul(wave).mul(wave).mul(0.8).add(0.2)));
+                });
               });
             });
-          });
-          If(prof.greaterThan(0.002), () => {
-            const colour = mix(mix(u.colB, midC, sclamp(pb.y, 0, 1)), highC, sclamp(pb.y.sub(1), 0, 1));
-            glowP.addAssign(colour.mul(prof).mul(pa.w).mul(r1.x.mul(0.5).add(0.75)));
+            If(prof.greaterThan(0.002), () => {
+              const colour = mix(mix(u.colB, midC, sclamp(pb.y, 0, 1)), highC, sclamp(pb.y.sub(1), 0, 1));
+              glowP.addAssign(colour.mul(prof).mul(pa.w).mul(r1.x.mul(0.5).add(0.75)));
+            });
           });
         });
       });
-    });
-    water = water.add(glowP.mul(0.9));
-    const foggy = fog(water, V, dist, float(WATER_LEVEL));
-    // shallows show the bed through; the edge is where the bed rises through the water
-    const cover = sst(-0.02, 0.12, depth).mul(sst(0, 1.1, depth).mul(0.5).add(0.5))
-      .max(foam.mul(0.6).mul(sst(-0.05, 0.05, depth)));
-    return vec4(lib.frost(foggy, u.frost).mul(u.fade), cover);
-  })();
+      water = water.add(glowP.mul(0.9));
+      // the other surfaces: this material's kind only
+      const lit = max(env.sunDir.y, 0).mul(0.6).add(0.35).add(env.sunI.mul(0.3));
+      if (k === 1) {
+        // ice: a pale lid with a glossy sky in it and white cracks
+        const n1 = nd2(fp.mul(0.17).add(vec2(3, 5)));
+        const n2 = nd2(fp.mul(0.43));
+        const crack = float(1).sub(sst(0, 0.045, abs(n1.x.sub(0.5)))).mul(sst(0.2, 0.7, n2.x));
+        const iceC = mix(env.wsC, vec3(0.8, 0.9, 1), 0.45).mul(lit).mul(0.8);
+        water = iceC.add(mirror.mul(fresnel.mul(0.8).add(0.15)))
+          .add(vec3(0.7, 0.85, 1).mul(crack).mul(lit).mul(0.4));
+      }
+      if (k === 2) {
+        // oil sheen: a dark slick whose thin film turns the colours of the rainbow
+        const swirl = nd2(fp.mul(0.07).add(vec2(t.mul(0.04), t.mul(0.03)))).x
+          .add(nd2(fp.mul(0.21).sub(vec2(0, t.mul(0.06)))).x.mul(0.4));
+        const thin = float(1).sub(max(dot(vd.negate(), normal), 0));
+        const film = vec3(0, 0.33, 0.67).add(swirl.mul(1.6)).add(thin.mul(0.8)).mul(6.2832).cos()
+          .mul(0.5).add(0.5);
+        water = body.mul(0.3).add(mirror.mul(fresnel.mul(0.5).add(0.05)))
+          .add(film.mul(thin.mul(0.5).add(0.12)).mul(lit).mul(0.45));
+      }
+      if (k === 3) {
+        // lava: a dark crust cracked by glowing fissures that flow along the channel and beat with the bass
+        const crust = nd2(fp.mul(0.11).add(vec2(0, t.mul(0.18)))).x.mul(0.65)
+          .add(nd2(fp.mul(0.31).add(vec2(t.mul(0.1), t.mul(0.25)))).x.mul(0.35));
+        const crackL = float(1).sub(sst(0, 0.09, abs(crust.sub(0.5))));
+        const heat = crackL.mul(u.bass.mul(1.4).add(0.9)).add(float(1).sub(sst(0.2, 0.6, crust)).mul(0.15));
+        const ember = mix(vec3(1, 0.3, 0.04), vec3(1, 0.8, 0.3), crackL.mul(crackL).mul(crackL));
+        water = vec3(0.025, 0.015, 0.012).add(mirror.mul(fresnel.mul(0.05))).add(ember.mul(heat).mul(2.2));
+      }
+      if (k === 4) {
+        // data stream: columns of light running down the river, in blocks, in the palette's two colours
+        const cell = floor(fp.x.mul(1.1));
+        const hc = hs2(vec2(cell, 7));
+        const mask = sst(0.2, 0.12, abs(fract(fp.x.mul(1.1)).sub(0.5)));
+        const pos = fract(fp.y.mul(0.06).add(t.mul(hc.mul(1.5).add(0.5)).mul(0.5)).add(hc.mul(7)));
+        const head = pos.pow(6);
+        const block = hs2(vec2(cell, floor(fp.y.mul(1.5).add(t.mul(hc.mul(1.5).add(0.5)).mul(3)))))
+          .greaterThan(0.4).select(1, 0.35);
+        const stream = head.mul(mask).mul(block);
+        water = body.mul(0.25).add(mirror.mul(fresnel.mul(0.3)))
+          .add(mix(u.colA, u.colB, hc).mul(stream).mul(u.high.mul(1.5).add(1.6)));
+      }
+      const foggy = fog(water, V, dist, float(WATER_LEVEL));
+      // shallows show the bed through; the edge is where the bed rises through the water
+      let cover = sst(-0.02, 0.12, depth).mul(sst(0, 1.1, depth).mul(0.5).add(0.5))
+        .max(foam.mul(0.6).mul(sst(-0.05, 0.05, depth)));
+      // the surfaces that hide the bed (ice, lava, data stream) are opaque over it
+      if (SURFACE_COVER[k]) cover = cover.max(SURFACE_COVER[k]);
+      return vec4(lib.frost(foggy, u.frost).mul(u.fade), cover);
+    })();
+    return material;
+  };
   const geometry = ribbonGeometry(T);
-  const mesh = new T.Mesh(geometry, material);
+  materials.set(0, makeMaterial(0));
+  const mesh = new T.Mesh(geometry, materials.get(0));
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
   object.add(mesh);
@@ -364,7 +429,7 @@ export const riverLayer = (ctx) => {
   };
   const pulseIn = {
     t: 0, cam: null, events: null, groove: pulseGroove, section: 'build', noisy: 0.2, hero: null,
-    riverX: null, calm: false, cap: MAX_PULSES,
+    riverX: null, calm: false, cap: MAX_PULSES, vj: null,
   };
   ctx.river = { pattern: () => pulses.pattern };
   let terrain = null;
@@ -386,8 +451,11 @@ export const riverLayer = (ctx) => {
       pulses.reset(seed);
       if (ASKED?.river) pulses.force(ASKED.river);
       terrain = ctx.land?.mirror ?? null;
-      styleIndex = Math.floor(mulberry(hashStr(`water:${seed}`))() * WATER.length);
+      styleIndex = ASKED?.water ? waterRowOf(ASKED.water) : waterIndexOf(seed);
       style.value.set(...WATER[styleIndex].w);
+      const { k } = WATER[styleIndex];
+      if (!materials.has(k)) materials.set(k, makeMaterial(k));
+      mesh.material = materials.get(k);
     },
     update(frame) {
       const { cam } = frame;
@@ -398,8 +466,10 @@ export const riverLayer = (ctx) => {
       if (!terrain) return;
       reach.zBase.value = Math.round((cam.z + RIBBON.ahead) / RIBBON.spacing) * RIBBON.spacing;
       reach.zRel.value = reach.zBase.value - cam.z;
-      const { left, right } = waterReach(terrain, cam.z - 150);
-      const near = waterReach(terrain, cam.z);
+      // 0.43.0 2.2a hook: the ribbon spans the lake of every row of it
+      const lake = lakeIn(terrain, cam.z + RIBBON.ahead, cam.z + RIBBON.ahead - RIBBON.rows * RIBBON.spacing); // 0.43.0 2.2a hook
+      const { left, right } = waterReach(terrain, cam.z - 150, lake); // 0.43.0 2.2a hook
+      const near = waterReach(terrain, cam.z, lake); // 0.43.0 2.2a hook
       reach.left.value = Math.max(left, near.left);
       reach.right.value = Math.max(right, near.right);
       const falls = waterfallsOf(terrain, seeded, cam.z + 30, cam.z - 420).slice(0, MAX_FALLS);
@@ -415,6 +485,8 @@ export const riverLayer = (ctx) => {
       // only a live frame carries its events: a still or a readback frame has none (`events: []`)
       // and the pulses are replayed from the time
       pulseIn.t = frame.t;
+      pulseIn.vj = frame.vj ?? null; // 0.43.0 1.1 hook
+      pulseIn.cue = ctx.lightRig?.()?.cue ?? null; // 0.43.0 3.10 hook: the laser fan's cue
       pulseIn.cam = cam;
       pulseIn.events = frame.looping && Array.isArray(frame.events) ? frame.events : null;
       fillGroove(pulseGroove, frame);
@@ -440,7 +512,7 @@ export const riverLayer = (ctx) => {
     },
     dispose() {
       geometry.dispose();
-      material.dispose();
+      materials.forEach((m) => m.dispose());
       sheets.geometry.dispose();
       sheetMaterial.dispose();
       glow.material.dispose();

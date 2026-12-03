@@ -1,0 +1,221 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The underwater world, reachable with `?vg-debug=world:underwater` and by diving into the river (`dive`): the land
+// pressed down to a seabed under a surface seen from below, kelp strands rooted in it, bubbles rising, the water's
+// colour on everything, and, while the budget's `wfx` allows, a pass of its own (haze, ripples of light, shafts).
+// The sky, the river and the trees give way to the surface, the kelp and the bubbles. The module's contract is
+// worlds/index.js's. What it keeps lives in the factory's closure.
+//
+//   createUnderwater()   the module
+//   diveMove             the dive's move of the camera (vj/journey.js `MOVES.dive`): the camera dips and the view
+//                        tips down and the move is nothing at both ends, so the camera is where each world's rig
+//                        puts it; the cover is the sea's green over the switch
+//
+// The mood of a visit (worlds/looks.js: teal, violet, amber, midnight, kelp, red) is a function of the seed and the track's
+// palette (`underwater:<mood>` forces one): the water's colours, the light that falls through it, the jellyfish's glow, the
+// flecks' and the seabed's caustics are the mood's turned toward the palette's. Glowing jellyfish drift through the
+// water and bioluminescent flecks flash on the beat events; both are the world's own sprites (they exist while the world
+// shows and follow the budget's `wfx`), their light a few uniforms the module writes in place.
+//
+// The land's hooks are the seabed (`vertex`) and the water's colour (`colour`); the post hook is set at the first frame
+// when `wfx` says so (the plain render otherwise: the body does not depend on `wfx`). The kelp is the world's own
+// (glowing strands in a window of rows that follows the camera) and replaces the trees: the flora layer is hidden.
+
+import {
+  DIVE_DEPTH, DIVE_RAMP, FLECKS, JELLY, SURFACE_RISE, WATER_DEEP, bubblePosition, createHazeHook, createKelpWindow, fleckPosition,
+  jellyPosition, kelpPosition, seabedNode, setWater, surfaceMaterial, waterBag, waterColour, KELP,
+} from '../tsl/underwater.js';
+import { frameLevel } from '../layers/marks.js';
+import {
+  MOOD_NAMES, WATER_MOODS, askedWord, linearOf, palOf, pickOf, waterLook,
+} from './looks.js';
+
+const smooth = (k) => k * k * (3 - 2 * k);
+const BUBBLES = 240;
+export const SURFACE_SIZE = 460;
+
+/** The dive: dip by `DIVE_DEPTH` at the middle (a bell, 0 at both ends) and tip the view down by half as much. Before
+ * the switch (k 0.5) the dip is held down until the cover is up (`DIVE_RAMP`): the full depth only under it. */
+export function diveMove(pose, k) {
+  const ramp = k >= DIVE_RAMP.to ? 1 : smooth(Math.max(0, (k - DIVE_RAMP.from) / (DIVE_RAMP.to - DIVE_RAMP.from)));
+  const bell = smooth(Math.sin(Math.PI * Math.min(Math.max(k, 0), 1))) * ramp;
+  pose.y -= DIVE_DEPTH * bell;
+  pose.lookY -= DIVE_DEPTH * 0.5 * bell;
+}
+
+export const createUnderwater = () => {
+  let parts = null;
+  let post = null;
+  let wfx = null;
+  let applied = false;
+  const hooks = {};
+  // the visit's mood (picked at its first frame, from the seed and the palette then), the colours it made
+  const visit = {
+    mood: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], extras: null, beat: 0, last: null,
+  };
+  /** What a build made, so `dispose` frees exactly it. */
+  const dispose = (ctx) => {
+    if (!parts) return;
+    for (const o of parts.objects) {
+      ctx.scene.remove(o);
+      o.geometry?.dispose?.();
+      o.material?.dispose?.();
+    }
+    if (parts.background) ctx.scene.background.copy(parts.background);
+    parts = null;
+    post = null;
+    wfx = null;
+    applied = false;
+  };
+  /** The mood of a new visit: the address's word, else the pick from the seed and the palette (once a visit, not a step). */
+  const choose = (pal) => {
+    const asked = askedWord(globalThis.location?.search, 'underwater:', MOOD_NAMES);
+    visit.mood = asked ? MOOD_NAMES.indexOf(asked) : pickOf(parts.seed, pal, 'water', WATER_MOODS.length);
+  };
+  /** The mood's colours for the palette `pal` into the water's uniforms and the scene's background (when the pair changes). */
+  const paint = (ctx, pal, bag) => {
+    waterLook(visit.mood, pal, visit.look);
+    const l = visit.look;
+    setWater(bag, 'deep', linearOf(l.deep, visit.rgb));
+    setWater(bag, 'light', linearOf(l.light, visit.rgb));
+    setWater(bag, 'glow', linearOf(l.glow, visit.rgb));
+    setWater(bag, 'fleck', linearOf(l.fleck, visit.rgb));
+    setWater(bag, 'absorb', l.absorb);
+    linearOf(l.deep, visit.rgb);
+    ctx.scene.background?.set?.(visit.rgb[0], visit.rgb[1], visit.rgb[2]);
+  };
+  /** The mood (picked once for the visit) and its colours for the palette now: written into the water's uniforms when the
+   * pair changes; the beats' flash from the events, falling away between them. */
+  const look = (ctx, frame) => {
+    const pal = palOf(frame, ctx.u);
+    if (visit.mood < 0) choose(pal);
+    const bag = waterBag(ctx.S);
+    if (pal[0] !== visit.key0 || pal[1] !== visit.key1) {
+      visit.key0 = pal[0];
+      visit.key1 = pal[1];
+      paint(ctx, pal, bag);
+    }
+    const level = frameLevel(frame);
+    const now = frame.u?.time ?? 0;
+    const dt = visit.last === null ? 0 : Math.min(0.25, Math.max(0, now - visit.last));
+    visit.last = now;
+    visit.beat *= Math.exp(-dt * 2.6);
+    if (level > 0 && frame.events && !frame.cues?.mute && !frame.cues?.pause) {
+      for (const e of frame.events) {
+        if (e.type === 'beat') visit.beat = Math.max(visit.beat, level * ((e.beat | 0) % 4 === 0 ? 1 : 0.6));
+      }
+    }
+    if (level === 0 || wfx === false) visit.beat = 0;
+    bag.beat.value = visit.beat;
+    if (visit.extras && wfx !== null) for (const o of visit.extras) o.visible = wfx;
+  };
+
+  return Object.freeze({
+    name: 'underwater',
+    off: Object.freeze(['sky', 'river', 'flora']),
+    journey: Object.freeze({ from: 'ground', kind: 'dive' }),
+    flight: (terrain) => ({ flightX: (z) => (terrain.ground?.flightX ?? terrain.riverX)(z), flightY: () => -1.5 }), // 0.43.0 2.2a hook
+    build(ctx, seed) {
+      dispose(ctx);
+      const { T, S, lib, sprites, u } = ctx;
+      hooks.vertex ??= (p) => seabedNode(ctx.S, p);
+      hooks.colour ??= (c) => waterColour(ctx.S, ctx.u, c);
+      hooks.post ??= createHazeHook(ctx.S, ctx.u);
+      post = hooks.post;
+      ctx.world.vertex = hooks.vertex;
+      ctx.world.colour = hooks.colour;
+      const objects = [];
+      // the surface from below, hung over the camera
+      const surface = new T.Mesh(new T.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE), surfaceMaterial(T, S, u));
+      surface.rotation.x = Math.PI / 2;
+      surface.frustumCulled = false;
+      objects.push(surface);
+      // the bubbles: a box of sprites around the camera, a place that is a function of the clock
+      const where = bubblePosition(S, u);
+      const bubbles = sprites.make({
+        count: BUBBLES,
+        position: { element: () => where.node },
+        size: { element: () => S.clamp(S.float(2).add(where.size.mul(9)), 1.5, 11) },
+        mode: 'px',
+        colour: lib.finish(S.vec3(0.55, 0.95, 1).mul(0.55), u),
+        round: true,
+      });
+      objects.push(bubbles);
+      // the kelp: strands of glowing segments rooted in the seabed
+      const window = createKelpWindow();
+      const buffer = lib.cpuBuffer(KELP.rows * KELP.perRow * KELP.segs, 'vec4');
+      const kelp = kelpPosition(S, u, buffer);
+      const strands = sprites.make({
+        count: KELP.rows * KELP.perRow * KELP.segs,
+        position: { element: () => kelp.node },
+        size: { element: () => S.clamp(S.float(13).mul(S.float(1.15).sub(kelp.s)).mul(S.float(0.7).add(kelp.phase.mul(0.5))), 3, 14) },
+        mode: 'px',
+        colour: lib.finish(S.mix(S.vec3(0.05, 0.5, 0.3), S.mix(u.colA, S.vec3(0.7, 1, 0.8), 0.5), kelp.s).mul(S.float(0.35).add(kelp.s.mul(0.5))), u),
+        round: true,
+      });
+      objects.push(strands);
+      // the jellyfish: a bell and its tentacle dots, pulsing in the mood's glow
+      const bag = waterBag(S);
+      const jelly = jellyPosition(S, u);
+      const bell = jelly.part.equal(0);
+      const swarm = sprites.make({
+        count: JELLY.count * JELLY.parts,
+        position: { element: () => jelly.node },
+        size: { element: () => S.select(bell, S.float(24).add(jelly.scale.mul(14)).add(jelly.pulse.mul(4)), S.float(8).sub(jelly.part.mul(1.2))) },
+        mode: 'px',
+        colour: lib.finish(bag.glow.node.mul(S.select(bell, jelly.pulse.mul(0.25).add(0.85), S.float(0.5).sub(jelly.part.mul(0.09)))), u),
+        round: true,
+      });
+      objects.push(swarm);
+      // the flecks: points that light, the more of them the stronger the beat
+      const fleck = fleckPosition(S, u);
+      const lit = S.smoothstep(fleck.gate.mul(0.8), fleck.gate.mul(0.8).add(0.25), bag.beat);
+      const sparks = sprites.make({
+        count: FLECKS,
+        position: { element: () => fleck.node },
+        size: { element: () => S.float(2).add(lit.mul(3.5)) },
+        mode: 'px',
+        colour: lib.finish(bag.fleck.node.mul(S.float(0.1).add(S.sin(u.time.mul(0.9).add(fleck.phase.mul(6.28))).mul(0.04)).add(lit.mul(1.3))), u),
+        round: true,
+      });
+      objects.push(sparks);
+      visit.extras = [swarm, sparks];
+      swarm.visible = false;
+      sparks.visible = false;
+      for (const o of objects) ctx.scene.add(o);
+      const background = ctx.scene.background?.clone ? ctx.scene.background.clone() : null;
+      if (ctx.scene.background?.set) ctx.scene.background.set(...WATER_DEEP);
+      const terrain = ctx.terrain;
+      parts = {
+        objects, surface, window, buffer, seed, background,
+        // the strands' ground and line, made once (a step makes no closure)
+        height: (x, z) => terrain.height(x, z, 4),
+        line: (z) => terrain.flightX(z),
+      };
+      wfx = null;
+      applied = false;
+      visit.mood = -1;
+      visit.key0 = '';
+      visit.key1 = '';
+      visit.beat = 0;
+      visit.last = null;
+      setWater(bag, 'deep', linearOf(WATER_DEEP, visit.rgb));
+    },
+    /** For the checks: the visit's mood and colours. */
+    probe: () => ({ mood: visit.mood, name: WATER_MOODS[visit.mood]?.name ?? null, look: visit.look }),
+    update(ctx, frame) {
+      if (!parts) return;
+      wfx ??= frame.wfx !== false;
+      look(ctx, frame);
+      const c = frame.cam;
+      parts.surface.position.set(c.x, c.y + SURFACE_RISE, c.z);
+      if (parts.window.update(c.z, parts.seed, parts.height, parts.line)) ctx.lib.upload(parts.buffer, parts.window.sprites);
+      if (wfx && !applied) {
+        applied = true;
+        ctx.world.post = post;
+        ctx.chain?.applyWorld?.();
+      }
+    },
+    dispose,
+  });
+};

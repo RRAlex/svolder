@@ -19,10 +19,15 @@
 //   skyLayer(ctx)              the layer factory
 
 import { ASKED } from '../debug.js';
+import {
+  EFFECTS, MOODS, MOOD_FOR, PROGRAMS, START_MOODS, effectShown, moodSlug, programOf,
+} from './sky-kinds.js';
 import { hashStr, mulberry } from '../rng.js';
 import {
   createLightRig, litSpec, sunOf,
 } from './light-rig.js'; // 0.41.0 4.2
+
+export { MOODS, MOOD_FOR, PROGRAMS, START_MOODS };
 
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -32,29 +37,6 @@ const sstJs = (a, b, x) => {
   const t = clamp((x - a) / (b - a));
   return t * t * (3 - 2 * t);
 };
-
-/** The moods: the sun's height and side (from the heading), its strength and glow, the horizon's
- * lightness and saturation, the zenith's lightness, the fog, the mist, the cloud, the stars, a
- * storm's light (lit), the exposure, the ambient, and a moon (not a sun) when on. */
-export const MOODS = Object.freeze([
-  { name: 'dusk', el: 0.03, az: 0.12, sun: 1.2, glow: 1.2, hl: 0.34, hs: 0.55, zl: 0.1, fog: 0.004,
-    mist: 0.3, cl: 0.25, st: 0.1, lit: 0, ex: 1.15, amb: 0.5, moon: 0 },
-  { name: 'golden hour', el: 0.07, az: -0.05, sun: 1.5, glow: 1.4, hl: 0.4, hs: 0.6, zl: 0.16,
-    fog: 0.0048, mist: 0.4, cl: 0.1, st: 0, lit: 0, ex: 1.05, amb: 0.6, moon: 0 },
-  { name: 'night', el: 0.16, az: -0.4, sun: 0.3, glow: 0.5, hl: 0.1, hs: 0.45, zl: 0.025,
-    fog: 0.0035, mist: 0.25, cl: 0.12, st: 1, lit: 0, ex: 1.6, amb: 0.35, moon: 1 },
-  { name: 'storm', el: 0.1, az: 0.35, sun: 0.4, glow: 0.5, hl: 0.24, hs: 0.2, zl: 0.07, fog: 0.0065,
-    mist: 0.5, cl: 0.95, st: 0, lit: 1, ex: 1.35, amb: 0.45, moon: 0 },
-  { name: 'dawn', el: 0.015, az: -0.18, sun: 1, glow: 1.1, hl: 0.4, hs: 0.4, zl: 0.18, fog: 0.005,
-    mist: 0.6, cl: 0.3, st: 0.05, lit: 0, ex: 1.15, amb: 0.6, moon: 0 },
-  { name: 'overcast', el: 0.3, az: 0.05, sun: 0.5, glow: 0.4, hl: 0.36, hs: 0.18, zl: 0.26,
-    fog: 0.0058, mist: 0.4, cl: 0.85, st: 0, lit: 0, ex: 1.2, amb: 0.75, moon: 0 },
-]);
-
-/** The moods a section can bring, by index into MOODS. */
-export const MOOD_FOR = Object.freeze({
-  intro: [0, 1, 4], build: [4, 5, 1, 0], drop: [1, 0, 3, 2], break: [2, 5, 3, 4],
-});
 
 /** The mood's numbers that ease between moods. */
 const NUMERIC = Object.keys(MOODS[0]).filter((k) => typeof MOODS[0][k] === 'number');
@@ -68,20 +50,24 @@ const SECTION_HOLD_S = 3.5;
 const sectionOfLoud = (loud) => (loud > 0.5 ? 'drop' : loud < 0.22 ? 'break' : 'build');
 
 /**
- * The mood of a seed: `M` the live numbers (the first mood at once), `index` the mood aimed at.
+ * The mood of a seed: `M` the live numbers (the first mood, one of `START_MOODS`, at once), `index` the
+ * mood aimed at; `force` (a mood's word) keeps one mood for good.
  * `step(sdt, section, loud)` moves `sdt` scene seconds: the section's change (the director's, or
  * the loudness's after 3.5 s) brings the next mood of its bag, and the numbers ease toward it by
  * a time constant, so the same seconds give the same numbers at any step rate.
  */
-export function createMood({ seed = 0 } = {}) {
+export function createMood({ seed = 0, force = null } = {}) {
   const rng = mulberry(hashStr(`mood:${seed}`));
+  const held = force ? MOODS.findIndex((m) => moodSlug(m.name) === force) : -1;
   const bags = {};
-  let index = rng() < 0.5 ? 0 : 1;
+  const start = START_MOODS[Math.floor(rng() * START_MOODS.length)];
+  let index = held >= 0 ? held : start;
   let section = null;
   let candidate = null;
-  let held = 0;
+  let wait = 0;
   const M = { ...MOODS[index] };
   const nextMood = (type) => {
+    if (held >= 0) return;
     const list = MOOD_FOR[type] ?? MOOD_FOR.build;
     const bag = (bags[type] ??= []);
     if (!bag.length) {
@@ -106,11 +92,11 @@ export function createMood({ seed = 0 } = {}) {
         const asked = sectionOfLoud(loud ?? 0.35);
         if (asked !== candidate) {
           candidate = asked;
-          held = 0;
+          wait = 0;
         } else {
-          held += sdt;
+          wait += sdt;
         }
-        type = section === null || (candidate !== section && held >= SECTION_HOLD_S)
+        type = section === null || (candidate !== section && wait >= SECTION_HOLD_S)
           ? candidate : section;
       }
       if (type !== section) {
@@ -124,12 +110,6 @@ export function createMood({ seed = 0 } = {}) {
     },
   };
 }
-
-/** The palette programs, a seed picks one. */
-export const PROGRAMS = Object.freeze([
-  'complementary split', 'triadic neon', 'iridescent', 'spectral', 'warm/cool duotone',
-  'night neon',
-]);
 
 const warmth = (h) => Math.cos(TAU * (h - 0.07));
 
@@ -167,6 +147,26 @@ export function paletteProgram(name, a, b, t = 0) {
       o = { hor: 0.7, mid: 0.75, zen: 0.66, skyB: a, sun: a + 0.5, band: [a, b, b + 0.5], sat: 1,
         dim: 0.62 };
       break;
+    case 'analogous':
+      o = { hor: a, mid: a + 0.07, zen: a + 0.15, skyB: a - 0.08, sun: a + 0.03,
+        band: [a, a + 0.08, a - 0.08], sat: 0.9 };
+      break;
+    case 'monochrome':
+      o = { hor: a, mid: a + 0.01, zen: a - 0.01, skyB: a, sun: a + 0.02,
+        band: [a, a + 0.02, a - 0.02], sat: 0.6 };
+      break;
+    case 'vapor':
+      o = { hor: 0.92, mid: 0.85, zen: 0.72, skyB: 0.5, sun: 0.95, band: [0.92, 0.5, 0.75],
+        sat: 0.8, fixed: 1 };
+      break;
+    case 'sunset ramp':
+      o = { hor: 0.04, mid: 0.97, zen: 0.78, skyB: 0.09, sun: 0.08, band: [0.04, 0.97, 0.78],
+        sat: 0.95, fixed: 1 };
+      break;
+    case 'tetradic':
+      o = { hor: a, mid: a + 0.25, zen: a + 0.5, skyB: a + 0.75, sun: a + 0.05,
+        band: [a, a + 0.25, a + 0.5], sat: 0.9 };
+      break;
     default:
       o = { hor: a, mid: a + 0.22, zen: a + 0.5, skyB: a + 0.42, sun: a + 0.03, band: [a, a + 0.42,
         a + 0.58], sat: 0.85 };
@@ -174,6 +174,15 @@ export function paletteProgram(name, a, b, t = 0) {
   if (!o.fixed) o.band.sort((x, y) => warmth(y) - warmth(x));
   return o;
 }
+
+/** The colour `a` moved toward `b` by `k` (0 to 1), both `[hue, saturation, lightness, scale]`, the hue
+ * the shorter way round. */
+const mixSpec = (a, b, k) => {
+  if (k <= 0) return a;
+  if (k >= 1) return b;
+  const dh = fr(b[0] - a[0] + 0.5) - 0.5;
+  return [a[0] + dh * k, lerp(a[1], b[1], k), lerp(a[2], b[2], k), lerp(a[3], b[3], k)];
+};
 
 /** Yellow-green hues (0.11 to 0.38) lose most of their saturation in the sky, the fog and the
  * leaves, so no program washes the frame lime. */
@@ -189,15 +198,14 @@ export function colourSpec(M, p) {
   const yk = (h) => 1 - 0.4 * Math.max(0, Math.cos(TAU * (h - 0.19)));
   const sL = (v, h) => Math.min(0.34, v) * nn * yk(h) * (1 - 0.42 * yg(h));
   const sS = (v, h) => Math.min(0.52, v) * (1 - 0.6 * yg(h));
-  const sh = M.moon > 0.5 ? p.zen : p.sun;
+  const day = [p.sun, 0.8 * (1 - 0.55 * yg(p.sun)), 0.62 - 0.1 * yg(p.sun), 1];
+  const moon = [p.zen, 0.2, 0.85, 1];
   return {
     hor: [p.hor, sS(M.hs * 0.95, p.hor), sL(M.hl, p.hor), 1],
     mid: [p.mid, sS(M.hs * 1.2 + 0.1, p.mid), sL(M.hl * 0.75 + M.zl * 0.25, p.mid), 1],
     zen: [p.zen, sS(M.hs * 1.1 + 0.1, p.zen), sL(M.zl * 1.3, p.zen), 1],
     skyB: [p.skyB, sS(M.hs * 1.1, p.skyB), sL(M.hl * 0.8, p.skyB), 1],
-    sun: M.moon > 0.5
-      ? [sh, 0.2, 0.85, 1]
-      : [sh, 0.8 * (1 - 0.55 * yg(sh)), 0.62 - 0.1 * yg(sh), 1],
+    sun: mixSpec(mixSpec(day, moon, M.moon), [0.01, 0.85, 0.5, 1], M.blood),
     light: [p.band[0], S, 0.58, 2.4],
     light2: [p.band[2], 0.5 * S + 0.1, 0.72, 1.2],
     alb: [p.hor, 0.45, 0.6, 1],
@@ -208,10 +216,23 @@ export function colourSpec(M, p) {
   };
 }
 
-/** The sun's direction for the heading `yaw`, the mood's side `az` and height `el`. */
-export function sunDirection(yaw, az, el) {
+/** The sun's direction for the heading `yaw`, the mood's side `az` and height `el`, written into
+ * `out` (a new array when none is handed in) and returned. */
+export function sunDirection(yaw, az, el, out = [0, 0, 0]) {
   const ya = yaw + az;
-  return [Math.cos(el) * Math.sin(ya), Math.sin(el), -Math.cos(el) * Math.cos(ya)];
+  out[0] = Math.cos(el) * Math.sin(ya);
+  out[1] = Math.sin(el);
+  out[2] = -Math.cos(el) * Math.cos(ya);
+  return out;
+}
+
+/** The second sun's direction (a unit vector) for the first's `s`: 0.6 rad to the side and at 0.6 of
+ * its height, never under 0.03 rad; written into `out` (a new array when none is handed in) and
+ * returned. */
+export function secondSunDirection(s, out = [0, 0, 0]) {
+  const ya = Math.atan2(s[0], -s[2]) + 0.6;
+  const el = Math.max(0.03, Math.asin(clamp(s[1], -1, 1)) * 0.6);
+  return sunDirection(ya, 0, el, out);
 }
 
 /** The depth the dome is drawn at, as a share of the far plane's: behind every fragment of the land
@@ -249,6 +270,7 @@ export function shading(ctx) {
     wsC: colour(),
     wdC: colour(),
     sunI: uniform(1),
+    sunDisc: uniform(1), // 0.43.0 3.6 hook (an eclipse fades the sky's own sun disc: 1 at rest)
     glowI: uniform(1),
     fogD: uniform(0.005),
     mist: uniform(0.3),
@@ -260,6 +282,12 @@ export function shading(ctx) {
     fogT: uniform(new T.Color(1, 1, 1)), // 0.41.0 4.2: the fog cue's colour (unit luma) and how far it takes the fog
     fogK: uniform(0),
     moonOn: uniform(0), // 0.41.0 3.4 fix 1 hook (the mood's own moon is up: objects skip theirs)
+    aur: uniform(0), // the mood's sky effect: aurora, nebula, second sun, eclipse, red moon (0 to 1)
+    neb: uniform(0),
+    sun2: uniform(0),
+    ecl: uniform(0),
+    blood: uniform(0),
+    sun2Dir: uniform(new T.Vector3(0.5, 0.05, -1)),
   };
 
   /** Smoothstep from `a` to `b` at `x`, either way round (WGSL leaves a reversed one undefined). */
@@ -342,7 +370,8 @@ export function shading(ctx) {
   // sky leaves the others with the palette, the mood and the heading
   const light = {
     mood: createMood({ seed: 0 }), yaw: null, last: null, program: PROGRAMS[0], rig: createLightRig({ seed: 0 }),
-    events: null, input: { section: 'build', events: null, loud: 0, level: 1 }, sun: [0, 0],
+    seed: 0, events: null, input: { section: 'build', events: null, loud: 0, level: 1, vj: null }, sun: [0, 0],
+    dir: [0, 0, 0], dir2: [0, 0, 0],
   };
   const tint = new T.Color();
   const hsl = { h: 0, s: 0, l: 0 };
@@ -352,8 +381,9 @@ export function shading(ctx) {
   };
   /** Start the light over for `seed`: its first mood, a palette program, the mist's height. */
   const reset = (seed) => {
-    light.mood = createMood({ seed });
-    light.program = PROGRAMS[Math.floor(mulberry(hashStr(`program:${seed}`))() * PROGRAMS.length)];
+    light.seed = seed;
+    light.mood = createMood({ seed, force: ASKED?.sky ?? null });
+    light.program = programOf(seed, ASKED?.program);
     env.mistY.value = 1.8 + mulberry(hashStr(`mist:${seed}`))() * 5;
     light.rig = createLightRig({ seed, force: ASKED?.light ?? null });
     // a held palette cue belongs to the old rig: a rebuilt frame starts on the cover's own pair
@@ -380,11 +410,12 @@ export function shading(ctx) {
     input.events = events !== light.events ? events : null;
     input.loud = rig.loud;
     input.level = Number.isFinite(rig.light) ? rig.light : 1;
+    input.vj = frame.vj ?? null; // 0.43.0 1.1 hook
     light.rig.step(sdt, input);
     light.events = events;
     // the palette cue turns u.colA and u.colB themselves (tsl/lib.js setUniforms, from this value the
     // next frame), so every layer follows and the hues read here are already turned: no second shift
-    ctx.u.palShift = L.pal;
+    ctx.u.palShift = L.pal + L.chase; // 0.43.0 3.10 hook: the colour chase
     // the colours: the palette pair's hues through the seed's program
     ctx.u.colA.value.getHSL(hsl, T.SRGBColorSpace);
     const a = hsl.h;
@@ -421,21 +452,35 @@ export function shading(ctx) {
     env.stars.value = M.st;
     env.lit.value = M.lit;
     env.moonOn.value = M.moon; // 0.41.0 3.4 fix 1 hook
-    env.exposure.value = M.ex * (1 + 0.25 * flood);
+    env.aur.value = M.aur;
+    env.neb.value = M.neb;
+    env.sun2.value = M.sun2;
+    env.ecl.value = M.ecl;
+    env.blood.value = M.blood;
+    env.exposure.value = M.ex * (1 + 0.25 * flood) * L.exp; // 0.43.0 3.10 hook: the blackout pop
     // the sun follows the river's heading, slowly
     const t = ctx.terrain;
     const target = t ? Math.atan2(t.riverX(cam.z - 150) - t.riverX(cam.z), 150) : 0;
     const follow = 1 - Math.exp(-sdt * 0.1);
     light.yaw = light.yaw === null ? target : light.yaw + (target - light.yaw) * follow;
-    const [sunAz, sunEl] = sunOf(M.az, M.el, L, light.sun);
-    const [x, y, z] = sunDirection(light.yaw, sunAz, sunEl);
-    env.sunDir.value.set(x, y, z);
+    const at = sunOf(M.az, M.el, L, light.sun);
+    const dir = sunDirection(light.yaw, at[0], at[1], light.dir);
+    env.sunDir.value.set(dir[0], dir[1], dir[2]);
+    const dir2 = secondSunDirection(dir, light.dir2);
+    env.sun2Dir.value.set(dir2[0], dir2[1], dir2[2]);
   };
 
   const shared = { env, sst, hs2, nd2, skyBase, fogCol, mistI, fog, lib, sync, reset };
   ctx.env = env;
   ctx.shading = shared;
   ctx.lightRig = () => light.rig; // 0.41.0 4.2: the driver's readout of the light cues
+  /** Hold the sky mood named by the word `slug`, and the palette program `program` when given, for
+   * the seed built last (the checks'). */
+  ctx.holdSky = (slug, program = null) => {
+    light.mood = createMood({ seed: light.seed, force: slug });
+    if (PROGRAMS.includes(program)) light.program = program;
+    light.last = null;
+  };
   return shared;
 }
 
@@ -446,7 +491,8 @@ export const skyLayer = (ctx) => {
   const { env } = sh;
   const {
     Fn, If, float, vec2, vec3, vec4, normalize, dot, max, mix, sin, atan, asin, length, step, floor,
-    fract, positionLocal, cameraProjectionMatrix, modelViewMatrix,
+    fract, positionLocal, cameraProjectionMatrix, modelViewMatrix, exp, pow,
+    clamp: clampNode,
   } = S;
 
   const object = new T.Group();
@@ -484,7 +530,7 @@ export const skyLayer = (ctx) => {
   material.colorNode = Fn(() => {
     const d = normalize(positionLocal).toVar();
     const sd = dot(d, env.sunDir);
-    const c = sh.skyBase(d).add(env.sunC.mul(env.sunI).mul(sh.sst(0.9993, 0.99965, sd)).mul(4))
+    const c = sh.skyBase(d).add(env.sunC.mul(env.sunI).mul(sh.sst(0.9993, 0.99965, sd)).mul(4).mul(env.sunDisc))
       .toVar();
     // clouds drift over the sky, lit from the horizon and the sun (none below the horizon, none
     // in a clear mood: the noise is not drawn where it would be multiplied by nothing)
@@ -516,7 +562,7 @@ export const skyLayer = (ctx) => {
         sh.mistI(d.mul(500), float(500)).mul(sh.sst(0.25, 0, d.y))));
     });
     c.addAssign(vec3(0.5, 0.56, 0.75).mul(env.lit).mul(0.05));
-    return vec4(lib.frost(c, u.frost).mul(u.fade), 1);
+    return vec4(lib.frost(c, u.frost).mul(u.fade).mul(lib.dimSky(u)), 1); // 0.43.0 3.1 hook (the eclipse's dimming)
   })();
   const geometry = new T.SphereGeometry(DOME.radius, DOME.width, DOME.height);
   const dome = new T.Mesh(geometry, material);
@@ -524,6 +570,85 @@ export const skyLayer = (ctx) => {
   // after the land, the trees and the bodies (the opaque list's order), before anything blended
   dome.renderOrder = 10;
   object.add(dome);
+
+  // The sky effects: one dome each (aurora, nebula, second sun, eclipse, red moon), blended over the
+  // first and over each other, every one drawn while its own number is up, so a change from one
+  // effect mood to another shows both through the change. A dome's material compiles when it is
+  // first shown (or at the scene's first compile, `ctx.skyWarm`) and none is drawn in a plain mood.
+  const effects = {
+    // aurora: curtains swaying over the horizon, streaked with rays, in the palette's two light
+    // colours (the noise runs on the unit circle of the heading, so it has no seam behind)
+    aur: (d) => {
+      const dir = normalize(d.xz.add(1e-4));
+      const slow = u.time.mul(0.04);
+      const sway = sh.nd2(dir.mul(3).add(vec2(slow, 0))).x;
+      const yc = sway.mul(0.22).add(0.26);
+      const dy = d.y.sub(yc);
+      const body = exp(dy.mul(dy).mul(-130));
+      const rays = sh.sst(0.3, 0.8, sh.nd2(dir.mul(24).add(vec2(u.time.mul(0.12), 3))).x);
+      const hue = sh.nd2(dir.mul(0.9).add(vec2(5, slow))).x;
+      const k = body.mul(rays.mul(0.7).add(0.3)).mul(sh.sst(0.02, 0.2, d.y)).mul(env.aur);
+      return [mix(env.lightC.mul(0.45), env.light2C.mul(0.9), hue).mul(1.7),
+        clampNode(k.mul(0.9), 0, 0.8).mul(step(0.02, d.y))];
+    },
+    // nebula: two octaves of slow gas, tinted between the two light colours, over the stars
+    neb: (d) => {
+      const p = d.mul(5).add(vec3(0, 0, u.time.mul(0.004)));
+      const n1 = lib.vn(p);
+      const n2 = lib.vn(p.mul(2.3).add(vec3(7.1, 3.3, 1.7)));
+      const dens = sh.sst(0.42, 0.85, n1.mul(0.65).add(n2.mul(0.35)));
+      const hue = lib.vn(p.mul(0.8).add(vec3(3.7, 9.2, 5.1)));
+      return [mix(env.lightC.mul(0.5), env.light2C, hue).mul(n2.mul(0.8).add(0.7)),
+        clampNode(dens.mul(env.neb).mul(0.6).mul(sh.sst(-0.1, 0.12, d.y)), 0, 0.7)];
+    },
+    // a second sun: a disc and its glow, cooler than the first, lower and to its side
+    sun2: (d) => {
+      const sd = max(dot(d, env.sun2Dir), 0);
+      const disc = sh.sst(0.9993, 0.99965, sd);
+      const glow = pow(sd, 5).mul(0.22).add(pow(sd, 48).mul(0.5));
+      return [mix(env.sunC, env.zenC.mul(2.2).add(0.15), 0.4).mul(env.sunI).mul(disc.mul(3).add(1)),
+        clampNode(disc.add(glow.mul(env.glowI).mul(0.8)), 0, 1).mul(env.sun2)];
+    },
+    // an eclipse: a dark disc over the sun's, ringed by its corona
+    ecl: (d) => {
+      const sd = max(dot(d, env.sunDir), 0);
+      const dark = sh.sst(0.9991, 0.99925, sd);
+      const corona = pow(sd, 700).mul(0.9).add(pow(sd, 90).mul(0.3));
+      return [vec3(1.4, 1.3, 1.1).mul(float(1).sub(dark)),
+        clampNode(dark.add(corona.mul(float(1).sub(dark))), 0, 1).mul(env.ecl)];
+    },
+    // a red moon: a wide mottled disc and a faint halo at the sun's place
+    blood: (d) => {
+      const sd = max(dot(d, env.sunDir), 0);
+      const disc = sh.sst(0.9965, 0.997, sd);
+      const face = vec3(0.78, 0.12, 0.06).mul(lib.vn(d.mul(26)).mul(0.5).add(0.7));
+      return [mix(vec3(0.9, 0.2, 0.1), face, disc),
+        clampNode(disc.mul(0.95).add(pow(sd, 24).mul(0.35)), 0, 1).mul(env.blood)];
+    },
+  };
+  const fxDomes = EFFECTS.map((key) => {
+    const fxMaterial = new T.MeshBasicNodeMaterial();
+    fxMaterial.side = T.BackSide;
+    fxMaterial.transparent = true;
+    fxMaterial.depthTest = true;
+    fxMaterial.depthWrite = false;
+    fxMaterial.vertexNode = material.vertexNode;
+    fxMaterial.colorNode = Fn(() => {
+      const [rgb, alpha] = effects[key](normalize(positionLocal).toVar());
+      return vec4(lib.frost(rgb, u.frost).mul(lib.dimSky(u)), alpha.mul(u.fade)); // the eclipse dims the effect skies too
+    })();
+    const fxDome = new T.Mesh(geometry, fxMaterial);
+    fxDome.frustumCulled = false;
+    fxDome.renderOrder = 11;
+    fxDome.visible = false;
+    object.add(fxDome);
+    return fxDome;
+  });
+  // the first compile draws every effect once (shown for it), so the first effect mood of a session
+  // does not compile mid-song
+  ctx.skyWarm = (on) => {
+    for (const fxDome of fxDomes) fxDome.visible = on;
+  };
 
   return {
     name: 'sky',
@@ -535,11 +660,16 @@ export const skyLayer = (ctx) => {
     update(frame) {
       sh.sync(frame);
       detail.value = frame.budget?.sky ?? 1;
+      // an effect's dome shows while its own number is up and the budget has the sky's detail
+      for (let i = 0; i < EFFECTS.length; i++) {
+        fxDomes[i].visible = effectShown(env[EFFECTS[i]].value, detail.value);
+      }
       object.position.set(frame.cam.x, frame.cam.y, frame.cam.z);
     },
     dispose() {
       geometry.dispose();
       material.dispose();
+      for (const fxDome of fxDomes) fxDome.material.dispose();
     },
   };
 };

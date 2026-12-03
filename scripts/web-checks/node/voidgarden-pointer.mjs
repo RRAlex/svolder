@@ -379,7 +379,7 @@ await ok('a_full_swing_keeps_the_flights_clearance_over_the_real_terrain_seeds_1
       }
       // the hero (size 2) on its anchor: rock over the line from the camera
       const az = c.anchorZ - 23;
-      const hx = terrain.riverX(az);
+      const hx = (terrain.flightX ?? terrain.riverX)(az);
       const hy = Math.max(Math.max(terrain.height(hx, az), 0) + 4.1, c.anchorY * 0.35 + 4.1) + 0.6;
       for (let k = 1; k < 20; k++) {
         const t = k / 20;

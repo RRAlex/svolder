@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for Void Garden's palette (themes/voidgarden/palette.js): a two-colour cover gives
 // those two hues, a one-colour cover a hue and its complement, a grey, empty or missing cover the
-// pair the track's title and artist pick from the scene's eight; every colour is lifted into the
+// pair the track's title and artist pick from the scene's sixteen; every colour is lifted into the
 // pairs' lightness and saturation range. Run: node voidgarden-palette.mjs
 import assert from 'node:assert/strict';
 import {
@@ -109,18 +109,18 @@ ok('a_grey_empty_or_missing_cover_gives_the_seeded_pair', () => {
   assert.equal(fromCover(cover(() => [255, 255, 255])), null, 'white');
 });
 
-ok('the_seeded_pair_is_one_of_the_eight_and_is_the_same_for_the_same_track', () => {
+ok('the_seeded_pair_is_one_of_the_sixteen_and_is_the_same_for_the_same_track', () => {
   const seen = new Set();
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 600; i++) {
     const pair = seeded(`Track ${i}`, 'The Band');
-    assert.ok(PALETTES.some((p) => p[0] === pair[0] && p[1] === pair[1]), 'one of the eight');
+    assert.ok(PALETTES.some((p) => p[0] === pair[0] && p[1] === pair[1]), 'one of the sixteen');
     assert.deepEqual(pair, seeded(`Track ${i}`, 'The Band'));
     seen.add(pair[0]);
   }
-  assert.equal(seen.size, 8, 'all eight turn up');
-  // the rule: seed = hash % 10000 / 100, pair = floor(seed * 7.31) % 8
+  assert.equal(seen.size, 16, 'all sixteen turn up');
+  // the rule: seed = hash % 10000 / 100, pair = floor(seed * 7.31) % 16
   const seed = (hashStr('Song\u0000Artist') % 10000) / 100;
-  assert.deepEqual(seeded('Song', 'Artist'), [...PALETTES[Math.floor(seed * 7.31) % 8]]);
+  assert.deepEqual(seeded('Song', 'Artist'), [...PALETTES[Math.floor(seed * 7.31) % 16]]);
   assert.deepEqual(seeded(undefined, undefined), seeded('', ''));
 });
 

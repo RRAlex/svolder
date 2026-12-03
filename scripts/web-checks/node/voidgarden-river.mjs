@@ -14,6 +14,10 @@ import {
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js';
 import { debugOf, readoutLines } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 
+import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
+import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { rankPatterns } from '../../../bins/svolderd/web/themes/voidgarden/layers/river-pulse.js';
+
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 
@@ -50,8 +54,10 @@ function run(seed, beats, { force = null, input = {} } = {}) {
   return { r, t };
 }
 
-ok('four patterns, each named once; three bands', () => {
-  assert.deepEqual([...PATTERNS], ['chase', 'strobe', 'spread', 'ripples']);
+ok('eight patterns, each named once (the first four keep their places); three bands', () => {
+  assert.deepEqual([...PATTERNS], [
+    'chase', 'strobe', 'spread', 'ripples', 'wave', 'converge', 'scatter', 'heartbeat',
+  ]);
   assert.equal(new Set(PATTERNS).size, PATTERNS.length);
   assert.deepEqual([...BANDS], ['bass', 'mid', 'high']);
   assert.ok(MAX_PULSES >= 4 && MAX_PULSES % 2 === 0);
@@ -199,13 +205,13 @@ ok('a frame with events [] and no looping draws pulses (the stills); only a loop
   );
   assert.ok(/frame\.looping && Array\.isArray\(frame\.events\) \? frame\.events : null/.test(src));
   const r = createRiverPulses();
-  r.reset(5);
+  r.reset(1);
   // what the layer hands a still: the events as an empty list, no looping flag -> events null
   const events = ({ looping, events: e }) => (looping && Array.isArray(e) ? e : null);
   r.step({ t: 20.3, cam, events: events({ events: [] }), groove: groove(), section: 'build', riverX });
   assert.ok(r.pulses.filter((p) => p.amp > 0).length >= 5);
   const live = createRiverPulses();
-  live.reset(5);
+  live.reset(1);
   live.step({ t: 20.3, cam, events: events({ looping: true, events: [] }), groove: groove(), riverX });
   assert.equal(live.pulses.filter((p) => p.amp > 0).length, 0);
 });
@@ -230,8 +236,9 @@ ok('a seed and a time give the same pulses with no events (the stills), whatever
     for (const s of steps) r.step({ ...input, t: s });
     r.step({ ...input, t });
     const out = new Float64Array(8);
-    // the pool's slots turn with the history; what is drawn is the set
+    // the pool's slots turn with the history; what is drawn is the set of the live ones
     return r.pulses.map((p) => [...pulseNow(p, t, out)].map((v) => +v.toFixed(9)))
+      .filter((p) => p[3] > 0)
       .sort((x, y) => x[2] - y[2] || x[5] - y[5]);
   };
   const a = state(5, 20.3, []);
@@ -352,5 +359,216 @@ ok('a smaller pool lives shorter: a reused ripple slot has faded before it is re
     assert.ok(rp.life <= reuse + 1e-9 || cap === 8, `cap ${cap} life ${rp.life}`);
   }
 });
+
+
+// the song's parts in the layers
+const PINNED_PICKS = '8a07f218da9084f1';
+const PINNED_RUNS = '9d3e81f9d544f684';
+/** `beats` beats through the sections of `script` (`[beat, section]`), the VJ's `V` and `swaps(beat)`; returns the pattern in force at each beat. */
+function partsRun(seed, beats, { V = null, script = [[1, 'build'], [9, 'drop'], [20, 'break'], [30, 'build']], swaps = () => [] } = {}) {
+  const r = createRiverPulses();
+  r.reset(seed);
+  const todo = [...script];
+  const seen = [];
+  for (let b = 1; b <= beats; b++) {
+    const events = [...beatEvents(b), ...swaps(b)];
+    while (todo.length && todo[0][0] <= b) events.push({ type: 'section', section: todo.shift()[1] });
+    r.step({
+      t: b * 0.5, cam, events, groove: groove({ kick: b % 2 ? 0.8 : 0, snare: b % 2 ? 0 : 0.8 }),
+      section: script.filter(([at]) => at <= b).pop()[1], noisy: 0.3, riverX, hero: { x: 12, z: -540 }, vj: V,
+    });
+    seen.push(r.state.pattern);
+  }
+  return { r, seen };
+}
+
+ok('empty_memory_picks_are_unchanged', () => {
+  const picks = [];
+  const runs = [];
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const section of SECTIONS) {
+      for (const [energy, noisy] of [[0.5, 0.2], [0.9, 0.8]]) picks.push(pickPattern({ seed, index: 2, section, energy, noisy }));
+    }
+    const a = partsRun(seed, 40).seen;
+    runs.push(a);
+    assert.deepEqual(a, partsRun(seed, 40, { V: createV() }).seen, `seed ${seed}`);
+  }
+  // pinned at the eight patterns (the picks of 40 seeds x sections, the patterns of 40 runs)
+  assert.equal(digestOf(picks), PINNED_PICKS, 'the old pick path changed');
+  assert.equal(digestOf(runs), PINNED_RUNS, 'the old river changed');
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const section of SECTIONS) {
+      for (const [energy, noisy] of [[0.5, 0.2], [0.9, 0.8]]) {
+        const args = { seed, index: 2, section, energy, noisy };
+        const ranked = rankPatterns(args);
+        assert.equal(ranked[0], pickPattern(args));
+        assert.deepEqual([...ranked].sort(), [...PATTERNS].sort());
+      }
+    }
+  }
+});
+
+ok('fresh_takes_the_first_unseen', () => {
+  const rest = vOf();
+  partsRun(7, 12, { V: rest });
+  const [, ranked] = rest.asked[0];
+  assert.equal(rest.log[0][1], ranked[0], 'nothing shown: the first of the order');
+  const V = vOf({ shown: [['river', ranked[0]]] });
+  const { seen } = partsRun(7, 12, { V });
+  assert.deepEqual(V.asked[0][1], ranked);
+  assert.deepEqual(V.log[0], ['river', ranked[1]]);
+  assert.ok(V.asked.every(([cat]) => cat === 'river'));
+  assert.ok(seen.every((p) => PATTERNS.includes(p)));
+});
+
+ok('swap_applies_until_the_next_pick', () => {
+  const V = createV();
+  const { seen } = partsRun(7, 24, { V, swaps: (b) => (b === 3 ? [swap('river', 'ripples')] : []) });
+  assert.equal(seen[2], 'ripples');
+  assert.equal(seen[7], 'ripples', 'held through the section');
+  const own = partsRun(7, 24).seen;
+  assert.equal(seen[9], own[9], 'the drop picks for itself');
+  // a forced word and no V ignore it
+  const forced = createRiverPulses();
+  forced.force('chase');
+  forced.reset(7);
+  forced.step({ t: 0.5, cam, events: [...beatEvents(1), swap('river', 'strobe')], groove: groove(), section: 'build', noisy: 0.2, riverX, vj: V });
+  assert.equal(forced.pattern, 'chase');
+  assert.deepEqual(partsRun(7, 24, { swaps: () => [swap('river', 'strobe')] }).seen, own);
+});
+
+ok('a_warps_reseed_does_not_reset_the_section', () => {
+  const run = (reseed) => {
+    const r = createRiverPulses();
+    r.reset(7);
+    const at = (b, extra = []) => r.step({
+      t: b * 0.5, cam, events: [...beatEvents(b), ...extra], groove: groove(), section: 'drop', noisy: 0.3, riverX,
+    });
+    at(1, [{ type: 'section', section: 'drop' }]);
+    at(2);
+    const before = { section: r.state.section, index: r.state.index, pattern: r.state.pattern };
+    at(3, [reseed]);
+    return { before, after: { section: r.state.section, index: r.state.index, pattern: r.state.pattern } };
+  };
+  const warp = run({ type: 'reseed', jump: true });
+  assert.equal(warp.before.section, 'drop');
+  assert.deepEqual(warp.after, warp.before, 'a warp holds the section');
+  const track = run({ type: 'reseed' });
+  assert.equal(track.after.section, 'intro', 'a new track still starts at the intro');
+});
+
+ok('no_vj_input_is_todays_behaviour', () => {
+  const a = partsRun(12, 40).seen;
+  const G = createV();
+  G.part = 'build';
+  G.tension = 1;
+  assert.deepEqual(partsRun(12, 40, { V: G }).seen, a, 'the river has no tension');
+});
+
+ok('wave: a broad slow front from just ahead of the camera, long lived', () => {
+  const { r } = run(3, 4, { force: 'wave' });
+  const live = r.pulses.filter((p) => p.amp > 0);
+  assert.equal(live.length, 4);
+  for (const p of live) {
+    assert.equal(p.kind, 0);
+    assert.ok(Math.abs(p.oz - (cam.z - 4)) < 1e-9);
+    assert.ok(p.speed > 10 && p.speed < 30, `speed ${p.speed}`);
+    assert.ok(p.width > 8 && p.life > 4, `width ${p.width} life ${p.life}`);
+  }
+});
+
+ok('converge: fronts that start far ahead and run back toward the camera', () => {
+  const { r } = run(3, 3, { force: 'converge' });
+  const live = r.pulses.filter((p) => p.amp > 0);
+  assert.equal(live.length, 3);
+  const out = new Float64Array(8);
+  for (const p of live) {
+    assert.equal(p.kind, 0);
+    assert.ok(p.oz <= cam.z - 55, `oz ${p.oz}`);
+    assert.ok(p.speed < 0, 'it runs toward the camera');
+    pulseNow(p, p.born + 1, out);
+    assert.ok(out[2] < 0 && out[3] > 0, 'r runs back (the shader reads the front at oz - r)');
+    // it dies before it has run past the camera
+    assert.ok(-p.speed * p.life < Math.abs(p.oz - cam.z) + 25);
+  }
+});
+
+ok('scatter: two solid rings a beat at seeded spots on the water ahead, the same for a seed', () => {
+  const a = run(5, 3, { force: 'scatter' }).r.pulses.filter((p) => p.amp > 0);
+  assert.equal(a.length, 6);
+  for (const p of a) {
+    assert.equal(p.kind, 1);
+    assert.equal(p.solid, 1);
+    assert.ok(p.oz < cam.z - 20 && p.oz > cam.z - 100, `oz ${p.oz}`);
+    assert.ok(Math.abs(p.ox - riverX(p.oz)) <= 8.01, `ox ${p.ox}`);
+  }
+  assert.ok(new Set(a.map((p) => p.oz.toFixed(3))).size >= 5, 'the spots differ');
+  const b = run(5, 3, { force: 'scatter' }).r.pulses.filter((p) => p.amp > 0);
+  assert.deepEqual(b.map((p) => [p.ox, p.oz]), a.map((p) => [p.ox, p.oz]));
+  const c = run(6, 3, { force: 'scatter' }).r.pulses.filter((p) => p.amp > 0);
+  assert.notDeepEqual(c.map((p) => p.oz), a.map((p) => p.oz));
+});
+
+ok('heartbeat: one big slow solid ring, only on the bass beats', () => {
+  // run() gives the kick on the odd beats and the snare on the even ones
+  const { r } = run(3, 8, { force: 'heartbeat' });
+  const live = r.pulses.filter((p) => p.amp > 0);
+  assert.equal(live.length, 4);
+  for (const p of live) {
+    assert.equal(p.kind, 1);
+    assert.equal(p.solid, 1);
+    assert.equal(p.band, 0);
+    assert.ok(p.width >= 4 && p.speed <= 24 && p.life >= 2.5, `${p.width} ${p.speed} ${p.life}`);
+  }
+});
+
+ok('a laser cue turns the beats into thin fast fronts, three a beat, and nothing else changes without it', () => {
+  const lasers = run(3, 2, { force: 'wave', input: { cue: { kind: 'laser', amp: 1 } } }).r.pulses
+    .filter((p) => p.amp > 0);
+  assert.equal(lasers.length, 6);
+  for (const p of lasers) {
+    assert.equal(p.kind, 0);
+    assert.ok(p.width <= 1.5 && p.speed >= 70 && p.life <= 1, `${p.width} ${p.speed} ${p.life}`);
+  }
+  assert.ok(new Set(lasers.map((p) => p.oz.toFixed(2))).size >= 3, 'staggered along the river');
+  const quiet = run(3, 2, { force: 'wave', input: { cue: { kind: 'laser', amp: 0 } } }).r.pulses
+    .filter((p) => p.amp > 0);
+  assert.equal(quiet.length, 2);
+  assert.ok(quiet.every((p) => p.width > 8));
+  const other = run(3, 2, { force: 'wave', input: { cue: { kind: 'sweep', amp: 1 } } }).r.pulses
+    .filter((p) => p.amp > 0);
+  assert.equal(other.length, 2);
+});
+
+ok('a laser cue gives fronts on every beat of a heartbeat song, snare and hat beats too', () => {
+  const lasers = run(3, 2, { force: 'heartbeat', input: { cue: { kind: 'laser', amp: 1 } } }).r.pulses
+    .filter((p) => p.amp > 0);
+  assert.equal(lasers.length, 6);
+  const beat = run(3, 2, { force: 'heartbeat' }).r.pulses.filter((p) => p.amp > 0);
+  assert.equal(beat.length, 1);
+});
+
+ok('every new pattern is picked by some music, and a pick varies per song', () => {
+  const got = new Set();
+  for (const section of SECTIONS) {
+    for (const [noisy, energy] of [[0.1, 0.2], [0.8, 0.9], [0.4, 0.5], [0.05, 0.9]]) {
+      for (let seed = 1; seed < 120; seed++) got.add(pickPattern({ seed, index: 2, section, noisy, energy }));
+    }
+  }
+  for (const p of ['wave', 'converge', 'scatter', 'heartbeat']) assert.ok(got.has(p), p);
+  // a build pulls the fronts toward you, a quiet break beats slowly
+  assert.ok(shares('build', 0.2, 0.8).converge > shares('drop', 0.2, 0.8).converge);
+  assert.ok(shares('break', 0.05, 0.1).heartbeat > shares('drop', 0.5, 0.9).heartbeat);
+  assert.ok(shares('drop', 0.8, 0.9).scatter > shares('break', 0.05, 0.1).scatter);
+});
+
+ok('the pool stays eight and no pattern writes a number that is not finite', () => {
+  for (const p of PATTERNS) {
+    const { r } = run(2, 40, { force: p });
+    assert.equal(r.pulses.length, MAX_PULSES);
+    assert.ok(r.pulses.every((q) => Number.isFinite(q.ox) && Number.isFinite(q.oz) && Number.isFinite(q.speed)), p);
+  }
+});
+
 
 console.log(`voidgarden-river: ${n} ok`);

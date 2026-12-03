@@ -13,8 +13,8 @@
 // the knobs rounded to 1 / MORPH_Q and moved by one step at a time, only while the terrain cache has
 // redrawn the last step (`settled`): the redraw is bounded however fast the music asks.
 //
-//   LAND_WORDS                   the land types' debug words
-//   isLandWord, askedLand        the address's land words
+//   LAND_WORDS, ARCH_WORDS       the land types' and the archetypes' debug words
+//   isLandWord, askedLand, askedArch   the address's land words
 //   MORPH_Q, MORPH_AMOUNT        the quantum count and each knob's reach in height units
 //   MORPH_TAU_S, MORPH_GAP_S     the follow's time constant and the least between two quanta
 //   leanOf(seed)                 the song's lean: [ridge, flood, step, shift] weights
@@ -28,11 +28,41 @@ import { hashStr, mulberry } from '../rng.js';
 /** The words of the land types, by id (land.js `LANDS`; `?vg-debug=land:<word>` keeps one). */
 export const LAND_WORDS = Object.freeze([
   'plain', 'dunes', 'terraces', 'canyon', 'ice', 'islands', 'wire', 'contour', 'blocks', 'glyph',
+  'crater', 'crystal', 'coral', 'lava', 'salt', 'city', 'voxel', 'ribbon',
 ]);
 
-/** Whether `word` is one of the land words of the address (`land:<type>`, `morph:1`). */
+/** The words of the ground's forms, by id (land.js `FORMS`; `?vg-debug=ground:<word>` keeps one). */
+export const FORM_WORDS = Object.freeze(['follow', 'offset', 'away', 'plains', 'open', 'lake']);
+
+/** The words of the archetypes, by id (land.js `ARCHETYPES`: the bag's ten, then the six later rows;
+ * `?vg-debug=arch:<word>` keeps one in every world). */
+export const ARCH_WORDS = Object.freeze([
+  'valley', 'canyon', 'delta', 'archipelago', 'mesas', 'coast', 'gorge', 'spires', 'highlands', 'fjord',
+  'twins', 'tablelands', 'lakes', 'badlands', 'cliffs', 'needles',
+]);
+
+/** Whether `word` is one of the land words of the address (`land:<type>`, `ground:<form>`, `arch:<name>`,
+ * `morph:1`). */
 export const isLandWord = (word) => word === 'morph:1'
-  || (word.startsWith('land:') && LAND_WORDS.includes(word.slice(5)));
+  || (word.startsWith('land:') && LAND_WORDS.includes(word.slice(5)))
+  || (word.startsWith('ground:') && FORM_WORDS.includes(word.slice(7)))
+  || (word.startsWith('arch:') && ARCH_WORDS.includes(word.slice(5)));
+
+/** The archetype's word the address asks (`arch:<name>`), or null. */
+export function askedArch(search) {
+  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
+    .map((w) => w.trim().toLowerCase());
+  const w = words.find((x) => x.startsWith('arch:') && isLandWord(x));
+  return w ? w.slice(5) : null;
+}
+
+/** The ground form's word the address asks (`ground:<form>`), or null. */
+export function askedGround(search) {
+  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
+    .map((w) => w.trim().toLowerCase());
+  const w = words.find((x) => x.startsWith('ground:') && isLandWord(x));
+  return w ? w.slice(7) : null;
+}
 
 /** What the address asks of the land: `{ land: a type's word or null, morph: bool }`. */
 export function askedLand(search) {

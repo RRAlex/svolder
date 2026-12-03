@@ -8,6 +8,104 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.43.0
+
+A release of Void Garden, the live VJ: the theme now reads the song's shape and spends its surprises on
+purpose, so a screen that runs all evening keeps changing and never settles into one loop.
+
+- **A VJ that reads the song.** The theme tells an intro, a build, a drop, a groove and a break apart (from
+  the track's sections, or from its energy when none are reported). A build slows the camera, pushes in,
+  drains the colour a little and tightens the lenses; a drop is the big change, with a new world, the light
+  rig and several categories swinging together; a groove swaps one thing at a time; a break goes wide and
+  calm; a new track gets a clean new look.
+- **A surprise budget.** A crazy moment about once a minute on average, randomly spaced and never closer
+  than 20 seconds after the last one ended, a few more for dense, loud music and fewer for calm tracks; two in a
+  row only when nothing else came by in 25 seconds. World changes (warps, tunnels, mirrors) have a budget of their
+  own and also come between drops, about one every three minutes.
+- **Fresh first.** The page remembers what it showed over about the last hour (kept across a reload) and
+  prefers what it has not shown in each category before repeating. Rare specials can turn up every five
+  minutes or so, each remembered for two hours.
+- **Crazy moments**, two to eight seconds and then back: bullet time (the world freezes and the camera
+  swings round it), stutter, rewind (the camera flies back along its path), tiny planet, shatter, four
+  screens, inverse, blackout (only the beacons) and everything drawn as wireframe.
+- **Full-page hits** on drops and section changes: white flash, black frame, pulled plug, negative flip,
+  strobe burst, tear and glitch burst, and freeze bursts (frames held a few at a time in a quick irregular
+  rhythm with a jolt on release, never more than four frames or about a tenth of a second at once, so it reads as a
+  shake and never as a hung picture).
+- **Motion image drift.** On a world change and as a crazy moment the old picture is kept without a fresh
+  frame and carried along by the new world's camera motion, smearing its colours until the picture snaps back
+  or eases out. The block glitch is still its own effect.
+- **Warps** between worlds: hyperspace streaks, a portal to fly through, a fold like a turning page, a white
+  flash opening on the new world.
+- **The title lives in the world.** Once a track, for four to six seconds, its name may appear as stars in
+  the sky, as glyphs on the land, as lights tracing letters over the river or across the tower's screens. It
+  is never an overlay; it stands close, lit and fogged like the scene, in the palette's colours.
+- **Eight worlds, reached by journeys.** Ground (about two fifths of the time), sky flight over a sea of
+  cloud, space with depth stars and a nebula, underwater with kelp, bubbles and light ripples, a tunnel the
+  land curls into, a grid void of glowing lines, a mirror world and a data space of falling glyphs. Climbs,
+  a dive, an approach, a dissolve into lines, a flip and a rise of glyphs are real moves of the camera, three
+  to eight seconds each; a warp is the quick way.
+- **Ground layouts.** The valley has a river that follows the flight, sits off to one side, turns away, is
+  absent, or opens into a plain or a lake, so the camera no longer always flies down a central river.
+- **Eight more land types** (crater field, crystal, coral, lava fields, salt flats, city grid, voxel, ribbon
+  ridges), eighteen in all, shaped by sixteen land archetypes (six of them new).
+- **Sky.** Twelve moods (aurora, eclipse, nebula, neon haze, double sun and blood moon are new), eleven
+  colour programs and sixteen palette pairs. A track still opens at dusk or golden hour; the new moods
+  arrive with its sections.
+- **Flora and water.** Mushrooms, kelp, cables, light posts and cacti join the nine plants (fourteen), and
+  ice, oil sheen, lava and a data stream join the water (eight).
+- **Lenses.** Thirty styles in fourteen shapes, and up to three at once: one when calm, one or two in a
+  build, two or three on a dense drop, and more often than before. A lens now moves with the music: its size
+  bounces on the beat, it travels and spins faster with the energy and jumps on accents. The black-and-white
+  Ikeda lens and its strips stay at most half opaque together. The spiral shape differs each time: one to six arms, wound
+  either way, with its own twist, width and spin.
+- **Objects.** Forty-three kinds in six groups. Fire: fireworks on the beat, spark fountains, lava geysers,
+  torches. Flyers: a flock with flapping wings, drones that form shapes and the beat count's digit,
+  fireflies, mantas, paper planes, hot-air balloons. Art: gyroscope rings, a monolith, wireframe polyhedra,
+  ribbon dancers, speaker stacks that pump with the bass. Light show: lasers, searchlights, a mirror ball
+  throwing spots on the land, an LED wall showing the spectrum. Film moods: a bike with a solid thin wall of
+  light, a four-faced glass tower of terminal screens streaming text, under a glass top, a retro car on a neon road,
+  floating TV sets showing the scene. Worlds favour their own groups: space objects in space, mantas
+  underwater, the bike and car on the grid, the tower in data space.
+- **Space with real physics.** An annular eclipse with a true ring of fire, beads at contact, a corona and a
+  dimming sky; a black hole with an accretion disk bent over and under the shadow, a photon ring, a
+  brighter approaching side and stars smeared into arcs; comets with tails away from the sun, planets with a
+  terminator and an atmosphere rim, ring shadows, meteors, asteroid fields, a ringed giant and a space
+  station. On a big drop the moon may cross the sun, turn total and become the black hole.
+- **Beacons.** Ten kinds (lasers, strobing towers, arcs and spotlights are new), and the beams now move
+  whole: the base lifts off its source and drops low with the music before climbing again, not just the top.
+- **The sculpture** has fourteen forms and fifteen sculptures (a Hopf fibration, a vortex, an orrery, a
+  nautilus and a ripple pool among them).
+- **Camera.** Crane, spiral climb, handheld, low chase and dutch-roll shots, and barrel-roll, zoom-through
+  and reverse cuts, chosen from the song's part: a break favours the aerial and orbit shots.
+- **Light.** The river's lights have eight patterns (wave, converge, scatter and heartbeat are new) and a
+  laser fan; the light cues are eight too (laser, blackout, colour chase and sweep are new).
+- **Motion and weak machines.** *Motion* levels and a system's reduced-motion setting are honoured: Calm
+  halves speeds and launch rates and takes no strobe, freeze, lens or cut, Still and reduced motion stop the
+  effects, flashes included. A weak GPU or a phone sheds the costly parts in order (drift, the heavy
+  moments and warps, world effects, extra lenses, the backdrop, then the objects) and a rung given up applies at the next start, never mid-effect.
+- **For people who build it.** `?vg-debug` words for look runs: `vj:off`, `part:`, `moment:`, `hit:`, `warp:`,
+  `journey:`, `world:`, `ground:`, `land:`, `morph:1`, `arch:`, `sky:`, `program:`, `flora:`, `water:`, `lens:`,
+  `shape:`, `lenses:`, `pure:1`, `obj:`, `beacon:`, `shot:`, `cut:`, `river:`, `light:`, `grid:`, `data:`, `title` and
+  `memory:off`. They are listed in the Web UI guide.
+- **Spotify covers.** A cover is found when Spotify 1.2.95 caches it at another size than the one it
+  names.
+- **Known issues** (all in `docs/known-issues.md`):
+  - A forced reverse or top-down cut can bring the skim and chase shots close to a hillside (wall clearance
+    about 0.9); to retune after a look run.
+  - No cave mouth is drawn in the ground for the tunnel: the approach is a rush, a lens and a dark cover.
+  - The tunnel's walls take only the flat land's sun lighting; the lamps carry the light.
+  - The tunnel's first compile and the first shatter can hitch once on a cold WebGPU start.
+  - On a software renderer the tunnel lens, the underwater and mirror worlds, two tunnel styles and three
+    lenses at once cost a quarter or more of the frame rate, and a journey's jump into another world holds a
+    frame; a real GPU was not measured.
+  - Ground worlds take about two fifths of the time; the lean may want tuning.
+  - Look-run items still to judge: the drift's blur, speckle on the wire look and after a freeze jolt, the
+    portal and fold glow, the title's size and forms, the feel of stutter and rewind, the blackout beacons.
+  - In loud music a pillar beam's base can float up to 50 units off its crystal.
+  - The surprise numbers (how often moments, hits, swaps and rare specials fire) are first values, to tune after
+    longer look runs.
+
 ## 0.42.2
 
 - **The Visualizer tab's Meters sit in the middle of a tall pane**: the two VU faces, their lamps and the

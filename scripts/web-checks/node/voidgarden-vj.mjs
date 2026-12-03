@@ -1,0 +1,1172 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// Node harness for the live VJ's brain (0.43.0 task 1.2, themes/voidgarden/vj/{grammar,surprise,memory,
+// conductor}.js): the song's parts and tension, what a drop, a section and a groove spend, the crazy
+// moments' rules (one at a time, never two in a row, never during a drift), Calm and Still, the shed
+// rungs, silence, a step gap, the same timeline at every step rate, six simulated hours of tracks, and
+// the fresh-first memory with its rare specials and its bad storage. The songs are fixtures/vj-songs.mjs's.
+// Run: node voidgarden-vj.mjs [part of a case's name]
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { KEY, createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
+import { CATEGORIES } from '../../../bins/svolderd/web/themes/voidgarden/vj/categories.js';
+import {
+  TUNING, createVj, kindsOf,
+} from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
+import { FLASH, flashLength } from '../../../bins/svolderd/web/themes/voidgarden/tsl/hits.js';
+import { HEAVY, HITS, JERKY, RARE, createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { levelOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
+import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { songOf } from './fixtures/vj-songs.mjs';
+import { allocations, helperBody } from './fixtures/alloc-scan.mjs';
+
+let n = 0;
+const only = process.argv[2];
+const ok = (name, fn) => {
+  if (only && !name.includes(only)) return;
+  fn();
+  n++;
+  console.log('ok', name);
+};
+
+const ALL = Object.freeze({ drift: 1, vjfx: true });
+const SHED = Object.freeze({ drift: 0, vjfx: false });
+const TUNING0 = JSON.stringify(TUNING);
+/** Run `fn` with `tune` applied to the tuning table, then put the table back. */
+function tuned(tune, fn) {
+  Object.assign(TUNING, tune);
+  try { return fn(); } finally { Object.assign(TUNING, JSON.parse(TUNING0)); }
+}
+/** The tuning that makes every chance a certainty and the budget deep (for the rules' invariants). */
+const BOLD = {
+  cap: 99, start: 99, momentMeanS: 15, dropHit: 1, sectionHit: 1, swapBase: 1, swapGain: 0, momentGapS: 0,
+};
+
+const kindOfEvent = (e) => e.kind ?? e.part ?? (e.cat ? `${e.cat}:${e.item}` : '');
+
+/**
+ * Plays `songs` (`{ kind, seed, bars }`, one after another; a new track from the second on) through the
+ * real director and the live VJ at `rate` steps a second. `onStep(step, V, events)` runs after each VJ
+ * step (V is the live state). Returns `{ feed, events: [{ at, ...event }], jumps, V, seconds }`.
+ */
+function walk(songs, {
+  rate = 30, motion = 'full', reduced = false, afford = ALL, force = null, memory, wallMs = 0, seed = 12.34,
+  onStep = null, pause = () => false, mute = () => false, gap = () => 0,
+} = {}) {
+  const feed = createFeed(memory ? { force, memory } : { force });
+  const level = levelOf(motion, reduced);
+  const events = [];
+  const jumps = [];
+  const jump = (index, cover) => {
+    jumps.push({ index, cover, at: now });
+    feed.director.jump(index, cover);
+  };
+  let T = 0;
+  let now = 0;
+  feed.director.state.seed = seed;
+  songs.forEach((spec, i) => {
+    const song = songOf(spec.kind, { seed: spec.seed ?? 1, bars: spec.bars ?? null });
+    if (i > 0) feed.director.track(`track ${i}`, `artist ${spec.seed ?? i}`);
+    for (const step of song.steps(rate)) {
+      const t = T + step.t;
+      now = t;
+      const dt = step.dt + gap(t);
+      const evs = feed.director.step(dt, {
+        frame: step.frame, raw: step.raw, values: step.values, now: t * 1000, offsetMs: 0,
+        mute: mute(t), pause: pause(t),
+      });
+      feed.vj.step(dt, {
+        director: feed.director.state, values: step.values, events: evs, level, afford,
+        wallMs: wallMs + t * 1000, jump,
+      });
+      for (const e of evs) events.push({ at: t, ...e });
+      onStep?.({ t, dt, step, feed }, feed.vj.V, evs);
+    }
+    T += song.seconds;
+  });
+  return { feed, events, jumps, V: feed.vj.V, seconds: T };
+}
+
+const spends = (events) => events.filter((e) => ['vj-swap', 'vj-moment', 'vj-hit', 'vj-warp', 'vj-journey'].includes(e.type));
+const of = (events, type) => events.filter((e) => e.type === type);
+
+// ---- parts, tension -------------------------------------------------------------------------------
+
+ok('parts_follow_an_edm_song', () => {
+  const r = walk([{ kind: 'edm', seed: 3 }]);
+  const parts = of(r.events, 'vj-part').map((e) => e.part);
+  assert.deepEqual(parts, ['break', 'build', 'drop', 'groove', 'build', 'break', 'drop', 'groove'].slice(0, parts.length));
+  assert.equal(parts[0], 'break', 'an intro is a break');
+  assert.ok(parts.includes('build') && parts.includes('drop') && parts.includes('groove'));
+  assert.ok(!parts.includes('newtrack'), 'no reseed, no new track');
+  // a drop lasts 4 bars, then the groove
+  const at = (part, from = 0) => of(r.events, 'vj-part').filter((e) => e.part === part && e.at >= from)[0].at;
+  const drop = at('drop');
+  const bar = (60 / songOf('edm', { seed: 3 }).bpm) * 4;
+  assert.ok(Math.abs(at('groove', drop) - drop - 4 * bar) < 0.5, 'the drop is 4 bars');
+});
+
+ok('tension_rises_through_a_build', () => {
+  const samples = [];
+  walk([{ kind: 'edm', seed: 3 }], {
+    onStep: ({ t }, V) => { if (V.part === 'build' && t < 100) samples.push([t, V.tension, V.drain]); },
+  });
+  assert.ok(samples.length > 300);
+  const early = samples.filter(([t]) => t < samples[0][0] + 5);
+  const late = samples.slice(-60);
+  const mean = (a, i) => a.reduce((s, x) => s + x[i], 0) / a.length;
+  assert.ok(mean(late, 1) > mean(early, 1) + 0.4, `tension ${mean(early, 1)} -> ${mean(late, 1)}`);
+  assert.ok(Math.max(...samples.map((s) => s[1])) <= 1);
+  for (let i = 30; i < samples.length; i++) assert.ok(samples[i][1] >= samples[i - 30][1] - 0.12, 'tension does not fall in a build');
+  assert.ok(mean(late, 2) > 0.1 && mean(late, 2) <= 0.25 + 1e-9, `drain follows tension: ${mean(late, 2)}`);
+  // and it drains back to nothing after the drop
+  let after = null;
+  walk([{ kind: 'edm', seed: 3 }], { onStep: ({ t }, V) => { if (t > 100 && t < 110) after = V.drain; } });
+  assert.ok(after < 0.03, `drain eases to 0 after the build: ${after}`);
+});
+
+// ---- spending --------------------------------------------------------------------------------------
+
+/** A director's state by hand, stepped at 30 a second: the section, the energy and the beat. */
+function synth({ seed = 5, section = 'build', energy = 0.5, level = 1, afford = ALL, force = null } = {}) {
+  const feed = createFeed({ force });
+  const vj = feed.vj;
+  const d = {
+    seed, beat: 0, bpm: 120, section, peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+    groove: { energy, kick: 0, snare: 0, hat: 0 }, worldSeed: (w) => seed + w * 1.3,
+  };
+  const values = { loud: 0.6, flux: 0.2 };
+  const jumps = [];
+  const out = [];
+  const run = (seconds, pre) => {
+    for (let i = 0; i < Math.round(seconds * 30); i++) {
+      d.beat += (1 / 30) * 2;
+      const events = [];
+      pre?.(events);
+      vj.step(1 / 30, {
+        director: d, values, events, level, afford, wallMs: 0, jump: (index, cover) => jumps.push({ index, cover, at: d.beat }),
+      });
+      for (const e of events) out.push({ at: d.beat, ...e });
+    }
+  };
+  return { d, values, vj, run, jumps, out };
+}
+
+ok('drop_changes_world_and_swings', () => {
+  const s = synth({ energy: 0.5 });
+  s.run(10);
+  const before = s.out.length;
+  s.d.section = 'drop';
+  s.run(0.1);
+  const mark = s.out.slice(before);
+  assert.deepEqual(of(mark, 'vj-part').map((e) => e.part), ['drop']);
+  assert.equal(of(mark, 'vj-swap').length, 0, 'the swing waits for the world it changes to');
+  const warps = of(mark, 'vj-warp');
+  assert.equal(warps.length, 1, 'a world change');
+  assert.equal(s.vj.V.warp.kind, warps[0].kind);
+  // the world changes at the warp's switch point, taking one of the next 4 worlds, with a cover
+  s.run(3);
+  assert.equal(s.jumps.length, 1);
+  const swaps = of(s.out.slice(before), 'vj-swap');
+  assert.equal(swaps.length, 2, 'a small drop swings 2 categories');
+  assert.ok(swaps.every((e) => e.at === s.jumps[0].at), 'shown in the step the new world shows');
+  assert.equal(new Set(swaps.map((e) => e.cat)).size, 2, 'two different categories');
+  for (const e of swaps) assert.ok(CATEGORIES[e.cat].includes(e.item), `${e.item} is a ${e.cat}`);
+  assert.ok(['warp', 'drift'].includes(s.jumps[0].cover));
+  assert.equal(s.jumps[0].cover, warps[0].kind === 'drift' ? 'drift' : 'warp');
+  assert.ok(s.jumps[0].index >= 1 && s.jumps[0].index <= 4, `world ${s.jumps[0].index}`);
+});
+
+/** The swaps of the drop that entered at `entry`: in its step, or, when it changes the world, in the step the new
+ * world shows (the first jump after it). */
+function swingAt(r, entry) {
+  const changes = r.events.some((e) => e.at === entry && (e.type === 'vj-warp' || e.type === 'vj-journey'));
+  const at = changes ? r.jumps.find((j) => j.at >= entry)?.at : entry;
+  return of(r.events, 'vj-swap').filter((e) => e.at === at);
+}
+
+ok('big_drop_swings_three_or_more', () => {
+  const dense = walk([{ kind: 'dense', seed: 1, bars: 16 }]);
+  const entry = dense.events.find((e) => e.type === 'vj-part' && e.part === 'drop').at;
+  const swaps = swingAt(dense, entry);
+  assert.ok(swaps.length >= 3 && swaps.length <= 5, `a big drop swings ${swaps.length}`);
+  assert.equal(new Set(swaps.map((e) => e.cat)).size, swaps.length);
+  const edm = walk([{ kind: 'edm', seed: 3 }]);
+  const first = edm.events.find((e) => e.type === 'vj-part' && e.part === 'drop').at;
+  const sw = swingAt(edm, first).length;
+  assert.ok(sw >= 3 && sw <= 5, `the edm's drop (energy over 0.7): ${sw}`);
+  // a quieter drop later in a track is big when it is the loudest of the track so far (a drop that changes the
+  // world shows its swing at the switch, within 3 s)
+  const s = synth({ energy: 0.4 });
+  s.d.section = 'drop';
+  s.run(3);
+  assert.equal(of(s.out, 'vj-swap').length, 2, 'the first, quiet drop: 2');
+  s.d.section = 'break';
+  s.run(5);
+  s.d.groove.energy = 0.6;
+  s.d.section = 'drop';
+  const mark = s.out.length;
+  s.run(3);
+  const more = of(s.out.slice(mark), 'vj-swap').length;
+  assert.ok(more >= 3, `a drop louder than the track's earlier one: ${more}`);
+});
+
+ok('a_lift_is_a_small_drop', () => {
+  // flat loudness: a build of 16 bars with no drop turns groove; then a peak and an energy rise of 0.15 over 4 bars
+  const s = synth({ energy: 0.4, section: 'build' });
+  s.run(40);
+  assert.equal(s.vj.V.part, 'groove', 'a 16-bar build with no drop turns groove');
+  const before = s.out.length;
+  s.d.groove.energy = 0.4;
+  s.run(8);
+  assert.equal(s.out.slice(before).filter((e) => e.type === 'vj-part').length, 0, 'flat energy: no lift');
+  const mark = s.out.length;
+  for (let i = 0; i < 5; i++) {
+    s.d.groove.energy += 0.05;
+    s.run(2, (events) => events.push({ type: 'peak' }));
+  }
+  const got = s.out.slice(mark);
+  assert.ok(of(got, 'vj-part').some((e) => e.part === 'drop'), 'a lift starts a small drop');
+  assert.equal(of(got, 'vj-swap').filter((e) => of(got, 'vj-part').some((p) => p.at === e.at && p.part === 'drop')).length, 2, 'a lift swings 2');
+  assert.equal(of(got, 'vj-warp').length, 0, 'and changes no world');
+  s.run(10);
+  assert.equal(s.vj.V.part, 'groove', 'after 4 bars the groove again');
+});
+
+ok('groove_swaps_one_at_a_time', () => {
+  const r = walk([{ kind: 'edm', seed: 3 }], { seed: 5 });
+  const barS = (60 / songOf('edm', { seed: 3 }).bpm) * 4;
+  const drops = of(r.events, 'vj-part').filter((e) => e.part === 'drop').map((e) => e.at);
+  const swings = new Set(drops.flatMap((at) => swingAt(r, at)));
+  const swaps = of(r.events, 'vj-swap').filter((e) => !swings.has(e));
+  assert.ok(swaps.length >= 3, `swaps in the groove: ${swaps.length}`);
+  for (let i = 1; i < swaps.length; i++) {
+    assert.ok(swaps[i].at - swaps[i - 1].at >= (TUNING.swapGapBars[0] - 0.2) * barS, 'swaps are at least 4 bars apart');
+    assert.notEqual(swaps[i].at, swaps[i - 1].at, 'one at a time');
+  }
+  const kinds = new Set(swaps.map((e) => e.cat));
+  assert.ok(kinds.size >= 2, 'different categories take turns');
+});
+
+ok('flat_track_still_varies_without_a_clock', () => {
+  const swapsOf = (seed) => of(walk([{ kind: 'flat', seed: 1, bars: 320 }], { seed, rate: 12 }).events, 'vj-swap');
+  const a = swapsOf(12.34);
+  assert.ok(a.length >= 3, `a flat 10 minutes swaps ${a.length} times`);
+  const gaps = a.slice(1).map((e, i) => e.at - a[i].at);
+  const mean = gaps.reduce((s, x) => s + x, 0) / gaps.length;
+  const sd = Math.sqrt(gaps.reduce((s, x) => s + (x - mean) ** 2, 0) / gaps.length);
+  assert.ok(sd / mean > 0.3, `the gaps' spread is ${(sd / mean).toFixed(2)} of their mean`);
+  const barS = (60 / songOf('flat', { seed: 1 }).bpm) * 4;
+  assert.ok(new Set(gaps.map((g) => Math.round(g / barS))).size >= 4, 'no fixed number of bars');
+  const b = swapsOf(47.5);
+  const key = (list) => list.map((e) => `${e.cat}:${e.item}@${Math.round(e.at)}`).join(' ');
+  assert.notEqual(key(a), key(b), 'two seeds differ');
+  assert.notDeepEqual(a.map((e) => e.item), b.map((e) => e.item));
+});
+
+ok('silence_spends_nothing', () => {
+  const silent = walk([{ kind: 'silence', seed: 1, bars: 160 }], { rate: 10 });
+  assert.deepEqual(spends(silent.events), [], 'a silent song spends nothing');
+  // paused and muted: nothing starts while the page is paused or muted, whatever the music
+  for (const how of ['pause', 'mute']) {
+    const window = [60, 200];
+    const opts = { [how]: (t) => t >= window[0] && t < window[1] };
+    let started = [];
+    const r = tuned(BOLD, () => walk([{ kind: 'edm', seed: 3 }], opts));
+    started = spends(r.events).filter((e) => e.at >= window[0] + 1 && e.at < window[1]);
+    assert.deepEqual(started, [], `${how}: nothing spent while it lasts`);
+    assert.ok(spends(r.events).length > 0, `${how}: and the music spends outside it`);
+  }
+});
+
+ok('moments_keep_their_gap_and_never_overlap', () => {
+  tuned(BOLD, () => {
+    let moments = 0;
+    for (const seed of [1, 2, 3, 4]) {
+      const r = walk([{ kind: 'edm', seed, bars: 64 }], { seed: seed * 7.7 });
+      moments += of(r.events, 'vj-moment').length;
+    }
+    assert.ok(moments >= 3, `the bold budget makes moments: ${moments}`);
+  });
+  // with the table's own gap: 20 s from the end of one moment to the start of the next
+  tuned({ ...BOLD, momentGapS: 20 }, () => {
+    const r = walk([{ kind: 'edm', seed: 2, bars: 64 }, { kind: 'edm', seed: 3, bars: 64 }]);
+    const m = of(r.events, 'vj-moment');
+    assert.ok(m.length >= 2, `moments: ${m.length}`);
+    for (let i = 1; i < m.length; i++) assert.ok(m[i].at - m[i - 1].at >= 20 + 2, 'at least 20 s after the last one ended (2 s the least)');
+  });
+});
+
+ok('at_most_one_moment_and_one_hit', () => {
+  tuned(BOLD, () => {
+    let seen = 0;
+    for (const seed of [1, 2]) {
+      walk([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 24 }], {
+        seed: seed * 3.3,
+        onStep: (_, V, evs) => {
+          const moments = of(evs, 'vj-moment').length;
+          seen += moments + of(evs, 'vj-hit').length + of(evs, 'vj-warp').length + of(evs, 'vj-journey').length;
+          const hits = of(evs, 'vj-hit').length;
+          const warps = of(evs, 'vj-warp').length;
+          assert.ok(moments <= 1 && hits <= 2 && warps <= 1, 'one of each per step (a flash warp is its hit)');
+          if (warps) assert.ok(!moments && !V.moment.kind, 'a warp never overlaps a moment');
+          if (moments) assert.ok(!V.warp.kind && !V.journey.kind, 'a moment never starts in a warp or a journey');
+          const lens = (V.moment.kind ? 1 : 0) + (V.warp.kind ? 1 : 0) + (V.journey.kind ? 1 : 0);
+          assert.ok(lens <= 1, 'the moment and the warp slots are never both in force');
+        },
+      });
+    }
+    assert.ok(seen >= 10, `the bold budget spends: ${seen}`);
+  });
+});
+
+ok('no_moment_during_drift', () => {
+  tuned(BOLD, () => {
+    let drifts = 0;
+    let moments = 0;
+    for (const force of [{ warp: 'drift' }, { moment: 'drift' }, null]) {
+      let before = false;
+      walk([{ kind: 'edm', seed: 3, bars: 64 }, { kind: 'dense', seed: 2, bars: 24 }], {
+        force,
+        onStep: (_, V, evs) => {
+          if (V.drift.on) drifts++;
+          const started = of(evs, 'vj-moment');
+          if (started.length) {
+            moments++;
+            assert.equal(before, false, `a ${started[0].kind} moment began during a drift`);
+          }
+          before = V.drift.on;
+        },
+      });
+    }
+    assert.ok(drifts > 100, `drifts ran: ${drifts}`);
+    assert.ok(moments >= 3, `moments ran: ${moments}`);
+  });
+});
+
+ok('calm_skips_jerky_and_halves', () => {
+  tuned(BOLD, () => {
+    const picked = { moment: new Set(), hit: new Set() };
+    let ks = 0;
+    for (const seed of [1, 2, 3]) {
+      walk([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 24 }], {
+        motion: 'calm', seed: seed * 5.1,
+        onStep: (_, V, evs) => {
+          for (const e of of(evs, 'vj-moment')) { picked.moment.add(e.kind); assert.equal(V.moment.k, 0.5, 'half strength'); ks++; }
+          for (const e of of(evs, 'vj-hit')) { picked.hit.add(e.kind); assert.ok(V.hit.k <= 0.5); ks++; }
+          for (const e of of(evs, 'vj-warp')) { assert.ok(V.warp.k <= 0.5); ks++; }
+        },
+      });
+    }
+    assert.ok(ks >= 5, `calm still spends: ${ks}`);
+    for (const kind of [...picked.moment, ...picked.hit]) assert.ok(!JERKY.includes(kind), `calm picked ${kind}`);
+    // forced: a jerky kind is held, the others last 1.5 x as long as at Full
+    const durOf = (motion, kind, cat) => {
+      let dur = null;
+      walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+        motion, force: { [cat]: kind },
+        onStep: (_, V) => { if (dur === null && V[cat].kind) dur = V[cat].dur; },
+      });
+      return dur;
+    };
+    assert.equal(durOf('calm', 'strobe', 'hit'), null, 'forced strobe is held by Calm');
+    assert.equal(durOf('calm', 'stutter', 'moment'), null, 'forced stutter is held by Calm');
+    assert.ok(durOf('full', 'strobe', 'hit') > 0);
+    const full = durOf('full', 'black', 'hit');
+    const calm = durOf('calm', 'black', 'hit');
+    assert.ok(Math.abs(calm - 1.5 * full) < 1e-9, `a hit lasts 1.5 x in Calm: ${full} -> ${calm}`);
+    const mf = durOf('full', 'bullet', 'moment');
+    const mc = durOf('calm', 'bullet', 'moment');
+    assert.ok(mc >= mf && mc <= 12 + 1e-9, `a moment is stretched in Calm: ${mf} -> ${mc}`);
+  });
+});
+
+ok('warp_and_shatter_lengths_follow_the_look', () => {
+  const grab = (force, cat, motion = 'full') => {
+    let got = null;
+    walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+      motion, force,
+      onStep: (_, V) => { if (got === null && V[cat].kind) got = { ...V[cat] }; },
+    });
+    return got;
+  };
+  const bar = 240 / songOf('edm', { seed: 3 }).bpm;
+  // streaks: fast in (the rise is the warp's own short length), slow out over about a bar after the switch
+  const st = grab({ warp: 'streaks' }, 'warp');
+  assert.ok(st.switchAt >= 0.7 && st.switchAt <= 1.1 + 1e-9, `streaks rise ${st.switchAt}`);
+  assert.ok(Math.abs(st.dur - st.switchAt - Math.min(bar, 3.5)) < 1e-9, `streaks ease out over a bar: ${st.dur - st.switchAt} vs ${bar}`);
+  // flash: white from just before the switch to just after it, then a quarter of a second of fade
+  const fl = grab({ warp: 'flash' }, 'warp');
+  assert.ok(Math.abs(fl.dur - flashLength(fl.switchAt)) < 1e-9);
+  assert.ok(Math.abs(fl.dur - (fl.switchAt + FLASH.holdS + FLASH.fadeS)) < 1e-9);
+  assert.equal(FLASH.fadeS, 0.25);
+  // a shatter is long enough for its cracks and its fall
+  const sh = grab({ moment: 'shatter' }, 'moment');
+  assert.ok(sh.dur >= 3.4 - 1e-9, `shatter ${sh.dur}`);
+});
+
+ok('still_and_reduced_fire_nothing', () => {
+  tuned(BOLD, () => {
+    for (const opts of [{ motion: 'still' }, { reduced: true }, { motion: 'still', force: { moment: 'bullet', hit: 'white', warp: 'streaks' } }]) {
+      let swaps = 0;
+      let accents = 0;
+      walk([{ kind: 'edm', seed: 3 }], {
+        ...opts,
+        onStep: (_, V, evs) => {
+          for (const e of evs) {
+            assert.ok(!['vj-moment', 'vj-hit', 'vj-warp'].includes(e.type), `${e.type} fired at Still`);
+            if (e.type === 'vj-swap') swaps++;
+            if (e.type === 'vj-accent') accents++;
+          }
+          assert.ok(!V.moment.kind && !V.hit.kind && !V.warp.kind && !V.drift.on, 'nothing in force');
+          assert.equal(V.level, 0);
+        },
+      });
+      assert.ok(swaps >= 2, `swaps (content) still come: ${swaps}`);
+      assert.equal(accents, 0, 'no accents (they move the lens) at Still');
+    }
+  });
+});
+
+ok('shed_rungs_are_never_picked', () => {
+  tuned(BOLD, () => {
+    const seen = (afford) => {
+      const out = { moment: new Set(), warp: new Set(), hit: new Set() };
+      let drift = false;
+      for (const seed of [1, 2, 3]) {
+        walk([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 16 }], {
+          afford, seed: seed * 4.4,
+          onStep: (_, V, evs) => {
+            if (V.drift.on) drift = true;
+            for (const e of of(evs, 'vj-moment')) out.moment.add(e.kind);
+            for (const e of of(evs, 'vj-warp')) out.warp.add(e.kind);
+            for (const e of of(evs, 'vj-hit')) out.hit.add(e.kind);
+          },
+        });
+      }
+      return { ...out, drift };
+    };
+    const shed = seen(SHED);
+    assert.ok(shed.moment.size + shed.warp.size >= 2, 'surprises still happen with every rung shed');
+    for (const kind of shed.moment) assert.ok(!HEAVY.includes(kind) && kind !== 'drift', `shed: moment ${kind}`);
+    assert.ok(!shed.warp.has('drift'), 'shed: no drift warp');
+    for (const kind of shed.warp) assert.equal(kind, 'flash', 'shed: only the flash is left to change the world');
+    assert.equal(shed.drift, false, 'shed: V.drift never on');
+    const noDrift = seen({ drift: 0, vjfx: true });
+    assert.ok(!noDrift.warp.has('drift') && !noDrift.moment.has('drift') && !noDrift.drift);
+    assert.ok([...noDrift.moment].some((k) => HEAVY.includes(k)) || noDrift.warp.size > 0, 'the heavy ones stay when only drift is shed');
+    const noFx = seen({ drift: 1, vjfx: false });
+    for (const kind of noFx.moment) assert.ok(!HEAVY.includes(kind), `vjfx off: ${kind}`);
+    for (const kind of noFx.warp) assert.ok(kind === 'flash' || kind === 'drift', `vjfx off: warp ${kind}`);
+    // the control: with everything affordable the shed kinds are picked
+    const all = seen(ALL);
+    assert.ok([...all.moment].some((k) => HEAVY.includes(k) || k === 'drift') || all.warp.has('drift'), 'with every rung, heavy kinds and drift do come');
+  });
+});
+
+ok('dense_spends_more_than_calm', () => {
+  const count = (kind) => spends(walk([{ kind, seed: 1, bars: 960 }], { rate: 8 }).events).length;
+  const dense = count('dense');
+  const calm = count('calm');
+  assert.ok(calm >= 1, `calm spends ${calm}`);
+  assert.ok(dense >= 2 * calm, `dense ${dense} vs calm ${calm} in 30 min`);
+});
+
+// ---- forced words, a gap, determinism ----------------------------------------------------------------
+
+ok('forced_words_fire_on_downbeats', () => {
+  for (const [cat, kind] of [['moment', 'bullet'], ['hit', 'white'], ['warp', 'streaks'], ['moment', 'drift'], ['hit', 'plug']]) {
+    const starts = [];
+    const ends = [];
+    let prev = null;
+    let barPrev = null;
+    walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+      force: { [cat]: kind },
+      onStep: ({ t, feed }, V, evs) => {
+        const bar = Math.floor(feed.director.state.beat / 4);
+        const e = of(evs, `vj-${cat}`).find((x) => x.kind === kind);
+        if (e) starts.push({ t, down: barPrev !== null && bar !== barPrev, bar });
+        if (prev && !V[cat].kind) ends.push({ t, bar });
+        prev = V[cat].kind;
+        barPrev = bar;
+      },
+    });
+    assert.ok(starts.length >= 2, `${cat}:${kind} fires again (${starts.length})`);
+    assert.ok(starts.every((s) => s.down), `${cat}:${kind} fires on a downbeat`);
+    assert.ok(starts[0].t < 8, 'on the next downbeat');
+    assert.ok(starts[1].bar >= ends[0].bar + 2, `again 2 bars after it ended: ${starts[1].bar} vs ${ends[0].bar}`);
+  }
+  // held by Still
+  let n0 = 0;
+  walk([{ kind: 'edm', seed: 3, bars: 40 }], { motion: 'still', force: { moment: 'bullet' }, onStep: (_, V) => { if (V.moment.kind) n0++; } });
+  assert.equal(n0, 0);
+  // part and title
+  const t = walk([{ kind: 'edm', seed: 3, bars: 40 }], { force: { part: 'build', title: true } });
+  assert.ok(of(t.events, 'vj-part').every((e) => e.part === 'build'));
+  assert.equal(of(t.events, 'vj-title').length, 1);
+});
+
+ok('a_long_gap_resolves_everything', () => {
+  // a forced moment, hit and warp are in force; one step of 3 s ends them at once
+  for (const force of [{ moment: 'bullet' }, { hit: 'white' }, { warp: 'drift' }, { warp: 'streaks' }, { moment: 'drift' }]) {
+    let t0 = null;
+    let state = null;
+    let gapped = false;
+    const r = walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+      force,
+      gap: (t) => {
+        if (t0 === null || gapped || t < t0 + 0.2) return 0;
+        gapped = true;
+        return 3;
+      },
+      onStep: ({ t }, V) => {
+        const inForce = V.moment.kind || V.hit.kind || V.warp.kind || V.drift.on;
+        if (t0 === null && inForce) t0 = t;
+        if (gapped && state === null) state = { t, inForce, hold: V.hold, drift: V.drift.on };
+      },
+    });
+    assert.ok(t0 !== null && state !== null, `${JSON.stringify(force)}: a gap came`);
+    assert.equal(state.inForce, false, `${JSON.stringify(force)}: everything ended at the gap`);
+    assert.equal(state.drift, false);
+    assert.equal(state.hold, false);
+    if (force.warp) {
+      assert.ok(r.jumps.length >= 1, 'the warp performed its owed world change');
+      assert.ok(r.jumps[0].at <= state.t + 1e-6, `the world changed at the gap (${r.jumps[0].at} vs ${state.t})`);
+      assert.ok(r.jumps.some((j) => j.at >= t0 && j.at <= state.t + 1e-6), 'a change owed is done by the gap');
+    }
+  }
+  // a sticking hold is released
+  const r = createFeed({});
+  r.vj.V.hold = true;
+  const d = { seed: 1, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, groove: { energy: 0.5, kick: 0, snare: 0, hat: 0 }, worldSeed: () => 1 };
+  r.vj.step(2, { director: d, values: { loud: 0.5, flux: 0 }, events: [], level: 1, afford: ALL, wallMs: 0, jump() {} });
+  assert.equal(r.vj.V.hold, false);
+});
+
+ok('moments_end_on_a_downbeat_and_every_start_has_a_seed', () => {
+  tuned(BOLD, () => {
+    let ends = 0;
+    for (const force of [{ moment: 'rewind' }, { moment: 'bullet' }, { warp: 'fold' }, { hit: 'white' }]) {
+      let prev = null;
+      let bar = null;
+      walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+        force,
+        onStep: ({ feed }, V) => {
+          const b = Math.floor(feed.director.state.beat / 4);
+          if (prev && !V.moment.kind) { assert.ok(b !== bar, 'a moment clears on a downbeat step'); ends++; }
+          if (V.moment.kind) assert.ok(Number.isFinite(V.moment.seed) && V.moment.age >= 0);
+          if (V.warp.kind) assert.ok(Number.isFinite(V.warp.seed), 'a warp has a seed');
+          if (V.hit.kind) assert.ok(Number.isFinite(V.hit.seed));
+          prev = V.moment.kind;
+          bar = b;
+        },
+      });
+    }
+    assert.ok(ends >= 2);
+    // a rewind lasts at most 4 s, in Calm too
+    for (const motion of ['full', 'calm']) {
+      let dur = 0;
+      walk([{ kind: 'edm', seed: 3, bars: 40 }], { motion, force: { moment: 'rewind' }, onStep: (_, V) => { if (V.moment.kind) dur = Math.max(dur, V.moment.dur); } });
+      assert.ok(dur > 0 && dur <= 4 + 1e-9, `rewind ${motion}: ${dur}`);
+    }
+  });
+});
+
+ok('a_title_is_a_chance_a_track_once_and_never_at_still', () => {
+  assert.equal(TUNING.titleChance, 0.3, 'the default: about one track in three');
+  const two = [{ kind: 'edm', seed: 3, bars: 64 }, { kind: 'edm', seed: 4, bars: 64 }];
+  const titles = (opts, tune = {}) => tuned(tune, () => of(walk(two, { rate: 10, ...opts }).events, 'vj-title').length);
+  assert.equal(titles({}, { titleChance: 1 }), 2, 'at most once a track');
+  assert.equal(titles({}, { titleChance: 0 }), 0);
+  // Still and reduced motion never title (the layer refuses it too), forced or not
+  assert.equal(titles({ motion: 'still' }, { titleChance: 1 }), 0);
+  assert.equal(titles({ reduced: true }, { titleChance: 1 }), 0);
+  assert.equal(titles({ motion: 'still', force: { title: true } }), 0);
+  // the draw is the seed's: a track's title is decided the same on every run, about 0.3 of the tracks
+  const tracks = [];
+  for (let i = 0; i < 24; i++) tracks.push({ kind: 'edm', seed: 3, bars: 64 });
+  const first = walk(tracks, { rate: 10 });
+  const n = of(first.events, 'vj-title').length;
+  assert.ok(n >= 2 && n <= 14, `about 0.3 of 24 tracks: ${n}`);
+  assert.equal(of(walk(tracks, { rate: 10 }).events, 'vj-title').length, n, 'the same every run');
+});
+
+ok('a_drift_world_change_snaps_on_a_downbeat', () => {
+  tuned({ ...BOLD, dropSnap: 1, momentMeanS: 1e6 }, () => {
+    let ended = 0;
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+      let prev = null;
+      let bar = null;
+      let isDrift = false;
+      walk([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 24 }], {
+        seed: seed * 5.1,
+        onStep: ({ feed }, V) => {
+          const b = Math.floor(feed.director.state.beat / 4);
+          if (V.warp.kind === 'drift') isDrift = true;
+          if (prev === 'drift' && !V.warp.kind && isDrift) {
+            assert.ok(b !== bar, 'a snapping drift ends on a downbeat step');
+            ended++;
+            isDrift = false;
+          }
+          prev = V.warp.kind;
+          bar = b;
+        },
+      });
+    }
+    assert.ok(ended >= 2, `drift warps ended: ${ended}`);
+  });
+});
+
+ok('a_drifts_k_is_calm_alone_never_the_rung', () => {
+  const kOf = (motion, rung) => {
+    let k = null;
+    walk([{ kind: 'edm', seed: 3, bars: 24 }], {
+      motion, afford: { drift: rung, vjfx: true }, force: { moment: 'drift' },
+      onStep: (_, V) => { if (k === null && V.drift.on) k = V.drift.k; },
+    });
+    return k;
+  };
+  assert.equal(kOf('full', 1), 1);
+  assert.equal(kOf('full', 0.5), 1, 'the half rung sets the size, not the strength');
+  assert.equal(kOf('calm', 0.5), 0.5);
+});
+
+/** A rewind forced on a stub director whose tempo falls to 30 bpm: no downbeat comes for 8 s. */
+ok('a_rewind_ends_by_4_s_whatever_the_tempo_does', () => {
+  const feed = createFeed({ force: { moment: 'rewind' } });
+  const d = {
+    seed: 1, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+    groove: { energy: 0.5, kick: 0, snare: 0, hat: 0 }, worldSeed: () => 1,
+  };
+  let live = 0;
+  let longest = 0;
+  for (let i = 0; i < 40 * 30; i++) {
+    const t = i / 30;
+    d.bpm = t < 1 ? 120 : 30;
+    d.beat += d.bpm / 60 / 30;
+    feed.vj.step(1 / 30, {
+      director: d, values: { loud: 0.6, flux: 0 }, events: [], level: 1, afford: ALL, wallMs: t * 1000, jump() {},
+    });
+    live = feed.vj.V.moment.kind === 'rewind' ? live + 1 / 30 : 0;
+    longest = Math.max(longest, live);
+  }
+  assert.ok(longest > 0, 'a rewind ran');
+  assert.ok(longest <= 4 + 0.1, `a rewind lasted ${longest} s`);
+});
+
+ok('forced_words_keep_the_concurrency_rules', () => {
+  for (const force of [{ moment: 'drift', warp: 'portal' }, { moment: 'bullet', warp: 'drift' }]) {
+    let both = 0;
+    walk([{ kind: 'edm', seed: 3, bars: 40 }], {
+      force,
+      onStep: (_, V) => {
+        if ((V.moment.kind ? 1 : 0) + (V.warp.kind ? 1 : 0) > 1) both++;
+      },
+    });
+    assert.equal(both, 0, `${JSON.stringify(force)}: never together`);
+  }
+});
+
+ok('a_page_gap_resolves_everything_too', () => {
+  const s = synth({ force: { moment: 'bullet' } });
+  s.run(4);
+  assert.ok(s.vj.V.moment.kind, 'a moment is in force');
+  const events = [];
+  s.vj.step(0.1, {
+    director: s.d, values: s.values, events, level: 1, afford: ALL, wallMs: 0, gapS: 5, jump() {},
+  });
+  assert.equal(s.vj.V.moment.kind, null, 'gapS over 1 s ends it though the step is short');
+});
+
+ok('same_input_same_timeline_at_30_60_144', () => {
+  const runs = [30, 60, 144].map((rate) => walk([{ kind: 'edm', seed: 3, bars: 56 }], { rate }));
+  const key = (r) => r.events.filter((e) => e.type.startsWith('vj-') && e.type !== 'vj-accent').map((e) => `${e.type}:${kindOfEvent(e)}`);
+  assert.ok(key(runs[0]).length >= 8);
+  assert.deepEqual(key(runs[1]), key(runs[0]), '60 = 30');
+  assert.deepEqual(key(runs[2]), key(runs[0]), '144 = 30');
+  const at = (r) => r.events.filter((e) => e.type.startsWith('vj-') && e.type !== 'vj-accent').map((e) => e.at);
+  for (const r of runs.slice(1)) at(r).forEach((x, i) => assert.ok(Math.abs(x - at(runs[0])[i]) < 0.25, `time ${x} vs ${at(runs[0])[i]}`));
+});
+
+// ---- tracks, six hours, rares ------------------------------------------------------------------------
+
+ok('a_new_track_is_a_new_part_and_jumps_through_the_fade', () => {
+  const r = walk([{ kind: 'edm', seed: 3, bars: 40 }, { kind: 'edm', seed: 4, bars: 40 }]);
+  const fadeJumps = r.jumps.filter((j) => j.cover === 'fade');
+  assert.equal(fadeJumps.length, 1, 'one fade jump for the track change');
+  assert.ok(fadeJumps[0].index >= 0 && fadeJumps[0].index <= 3, `of the first 4 worlds: ${fadeJumps[0].index}`);
+  const parts = of(r.events, 'vj-part');
+  const nt = parts.find((e) => e.part === 'newtrack');
+  assert.ok(nt, 'a new track starts the newtrack part');
+  const after = parts.find((e) => e.at > nt.at);
+  const bar = (60 / songOf('edm', { seed: 4 }).bpm) * 4;
+  assert.ok(after.at - nt.at >= 4 * bar - 0.5, `newtrack lasts 4 bars: ${after.at - nt.at}`);
+  // the fresh-first world: the freshest of 4 by the memory
+  const mem = createMemory();
+  const w = (i) => 40 + i * 1.7;
+  const unseen = kindsOf(w(2));
+  for (let i = 0; i < 4; i++) if (i !== 2) for (const [cat, item] of Object.entries(kindsOf(w(i)))) mem.see(`world:${cat}`, item, 0);
+  void unseen;
+  const f = createFeed({ memory: mem });
+  const d = {
+    seed: 40, beat: 0, bpm: 120, section: 'intro', peak: 0, fade: 1, fadeDir: -1, trackFade: true, world: 0, still: false,
+    groove: { energy: 0.3, kick: 0, snare: 0, hat: 0 }, worldSeed: w,
+  };
+  const picked = [];
+  f.vj.step(1 / 30, { director: d, values: { loud: 0.4, flux: 0 }, events: [], level: 1, afford: ALL, wallMs: 0, jump: (i, c) => picked.push([i, c]) });
+  assert.deepEqual(picked, [[2, 'fade']], 'the world with the most unseen kinds');
+});
+
+ok('kinds_of_a_seed_are_names_and_stable', () => {
+  const k = kindsOf(31.25);
+  assert.deepEqual(Object.keys(k), ['land', 'archetype', 'sky', 'flora', 'water']);
+  for (const v of Object.values(k)) assert.equal(typeof v, 'string');
+  assert.deepEqual(kindsOf(31.25), k);
+  assert.notDeepEqual(kindsOf(31.25), kindsOf(77.01));
+  // only what the world seed decides: the palette is the track's pair (the cover or the text), not the world's
+  assert.equal('palette' in k, false);
+  // the sky is the mood it starts in: two values
+  const skies = new Set();
+  for (let i = 0; i < 60; i++) skies.add(kindsOf(i * 1.37 + 0.11).sky);
+  assert.equal(skies.size, 2);
+});
+
+/** A track of 180 s by hand for `d` (a director's state): intro, build, drop, break, drop, and what the
+ * director would say at each change (the section, a peak on each beat of a drop). */
+const SCRIPT = [
+  [0, 'intro', 0.3], [20, 'build', 0.5], [50, 'drop', 0.9], [100, 'break', 0.25], [130, 'drop', 0.9],
+];
+function playTracks(hours, {
+  memory, level = 1, afford = ALL, seed0 = 3, onEvent = null, every = 60, rate = 20, script = SCRIPT,
+}) {
+  const feed = createFeed({ memory });
+  const d = {
+    seed: 0, beat: 0, bpm: 120, section: 'intro', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+    groove: { energy: 0.3, kick: 0, snare: 0, hat: 0 }, worldSeed: (w) => d.base + w * 1.7,
+  };
+  const values = { loud: 0.6, flux: 0.3 };
+  const total = hours * 3600;
+  let beatsBefore = 0;
+  let t = 0;
+  let track = 0;
+  const tally = [];
+  for (let start = 0; start < total; start += 180, track++) {
+    d.base = seed0 + track * 3.7;
+    d.seed = d.base;
+    d.world = 0;
+    let first = true;
+    let at = 0;
+    for (let i = 0; i < 180 * rate; i++, at += 1 / rate, t += 1 / rate) {
+      const events = [];
+      if (first) { events.push({ type: 'reseed', seed: d.seed }); first = false; }
+      for (const [from, section, energy] of script) {
+        if (at >= from && at < from + 1 / rate) {
+          d.section = section;
+          d.groove.energy = energy;
+          events.push({ type: 'section', section, flash: section === 'drop' });
+        }
+      }
+      d.beat += 2 / rate;
+      d.peak = d.section === 'drop' ? 0.9 : 0;
+      if (d.section === 'drop' && Math.floor(d.beat) !== beatsBefore) events.push({ type: 'peak', flash: true });
+      beatsBefore = Math.floor(d.beat);
+      feed.vj.step(1 / rate, {
+        director: d, values, events, level, afford, wallMs: t * 1000, jump: (index) => { d.seed = d.worldSeed(index); d.world = index; },
+      });
+      if (Math.abs(t % every) < 0.5 / rate) memory.save();
+      for (const e of events) if (e.type.startsWith('vj-')) onEvent?.(e, t);
+      void tally;
+    }
+  }
+  return { seconds: t, feed };
+}
+
+ok('six_hours_of_tracks', () => {
+  const store = new Map();
+  const memory = createMemory({
+    store: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
+  });
+  const rares = [];
+  const bySwap = {};
+  const r = playTracks(6, {
+    memory,
+    onEvent: (e, t) => {
+      if (e.type === 'vj-swap') (bySwap[e.cat] ??= []).push(e.item);
+      for (const [cat, type] of [['moment', 'vj-moment'], ['warp', 'vj-warp'], ['hit', 'vj-hit']]) {
+        if (e.type === type && RARE[cat].includes(e.kind)) rares.push({ t, kind: e.kind });
+      }
+      if (e.type === 'vj-swap' && RARE[e.cat]?.includes(e.item)) rares.push({ t, kind: e.item });
+    },
+  });
+  assert.ok(r.seconds >= 6 * 3600 - 1, `six hours: ${r.seconds}`);
+  memory.save();
+  const saved = store.get(KEY);
+  assert.ok(saved.length < 8192, `memory serialises to ${saved.length} bytes`);
+  const doc = JSON.parse(saved);
+  const now = r.seconds * 1000;
+  for (const [cat, items] of Object.entries(doc.cats)) {
+    for (const [item, at] of Object.entries(items)) {
+      const rare = RARE[cat]?.includes(item);
+      assert.ok(now - at <= (rare ? TUNING.rareKeepMs : TUNING.keepMs) + 61000, `${cat}/${item} is ${(now - at) / 60000} min old`);
+    }
+  }
+  // every item of a swap category shows before one repeats
+  let checked = 0;
+  for (const cat of ['shot', 'lens', 'object', 'river', 'light']) {
+    // a rare item (the eclipse that becomes a black hole) comes on a big drop only: rounds are of the others
+    const items = bySwap[cat].filter((x) => !RARE[cat]?.includes(x));
+    const size = CATEGORIES[cat].filter((x) => !RARE[cat]?.includes(x)).length;
+    assert.ok(items.length >= size * 2, `${cat}: ${items.length} swaps of ${size}`);
+    for (let i = 0; i + size <= items.length; i += size) {
+      // a track's swaps run about 44 an hour for 42 items: the hour's memory frees an item at 61 min, so a round
+      // may repeat one at most
+      const distinct = new Set(items.slice(i, i + size)).size;
+      assert.ok(distinct >= size - 1, `${cat}: ${size - distinct} repeats before all ${size} showed (round ${i / size})`);
+      if (distinct === size) checked++;
+    }
+  }
+  assert.ok(checked >= 10, `rounds checked: ${checked}`);
+  // rares: eligible 5 min after the last, then a 0.5 chance a pick; the memory's two hours cap each of the five at three in six hours
+  assert.ok(rares.length >= 8 && rares.length <= 15, `rares in 6 h: ${rares.length}`);
+  for (let i = 1; i < rares.length; i++) assert.ok(rares[i].t - rares[i - 1].t >= 5 * 60 - 30, 'rares 5 min apart');
+  for (let i = 0; i < rares.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (rares[i].kind === rares[j].kind) assert.ok(rares[i].t - rares[j].t >= 2 * 3600 - 30, 'a rare is remembered for 2 h');
+    }
+  }
+});
+
+ok('a_rare_object_is_swapped_in_on_a_big_drop_only', () => {
+  const swaps = (script) => {
+    const items = [];
+    tuned({ rareChance: 1, rareAfterMs: 0 }, () => {
+      playTracks(1, {
+        memory: createMemory(), script, rate: 10, onEvent: (e) => { if (e.type === 'vj-swap' && e.cat === 'object') items.push(e.item); },
+      });
+    });
+    return items;
+  };
+  const rare = RARE.object;
+  assert.deepEqual(rare, ['eclipsehole']);
+  // drops of 0.3 are never big (the first drop is big at 0.7), so no rare object
+  const quiet = swaps([[0, 'intro', 0.3], [20, 'build', 0.3], [50, 'drop', 0.3], [100, 'break', 0.25], [130, 'drop', 0.3]]);
+  assert.ok(quiet.length >= 10, `object swaps ${quiet.length}`);
+  assert.ok(!quiet.some((x) => rare.includes(x)), 'no rare object on a drop that is not big');
+  const loud = swaps(SCRIPT);
+  assert.ok(loud.some((x) => rare.includes(x)), 'a big drop can bring it');
+});
+
+ok('the_memory_gates_rares_5_min_apart_with_a_chance_a_pick', () => {
+  // the gate, not the rate (the rate is six_hours_of_tracks's, the conductor's own picks); the memory alone: a pick every 45 s for 6 h, each a roll; a rare shows when rareOk says so
+  const mem = createMemory();
+  const roll = (() => { let a = 7; return () => { a = (Math.imul(a, 1103515245) + 12345) >>> 0; return a / 4294967296; }; })();
+  const shown = [];
+  for (let t = 0; t < 6 * 3600; t += 45) {
+    for (const [cat, list] of Object.entries(RARE)) {
+      const item = list[Math.floor(roll() * list.length)];
+      if (mem.rareOk(cat, item, t * 1000, roll())) {
+        mem.see(cat, item, t * 1000);
+        shown.push(t);
+        break;
+      }
+    }
+  }
+  assert.ok(shown.length >= 10 && shown.length <= 15, `${shown.length} rares in 6 h`);
+  assert.ok(shown[0] >= 300 && shown[0] <= 900, `the first rare comes 5 min after the start: ${shown[0]}`);
+  for (let i = 1; i < shown.length; i++) assert.ok(shown[i] - shown[i - 1] >= 300);
+  assert.equal(mem.rareOk('moment', 'bullet', 0, 0.99), true, 'only rare items are held back');
+  // not an item the hour's memory counts
+  assert.equal(HITS.includes('plug'), true);
+});
+
+// ---- the memory --------------------------------------------------------------------------------------
+
+ok('empty_memory_picks_the_seeded_first', () => {
+  const mem = createMemory();
+  assert.equal(mem.pick('shot', ['b', 'a', 'c'], 0), 'b');
+  assert.equal(mem.pick('shot', [], 0), undefined);
+  mem.see('shot', 'b', 1000);
+  assert.equal(mem.pick('shot', ['b', 'a', 'c'], 2000), 'a', 'unseen first, in the ranking');
+  mem.see('shot', 'a', 3000);
+  mem.see('shot', 'c', 4000);
+  assert.equal(mem.pick('shot', ['c', 'a', 'b'], 5000), 'b', 'all seen: the least recent');
+  assert.equal(mem.pick('shot', ['c', 'a', 'b'], 1000 + 3600 * 1000 + 1), 'b', 'an hour on b is unseen again (and first of the least recent)');
+  // a neutral V
+  assert.equal(createV().fresh('shot', ['x', 'y']), 'x');
+  // the VJ's V binds the memory and the wall clock
+  const vj = createVj({ memory: createMemory() });
+  assert.equal(vj.V.fresh('lens', ['p', 'q']), 'p');
+  vj.V.seen('lens', 'p');
+  assert.equal(vj.V.fresh('lens', ['p', 'q']), 'q');
+  vj.reset();
+  assert.equal(vj.V.fresh('lens', ['p', 'q']), 'q', 'reset keeps the binding');
+  // the same seed, the same first swap; another seed another
+  const first = (seed) => of(walk([{ kind: 'edm', seed: 3 }], { seed }).events, 'vj-swap').slice(0, 3).map((e) => e.item).join();
+  assert.equal(first(12.34), first(12.34));
+  assert.notEqual(first(12.34), first(88.2));
+});
+
+ok('memory_survives_bad_storage', () => {
+  const stores = {
+    throwingGet: { getItem() { throw new Error('denied'); }, setItem() {} },
+    throwingSet: { getItem: () => null, setItem() { throw new Error('quota'); } },
+    corrupt: { getItem: () => '{not json', setItem() {} },
+    wrongShape: { getItem: () => JSON.stringify({ v: 1, cats: [1, 2], rare: 'x' }), setItem() {} },
+    wrongVersion: { getItem: () => JSON.stringify({ v: 2, cats: { shot: { skim: 1 } } }), setItem() {} },
+    junkEntries: { getItem: () => JSON.stringify({ v: 1, cats: { shot: { skim: 'x', orbit: null, dolly: 5 }, lens: 3 }, rare: null }), setItem() {} },
+    absent: null,
+    empty: { getItem: () => null, setItem() {} },
+  };
+  for (const [name, store] of Object.entries(stores)) {
+    const mem = createMemory({ store });
+    mem.load();
+    mem.see('shot', 'skim', 100);
+    mem.save();
+    assert.equal(typeof mem.size(), 'number', name);
+    assert.ok(['skim', 'orbit'].includes(mem.pick('shot', ['skim', 'orbit'], 200)), name);
+    if (name !== 'junkEntries') assert.equal(mem.pick('shot', ['skim', 'orbit'], 200), 'orbit', `${name}: the seen one waits`);
+  }
+  const junk = createMemory({ store: stores.junkEntries });
+  junk.load();
+  assert.equal(junk.size(), 1, 'only the number entry survives');
+});
+
+ok('memory_survives_a_reload', () => {
+  const db = new Map();
+  const store = { getItem: (k) => db.get(k) ?? null, setItem: (k, v) => db.set(k, v) };
+  const a = createMemory({ store });
+  a.see('lens', 'ikeda', 1000);
+  a.see('lens', 'glyphs', 2000);
+  a.see('moment', 'planet', 3000);
+  a.save();
+  assert.equal(JSON.parse(db.get(KEY)).v, 1);
+  const b = createMemory({ store });
+  b.load();
+  assert.equal(b.size(), 3);
+  assert.equal(b.pick('lens', ['ikeda', 'glyphs', 'matrix'], 4000), 'matrix');
+  assert.equal(b.pick('lens', ['ikeda', 'glyphs'], 4000), 'ikeda', 'the least recent of the seen');
+  assert.equal(b.rareOk('moment', 'planet', 4000, 0), false, 'the rare remembered through the reload');
+  assert.equal(b.rareOk('moment', 'screens', 4000, 0), false, '5 min after the last rare, whichever');
+  assert.equal(b.rareOk('moment', 'screens', 3000 + TUNING.rareAfterMs + 1, 0.4), true);
+  assert.equal(b.rareOk('moment', 'screens', 3000 + TUNING.rareAfterMs + 1, 0.6), false, 'then a 0.5 chance');
+  // an hour on, the ordinary ones are forgotten at the next save, the rare one is kept for two
+  b.see('lens', 'matrix', 3 * 3600 * 1000);
+  b.save();
+  const doc = JSON.parse(db.get(KEY));
+  assert.deepEqual(Object.keys(doc.cats), ['lens'], 'planet is 3 h old and gone too');
+  assert.deepEqual(Object.keys(doc.cats.lens), ['matrix']);
+  const c = createMemory({ store });
+  c.see('moment', 'planet', 0);
+  c.pick('shot', ['a'], 90 * 60 * 1000);
+  c.save();
+  assert.ok(JSON.parse(db.get(KEY)).cats.moment, 'a rare is kept 2 h');
+});
+
+// ---- the whole-release review's fixes (0.43.0 R.2a fix 1) ------------------------------------------------
+
+/** A director by hand whose set alternates the ground and `abstract` (world 0 the ground; `only`: every world
+ * `abstract`), shown as `kind`. */
+function setDirector({
+  seed = 5, abstract = 'sky', kind = 'ground', only = false,
+} = {}) {
+  return {
+    seed, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+    worldKind: kind, groove: { energy: 0.5, kick: 0, snare: 0, hat: 0 },
+    worldSeed: (w) => seed + w * 1.3,
+    worldAt: (w) => ({ kind: only || w % 2 ? abstract : 'ground', seed: seed + w * 1.3 }),
+  };
+}
+
+/** `vj` stepped over `d` for `seconds` at 30 a second (the drop entries `sections` gives by time); returns the
+ * events with their time and the jumps. */
+function drive(vj, d, seconds, { sections = null, flux = 0.6, level = 1, afford = ALL } = {}) {
+  const out = [];
+  const jumps = [];
+  for (let i = 0; i < Math.round(seconds * 30); i++) {
+    const t = i / 30;
+    d.beat += (1 / 30) * 2;
+    if (sections) d.section = sections(t);
+    const events = [];
+    if (i % 15 === 0) events.push({ type: 'peak' });
+    vj.step(1 / 30, {
+      director: d, values: { loud: 0.6, flux }, events, level, afford, wallMs: t * 1000,
+      jump: (index, cover) => jumps.push({ index, cover, at: t }),
+    });
+    for (const e of events) out.push({ at: t, ...e });
+  }
+  return { out, jumps };
+}
+
+/** Build, drop and break, 16 s each, over and over. */
+const cycle = (t) => ['build', 'drop', 'break'][Math.floor(t / 16) % 3];
+
+ok('no_blackout_where_the_world_hides_the_beacons', () => {
+  const moments = (kind) => tuned(BOLD, () => {
+    const all = [];
+    for (let seed = 1; seed <= 12; seed++) {
+      const vj = createVj({ seed });
+      const d = setDirector({ seed, kind, abstract: kind === 'ground' ? 'sky' : kind });
+      all.push(...of(drive(vj, d, 240, { sections: cycle }).out, 'vj-moment').map((e) => e.kind));
+    }
+    return all;
+  });
+  const ground = moments('ground');
+  assert.ok(ground.includes('blackout'), `the ground picks a blackout (${ground.length} moments)`);
+  const tunnel = moments('tunnel');
+  assert.ok(tunnel.length > 20, `the tunnel picks moments: ${tunnel.length}`);
+  assert.ok(!tunnel.includes('blackout'), 'no blackout in the tunnel, which hides the beacons');
+});
+
+ok('a_forced_world_reaches_the_journey_pick', () => {
+  const journeys = (world) => {
+    let count = 0;
+    let warps = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      const feed = createFeed({ world });
+      const d = setDirector({ seed, abstract: 'sky', only: true });
+      const { out } = tuned({ ...BOLD, momentMeanS: 1e6 }, () => drive(feed.vj, d, 200, { sections: cycle }));
+      count += of(out, 'vj-journey').length;
+      warps += of(out, 'vj-warp').length;
+    }
+    return { count, warps };
+  };
+  assert.ok(journeys(null).count > 0, 'from the ground the set (every world the sky) climbs');
+  const forced = journeys('tunnel');
+  assert.equal(forced.count, 0, 'a forced tunnel runs no journey of the set (every world is the tunnel)');
+  assert.ok(forced.warps > 0, 'its world changes are warps');
+});
+
+ok('the_world_choice_numbers_are_in_the_tuning_table', () => {
+  for (const key of ['kindFresh', 'othersFresh', 'groundLean']) assert.equal(typeof TUNING[key], 'number', key);
+  // the ground's lean decides between the ground and an abstract world: none, every change goes abstract
+  const kinds = (groundLean) => tuned({ ...BOLD, groundLean }, () => {
+    const got = [];
+    for (let seed = 1; seed <= 6; seed++) {
+      const d = setDirector({ seed, abstract: 'space' });
+      const { jumps } = drive(createVj({ seed }), d, 120, { sections: cycle });
+      got.push(...jumps.map((j) => d.worldAt(j.index).kind));
+    }
+    return got;
+  });
+  const abstract = kinds(0);
+  const ground = kinds(1e9);
+  assert.ok(abstract.length > 0 && abstract.every((k) => k === 'space'), `groundLean 0: ${abstract}`);
+  assert.ok(ground.length > 0 && ground.every((k) => k === 'ground'), `groundLean 1e9: ${ground}`);
+});
+
+/** Crazy moments over `kinds` of the song fixtures, one track after another: `{ minutes, at: [seconds] }`. */
+function momentsOver(kinds, rounds) {
+  const songs = [];
+  for (let r = 0; r < rounds; r++) {
+    kinds.forEach((kind, i) => songs.push({ kind, seed: 1 + r * kinds.length + i, bars: kind === 'edm' ? null : 90 }));
+  }
+  const r = walk(songs, { rate: 10 });
+  return { minutes: r.seconds / 60, at: of(r.events, 'vj-moment').map((e) => e.at), events: r.events };
+}
+
+const MIX = ['edm', 'flat', 'dense', 'edm', 'calm', 'flat', 'edm', 'dense'];
+let threeHours = null;
+/** The production tuning over about 3 h of the fixture mix (once). */
+const evening = () => { threeHours ??= momentsOver(MIX, 8); return threeHours; };
+
+ok('crazy_moments_come_about_once_a_minute_at_least_20_s_apart_seeded', () => {
+  const mix = momentsOver(['edm', 'flat', 'dense', 'edm', 'calm', 'flat', 'edm', 'dense'], 2);
+  const perMin = mix.at.length / mix.minutes;
+  assert.ok(perMin > 0.7 && perMin < 1.3, `${mix.at.length} moments in ${mix.minutes.toFixed(0)} min: ${perMin.toFixed(2)} a minute`);
+  const gaps = mix.at.slice(1).map((t, i) => t - mix.at[i]);
+  assert.ok(Math.min(...gaps) >= 20, `the least gap is ${Math.min(...gaps).toFixed(1)} s`);
+  // randomly spaced: the gaps are not one number
+  assert.ok(new Set(gaps.map((g) => Math.round(g / 5))).size >= 5, 'the spacing is random');
+  assert.deepEqual(momentsOver(['edm', 'flat', 'dense', 'edm', 'calm', 'flat', 'edm', 'dense'], 2).at, mix.at, 'the same every run');
+  // a calm track has fewer, a loud dense one a bit more
+  const calm = momentsOver(['calm', 'calm', 'calm', 'calm'], 1);
+  const loud = momentsOver(['edm', 'dense', 'edm', 'dense'], 1);
+  assert.ok(calm.at.length / calm.minutes < loud.at.length / loud.minutes, `calm ${calm.at.length / calm.minutes} loud ${loud.at.length / loud.minutes}`);
+});
+
+ok('never_two_crazy_in_a_row', () => {
+  const { events } = evening();
+  const list = events.filter((e) => ['vj-moment', 'vj-hit', 'vj-warp', 'vj-journey'].includes(e.type));
+  let bare = 0;
+  let pairs = 0;
+  for (let i = 1; i < list.length; i++) {
+    if (list[i].type !== 'vj-moment' || list[i - 1].type !== 'vj-moment') continue;
+    pairs++;
+    // no warp, hit or journey between: only after the due moment waited its whole bound out
+    const wait = list[i].at - list[i - 1].at;
+    assert.ok(wait >= TUNING.momentGapS + TUNING.momentWaitS, `two moments ${wait.toFixed(1)} s apart with no other surprise between (t ${list[i].at.toFixed(0)})`);
+    bare++;
+  }
+  const moments = list.filter((e) => e.type === 'vj-moment').length;
+  assert.ok(moments > 100, `moments: ${moments}`);
+  assert.ok(bare < moments / 2, `most moments follow another kind of surprise: ${pairs} of ${moments} do not`);
+});
+
+ok('warps_over_3_h_are_at_least_1_3_x_the_base_28', () => {
+  const { events, minutes } = evening();
+  assert.ok(minutes >= 175, `about 3 h: ${minutes}`);
+  const warps = of(events, 'vj-warp').length;
+  const changes = warps + of(events, 'vj-journey').length;
+  assert.ok(changes >= 1.3 * 28, `world changes (warps and journeys) over 3 h: ${changes} (${warps} warps) >= ${1.3 * 28}`);
+  // moments and hits do not starve them: the rate holds beside them
+  const perMin = of(events, 'vj-moment').length / minutes;
+  assert.ok(perMin >= 0.7 && perMin <= 1.3, `${perMin.toFixed(2)} moments a minute`);
+  // the warps' bucket is its own: its table is named
+  for (const key of ['cap', 'start', 'refillBase', 'refillGain']) assert.equal(typeof TUNING.warp[key], 'number', key);
+  for (const key of ['momentWaitS', 'warpGapS', 'warpMeanS']) assert.equal(typeof TUNING[key], 'number', key);
+});
+
+ok('the_rare_specials_are_eligible_5_min_after_the_last_then_half_the_picks', () => {
+  assert.equal(TUNING.rareAfterMs, 5 * 60 * 1000);
+  assert.equal(TUNING.rareChance, 0.5);
+  const mem = createMemory();
+  mem.see('moment', 'planet', 1000);
+  assert.equal(mem.rareOk('hit', 'plug', 1000 + 5 * 60 * 1000 - 1, 0), false, 'not before 5 min');
+  assert.equal(mem.rareOk('hit', 'plug', 1000 + 5 * 60 * 1000, 0.49), true, 'at 5 min, a roll under a half');
+  assert.equal(mem.rareOk('hit', 'plug', 1000 + 5 * 60 * 1000, 0.5), false);
+  assert.equal(mem.rareOk('moment', 'planet', 1000 + 5 * 60 * 1000, 0), false, 'and the memory of the item stays');
+});
+
+ok('a_drop_that_changes_the_world_marks_seen_only_the_swing_it_shows', () => {
+  const memory = createMemory();
+  const seen = [];
+  const see = memory.see.bind(memory);
+  memory.see = (cat, item, at) => {
+    seen.push({ cat, item });
+    return see(cat, item, at);
+  };
+  const vj = createVj({ seed: 5, memory });
+  const d = setDirector({ seed: 5, abstract: 'space' });
+  const swing = new Set(['shot', 'lens', 'object', 'river', 'light']);
+  tuned({ ...BOLD, momentMeanS: 1e6 }, () => {
+    drive(vj, d, 10);
+    seen.length = 0;
+    d.section = 'drop';
+    const entry = drive(vj, d, 0.1);
+    assert.equal(of(entry.out, 'vj-warp').length + of(entry.out, 'vj-journey').length, 1, 'the drop changes the world');
+    assert.deepEqual(seen.filter((e) => swing.has(e.cat)), [], 'nothing of the swing is seen before the switch');
+    const after = drive(vj, d, 4);
+    assert.equal(after.jumps.length, 1, 'the switch');
+    const swaps = of(after.out, 'vj-swap');
+    assert.ok(swaps.length >= 2, `the swing: ${swaps.length}`);
+    assert.ok(swaps.every((e) => e.at === after.jumps[0].at), 'shown in the switch\'s step');
+    assert.deepEqual(seen.filter((e) => swing.has(e.cat)).map((e) => `${e.cat}:${e.item}`),
+      swaps.map((e) => `${e.cat}:${e.item}`), 'seen are the swaps shown');
+  });
+});
+
+ok('the_conductors_steps_allocate_nothing', () => {
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js', import.meta.url), 'utf8');
+  // what runs every step (ageEffects ends a journey, a warp, a moment; endAll every step at Still and reduced motion)
+  const found = [];
+  for (const name of ['ageEffects', 'endAll', 'clearJourney', 'endDrift', 'clearSlot', 'performOwed', 'swingNow']) {
+    const body = helperBody(src, name);
+    if (body === null) found.push(`${name} not found`);
+    else for (const w of allocations(body)) found.push(`${w} in ${name}`);
+  }
+  assert.deepEqual(found, []);
+  // and the scan sees an escaping literal
+  assert.deepEqual(allocations("  chain = [];\n  run.step(1, { from: 1 });"), ['an array literal', 'an object literal']);
+});
+
+console.log(`${n} ok`);

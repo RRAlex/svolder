@@ -224,18 +224,32 @@ pub(crate) static THEMES: &[Theme] = &[
             js "debug.js", js "debug-wire.js", js "tier-probe.js",
             js "features.js", js "director.js", js "cues.js", js "history.js",
             js "scope.js", js "scope-fixture.js", js "palette.js", js "rng.js", js "pointer.js",
-            js "layers/sky.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js",
+            js "layers/sky.js", js "layers/sky-kinds.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js",
             js "layers/land-morph.js", // 0.41.0 3.1 hook
-            js "layers/flora.js",
-            js "layers/beacons.js", js "layers/hero.js", js "layers/particles.js",
+            js "layers/land-types.js", // 0.43.0 2.2b hook
+            js "layers/flora.js", js "layers/flora-kinds.js", js "layers/water-kinds.js", // 0.43.0 2.1 hook
+            js "layers/beacons.js", js "layers/beacon-kinds.js", js "layers/hero.js", js "layers/particles.js",
             js "layers/hero-life.js", // 0.41.0 2.2 hook
             js "layers/marks.js", js "layers/marks-plan.js",
             js "layers/river-pulse.js",
             js "layers/light-rig.js", // 0.41.0 4.2 hook
             js "layers/objects.js", js "layers/objects-plan.js",
+            js "layers/objects/space.js", js "layers/objects/fire.js", js "layers/objects/flyers.js", // 0.43.0 3.1 hook
+            js "layers/objects/art.js", js "layers/objects/film.js", js "layers/objects/lightshow.js",
+            js "layers/light-cue.js",
+            js "layers/objects/space-physics.js", js "layers/objects/space-draw.js", js "tsl/blackhole.js", // 0.43.0 3.6 hook
             js "layers/post.js",
             js "layers/lens.js", js "tsl/lens.js", // 0.41.0 2.4 hook
             js "tsl/lib.js", js "tsl/sprite.js", js "tsl/post.js",
+            js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js", // 0.43.0 1.1 hook
+            js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js",
+            js "vj/conductor.js", js "vj/timewarp.js", js "vj/journey.js", // 0.43.0 2.1 hook
+            js "tsl/tunnel.js", // 0.43.0 2.7 hook
+            js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js",
+            js "worlds/grid.js", js "worlds/mirror.js", js "worlds/data.js", // 0.43.0 2.1 hook
+            js "tsl/underwater.js", js "tsl/mirror.js", // 0.43.0 2.6 hook
+            js "worlds/looks.js", js "tsl/code-text.js", js "tsl/horizon.js", js "tsl/cover.js", // 0.43.0 L2.3 hook
+            js "layers/journey-cover.js", // 0.43.0 L2.3 hook
             js "draw/hud.js", js "draw/panel.js", js "draw/dash.js", js "draw/card.js",
             js "vendor/three.core.js", js "vendor/three.tsl.js", js "vendor/three.webgpu.js"
         ]

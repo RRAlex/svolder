@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The theme Void Garden's hero and particles layers in a browser, both tiers: every material
 compiles and the layers draw with no console error or warning, the bisect switches remove their
-pixels, each of the nine hero forms and each of the sculpture's ten draws a picture of its own, a
+pixels, each of the fourteen hero forms and each of the sculpture's fifteen draws a picture of its own, a
 morph trigger of the director changes the hero's readback, the particle counts follow the budget
 and the cap, the swarm's neighbour pass on WebGPU gives a known flock step's accelerations (a CPU
 reference) and is absent on WebGL2 with no error. A cell is one engine at one tier (as
@@ -11,7 +11,7 @@ a frame rate.
   every_material_compiles_and_draws       compileAsync of the scene, the layers draw, no console error or warning
   the_bisect_switches_remove_the_pixels   hero and particles off: the region's statistics change
   the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; the flat line with none
-  each_form_draws_its_own_picture         the nine forms (the sculpture's ten) differ from each other
+  each_form_draws_its_own_picture         the fourteen forms (the sculpture's fifteen) differ from each other
   a_morph_trigger_changes_the_hero        a director morph event: the readback moves
   the_wires_are_coloured_and_crisp        the wires keep the palette's hues (never white without a peak), the rim keeps its wire-to-body contrast
   the_life_stages_each_draw               seed, grow, whole, split (the children in one draw, shed by the budget), fuse, the dissolve as motes, gather, shrink
@@ -198,8 +198,8 @@ def the_scope_draws(b, cell):
 def each_form_draws_its_own_picture(b, cell):
     js(b, "h.layers.build(5); h.solo('hero', 'particles');")
     got = []
-    for f in range(9):
-        for sc in (range(10) if f == 8 else [0]):
+    for f in range(14):
+        for sc in (range(15) if f == 8 else [0]):
             s = js(b, f"""
               const plan = h.heroLayer().probe().state.plan;
               plan.to({f}); if ({f} === 8) plan.sculpt({sc});
@@ -207,7 +207,7 @@ def each_form_draws_its_own_picture(b, cell):
               const s = await h.read();
               return {{ lit: s.lit, places: s.places }};""")
             got.append({'f': f, 'sc': sc, **s})
-    check(f'[{cell}] all nine forms and all ten sculpture forms draw', len(got) == 18 and all(g['lit'] > 20 for g in got),
+    check(f'[{cell}] all fourteen forms and all fifteen sculpture forms draw', len(got) == 28 and all(g['lit'] > 20 for g in got),
           [g for g in got if g['lit'] <= 20])
     pics = {g['places'] for g in got}
     dup = [(g['f'], g['sc']) for g in got if [x['places'] for x in got].count(g['places']) > 1]
@@ -495,7 +495,7 @@ STILLS = [(5, 2), (11, 6), (23, 12)]
 
 def stills(b, cell, folder):
     """With WEB_CHECK_SHOTS=<folder>: the hero and the swarm at three fixed (seed, t), 960x600 on
-    the cell's tier, `hero-<seed>-<t>-<cell>.png`, the sculpture's ten forms and each stage of the
+    the cell's tier, `hero-<seed>-<t>-<cell>.png`, the sculpture's fifteen forms and each stage of the
     hero's life (`hero-stage-<stage>-<cell>.png`)."""
     js(b, """
       const c = h.gpu.renderer.domElement; c.width = 960; c.height = 600; h.gpu.size(960, 600);
@@ -504,7 +504,7 @@ def stills(b, cell, folder):
       h.solo('hero', 'particles'); return 1;""")
     os.makedirs(folder, exist_ok=True)
     for seed, t in STILLS + [(5, 'forms')]:
-        forms = ['sculpture-%d' % k for k in range(10)] if t == 'forms' else [None]
+        forms = ['sculpture-%d' % k for k in range(15)] if t == 'forms' else [None]
         for form in forms:
             js(b, f"""
               const T = {0 if t == 'forms' else t};

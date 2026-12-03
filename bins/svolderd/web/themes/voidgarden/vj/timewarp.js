@@ -1,0 +1,372 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The camera's time: a ring of the last 8 s of camera poses (30 a second), bullet time, stutter,
+// rewind, the planet pull and the warps' camera. The live camera is integrated from the feed, so
+// rewind and stutter replay the ring, not a closed form of the time. Pure: no DOM, no clock, and the
+// only randomness is the moment's own seed (rng.js).
+//
+//   createTimewarp()   `cam` and `u` (preallocated copies of the rig's camera and uniforms), `ring`
+//                      (the Float64Array of poses), `size` (the poses held) and
+//                      `step(dt, { cam, u, t, V, events, director, terrain, gapS })` -> `{ cam, u, t, dt }`:
+//                      what the layers are handed this draw. The object returned is the same each step.
+//                      With a neutral `V` (or none, or Motion Still) the copies equal the rig's field for
+//                      field and `t` and `dt` pass through. `events` are the step's: a `beat` event on an
+//                      even beat of the bar phase (`director.beat`, `director.bpm`) ends a half bar; a
+//                      `reseed` event empties the ring. `terrain` (`height(x, z)`) keeps the swing and the
+//                      dolly 1.3 above the ground. `gapS`: the page-clock seconds since the last step
+//                      (0 when unknown or the page was not away); a gap or a `dt` over 1 s empties the ring and ends a camera
+//                      moment on the live pose.
+//   RING_S, RING_HZ    the ring's length (s) and its pose rate (a second)
+//   SWING_PIVOT        the bullet's fallback pivot, units ahead along the view
+//   pickPivot, streakPeak   the bullet's subject and the streaks' amplitude over the warp (pure)
+//   `step`'s `subjects`: `{ hero, lights, beacons }` the sculpture, the shown objects' lights, the beacon bases
+//
+// A pose is x, y, z, the look point, fov, roll, then the ring clock, `t`, `u.time` and `u.gt` at it.
+// The ring records the live camera on every step except while a rewind replays it; a rewind's cut, a
+// gap and a reseed empty it. A stutter or a rewind that begins with under half a second in the ring is
+// the live pose for the whole moment. The moments follow `V.moment` (`kind`, `age`, `dur`, `seed`, `k`)
+// and the warps `V.warp` (`kind`, `age`, `dur`, `switchAt`, `seed`, `k`); when `V.moment` clears, the
+// next step is the live pose, a cut (the conductor ends a moment on a downbeat). `k` (the strength; Calm
+// sets 0.5; none set is 1) scales the swing, the climb, the punch, the dolly, the roll and the rewind's speed: the one
+// owner of Calm's halving.
+//   bullet    `t`, `u.time`, `u.gt` stay at their first values and `dt` is 0 while the camera swings
+//             180 to 270 degrees round a subject (`pickPivot`), the point SWING_PIVOT ahead without one
+//   stutter   `dt` 0; on each half bar (every second beat of the bar phase) the pose and the times jump
+//             back to the start of the last whole half bar and play on from there
+//   rewind    the ring played backwards at 2 to 4 times (at most the ring's span over the moment's
+//             length), `t` running back, `dt` 0
+//   planet    a climb to 80 to 120 units looking down
+//   streaks   the fov punches +20 degrees into the switch; portal: a dolly forward through the ring;
+//             fold: a roll, its side from `V.warp.seed`, peaking at `switchAt`
+
+import { mulberry } from '../rng.js';
+
+export const RING_S = 8;
+export const RING_HZ = 30;
+export const SWING_PIVOT = 24;
+/** The bullet's swing: degrees, the nearest subject it may circle (units) and the nearest it may be (units). */
+export const SWING_DEG = Object.freeze([180, 270]);
+export const SUBJECT_REACH = 70;
+export const SUBJECT_MIN = 6;
+
+/**
+ * The point a bullet circles: the nearest of the sculpture (`subjects.hero`, `{ x, y, z }` with a size
+ * `hs`), the shown objects' lights (`subjects.lights`, `{ pos, n }`, 4 floats a light) and the beacon bases
+ * (`subjects.beacons`, members with `x`, `z` and `y` or the ground) that lies between SUBJECT_MIN and
+ * SUBJECT_REACH from the camera (`cx`, `cy`, `cz`); with none, the point SWING_PIVOT ahead along (`fx`, `fz`).
+ * Writes `{ x, y, z, subject }` into `out` (`subject` false for the fallback) and returns it.
+ */
+export function pickPivot(cx, cy, cz, fx, fz, subjects, terrain, out) {
+  let best = SUBJECT_REACH * SUBJECT_REACH;
+  let found = false;
+  const min2 = SUBJECT_MIN * SUBJECT_MIN;
+  const test = (x, y, z) => {
+    const d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+    if (d2 < min2 || d2 >= best) return;
+    best = d2; found = true;
+    out.x = x; out.y = y; out.z = z;
+  };
+  const hero = subjects?.hero;
+  if (hero && hero.hs > 0.05) test(hero.x, hero.y, hero.z);
+  const lights = subjects?.lights;
+  if (lights) for (let i = 0; i < lights.n; i++) test(lights.pos[i * 4], lights.pos[i * 4 + 1], lights.pos[i * 4 + 2]);
+  const bs = subjects?.beacons;
+  if (bs) {
+    for (let i = 0; i < bs.length; i++) {
+      const m = bs[i];
+      test(m.x, Number.isFinite(m.y) ? m.y : Math.max(terrain ? terrain.height(m.x, m.z) : 0, 0), m.z);
+    }
+  }
+  out.subject = found;
+  if (!found) {
+    const len = Math.hypot(fx, fz) || 1;
+    out.x = cx + (fx / len) * SWING_PIVOT;
+    out.z = cz + (fz / len) * SWING_PIVOT;
+    out.y = NaN;
+  }
+  return out;
+}
+
+/** The streaks' amplitude (0 to 1): a fast rise to the switch (the square of the way there), then an eased
+ * return over the rest of the warp (`dur`), a half cosine, so the pull lets go over about a bar. */
+export function streakPeak(age, dur, switchAt) {
+  if (!(age > 0) || age >= dur) return 0;
+  const sw = Math.max(switchAt, 1e-3);
+  if (age < sw) return (age / sw) * (age / sw);
+  return 0.5 + 0.5 * Math.cos(Math.PI * clamp01((age - sw) / Math.max(dur - sw, 1e-3)));
+}
+
+/** Floats a pose takes in the ring (pose 0 to 7, ring clock 8, t 9, u.time 10, u.gt 11). */
+const STRIDE = 12;
+const SLOTS = RING_S * RING_HZ;
+/** A step this long (s) empties the ring. */
+const GAP_S = 1;
+/** Poses the ring needs before a stutter or a rewind replays it (half a second). */
+const MIN_POSES = RING_HZ / 2;
+const PUNCH_FOV = 20;
+const DOLLY = 22;
+const FOLD_ROLL = 0.45;
+/** The camera's least height over the ground during a swing or a dolly. */
+const GROUND_CLEAR = 1.3;
+
+/** `from`'s fields copied into `to` (the same keys each time: nothing is allocated). */
+function copy(from, to) {
+  for (const key in from) to[key] = from[key];
+  return to;
+}
+
+function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+const smooth = (x) => {
+  const c = clamp01(x);
+  return c * c * (3 - 2 * c);
+};
+const isCamera = (kind) => kind === 'bullet' || kind === 'stutter' || kind === 'rewind' || kind === 'planet';
+
+export function createTimewarp() {
+  const cam = {};
+  const u = {};
+  const out = {
+    cam, u, t: 0, dt: 0,
+  };
+  const ring = new Float64Array(SLOTS * STRIDE);
+  const at = new Float64Array(STRIDE); // a pose read from the ring
+  const start = new Float64Array(STRIDE); // a moment's first live pose and times
+  const ev = {
+    head: 0, size: 0, clock: 0, acc: 0, evenAt: 0, evens: 0, bpm: 120,
+  };
+  // the moment in force: its kind, the last age seen, its seeded numbers and its replay position
+  const act = {
+    kind: null, lastAge: 0, swing: 0, dir: 1, speed: 1, top: 0, rp: 0, loopStart: 0, pivotX: 0, pivotY: NaN, pivotZ: 0, pass: false,
+    wKind: null, wSeed: NaN, wAge: 0, side: 1,
+  };
+  const pivot = { x: 0, y: 0, z: 0, subject: false };
+
+  /** The pose at ring clock `r`, between the two poses either side of it, into `at`. */
+  function sampleAt(r) {
+    const newest = (ev.head + SLOTS - 1) % SLOTS;
+    let found = -1;
+    for (let k = 0; k < ev.size; k++) {
+      const idx = (newest - k + SLOTS) % SLOTS;
+      if (ring[idx * STRIDE + 8] <= r) { found = k; break; }
+    }
+    if (found < 0) found = ev.size - 1;
+    const a = ((newest - found + SLOTS) % SLOTS) * STRIDE;
+    if (found === 0 || ring[a + 8] >= r) {
+      for (let i = 0; i < STRIDE; i++) at[i] = ring[a + i];
+      return;
+    }
+    const b = ((newest - found + 1 + SLOTS) % SLOTS) * STRIDE;
+    const w = clamp01((r - ring[a + 8]) / (ring[b + 8] - ring[a + 8]));
+    for (let i = 0; i < STRIDE; i++) at[i] = ring[a + i] + (ring[b + i] - ring[a + i]) * w;
+    // the roll along the shortest arc: a barrel's turn ends with a drop of a whole turn
+    at[7] = ring[a + 7] + (ring[b + 7] - ring[a + 7] - 2 * Math.PI * Math.round((ring[b + 7] - ring[a + 7]) / (2 * Math.PI))) * w; // 0.43.0 3.9 hook
+  }
+
+  const newestClock = () => ring[((ev.head + SLOTS - 1) % SLOTS) * STRIDE + 8];
+  const oldestClock = () => ring[((ev.head + SLOTS - ev.size) % SLOTS) * STRIDE + 8];
+
+  function empty() {
+    ev.size = 0; ev.head = 0; ev.evens = 0; ev.acc = 1 / RING_HZ;
+  }
+
+  function record(c, k, t) {
+    const a = ev.head * STRIDE;
+    ring[a] = c.x; ring[a + 1] = c.y; ring[a + 2] = c.z;
+    ring[a + 3] = c.lookX; ring[a + 4] = c.lookY; ring[a + 5] = c.lookZ;
+    ring[a + 6] = c.fov; ring[a + 7] = c.roll;
+    ring[a + 8] = ev.clock; ring[a + 9] = t; ring[a + 10] = k.time; ring[a + 11] = k.gt;
+    ev.head = (ev.head + 1) % SLOTS;
+    if (ev.size < SLOTS) ev.size++;
+  }
+
+  /** A pose read from the ring, into the output (and the times). */
+  function play(withTimes) {
+    cam.x = at[0]; cam.y = at[1]; cam.z = at[2];
+    cam.lookX = at[3]; cam.lookY = at[4]; cam.lookZ = at[5];
+    cam.fov = at[6]; cam.roll = at[7];
+    if (withTimes) {
+      out.t = at[9]; u.time = at[10]; u.gt = at[11];
+    }
+  }
+
+  function begin(V, input, calmF, kind) {
+    act.kind = kind;
+    const r = mulberry(Math.floor(V.moment.seed * 4096) + 17);
+    act.pass = (kind === 'rewind' || kind === 'stutter') && ev.size < MIN_POSES;
+    const c = input.cam;
+    start[0] = c.x; start[1] = c.y; start[2] = c.z;
+    start[3] = c.lookX; start[4] = c.lookY; start[5] = c.lookZ;
+    start[6] = c.fov; start[7] = c.roll;
+    start[9] = input.t; start[10] = input.u.time; start[11] = input.u.gt;
+    if (kind === 'bullet') {
+      act.swing = ((SWING_DEG[0] + (SWING_DEG[1] - SWING_DEG[0]) * r()) * Math.PI / 180) * calmF;
+      act.dir = r() < 0.5 ? -1 : 1;
+      pickPivot(c.x, c.y, c.z, c.lookX - c.x, c.lookZ - c.z, input.subjects, input.terrain, pivot);
+      act.pivotX = pivot.x;
+      act.pivotY = pivot.subject ? pivot.y : NaN;
+      act.pivotZ = pivot.z;
+    } else if (kind === 'rewind') {
+      const span = ev.size ? newestClock() - oldestClock() : 0;
+      act.speed = Math.min((2 + 2 * r()) * calmF, span / Math.max(V.moment.dur, 1e-3));
+      act.rp = ev.size ? newestClock() : 0;
+    } else if (kind === 'stutter') {
+      act.rp = ev.size ? newestClock() : 0;
+      // the last whole half bar: two beats long, ending where the current half bar began
+      const spb = 60 / (input.director?.bpm > 0 ? input.director.bpm : ev.bpm);
+      const d = input.director;
+      const since = d && Number.isFinite(d.beat)
+        ? (d.beat - 2 * Math.floor(d.beat / 2)) * spb
+        : (ev.evens > 0 ? ev.clock - ev.evenAt : 0);
+      act.loopStart = ev.size ? Math.max(newestClock() - since - 2 * spb, oldestClock()) : 0;
+    } else {
+      act.top = 80 + 40 * r();
+    }
+  }
+
+  let terrain = null;
+  /** The least height at (x, z): GROUND_CLEAR over the land, never under 0; -Infinity without land. */
+  const floorAt = (x, z) => (terrain ? Math.max(terrain.height(x, z), 0) + GROUND_CLEAR : -Infinity);
+
+  function swing(V) {
+    const th = act.dir * act.swing * smooth(V.moment.age / Math.max(V.moment.dur, 1e-3));
+    const dx = start[0] - act.pivotX;
+    const dz = start[2] - act.pivotZ;
+    const cs = Math.cos(th);
+    const sn = Math.sin(th);
+    cam.x = act.pivotX + dx * cs - dz * sn;
+    cam.z = act.pivotZ + dx * sn + dz * cs;
+    cam.y = Math.max(start[1], floorAt(cam.x, cam.z));
+    cam.lookX = act.pivotX;
+    cam.lookY = Number.isFinite(act.pivotY) ? act.pivotY : start[4];
+    cam.lookZ = act.pivotZ;
+    out.t = start[9];
+    u.time = start[10];
+    u.gt = start[11];
+    out.dt = 0;
+  }
+
+  function climb(V, input, calmF) {
+    const e = smooth(V.moment.age / Math.max(V.moment.dur * 0.4, 1e-3));
+    const c = input.cam;
+    const h = c.y + (act.top - start[1]) * calmF * e;
+    cam.y = h;
+    cam.lookX = c.lookX + (c.x - c.lookX) * e;
+    cam.lookY = c.lookY * (1 - e);
+    cam.lookZ = c.lookZ + (c.z - 4 - c.lookZ) * e;
+  }
+
+  /** The warps' camera on the live pose: `p` rises to 1 at the switch and falls away after it. */
+  function warp(W, calmF) {
+    if (W.kind !== act.wKind || W.seed !== act.wSeed || W.age + 1e-9 < act.wAge) {
+      const seed = Number.isFinite(W.seed) ? W.seed : 0;
+      const f = seed * 0.37;
+      act.side = Math.cos((f - Math.floor(f)) * 2 * Math.PI) >= 0 ? 1 : -1;
+      act.wKind = W.kind; act.wSeed = W.seed;
+    }
+    act.wAge = W.age;
+    const sw = W.switchAt > 0 ? W.switchAt : W.dur * 0.5;
+    const p = W.kind === 'streaks' ? streakPeak(W.age, W.dur, sw)
+      : W.age < sw ? (W.age / sw) * (W.age / sw) : Math.exp(-(W.age - sw) * 6);
+    if (W.kind === 'streaks') {
+      cam.fov += PUNCH_FOV * calmF * p;
+    } else if (W.kind === 'portal') {
+      const fx = cam.lookX - cam.x;
+      const fy = cam.lookY - cam.y;
+      const fz = cam.lookZ - cam.z;
+      const len = Math.hypot(fx, fy, fz) || 1;
+      const d = (DOLLY * calmF * p) / len;
+      cam.x += fx * d; cam.y += fy * d; cam.z += fz * d;
+      cam.lookX += fx * d; cam.lookY += fy * d; cam.lookZ += fz * d;
+      const lift = floorAt(cam.x, cam.z) - cam.y;
+      if (lift > 0) { cam.y += lift; cam.lookY += lift; }
+    } else if (W.kind === 'fold') {
+      const after = Math.max(W.dur - sw, 1e-3);
+      const bump = W.age < sw ? Math.sin((Math.PI / 2) * (W.age / sw)) : Math.cos((Math.PI / 2) * clamp01((W.age - sw) / after));
+      cam.roll += act.side * FOLD_ROLL * calmF * bump;
+    }
+  }
+
+  return {
+    cam,
+    u,
+    ring,
+    get size() { return ev.size; },
+    step(dt, input) {
+      copy(input.cam, cam);
+      copy(input.u, u);
+      out.t = input.t;
+      out.dt = dt;
+      terrain = input.terrain ?? null;
+      const V = input.V;
+      const live = V && V.level > 0;
+      const kind = live ? V.moment.kind : null;
+      const rewinding = act.kind === 'rewind' && kind === 'rewind';
+      // a rewind's cut: the ring it replayed is spent
+      if (act.kind === 'rewind' && !rewinding) empty();
+      ev.clock += dt;
+      ev.acc += dt;
+      const gap = dt > GAP_S || input.gapS > GAP_S;
+      if (gap) {
+        empty();
+        act.kind = isCamera(kind) ? kind : null;
+        act.pass = true;
+        act.lastAge = live ? V.moment.age : 0;
+      }
+      let half = false;
+      const events = input.events;
+      if (events) {
+        const d = input.director;
+        for (let i = 0; i < events.length; i++) {
+          const e = events[i];
+          if (e.type === 'reseed') {
+            empty();
+            act.pass = true;
+          } else if (e.type === 'beat') {
+            if (e.bpm > 0) ev.bpm = e.bpm;
+            const even = d && Number.isFinite(d.beat) ? Math.round(d.beat) % 2 === 0 : e.beat % 2 === 0;
+            if (even) {
+              ev.evenAt = ev.clock; ev.evens++;
+              half = true;
+            }
+          }
+        }
+      }
+      // the live camera is recorded at 30 a second, except while a rewind replays the ring
+      if (ev.acc >= 1 / RING_HZ - 1e-6) {
+        ev.acc -= 1 / RING_HZ;
+        if (ev.acc > 1 / RING_HZ) ev.acc = 0;
+        if (!rewinding || act.pass) record(input.cam, input.u, input.t);
+      }
+      if (!live) {
+        act.kind = null;
+        return out;
+      }
+      const calmF = V.moment.k ?? 1;
+      if (!isCamera(kind)) {
+        act.kind = null;
+        if (V.warp.kind) warp(V.warp, V.warp.k ?? 1);
+        return out;
+      }
+      if (!gap && (kind !== act.kind || V.moment.age + 1e-9 < act.lastAge)) begin(V, input, calmF, kind);
+      act.lastAge = V.moment.age;
+      if (act.pass) return out;
+      if (kind === 'bullet') {
+        swing(V);
+      } else if (kind === 'planet') {
+        climb(V, input, calmF);
+      } else if (ev.size > 0) {
+        if (kind === 'rewind') {
+          act.rp = Math.max(act.rp - act.speed * dt, oldestClock());
+        } else if (half) {
+          act.rp = act.loopStart;
+        } else {
+          act.rp = Math.min(act.rp + dt, newestClock());
+        }
+        out.dt = 0;
+        sampleAt(act.rp);
+        play(true);
+      }
+      return out;
+    },
+  };
+}

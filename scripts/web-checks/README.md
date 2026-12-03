@@ -310,7 +310,10 @@ repository. Outside a git checkout the gate runs and says it could not tell.
   exactly once in the file it names; needs only python3 (`make web-snippets`, part of `make check`).
 - `node-list.py`: fails when a `node/*.mjs` harness is missing from `run-all.sh`'s node list or a listed
   name has no file (the helpers other harnesses import are named in it, each with its reason); run by
-  `make web-snippets` too.
+  `make web-snippets` too. It also reads the two `browser_checks=(...)` lists: a word after a closing
+  `)` (bash runs it as a command and the array stays empty), a name with no script and a
+  `voidgarden_*.py` check left out fail it; `run-all.sh` runs it first (`--browser-list`) and stops
+  when the list it built is shorter than the one written.
 - `node/model.mjs`: the smoke's model (`smoke-model.js`): the rhythm, the sources' strength, the
   palette, the haze, the scroll push, bad input.
 - `node/notes.mjs`: the notes' numbers: the agitation measure, the gate, the settle watch, volume

@@ -300,6 +300,19 @@ ok('layout_and_traces_allocate_nothing_a_frame', () => {
   assert.equal(stats, ribbon.stats);
 });
 
+ok('layout_boxes_no_number_in_its_loops_a_builtin_call_or_a_destructured_array_would', () => {
+  // in Chromium's V8, Math.hypot is a builtin call that boxes its two numbers and its result for each of
+  // the 1536 points (~70 KiB a draw), and an array destructuring makes an iterator: the layout takes a
+  // square root and reads the reach by index
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/scope.js', import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('export function layout('), src.indexOf('\n}\n', src.indexOf('export function layout(')));
+  assert.ok(body.length > 1000, 'the layout is found');
+  assert.ok(!/Math\.hypot\(/.test(body), 'no Math.hypot in the layout');
+  assert.ok(!/const \[/.test(body), 'no array destructuring in the layout');
+  assert.ok(!/\?\? \[/.test(body), 'no array literal made per call');
+  assert.ok(/Math\.sqrt\(dx \* dx \+ dy \* dy\)/.test(body), 'the stroke\'s length is a square root');
+});
+
 ok('the_placements_draw_apart_and_the_head_is_the_brightest', () => {
   const sc = traceSet();
   const ribbon = createRibbon();

@@ -10,12 +10,17 @@
 // scene (neither WebGPU nor WebGL2 gives a context) the scene is a still of the valley with a
 // quiet line, the feed goes on at the Still pace and the HUD and the dash work.
 //
-//   createFeed({ place })  the feed's runtime without a page: `hello`, `push`, `capture`, `step`
-//                         (`place` forces the scope's placement)
+//   createFeed({ place, force, memory })  the feed's runtime without a page: `hello`, `push`,
+//                         `capture`, `step` (`place` forces the scope's placement; `force` is the
+//                         address's VJ words and `memory` the VJ's, see vj/conductor.js); its step
+//                         steps the live VJ after the director and returns its `V` as `vj`
+//   createHoldGuard()     the guard of the held draws: `skip(held, seconds)` is true for a draw to
+//                         skip (a held picture), never for more than 4 draws in a row, almost never past 100 ms
 //   wireScene(vg, seams)  the scene's wire; returns `{ driver }` (`tier`, `frame`, `pixels`,
 //                         `perf`, `forceDrawMs`); `seams` hands the checks their own `createGpu`,
 //                         `makeLayers`, `clock` (ms) and `decodeCover(url)` (32x32 RGBA bytes
-//                         or null)
+//                         or null), `vjAsked` (the address's VJ words), `wall()` (the wall clock's ms, the
+//                         VJ memory's), `storage` (its store) and `memory` (its memory)
 
 import { computerOf } from '../../core/path-words.js';
 import { BANDS, VizModel, posBand } from '../../core/viz-model.js';
@@ -27,14 +32,20 @@ import {
   createGpu as realCreateGpu, disposeAfterFrames, loadThree, tierWords,
 } from './gpu.js';
 import { History } from './history.js';
-import { createLayers } from './layers.js';
+import { createLayers, needsBuild } from './layers.js';
 import { levelOf } from './layers/light-rig.js'; // 0.41.0 4.2 hook
+import { FRAME_WARPS, createVj } from './vj/conductor.js'; // 0.43.0 1.1 hook
+import { HEAVY } from './vj/state.js';
+import { createJourneyCam } from './vj/journey.js'; // 0.43.0 2.1 hook
+import { createMemory } from './vj/memory.js';
+import { createTimewarp } from './vj/timewarp.js';
+import { holdOf } from './tsl/hits.js';
 import { createRig, keepFrame, motionOf, paceOf } from './motion.js';
 import { PALETTES, palette as paletteOf } from './palette.js';
 import { createPointer, listen } from './pointer.js';
 import { preview } from './preview.js';
 import { pickTier } from './tier-probe.js';
-import { ASKED } from './debug.js';
+import { ASKED, forcedRungs } from './debug.js';
 import { fixtureView } from './scope-fixture.js';
 import { Scope, placementOf } from './scope.js';
 
@@ -46,6 +57,8 @@ const BINS = 64;
 
 /** The shortest pace the loop waits on a timer for, ms (core/lifecycle.js). */
 const SLOW_PACE = 100;
+/** A draw gap over this many seconds counts as the page being away, whatever the visibility signals said. */
+const AWAY_S = 5;
 
 /** The pace of the feed with no GPU scene, ms: the Still pace. */
 const STILL_PACE = 1000;
@@ -68,6 +81,19 @@ const READ = Object.freeze({ w: 160, h: 100 });
 /** The steps the readback frame of a seed runs from rest to its time, per second. */
 const FRAME_STEPS_PER_S = 30;
 
+/** The most draws a held picture may skip in a row, and the longest it may stay held, seconds. */
+const HOLD_DRAWS = 4;
+const HOLD_S = 0.1;
+/** The intervals the hold guard looks back over, and the factor it widens the longest of them by. */
+const HOLD_RECENT = 6;
+const HOLD_MARGIN = 1.3;
+
+/** How often the VJ's memory is saved, seconds of the page's clock. */
+const MEMORY_SAVE_S = 60;
+
+/** What the budget affords the VJ when the feed is run without one. */
+const AFFORD_ALL = Object.freeze({ drift: 1, vjfx: true, wfx: true });
+
 /** The quiet line of a canvas that has no GPU scene. */
 export const NO_GPU_WORDS = 'This theme needs WebGPU or WebGL2';
 
@@ -84,11 +110,64 @@ export function spectrumOf(left, right, out = new Float32Array(BINS)) {
   return out;
 }
 
-/** The feed's runtime: the modules of the feed over the analysis' frames, with no page. */
-export function createFeed({ place = null } = {}) {
+/**
+ * The guard of the draws a held picture skips (vj/state.js `V.hold`, tsl/hits.js `holdOf`): the canvas
+ * keeps its last picture for the skipped ones. `skip(held, seconds)` at each draw (the draw's time in
+ * seconds): true when the draw is to be skipped. A draw is forced once 4 have been skipped in a row,
+ * or when skipping this one would let the next land more than 100 ms after the last one drawn. The
+ * next one is predicted as the longest of the last few intervals times `HOLD_MARGIN` (a loop that
+ * jitters by 30 % almost never passes the 100 ms), so a hold that sticks never freezes the page.
+ */
+export function createHoldGuard() {
+  const recent = new Float64Array(HOLD_RECENT);
+  let count = 0;
+  let skipped = 0;
+  let drawnAt = null;
+  let lastAt = null;
+  return {
+    skip(held, seconds) {
+      drawnAt ??= seconds;
+      if (lastAt !== null) recent[count++ % HOLD_RECENT] = seconds - lastAt;
+      lastAt = seconds;
+      let interval = 0;
+      for (let i = 0; i < recent.length && i < count; i++) if (recent[i] > interval) interval = recent[i];
+      if (held && skipped < HOLD_DRAWS && seconds - drawnAt + interval * HOLD_MARGIN <= HOLD_S + 1e-6) {
+        skipped++;
+        return true;
+      }
+      skipped = 0;
+      drawnAt = seconds;
+      return false;
+    },
+  };
+}
+
+/** What of the budget's VJ rungs (budget.js) drew a frame, into `out` (`{ drift, vjfx, wfx, lenses }`): a drift
+ * held, a heavy moment or a frame warp, the world's own effects (`layers.worldEffects`), the lenses drawn at once
+ * (`layers.lensesDrawn`). A step back up into one of those rungs counts only such frames. */
+export function drewOf(V, layers, out) {
+  out.drift = V?.drift?.on === true;
+  out.vjfx = HEAVY.includes(V?.moment?.kind) || FRAME_WARPS.includes(V?.warp?.kind);
+  out.wfx = layers?.worldEffects === true;
+  out.lenses = layers?.lensesDrawn ?? 0;
+  return out;
+}
+
+/** The feed's runtime: the modules of the feed over the analysis' frames, with no page. `world` is the kind the
+ * address's `world:<kind>` shows for every seed (the VJ then chooses its world changes among that kind). */
+export function createFeed({
+  place = null, force = null, memory = createMemory(), world = null,
+} = {}) {
   const model = new VizModel();
   const features = new Features();
   const director = createDirector();
+  const vj = createVj({ force, memory, world });
+  let vjSeed = null;
+  // the VJ's step input, rewritten in place each step (with the one `jump` closure)
+  const vjIn = {
+    director: null, values: null, events: null, level: 1, afford: null, wallMs: 0, gapS: 0, // 0.43.0 1.6 hook
+    jump: (index, cover, kind) => director.jump?.(index, cover, vjIn.events, kind), // 0.43.0 1.2 hook, 2.1 kind
+  };
   const tracker = new CueTracker();
   const history = new History();
   const bins = new Float32Array(BINS);
@@ -105,6 +184,8 @@ export function createFeed({ place = null } = {}) {
     model,
     features,
     director,
+    vj,
+    memory,
     tracker,
     history,
 
@@ -148,7 +229,7 @@ export function createFeed({ place = null } = {}) {
      * read.
      */
     step(dt, pageMs, {
-      page, changed = false, side = 'device', nowMs = null,
+      page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0,
     }) {
       const running = capture?.state === 'running';
       const { frame } = model.step(pageMs);
@@ -186,6 +267,21 @@ export function createFeed({ place = null } = {}) {
         mute: cues.mute,
         pause: cues.pause,
       });
+      // the live VJ, right after the director: a new seed reseeds it; `vj:off` leaves it neutral
+      if (director.state.seed !== vjSeed) {
+        vjSeed = director.state.seed;
+        vj.reseed(vjSeed, director.state.worldKind); // 0.43.0 2.1 hook
+      }
+      if (!force?.off) {
+        vjIn.director = director.state;
+        vjIn.values = features.values;
+        vjIn.events = events;
+        vjIn.level = level;
+        vjIn.afford = afford;
+        vjIn.wallMs = wallMs;
+        vjIn.gapS = gapS; // 0.43.0 1.6 hook
+        vj.step(dt, vjIn);
+      }
       history.push(features.values, dt);
       scope.step(dt, running ? model.wave : null, director.state.time);
       scopeOut.traces = scope.traces();
@@ -203,6 +299,7 @@ export function createFeed({ place = null } = {}) {
         section: director.state.section,
         events,
         director: director.state,
+        vj: vj.V,
         history,
         palette: pair,
         seed: director.state.seed,
@@ -213,6 +310,15 @@ export function createFeed({ place = null } = {}) {
       };
     },
   };
+}
+
+/** The page's `localStorage`, or null where reading it throws or there is none. */
+function storageOf(win) {
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** The bytes (RGBA) of the cover at `url` drawn into a 32x32 canvas, or null when it does not load
@@ -237,11 +343,35 @@ function decodeImage(win, doc, url) {
   });
 }
 
+/** The VJ's state for the readout: the part, the tension, the kinds in force, the drift, the tokens and
+ * the level (null before the first step). */
+function vjView(V, memory) {
+  if (!V) return null;
+  return {
+    part: V.part,
+    tension: V.tension,
+    moment: V.moment.kind,
+    hit: V.hit.kind,
+    warp: V.warp.kind,
+    journey: V.journey.kind, // 0.43.0 2.1 hook
+    drift: V.drift.on,
+    hold: V.hold,
+    drain: V.drain,
+    tokens: V.tokens,
+    level: V.level,
+    memory: memory.size(),
+  };
+}
+
 /** What a draw hands the layers: the budget's levels (budget.js) and whether the draws are
- * capped, written into `into` (one object a scene, not one a draw). */
-function budgetView(budget, into = {}) {
+ * capped, written into `into` (one object a scene, not one a draw); `forced` (debug.js `forcedRungs`) keeps
+ * the VJ rungs a forced word asks for on, whatever the ladder has shed. */
+export function budgetView(budget, into = {}, forced = null) {
   Object.assign(into, budget.levels);
   into.capped = budget.capped;
+  if (forced?.drift) into.drift = 1;
+  if (forced?.vjfx) into.vjfx = true;
+  if (forced?.wfx) into.wfx = true;
   return into;
 }
 
@@ -251,7 +381,9 @@ function budgetView(budget, into = {}) {
  */
 export function wireScene(vg, {
   createGpu = realCreateGpu, makeLayers = createLayers, clock = () => globalThis.performance.now(),
-  decodeCover = null, camera = ASKED?.camera ?? null,
+  decodeCover = null, camera = ASKED?.camera ?? null, vjAsked = ASKED?.vj ?? null,
+  wall = () => globalThis.performance.timeOrigin + globalThis.performance.now(), storage = undefined,
+  memory: memorySeam = null,
 } = {}) {
   const { core, page, signal } = vg;
   const doc = page.ownerDocument;
@@ -259,7 +391,34 @@ export function wireScene(vg, {
   const canvas = page.querySelector('#vg-scene');
   // a placement the address forces (`?vg-debug=scope-ring`), for checks and look runs
   const place = ASKED?.scope ?? null;
-  const feed = createFeed({ place });
+  // 0.43.0 1.1 hook: the live VJ's debug words reach its conductor; its memory persists in the page's
+  // storage (none for `memory:off`); the wall clock is the memory's alone
+  const store = vjAsked?.memoryOff ? null : (storage !== undefined ? storage : storageOf(win));
+  const memory = memorySeam ?? createMemory({ store });
+  const feed = createFeed({
+    place, force: vjAsked, memory, world: ASKED?.world ?? null,
+  });
+  // the VJ rungs a forced word keeps on (a look run shows what it forces)
+  const forced = forcedRungs({ vj: vjAsked, world: ASKED?.world ?? null });
+  // the conductor's own picks keep the ladder's word, except a forced drift (`moment:drift` or `warp:drift`):
+  // it also lifts the conductor's drift allowance, so the forced drift can start whatever the ladder shed
+  const forcedDrift = forced?.drift ? Object.freeze({ drift: true }) : null;
+  const affordInto = {};
+  const timewarp = createTimewarp();
+  const journeyCam = createJourneyCam(); // 0.43.0 2.1 hook: the camera through a journey's switch
+  const warpIn = {
+    cam: null, u: null, t: 0, V: null, events: null, director: null, terrain: undefined, gapS: 0, // 0.43.0 1.6 hook
+    subjects: null, // 0.43.0 L2.1 hook
+  };
+  // the bullet's subjects (the timewarp's `pickPivot`), filled in place each step
+  const subjects = {
+    hero: {
+      x: 0, y: 0, z: 0, hs: 0,
+    },
+    lights: null,
+    beacons: null,
+  };
+  const holdGuard = createHoldGuard();
   // 0.41.0 3.2 hook: the camera's debug words (`?vg-debug=shot:orbit,cut:1`) reach the rig
   const rig = createRig({ seed: 0, force: camera });
   const coarse = Boolean(win?.matchMedia?.('(pointer: coarse)').matches);
@@ -288,10 +447,18 @@ export function wireScene(vg, {
     asked: 0,
     quietSince: null,
     drawnAt: 0,
+    gapS: 0,
+    away: false, // the page was hidden or paused since the last draw
+    carried: [], // the events of the draws a held picture skipped, for the next painted one
     offeredAt: 0,
     owed: 0,
+    built: false, // this draw rebuilt the layers (a world or seed change)
+    ownS: 0, // seconds the last draw spent on that rebuild, left out of the next step's dt
     keptStep: -1,
     keptFps: 0,
+    // the scene's last drawn seed (a draw on which it changes is not sampled by the budget), the
+    // memory's last save, and what the layers are handed (the timewarp's camera, uniforms, time)
+    paintedSeed: null, savedAt: null, warped: null,
     gpuAt: 0, gpuReadAt: -Infinity, gpuEpoch: 0, gpuPending: false, rigSeed: 0, last: null, coverKey: null,
     // the load's stamps (ms of the page's clock): the wire's start, the vendored files in, the
     // renderer up, the layers built, the first update's time (the land cache's first fill), the
@@ -306,6 +473,10 @@ export function wireScene(vg, {
     pick: null,
     // the budget's levels as the layers read them, refilled each draw
     view: {},
+    // what of the budget's VJ rungs drew the last frame (drewOf)
+    drew: {
+      drift: false, vjfx: false, wfx: false, lenses: 0,
+    },
   };
 
   // the pointer on the scene canvas: the mouse's follow, the drag's swing and the click's flood. Live
@@ -316,6 +487,15 @@ export function wireScene(vg, {
     size: () => canvas.getBoundingClientRect(),
   });
   listen(canvas, pointer, signal);
+
+  // the VJ's memory: loaded at the mount, saved every 60 s of the page's clock (the first save a minute
+  // after the first tick), on unmount, on pagehide and when the page turns hidden (a phone skips
+  // pagehide); `memory:off` neither loads nor saves
+  const persist = !vjAsked?.memoryOff;
+  const saveMemory = () => { if (persist) memory.save(); };
+  if (persist) memory.load();
+  win?.addEventListener?.('pagehide', saveMemory, { signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'hidden') saveMemory(); }, { signal });
 
   vg.steps.addEventListener('explore', (e) => feed.director.explore(e.detail.kind, { flash: run.motion === 'full' }), { signal });
 
@@ -404,7 +584,7 @@ export function wireScene(vg, {
         return;
       }
       budget.device(`${gpu.caps?.tier ?? gpu.tier}|${gpu.caps?.device ?? ''}`);
-      run.layers = makeLayers(gpu, { seed: feed.director.state.seed });
+      run.layers = makeLayers(gpu, { seed: feed.director.state.seed, kind: feed.director.state.worldKind }); // 0.43.0 2.1 hook
       run.load.layers = clock();
       run.gpu = gpu;
       run.target = gpu.target(READ.w, READ.h);
@@ -473,6 +653,10 @@ export function wireScene(vg, {
       changed: computerOf(model).changes,
       side: core.computer?.side?.() ?? 'device',
       nowMs,
+      level: levelOf(run.motion, reduced()),
+      afford: forcedDrift ? budgetView(budget, affordInto, forcedDrift) : budget.levels,
+      wallMs: wall(),
+      gapS: run.gapS, // 0.43.0 1.6 hook
     });
     const live = pointer.step(dt);
     rig.step(dt, {
@@ -484,10 +668,35 @@ export function wireScene(vg, {
       cues: state.cues,
       director: state.director,
       events: state.events,
+      vj: state.vj, // 0.43.0 1.7 hook
       aspect: run.css.width / Math.max(1, run.css.height),
       terrain: run.layers?.ctx.terrain ?? undefined,
     });
     rig.u.light = levelOf(run.motion, reduced()); // 0.41.0 4.2 hook
+    // the camera, the uniforms and the time the layers draw from: the live camera through the
+    // timewarp (the rig's own with a neutral VJ)
+    warpIn.cam = journeyCam.pose(rig.cam, state.vj.journey, state.t, run.layers?.builds ?? 0, run.layers?.ctx.terrain ?? null); // 0.43.0 2.1 hook: a journey's move of the camera
+    warpIn.u = rig.u;
+    warpIn.t = state.t;
+    warpIn.V = state.vj;
+    warpIn.events = state.events; // 0.43.0 1.6 hook
+    warpIn.director = state.director; // 0.43.0 1.6 hook
+    warpIn.terrain = run.layers?.ctx.terrain ?? undefined; // 0.43.0 1.6 hook
+    warpIn.gapS = run.gapS; // 0.43.0 1.6 hook
+    if (state.vj.moment.kind === 'bullet') { // 0.43.0 L2.1 hook
+      const lc = run.layers?.ctx;
+      subjects.hero.hs = lc?.hero ? lc.hero.hs : 0;
+      if (lc?.hero) [subjects.hero.x, subjects.hero.y, subjects.hero.z] = lc.hero.pos;
+      subjects.lights = lc?.objectLights ?? null;
+      subjects.beacons = lc?.beacons?.members ?? null;
+      warpIn.subjects = subjects;
+    }
+    run.warped = timewarp.step(dt, warpIn);
+    run.savedAt ??= seconds;
+    if (seconds - run.savedAt >= MEMORY_SAVE_S) {
+      run.savedAt = seconds;
+      saveMemory();
+    }
     if (state.running && state.silent) run.quietSince ??= seconds;
     else run.quietSince = null;
     // a seed (the first track's, or a new track's at black) reaches the rig and the layers,
@@ -496,7 +705,10 @@ export function wireScene(vg, {
       run.rigSeed = state.seed;
       rig.reseed(state.seed);
     }
-    if (run.layers && state.seed !== run.layers.seed) run.layers.build(state.seed);
+    if (run.layers && needsBuild(run.layers, state.seed, state.director.worldKind)) {
+      run.layers.build(state.seed, state.director.worldKind); // 0.43.0 2.1 hook
+      run.built = true;
+    }
     coverOf(model.host?.track);
     run.sent++;
     vg.steps.dispatchEvent(new globalThis.CustomEvent('step', { detail: state }));
@@ -513,6 +725,7 @@ export function wireScene(vg, {
     scope: state.scope,
     placement: state.placement,
     live: state, track: core.model.page().host?.track ?? null, // 0.41.0 2.5 hook: the marks layer reads the feed's step and the track
+    vj: state.vj, // 0.43.0 1.1 hook: the live VJ's state
   });
 
   /** The audio `state` carries, sent to the layers' buffers. */
@@ -535,16 +748,19 @@ export function wireScene(vg, {
       run.last = state;
       const began = clock();
       sendAudio(layers, state);
+      run.paintedSeed = state.seed;
       layers.update({
-        t: state.t, dt: state.dt, cam: rig.cam, u: rig.u, budget: budgetView(budget),
+        t: run.warped.t, dt: run.warped.dt, cam: run.warped.cam, u: run.warped.u, budget: budgetView(budget, {}, forced),
         palette: state.palette, seed: state.seed, ...directed(state),
         looping: true, // 0.41.0 2.2 hook
       });
       run.load.update = clock() - began;
       const done = () => {
+        layers.ctx.skyWarm?.(false); // 0.43.0 2.3 hook
         run.compiled = true;
         run.load.compiled = clock();
       };
+      layers.ctx.skyWarm?.(true); // 0.43.0 2.3 hook
       Promise.resolve(gpu.compile(layers.ctx.scene, layers.ctx.camera)).then(done, done);
       return;
     }
@@ -553,7 +769,8 @@ export function wireScene(vg, {
     gpu.timer?.begin();
     sendAudio(layers, state);
     layers.update({
-      t: state.t, dt: state.dt, cam: rig.cam, u: rig.u, budget: budgetView(budget, run.view),
+      t: run.warped.t, dt: run.warped.dt, cam: run.warped.cam, u: run.warped.u,
+      budget: budgetView(budget, run.view, forced),
       palette: state.palette, seed: state.seed, ...directed(state),
       looping: true, // 0.41.0 2.2 hook
     });
@@ -586,8 +803,11 @@ export function wireScene(vg, {
     }
     // no stale value walks the ladder: a reading that stopped coming expires
     if (run.gpuMs !== null && began - run.gpuReadAt > GPU_MS_FRESH) run.gpuMs = null;
-    const changed = budget.sample({
-      ms: took, gpuMs: run.gpuMs, seconds, full: run.asked === 0,
+    // the draw a new seed was built on is not a measure of the scene (the land cache fills on it)
+    const reseeded = state.seed !== run.paintedSeed;
+    run.paintedSeed = state.seed;
+    const changed = reseeded ? false : budget.sample({
+      ms: took, gpuMs: run.gpuMs, seconds, full: run.asked === 0, drew: drewOf(state.vj, layers, run.drew),
     });
     if (budget.step !== run.keptStep || budget.target !== run.keptFps) {
       if (run.keptStep >= 0 && budget.step !== run.keptStep) { run.gpuEpoch++; run.gpuAt = run.draws; }
@@ -606,6 +826,19 @@ export function wireScene(vg, {
   }
 
   function draw(step, seconds) {
+    // a world change's own rebuild (and the first frame's compile of it) is the scene's own work, not a stall: the
+    // step that follows it does not count it, so the conductor's gap cut (a step over 1 s) is left to real stalls
+    const spent = Math.min(step, run.ownS);
+    run.ownS = 0;
+    const began = clock();
+    drawStep(step - spent, seconds);
+    if (run.built) {
+      run.built = false;
+      run.ownS = (clock() - began) / 1000;
+    }
+  }
+
+  function drawStep(step, seconds) {
     run.owed += step;
     const frameMs = Math.min(50, (seconds - run.offeredAt) * 1000);
     run.offeredAt = seconds;
@@ -620,9 +853,27 @@ export function wireScene(vg, {
     })) return;
     const dt = run.owed;
     run.owed = 0;
+    // the page-clock seconds since the last draw, when the page was away (hidden, paused) or the
+    // gap is over AWAY_S (a missed signal); 0 otherwise, a slow frame is not a gap (dt is capped,
+    // this is not)
+    const since = run.drawnAt > 0 ? seconds - run.drawnAt : 0;
+    run.gapS = run.away || since > AWAY_S ? since : 0; // 0.43.0 1.6 hook
+    run.away = false;
     run.drawnAt = seconds;
     const state = tick(dt, seconds);
-    if (run.gpu) paint(state, seconds);
+    // a held picture (a freeze burst) skips its draw: the canvas keeps the last one, at no cost
+    if (!run.gpu) return;
+    if (holdGuard.skip(holdOf(state.vj), seconds)) {
+      // the layers read their events from painted frames: the skipped draw's go on to the next one
+      run.carried.push(state.events);
+      return;
+    }
+    if (run.carried.length) {
+      run.carried.push(state.events);
+      state.events = run.carried.flat();
+      run.carried.length = 0;
+    }
+    paint(state, seconds);
   }
 
   const loop = core.lifecycle.canvasLoop({
@@ -632,14 +883,25 @@ export function wireScene(vg, {
     reduced: 'theme',
     pace,
     watchVisible: (options) => core.lifecycle.watchVisible({
-      ...options, onShow: open, onHide: close,
+      ...options,
+      onVisible: (on) => {
+        if (!on) run.away = true;
+        options.onVisible?.(on);
+      },
+      onShow: open,
+      onHide: () => {
+        run.away = true;
+        close();
+      },
     }),
     matchMedia: (query) => win.matchMedia(query),
   });
+  win.addEventListener?.('pagehide', () => { run.away = true; }, { signal });
   loop.start();
   signal.addEventListener('abort', () => {
     loop.stop();
     close();
+    saveMemory();
     run.layers?.dispose();
     // not at once: a device destroyed right after a draw hung the next theme's frames on Firefox
     disposeAfterFrames(run.gpu, win);
@@ -664,6 +926,7 @@ export function wireScene(vg, {
     const values = new Features().values;
     const steps = Math.max(1, Math.round(t * FRAME_STEPS_PER_S));
     const was = layers.seed;
+    const wasWorld = layers.asked ?? layers.world;
     // built first: the land layer sets the seed's terrain then, and the probe's camera flies
     // over it
     layers.build(Number(seed));
@@ -696,7 +959,7 @@ export function wireScene(vg, {
       return { seed, t };
     }
     const stats = await layers.readStats(run.target);
-    layers.build(was);
+    layers.build(was, wasWorld);
     if (run.last) sendAudio(layers, run.last);
     return { seed, t, ...stats };
   }
@@ -716,6 +979,12 @@ export function wireScene(vg, {
         const scope = run.layers?.list.find((l) => l.name === 'hero')?.probe?.().h.scope.value;
         return scope ? [scope.x, scope.y, scope.z] : null;
       },
+      // for the checks: the post layer's chain (its `held` targets and stages), and the renderer's
+      // texture count
+      post: () => run.layers?.list.find((l) => l.name === 'post')?.post ?? null,
+      textures: () => run.gpu?.renderer?.info?.memory?.textures ?? null,
+      // for the checks (0.43.0 2.1 hook): the layers' context, whose `world` holds the hooks and `chain` takes them
+      layerCtx: () => run.layers?.ctx ?? null,
       perf: () => ({
         tier: run.tier,
         words: tierWords(run.gpu?.caps),
@@ -738,7 +1007,9 @@ export function wireScene(vg, {
         pick: run.pick,
         pointer: pointer.state(),
         river: run.layers?.ctx?.river?.pattern() ?? null, // 0.41.0 3.3 hook
+        world: run.layers ? { kind: run.layers.world ?? 'ground', off: [...(run.layers.hiddenByWorld ?? [])], builds: run.layers.builds ?? null } : null, // 0.43.0 2.1 hook
         light: run.layers?.ctx?.lightRig?.()?.state.cues ?? null, // 0.41.0 4.2 hook
+        vj: vjAsked?.off ? null : vjView(run.last?.vj ?? null, memory), // 0.43.0 1.1 hook
       }),
       forceDrawMs: (ms) => { budget.forceDrawMs(ms); return true; },
       hold: (step, fps) => {

@@ -21,12 +21,13 @@ import {
 import {
   PROBE, decide, fastest, keepPick, keptPick, pickKey, pickTier, rendererOf, sizeClass,
 } from '../../../bins/svolderd/web/themes/voidgarden/tier-probe.js';
-import { BUDGET } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { BUDGET, createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { debugOf, forcedRungs } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { palette as paletteOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
 import { frameStats } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createRig, keepFrame, motionOf, paceOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  NO_GPU_WORDS, createFeed, spectrumOf, wireScene,
+  NO_GPU_WORDS, budgetView, createFeed, spectrumOf, wireScene,
 } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { BANDS } from '../../../bins/svolderd/web/core/viz-model.js';
 
@@ -240,7 +241,9 @@ await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then
   assert.deepEqual(r.prefs.tier, { v: BUDGET.version, key: 'webgl2||35', step: down.step, fps: 30 }, 'the tier that held is kept, keyed by the tier, the GPU and the size class');
   wired.driver.forceDrawMs(2);
   for (let i = 0; i < 60; i++) frames();
-  assert.equal(wired.driver.perf().step, 0, 'and back up');
+  // the VJ's rungs come back on draws in which their features drew (budget.js): none ran here, so the last of
+  // them (the second lens) waits on its trial
+  assert.equal(wired.driver.perf().step, 5, 'and back up to the VJ\'s rungs, whose trial waits for their features');
   assert.equal(wired.driver.perf().grit, true);
 });
 
@@ -501,6 +504,31 @@ await ok('the_first_tracks_seed_reaches_the_rig_and_the_layers_whichever_comes_u
   await tick();
   assert.equal(late.driver.perf().seeds.layers, seed, 'the layers are built for it');
   assert.equal(g.log.made[0], seed);
+});
+
+await ok('the_step_after_a_rebuild_leaves_the_rebuilds_own_time_out_of_its_dt_so_no_gap_cut_follows_a_world_change', async () => {
+  // the first draw rebuilds the layers for the track's seed and takes 1.5 s on the clock; the loop's next dt holds it
+  const clk = { now: 0 };
+  const f = fakes({ clock: clk });
+  const make = f.seams.makeLayers;
+  f.seams.makeLayers = (...args) => {
+    const layers = make(...args);
+    const inner = layers.build;
+    layers.build = (seed, kind) => { clk.now += 1500; layers.asked = kind; inner(seed); };
+    return layers;
+  };
+  const r = rig(() => PAGES.base);
+  r.wire({ ...f.seams, clock: () => clk.now });
+  await tick();
+  r.seen.loop.resize(1280, 800, 2);
+  r.draw(0.1, 1);
+  r.draw(1.6, 2.6);
+  r.draw(0.1, 2.7);
+  assert.equal(f.log.builds.length, 1, 'one rebuild');
+  near(r.events[1].dt, 0.1, 1e-6, 'the step after the rebuild counts the music\'s time, not the rebuild\'s');
+  near(r.events[2].dt, 0.1, 1e-6, 'and the one after that is plain');
+  r.draw(1.6, 4.3);
+  near(r.events[3].dt, 1.6, 1e-6, 'a stall with no rebuild before it still counts whole');
 });
 
 /** The 32x32 bytes a decode of a cover gives. */
@@ -1304,6 +1332,25 @@ await ok('a_scene_aborted_lets_its_gpu_go_after_three_undrawn_frames', async () 
   timer();
   timer();
   assert.equal(g2.n, 1);
+});
+
+await ok('a_forced_word_keeps_its_vj_rung_on_whatever_the_ladder_has_shed', () => {
+  const b = createBudget();
+  b.size(1920, 1080, 1);
+  b.hold(30, 30);
+  assert.deepEqual([b.drift, b.vjfx, b.wfx], [0, false, false], 'the held step has shed the VJ rungs');
+  const words = (q) => { const a = debugOf(q); return forcedRungs({ vj: a.vj, world: a.world }); };
+  const plain = budgetView(b, {}, words('?vg-debug=hit:white'));
+  assert.deepEqual([plain.drift, plain.vjfx, plain.wfx], [0, false, false], 'a hit has no rung: the ladder stands');
+  const moment = budgetView(b, {}, words('?vg-debug=moment:shatter'));
+  assert.deepEqual([moment.drift, moment.vjfx, moment.wfx], [0, true, false], 'a forced heavy moment draws');
+  const warp = budgetView(b, {}, words('?vg-debug=warp:portal,world:tunnel'));
+  assert.deepEqual([warp.vjfx, warp.wfx], [true, true], 'a forced frame warp and a forced world\'s own effects draw');
+  const drift = budgetView(b, {}, words('?vg-debug=warp:drift'));
+  assert.deepEqual([drift.drift, drift.vjfx], [1, false], 'the drift warp draws at full size');
+  assert.equal(budgetView(b, {}, words('?vg-debug=moment:drift')).drift, 1, 'and the drift moment');
+  assert.equal(words('?vg-debug=vj:off,moment:shatter'), null, 'vj:off forces nothing');
+  assert.equal(b.vjfx, false, 'the budget itself is untouched');
 });
 
 console.log(`voidgarden-scene: ${n} ok`);

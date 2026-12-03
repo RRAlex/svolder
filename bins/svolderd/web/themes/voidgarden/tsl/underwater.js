@@ -1,0 +1,317 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The underwater world's maths and shader nodes (worlds/underwater.js builds the world from them): the seabed the
+// land is pressed down to, the kelp strands the camera swims through, the water's colour on the land, the surface
+// seen from below, the bubbles, and the haze and light ripples of the world's own post pass.
+//
+//   SEABED, seabedY(y)      the land's height `y` as the seabed has it: never above it, the hills flattened and
+//                           the whole sunk under the surface (`seabedNode(S, p)` is the same on a position node)
+//   SURFACE_RISE            how far above the camera the surface hangs (it follows the camera in x and z)
+//   DIVE_DEPTH              the dive's deepest dip of the camera (vj/journey.js's move, worlds/underwater.js)
+//   KELP                    the strand window's numbers (rows of strands along the flight, how far they reach)
+//   kelpRow(seed, row, out, at, height, line)
+//                           the strands of row `row` into `out` (x, root y, z, phase for each), pure in the seed
+//   createKelpWindow()      `{ buffer, sprites, update(camZ, seed, height, line) -> boolean }`: the rows within reach
+//                           of the camera, each placed when it comes into reach; `buffer` is the strands (x, y, z,
+//                           phase), `sprites` the same expanded to one entry for each segment of each strand (x, y, z,
+//                           segment + phase) for the shader; `update` writes in place and says whether it did
+//   waterColour(S, u, colour)   the land's colour seen through the water: absorption by distance, a haze toward the
+//                           water's colour, caustic light on the seabed
+//   surfaceMaterial(T, S, u)    the surface from below: a bright window straight up, dark water outside it
+//   bubblePosition(S, u)    the bubbles' place node (stateless: a function of the instance and the clock)
+//   kelpPosition(S, u, buffer)  the kelp segments' place node
+//   hazeKeep(S, full)       the haze's share under a full-frame hit (1 - full)
+//   createHazeHook(S, u)    `(texture, full) => node`: the picture rippled by travelling light, tinted, hazed, with shafts
+//                           from the surface (`screenUV` is y down: the surface is at the top, y = 0)
+
+/** The seabed's numbers: the hills keep this share of their height and everything sinks by `drop`. */
+export const SEABED = Object.freeze({ scale: 0.45, drop: 4 });
+export const SURFACE_RISE = 5.5;
+export const DIVE_DEPTH = 6;
+export const DIVE_RAMP = Object.freeze({ from: 0.2, to: 0.5 });
+
+/** The deep colour the scene's background is and everything far fades to (the land, the surface plane). */
+export const WATER_DEEP = Object.freeze([0.012, 0.13, 0.17]);
+/** The distances (from the camera) over which the land fades to the deep colour. */
+export const FADE = Object.freeze({ from: 100, to: 200 });
+
+/** The land's height `y` as the seabed has it: the lesser of the land and its flattened, sunk copy, so it is never
+ * above the land (the rig clears the land's own height) and keeps its order. */
+export const seabedY = (y) => Math.min(y, y * SEABED.scale - SEABED.drop);
+
+/** `seabedY` on a position node: the same, in TSL. */
+export const seabedNode = (S, p) => {
+  const { vec3, min } = S;
+  return vec3(p.x, min(p.y, p.y.mul(SEABED.scale).sub(SEABED.drop)), p.z);
+};
+
+export const KELP = Object.freeze({
+  rows: 40, perRow: 4, rowStep: 4.5, ahead: 150, behind: 30, spread: 46, segs: 6, minHeight: 3, heightRange: 5,
+});
+const STRANDS = KELP.rows * KELP.perRow;
+
+/** An integer hash of (a, b, c) to [0, 1): no object, no closure. */
+const hash3 = (a, b, c) => {
+  let h = Math.imul(a | 0, 0x27d4eb2d) ^ Math.imul(b | 0, 0x165667b1) ^ Math.imul(c | 0, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+
+/** The strands of row `row` of the seed's kelp into `out` from index `at` (four floats each): x about the flight
+ * line, the seabed's height at the root (less a little, to bed it in), z, a phase 0 to 1. */
+export function kelpRow(seed, row, out, at, height, line) {
+  const s = Math.floor(seed * 100);
+  for (let j = 0; j < KELP.perRow; j++) {
+    const z = (row + hash3(s, row, j * 4 + 1)) * KELP.rowStep;
+    const x = line(z) + (hash3(s, row, j * 4 + 2) - 0.5) * 2 * KELP.spread;
+    const o = at + j * 4;
+    out[o] = x;
+    out[o + 1] = seabedY(height(x, z)) - 0.4;
+    out[o + 2] = z;
+    out[o + 3] = hash3(s, row, j * 4 + 3) * 0.999;
+  }
+}
+
+/** The kelp the camera swims through: `KELP.rows` rows of strands along z, the row of a place the same whichever way
+ * the camera came, so a window is a function of the seed and where the camera is. */
+export function createKelpWindow() {
+  const buffer = new Float32Array(STRANDS * 4);
+  const sprites = new Float32Array(STRANDS * KELP.segs * 4);
+  const loaded = new Int32Array(KELP.rows).fill(-2147483648);
+  let seeded = null;
+  return {
+    buffer,
+    sprites,
+    update(camZ, seed, height, line) {
+      if (seed !== seeded) {
+        loaded.fill(-2147483648);
+        seeded = seed;
+      }
+      const lo = Math.floor((camZ - KELP.ahead) / KELP.rowStep);
+      const hi = lo + KELP.rows - 1;
+      let changed = false;
+      for (let row = lo; row <= hi; row++) {
+        const slot = ((row % KELP.rows) + KELP.rows) % KELP.rows;
+        if (loaded[slot] === row) continue;
+        kelpRow(seed, row, buffer, slot * KELP.perRow * 4, height, line);
+        for (let j = 0; j < KELP.perRow; j++) {
+          const from = (slot * KELP.perRow + j) * 4;
+          for (let g = 0; g < KELP.segs; g++) {
+            const to = ((slot * KELP.perRow + j) * KELP.segs + g) * 4;
+            sprites[to] = buffer[from];
+            sprites[to + 1] = buffer[from + 1];
+            sprites[to + 2] = buffer[from + 2];
+            sprites[to + 3] = g + buffer[from + 3];
+          }
+        }
+        loaded[slot] = row;
+        changed = true;
+      }
+      return changed;
+    },
+  };
+}
+
+/** The water's colours of the visit, as uniforms made once for a namespace `S` (a mount): `deep` the colour the distance
+ * fades to, `light` the light that falls through the surface, `glow` the jellyfish's, `fleck` the bioluminescence's
+ * (linear RGB, written with `setWater`), `absorb` the rate each channel is lost with the distance, `beat` 0 to 1 (the
+ * flecks' flash: a beat event sets it, the world's update lets it fall). Each colour is three float uniforms so no
+ * vector type is needed here. */
+const bags = new WeakMap();
+const INITIAL = {
+  deep: WATER_DEEP, light: [0.4, 0.9, 0.8], glow: [0.5, 0.9, 1], fleck: [0.3, 1, 0.8], absorb: [1.7, 0.75, 0.4],
+};
+export function waterBag(S) {
+  let bag = bags.get(S);
+  if (bag) return bag;
+  bag = { beat: S.uniform(0) };
+  for (const [name, v] of Object.entries(INITIAL)) {
+    const r = S.uniform(v[0]);
+    const g = S.uniform(v[1]);
+    const b = S.uniform(v[2]);
+    bag[name] = { r, g, b, node: S.vec3(r, g, b) };
+  }
+  bags.set(S, bag);
+  return bag;
+}
+
+/** Write the colour `name` of the bag (`rgb`, three numbers). */
+export function setWater(bag, name, rgb) {
+  const c = bag[name];
+  c.r.value = rgb[0];
+  c.g.value = rgb[1];
+  c.b.value = rgb[2];
+}
+
+const deep = (S) => waterBag(S).deep.node;
+const light = (S) => waterBag(S).light.node;
+
+/** The land's colour `colour` (a node) seen through the water at a fragment: red goes first with the distance, the
+ * rest toward the deep colour, the seabed lit by caustics (a lattice of light that crawls with the clock). */
+export function waterColour(S, u, colour) {
+  const {
+    vec3, vec4, float, mix, exp, sin, pow, max, length, smoothstep, positionWorld, cameraPosition, clamp: clampNode,
+  } = S;
+  const world = positionWorld;
+  const dist = length(world.sub(cameraPosition));
+  const bag = waterBag(S);
+  const absorb = exp(dist.mul(-0.016).mul(bag.absorb.node));
+  const t = u.time;
+  const a = sin(world.x.mul(2.1).add(t.mul(1.05)).add(sin(world.z.mul(1.4).add(t.mul(0.7)))));
+  const b = sin(world.z.mul(2.3).sub(t.mul(0.85)).add(sin(world.x.mul(1.3).sub(t.mul(0.6)))));
+  const caustic = pow(max(a.mul(b), 0), 5).mul(clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1))
+    .mul(exp(dist.mul(-0.012)));
+  // a second sheet of light drifting the other way, in the jellyfish's colour: the seabed is never lit one way
+  const c = sin(world.x.mul(0.9).sub(t.mul(0.5)).add(sin(world.z.mul(0.8).add(t.mul(0.4))).mul(1.3)));
+  const d = sin(world.z.mul(1.1).add(t.mul(0.45)).add(sin(world.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
+  const drift = pow(max(c.mul(d), 0), 3).mul(clampNode(world.y.negate().mul(0.1).add(0.4), 0.15, 1))
+    .mul(exp(dist.mul(-0.018)));
+  const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.6), 0.6);
+  const lit = colour.rgb.mul(tint).add(light(S).mul(caustic).mul(0.7)).add(bag.glow.node.mul(drift).mul(0.35));
+  return vec4(mix(deep(S), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
+}
+
+/** The surface seen from below as a material for a big plane hung over the camera: a bright window straight up,
+ * dark mirror-water toward the horizon, ripples of light across it, all fading into the deep colour with distance. */
+export function surfaceMaterial(T, S, u) {
+  const {
+    vec3, vec4, mix, sin, pow, max, abs, length, smoothstep, positionWorld, cameraPosition, normalize,
+  } = S;
+  const material = new T.MeshBasicNodeMaterial();
+  material.side = T.DoubleSide;
+  const world = positionWorld;
+  const toSurface = world.sub(cameraPosition);
+  const dist = length(toSurface);
+  const up = abs(normalize(toSurface).y);
+  const t = u.time;
+  const wave = sin(world.x.mul(0.55).add(t.mul(0.9)).add(sin(world.z.mul(0.31).sub(t.mul(0.4))).mul(1.6)))
+    .mul(sin(world.z.mul(0.5).sub(t.mul(0.75)).add(sin(world.x.mul(0.27).add(t.mul(0.5))).mul(1.4))));
+  const sparkle = pow(max(wave, 0), 3);
+  const window = smoothstep(0.55, 0.78, up);
+  const glow = mix(deep(S).mul(0.7), light(S, u).mul(0.55), window);
+  const ripple = glow.mul(sparkle.mul(0.7).add(0.85)).add(light(S, u).mul(sparkle).mul(window).mul(0.35));
+  material.colorNode = vec4(mix(ripple, deep(S), smoothstep(40, 200, dist)), 1);
+  return material;
+}
+
+/** The bubbles' place: a box around the camera that wraps as the camera moves, each bubble rising at its own pace
+ * and swaying; a function of the instance and the clock, no buffer. */
+export function bubblePosition(S, u) {
+  const {
+    vec3, vec4, float, fract, sin, mod, cameraPosition, instanceIndex,
+  } = S;
+  const i = float(instanceIndex);
+  const h = (k) => fract(sin(i.mul(12.9898).add(k * 78.233)).mul(43758.5453));
+  const box = vec3(36, 26, 44);
+  const speed = h(3).mul(1.1).add(0.8);
+  const raw = vec3(
+    h(1).mul(box.x).add(sin(u.time.mul(h(5).mul(0.8).add(0.4)).add(h(6).mul(6.28))).mul(0.6)),
+    h(2).mul(box.y).add(u.time.mul(speed)),
+    h(4).mul(box.z),
+  );
+  const off = mod(raw.sub(cameraPosition), box).sub(box.mul(0.5)).sub(vec3(0, 0, 9));
+  return { node: vec4(cameraPosition.add(off), 1), size: h(7) };
+}
+
+/** The jellyfish: `JELLY.count` of them, each a bell and `JELLY.parts - 1` tentacle dots, one sprite each. */
+export const JELLY = Object.freeze({ count: 14, parts: 5 });
+export const FLECKS = 150;
+
+/** The jellyfish's places (a function of the instance and the clock, no buffer): each drifts through a box around the
+ * camera that wraps as the camera moves, never above the surface. Returns the place node, the part (0 the bell) and the
+ * pulse (-1 to 1) for the shader's size and colour. */
+export function jellyPosition(S, u) {
+  const {
+    vec3, vec4, float, fract, floor, sin, mod, min, cameraPosition, instanceIndex,
+  } = S;
+  const i = float(instanceIndex);
+  const jelly = floor(i.div(JELLY.parts));
+  const part = i.sub(jelly.mul(JELLY.parts));
+  const h = (k) => fract(sin(jelly.mul(12.9898).add(k * 78.233)).mul(43758.5453));
+  const box = vec3(90, 16, 110);
+  const t = u.time;
+  const raw = vec3(
+    h(1).mul(box.x).add(t.mul(h(2).sub(0.5).mul(0.8))),
+    h(3).mul(box.y).add(sin(t.mul(0.2).add(h(4).mul(6.28))).mul(3)),
+    h(5).mul(box.z).add(t.mul(h(6).sub(0.5).mul(0.6))),
+  );
+  const off = mod(raw.sub(cameraPosition), box).sub(box.mul(0.5)).sub(vec3(0, 0, 16));
+  const pulse = sin(t.mul(h(7).mul(0.6).add(0.9)).add(h(8).mul(6.28)));
+  const drop = part.mul(1.1).mul(float(1).sub(pulse.mul(0.15)));
+  const sway = sin(t.mul(0.8).sub(part.mul(0.7)).add(h(9).mul(6.28))).mul(part).mul(0.35);
+  const at = cameraPosition.add(off).add(vec3(sway, drop.negate(), sway.mul(0.6)));
+  const placed = vec3(at.x, min(at.y, cameraPosition.y.add(SURFACE_RISE - 1)), at.z);
+  return { node: vec4(placed, 1), part, pulse, scale: h(10) };
+}
+
+/** The bioluminescent flecks' places: still points in a box around the camera, drifting a little; each has a
+ * threshold `gate` (0 to 1) the beat's flash must pass for the fleck to light. */
+export function fleckPosition(S, u) {
+  const {
+    vec3, vec4, float, fract, sin, mod, cameraPosition, instanceIndex,
+  } = S;
+  const i = float(instanceIndex);
+  const h = (k) => fract(sin(i.mul(17.131).add(k * 91.7)).mul(43758.5453));
+  const box = vec3(60, 18, 70);
+  const raw = vec3(
+    h(1).mul(box.x).add(sin(u.time.mul(0.3).add(h(5).mul(6.28))).mul(0.8)),
+    h(2).mul(box.y).add(u.time.mul(0.15)),
+    h(3).mul(box.z),
+  );
+  const off = mod(raw.sub(cameraPosition), box).sub(box.mul(0.5)).sub(vec3(0, 0, 12));
+  return { node: vec4(cameraPosition.add(off), 1), gate: h(4), phase: h(6) };
+}
+
+/** The kelp segments' place: a strand's root from `buffer` (per segment: x, y, z, segment + phase), the strand's height
+ * from its phase, a sway that grows with the height. `buffer.element(instanceIndex)` is read, so it works on
+ * both tiers. Returns the node, the segment's height share and the phase for the shader's colour and size. */
+export function kelpPosition(S, u, buffer) {
+  const {
+    vec3, vec4, float, floor, fract, sin, cos, instanceIndex,
+  } = S;
+  const e = buffer.element(instanceIndex);
+  const seg = floor(e.w);
+  const phase = fract(e.w);
+  const s = seg.add(0.5).div(KELP.segs);
+  const height = phase.mul(KELP.heightRange).add(KELP.minHeight);
+  const t = u.time.mul(float(0.7).add(phase.mul(0.5)));
+  const sway = s.mul(s).mul(1.7);
+  const place = vec3(
+    e.x.add(sin(t.add(s.mul(2.6)).add(phase.mul(20))).mul(sway)),
+    e.y.add(s.mul(height)),
+    e.z.add(cos(t.mul(0.8).add(s.mul(2.2)).add(phase.mul(11))).mul(sway.mul(0.7))),
+  );
+  return { node: vec4(place, 1), s, phase };
+}
+
+/** How much of the haze's colouring stays under a full-frame hit: 1 at rest, 0 when `full` is 1. */
+export function hazeKeep(S, full) {
+  return S.float(1).sub(full);
+}
+
+/** The world's post hook: the picture rippled by travelling light (the surface's), tinted toward the water, hazed
+ * toward the deep colour lower down the screen, with shafts of light from the surface. `screenUV` is y down, so the
+ * surface is the top of the screen (y = 0) and `top` is 1 there. `(texture, full)`: the ripple, the tint, the haze and
+ * the shafts all scale by `1 - full`, so a full-frame hit shows the plain picture. */
+export function createHazeHook(S, u) {
+  const {
+    vec2, vec3, vec4, float, mix, sin, pow, max, smoothstep, screenUV,
+  } = S;
+  return (tex, full) => {
+    const keep = hazeKeep(S, full);
+    const uv = screenUV;
+    const t = u.time;
+    const top = float(1).sub(uv.y);
+    const wob = vec2(
+      sin(uv.y.mul(46).add(t.mul(1.7)).add(sin(uv.x.mul(9).add(t.mul(0.6))).mul(2))),
+      sin(uv.x.mul(38).sub(t.mul(1.3)).add(sin(uv.y.mul(7).sub(t.mul(0.5))).mul(2))),
+    ).mul(keep.mul(0.0035));
+    const seen = tex.sample(uv.add(wob)).rgb;
+    const haze = smoothstep(0.1, 1, uv.y).mul(0.22).add(0.08);
+    const body = mix(seen.mul(mix(vec3(1), waterBag(S).light.node.mul(1.5), keep.mul(0.45))), deep(S).mul(1.4), haze.mul(keep));
+    const shaft = pow(max(sin(uv.x.mul(14).add(sin(t.mul(0.3).add(uv.y.mul(2))).mul(1.5)).add(t.mul(0.2))), 0), 6)
+      .mul(top.mul(top)).mul(keep.mul(0.16));
+    return vec4(body.add(light(S, u).mul(shaft)), 1);
+  };
+}

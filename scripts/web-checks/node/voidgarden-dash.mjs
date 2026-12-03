@@ -21,7 +21,7 @@ import { KEYS } from '../../../bins/svolderd/web/themes/voidgarden/key-table.js'
 import { drawCard } from '../../../bins/svolderd/web/themes/voidgarden/draw/card.js';
 import { drawDash, volumeWords } from '../../../bins/svolderd/web/themes/voidgarden/draw/dash.js';
 import { wireDash } from '../../../bins/svolderd/web/themes/voidgarden/dash-wire.js';
-import { debugOf, readoutLines, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
+import { debugOf, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { motionOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
   CHOICES, createDashFade, fadeAfter, moodOf, nextPanel, panelFades, quietOf, withMemory,
@@ -677,6 +677,26 @@ await ok('the_debug_query_shows_the_readout_and_the_switches_turn_the_named_part
   assert.equal(lines.at(-1), 'off: nosky');
   assert.equal(readoutLines({ perf: null, fps: 0, canvas: [1, 1], dpr: '1', switches: [] })[0], 'starting');
   assert.equal(readoutLines({ perf: { tier: 'none' }, fps: 0, canvas: [1, 1], dpr: '1', switches: [] })[0], 'no GPU scene');
+});
+
+await ok('the_readout_names_what_the_budget_has_shed_and_what_a_word_keeps_on', () => {
+  const top = {
+    drift: 1, vjfx: true, wfx: true, lenses: 3, sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1,
+    post: 1, hero: 1, bloom2: true, grit: true,
+  };
+  assert.deepEqual(shedOf(top), []);
+  const deep = {
+    ...top, drift: 0, vjfx: false, wfx: false, lenses: 1, sky: 0, back: 0.5, q: 0.3, post: 0.5, bloom2: false,
+  };
+  assert.deepEqual(shedOf(deep), ['drift', 'vjfx', 'wfx', 'lenses:1', 'sky', 'back', 'q', 'post', 'bloom2']);
+  assert.deepEqual(shedOf({ ...top, drift: 0.5 }), ['drift/2']);
+  const read = (extra) => readoutLines({
+    perf: { ...deep, words: 'WebGPU', scale: 1, step: 31, rungs: 40 }, fps: 26, canvas: [1728, 972], dpr: '2.22 -> 1.00', switches: [], ...extra,
+  }).find((l) => l.startsWith('shed: '));
+  assert.equal(read({}), 'shed: drift vjfx wfx lenses:1 sky back q post bloom2');
+  assert.equal(read({ vj: debugOf('?vg-debug=moment:shatter').vj, world: 'tunnel' }),
+    'shed: drift (vjfx kept) (wfx kept) lenses:1 sky back q post bloom2', 'a forced word\'s rung reads as kept');
+  assert.equal(readoutLines({ perf: { ...top }, fps: 60, canvas: [1, 1], dpr: '1', switches: [] }).find((l) => l.startsWith('shed: ')), 'shed: none');
 });
 
 // ---- the driver ----

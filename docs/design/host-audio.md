@@ -86,12 +86,12 @@ cover ([below](#the-daemons-host-service)).
   cache directories, in `CoverPlaces.spotify`). The entry is `<name>_0`, where `<name>` is the
   first 8 bytes of the SHA-1 of the key `1/0/_dk_https://spotify.com https://spotify.com <artUrl>`
   as a little-endian number in 16 lowercase hex digits (`spotify_cache_name`; SHA-1 only names a
-  file, the `ring` legacy digest is enough). The file is a 24-byte header (the key's length at
-  offset 12), the key, the picture, then Chromium's end marker and its other records. The key
-  stored in the file must equal the expected key byte for byte; the picture is the bytes up to the
-  first end marker and is taken only if it is a JPEG, PNG or WebP of at most 4 MiB. Any other
-  `http(s)` address is no cover. The layout was checked against the snap install; the deb and
-  Flatpak ones are expected to match.
+  file). The file is a 24-byte header (the key's length at offset 12), the key, the picture, then
+  Chromium's end marker. The stored key must equal the expected one byte for byte; the picture is
+  taken only if it is a JPEG, PNG or WebP of at most 4 MiB. Spotify 1.2.95 caches a cover at
+  another size than `artUrl` names, so an album id (`ab67616d0000`, 4 hex size code, 24 hex hash)
+  is also tried at each of `SPOTIFY_SIZE_CODES` (640, 640, 300, 300, 64 px), the named one first;
+  other ids are exact. Checked against the snap install; deb and Flatpak are expected to match.
 
 ## The route
 

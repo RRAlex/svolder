@@ -16,6 +16,10 @@ import * as T from '../../../bins/svolderd/web/themes/voidgarden/vendor/three.co
 import { createLib, turnColour } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lib.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 
+import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
+import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { rankActions } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
+
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 
@@ -154,7 +158,9 @@ ok('the_same_seed_and_music_give_the_same_cues_at_any_step_rate', () => {
 ok('a_rig_with_no_events_stays_at_rest_whatever_the_time_so_a_still_is_pure', () => {
   const rig = createLightRig({ seed: 9 });
   for (let i = 0; i < 3000; i++) assert.equal(rig.step(1 / 30, { section: 'drop', events: [], loud: 0.9, level: 1 }), null);
-  assert.deepEqual({ ...rig.L }, { sky: 0, az: 0, el: 0, fog: 0, fogK: 0, pal: 0 });
+  assert.deepEqual({ ...rig.L }, {
+    sky: 0, az: 0, el: 0, fog: 0, fogK: 0, pal: 0, exp: 1, chase: 0, sweep: 0,
+  });
 });
 
 ok('a_cue_is_a_quick_move_that_holds_and_the_next_starts_from_where_the_last_left_off', () => {
@@ -231,7 +237,9 @@ ok('calm_softens_and_slows_the_cue_and_still_and_reduced_motion_turn_it_off', ()
   assert.ok(settle(1) < 0.5, `a cue is a few hundred ms: ${settle(1)}`);
   const off = run(33, 'drop', 40, { level: 0 });
   assert.equal(off.cues.length, 0);
-  assert.deepEqual({ ...off.rig.L }, { sky: 0, az: 0, el: 0, fog: 0, fogK: 0, pal: 0 });
+  assert.deepEqual({ ...off.rig.L }, {
+    sky: 0, az: 0, el: 0, fog: 0, fogK: 0, pal: 0, exp: 1, chase: 0, sweep: 0,
+  });
 });
 
 ok('turning_the_level_down_eases_the_light_back_to_neutral', () => {
@@ -383,6 +391,355 @@ ok('a_rebuilt_frame_starts_on_the_cover_pair_whatever_a_palette_cue_left', () =>
   l.setUniforms(u, { colRate: 1 }, pair);
   assert.ok(Math.abs(u.colA.value.r - new T.Color(pair[0]).r) < 1e-9, 'colA is the cover pair after a reset');
   assert.ok(Math.abs(u.colB.value.g - new T.Color(pair[1]).g) < 1e-9, 'colB too');
+});
+
+
+// the song's parts in the layers
+const PINNED_RUNS = 'd1658f533a041a8f';
+/** `bars` bars of `section` with a beat on every beat and the VJ's `V`; `swaps(bar)` its events of a bar's first beat. */
+function partsRun(seed, section, bars, { V = null, swaps = () => [], level = 1, force = null } = {}) {
+  const rig = createLightRig({ seed, force });
+  const cues = [];
+  for (let beat = 1; beat <= bars * 4; beat++) {
+    const events = [{ type: 'beat', beat, bpm: BPM }];
+    if (beat % 4 === 0) events.push(...swaps(beat / 4));
+    for (let k = 0; k < 15; k++) {
+      const fired = rig.step(1 / 30, { section, events: k === 0 ? events : null, loud: 0.5, level, vj: V });
+      if (fired) cues.push({ bar: beat >> 2, action: fired });
+    }
+  }
+  return { rig, cues };
+}
+
+ok('empty_memory_picks_are_unchanged', () => {
+  const runs = [];
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const section of ['intro', 'build', 'drop', 'break']) {
+      const a = partsRun(seed, section, 40);
+      runs.push([a.cues, { ...a.rig.L }]);
+      const b = partsRun(seed, section, 40, { V: createV() });
+      assert.deepEqual(a.cues, b.cues, `${seed} ${section}`);
+      assert.deepEqual({ ...a.rig.L }, { ...b.rig.L });
+    }
+  }
+  // pinned at the eight cues (the cues and the light of 40 seeds x sections)
+  assert.equal(digestOf(runs), PINNED_RUNS, 'the old cue path changed');
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const last of [null, 'sun']) {
+      const ranked = rankActions({ seed, index: 3, loud: 0.5, last });
+      assert.equal(new Set(ranked).size, ACTIONS.length);
+      if (last) assert.notEqual(ranked[0], last);
+    }
+  }
+});
+
+ok('fresh_takes_the_first_unseen', () => {
+  const rest = vOf();
+  const a = partsRun(9, 'drop', 8, { V: rest });
+  const [, ranked] = rest.asked[0];
+  assert.equal(a.cues[0].action, ranked[0]);
+  const V = vOf({ shown: [['light', ranked[0]]] });
+  const b = partsRun(9, 'drop', 8, { V });
+  assert.deepEqual(V.asked[0][1], ranked);
+  assert.equal(b.cues[0].action, ranked[1]);
+  assert.deepEqual(V.log[0], ['light', ranked[1]]);
+});
+
+ok('drop_swap_fires_a_light_cue', () => {
+  const V = createV();
+  V.part = 'drop';
+  const { cues, rig } = partsRun(4, 'drop', 6, { V, swaps: (bar) => (bar === 3 ? [swap('light', 'sun')] : []) });
+  assert.equal(cues.find((c) => c.bar === 3)?.action, 'sun');
+  assert.ok(Math.abs(rig.L.az) > 0.1 || Math.abs(rig.T.az) > 0.1, 'the sun swung');
+  // the next cue of its own does not repeat it
+  const run2 = partsRun(4, 'drop', 20, { V, swaps: (bar) => (bar === 1 ? [swap('light', 'fog')] : []) });
+  assert.equal(run2.cues[0].action, 'fog');
+  assert.notEqual(run2.cues[1].action, 'fog');
+  // a break is soft light with no cues: a swap there is ignored
+  assert.equal(partsRun(4, 'break', 6, { V, swaps: () => [swap('light', 'sun')] }).cues.length, 0);
+  // Still, a forced word and no V ignore it
+  assert.equal(partsRun(4, 'drop', 6, { V, level: 0, swaps: () => [swap('light', 'sun')] }).cues.length, 0);
+  assert.deepEqual(partsRun(4, 'drop', 12, { swaps: () => [swap('light', 'sun')] }).cues, partsRun(4, 'drop', 12).cues);
+  assert.ok(partsRun(4, 'drop', 6, { V, force: 'sky', swaps: () => [swap('light', 'sun')] }).cues.every((c) => c.action === 'sky'));
+});
+
+ok('swap_applies_until_the_next_pick', () => {
+  const V = createV();
+  const { cues } = partsRun(6, 'build', 60, { V, swaps: (bar) => (bar === 2 ? [swap('light', 'palette')] : []) });
+  assert.equal(cues[0].action, 'palette');
+  assert.equal(cues[0].bar, 2);
+  assert.ok(cues.length > 2 && cues[1].action !== 'palette', 'the module goes on with its own picks');
+});
+
+const T1 = () => {
+  const V = createV();
+  V.part = 'build';
+  V.tension = 1;
+  return V;
+};
+
+ok('tension_quickens_light_cues', () => {
+  let rest = 0;
+  let tense = 0;
+  for (const seed of [2, 7, 19, 33]) {
+    const R = createV();
+    R.part = 'build';
+    const T = createV();
+    T.part = 'build';
+    T.tension = 1;
+    rest += partsRun(seed, 'build', 96, { V: R }).cues.length;
+    tense += partsRun(seed, 'build', 96, { V: T }).cues.length;
+  }
+  assert.ok(tense > rest * 1.8, `${tense} against ${rest}`);
+  assert.equal(gapOf({ seed: 3, index: 1, section: 'build', loud: 0.5, tension: 1 }) <= gapOf({ seed: 3, index: 1, section: 'build', loud: 0.5 }), true);
+  assert.equal(gapOf({ seed: 3, index: 1, section: 'break', tension: 1 }), Infinity);
+  // Calm halves the tension once: V.level 0.5 at tension 1 is tension 0.5 at level 1
+  const C = createV();
+  C.part = 'build';
+  C.tension = 1;
+  C.level = 0.5;
+  const H = createV();
+  H.part = 'build';
+  H.tension = 0.5;
+  for (const seed of [2, 7, 19]) {
+    assert.deepEqual(partsRun(seed, 'build', 96, { V: C }).cues, partsRun(seed, 'build', 96, { V: H }).cues, `calm ${seed}`);
+  }
+  assert.ok(partsRun(2, 'build', 96, { V: C }).cues.length < partsRun(2, 'build', 96, { V: T1() }).cues.length);
+  // another part's tension and a break stay as they were
+  const G = createV();
+  G.part = 'groove';
+  G.tension = 1;
+  assert.deepEqual(partsRun(5, 'build', 60, { V: G }).cues, partsRun(5, 'build', 60).cues);
+  const B = createV();
+  B.part = 'break';
+  B.tension = 1;
+  assert.equal(partsRun(5, 'break', 80, { V: B }).cues.length, 0, 'a break stays dark');
+});
+
+ok('no_vj_input_is_todays_behaviour', () => {
+  for (const seed of [3, 11]) {
+    const a = run(seed, 'drop', 32);
+    const b = partsRun(seed, 'drop', 32, { V: null, swaps: () => [swap('light', 'sky')] });
+    assert.equal(b.cues.length, a.cues.length, 'a swap with no V does nothing');
+  }
+});
+
+ok('eight_cues_the_first_four_keep_their_places_and_each_new_one_is_picked_by_some_song', () => {
+  assert.deepEqual([...ACTIONS], ['sky', 'sun', 'fog', 'palette', 'laser', 'blackout', 'chase', 'sweep']);
+  const seen = new Set();
+  for (const seed of [2, 3, 5, 7, 11, 13, 17, 19]) for (const c of run(seed, 'drop', 60).cues) seen.add(c.action);
+  for (const a of ['laser', 'blackout', 'chase', 'sweep']) assert.ok(seen.has(a), a);
+  for (let i = 0; i < 20; i++) {
+    const ranked = rankActions({ seed: 4, index: i, loud: 0.6, last: 'sky' });
+    assert.equal(new Set(ranked).size, ACTIONS.length);
+  }
+  // the gentle intro takes no laser and no blackout (a forced word still does)
+  for (const seed of [2, 3, 5, 7, 11]) {
+    const intro = run(seed, 'intro', 160).cues;
+    assert.ok(intro.length > 3);
+    assert.ok(intro.every((c) => c.action !== 'laser' && c.action !== 'blackout'), `seed ${seed}`);
+  }
+  assert.equal(debugOf('?vg-debug=light:laser').light, 'laser');
+  assert.equal(debugOf('?vg-debug=light:blackout,light:sweep').unknown.length, 0);
+});
+
+ok('blackout_pop_the_light_drops_then_pops_back_brighter_and_settles_at_one', () => {
+  const trace = [];
+  const { cues } = run(9, 'drop', 8, { force: 'blackout', sampler: (t, rig) => trace.push([t, rig.L.exp, rig.cue.kind]) });
+  assert.ok(cues.length >= 2);
+  const at = cues[0].at;
+  const win = trace.filter(([t]) => t >= at && t <= at + 2.5);
+  const lo = Math.min(...win.map((x) => x[1]));
+  const hi = Math.max(...win.map((x) => x[1]));
+  assert.ok(lo < 0.3, `dark ${lo}`);
+  assert.ok(hi > 1.1 && hi <= 2, `pop ${hi}`);
+  assert.ok(Math.abs(win.at(-1)[1] - 1) < 0.05, `settles ${win.at(-1)[1]}`);
+  assert.ok(win.some((x) => x[2] === 'blackout'));
+  // Calm is shallower
+  const calm = [];
+  run(9, 'drop', 8, { force: 'blackout', level: 0.5, sampler: (t, rig) => calm.push(rig.L.exp) });
+  assert.ok(Math.min(...calm) > lo + 0.1 && Math.min(...calm) < 1, `calm ${Math.min(...calm)}`);
+});
+
+ok('colour_chase_the_palette_runs_one_full_turn_in_steps_on_the_beats_and_ends_on_the_same_colour', () => {
+  const vals = [];
+  const { cues } = run(4, 'drop', 3, { force: 'chase', sampler: (t, rig) => vals.push(rig.L.chase) });
+  assert.ok(cues.length >= 1);
+  assert.ok(vals.every((v) => v > -0.02 && v < 1.02), 'one turn, never backward round the circle');
+  assert.ok(Math.max(...vals) > 0.6, `reaches ${Math.max(...vals)}`);
+  // it moves in steps of the beats: several distinct plateaus
+  const plateaus = new Set(vals.map((v) => Math.round(v * 8)));
+  assert.ok(plateaus.size >= 4, `${plateaus.size}`);
+  // in a long run it never sweeps backward by more than a hair except at the wrap to the same colour
+  let back = 0;
+  for (let i = 1; i < vals.length; i++) {
+    if (vals[i] < vals[i - 1] - 0.05) back++;
+  }
+  assert.ok(back <= cues.length * 2, `back ${back}`);
+  // a lone chase ends on the same colour: its beats done and no more cues, the number is back at 0
+  const lone = createLightRig({ seed: 4, force: 'chase' });
+  let beat = 0;
+  let fired = null;
+  while (!fired && beat < 99) fired = lone.step(0.5, { section: 'drop', events: [{ type: 'beat', beat: ++beat, bpm: BPM }], level: 1 });
+  for (let i = 0; i < 4; i++) {
+    for (let k = 0; k < 15; k++) lone.step(1 / 30, { section: 'drop', events: k === 0 ? [{ type: 'beat', beat: ++beat, bpm: BPM }] : null, level: 1 });
+  }
+  for (let i = 0; i < 90; i++) lone.step(1 / 30, { section: 'drop', events: null, level: 1 });
+  assert.ok(Math.abs(lone.L.chase) < 0.02 && Math.abs(lone.T.chase) < 1e-9, `${lone.L.chase} ${lone.T.chase}`);
+});
+
+ok('spotlight_sweep_the_sun_swings_wide_and_back_and_sunOf_reads_it', () => {
+  const rig = createLightRig({ seed: 6, force: 'sweep' });
+  let beat = 0;
+  let fired = null;
+  while (!fired && beat < 400) {
+    beat++;
+    fired = rig.step(0.5, { section: 'drop', events: [{ type: 'beat', beat, bpm: BPM }], loud: 0.5, level: 1 });
+  }
+  assert.equal(fired, 'sweep');
+  const swing = [];
+  for (let i = 0; i < 150; i++) {
+    rig.step(1 / 30, { section: 'drop', events: null, loud: 0.5, level: 1 });
+    swing.push(rig.L.sweep);
+  }
+  assert.ok(Math.max(...swing.map(Math.abs)) > 0.8, `swing ${Math.max(...swing.map(Math.abs))}`);
+  assert.ok(Math.abs(swing.at(-1)) < 0.01, 'back at rest');
+  assert.equal(rig.cue.kind, null);
+  const out = [0, 0];
+  sunOf(0.2, 0.3, { az: 0.1, el: 0, sweep: 0.9 }, out);
+  assert.ok(Math.abs(out[0] - 1.2) < 1e-9);
+  assert.ok(Math.abs(sunOf(0.2, 0.3, { az: 0.1, el: 0 }, [0, 0])[0] - 0.3) < 1e-9, 'a light with no sweep field');
+});
+
+ok('laser_fan_sets_the_shared_cue_while_it_runs_and_the_sun_fans_to_and_fro', () => {
+  const trace = [];
+  const { rig } = run(6, 'drop', 8, { force: 'laser', sampler: (t, r) => trace.push([r.cue.kind, r.cue.amp, r.L.sweep]) });
+  const on = trace.filter((x) => x[0] === 'laser');
+  assert.ok(on.length > 30 && on.some((x) => x[1] > 0.9));
+  assert.ok(trace.some((x) => x[0] === null && x[1] === 0), 'it ends');
+  let flips = 0;
+  for (let i = 1; i < on.length; i++) if (Math.sign(on[i][2]) !== Math.sign(on[i - 1][2]) && on[i][2] !== 0) flips++;
+  assert.ok(flips >= 2, `fans to and fro ${flips}`);
+  // one object, never remade (nothing allocates per step)
+  const a = rig.cue;
+  rig.step(0.033, { section: 'drop', events: [], loud: 0.5, level: 1 });
+  assert.equal(rig.cue, a);
+});
+
+ok('the_new_cues_stay_off_in_Still_and_reduced_motion_and_are_gone_when_the_light_is_turned_off', () => {
+  for (const a of ['laser', 'blackout', 'chase', 'sweep']) {
+    const { cues, rig } = run(7, 'drop', 12, { force: a, level: 0 });
+    assert.equal(cues.length, 0);
+    assert.equal(rig.L.exp, 1);
+    assert.equal(rig.L.chase, 0);
+    assert.equal(rig.L.sweep, 0);
+    assert.equal(rig.cue.kind, null);
+  }
+  // turned off in the middle of one: it is neutral at once, nothing is left in the light
+  const r = createLightRig({ seed: 7, force: 'blackout' });
+  run(7, 'drop', 2, { rig: r });
+  for (let i = 0; i < 40; i++) r.step(1 / 30, { section: 'drop', events: [], level: 0 });
+  assert.equal(r.L.exp, 1);
+  assert.equal(r.cue.kind, null);
+});
+
+ok('the_new_cues_give_the_same_picks_at_any_step_rate', () => {
+  const at = (rate) => {
+    const { cues } = run(12, 'drop', 24, { rate });
+    return { cues: cues.map((c) => `${c.bar}:${c.action}`) };
+  };
+  const a = at(30);
+  const b = at(90);
+  assert.deepEqual(a.cues, b.cues);
+});
+
+// the fix-round cases
+/** Steps `rig` through `plan`: each step runs `n` (15) steps of 1/30 s, with a beat and/or a swap on its first. */
+function hand(rig, V, plan, section = 'drop', level = 1) {
+  const trace = [];
+  let beat = 0;
+  for (const step of plan) {
+    if (step.beat) beat++;
+    const events = [];
+    if (step.swap) events.push(swap('light', step.swap));
+    if (step.beat) events.push({ type: 'beat', beat, bpm: BPM });
+    for (let k = 0; k < (step.n ?? 15); k++) {
+      rig.step(1 / 30, { section, events: k === 0 && events.length ? events : null, loud: 0.5, level, vj: V });
+      trace.push([rig.L.chase, rig.T.chase, rig.L.az + rig.L.sweep, rig.cue.kind]);
+    }
+  }
+  return trace;
+}
+
+ok('a_chase_cut_short_by_another_cue_never_parks_the_palette_off_its_pair', () => {
+  const V = vOf({ part: 'drop' });
+  const rig = createLightRig({ seed: 4 });
+  const tr = hand(rig, V, [
+    { swap: 'chase' }, { beat: true }, { beat: true, swap: 'laser' },
+    ...Array(8).fill({ n: 30 }),
+    { swap: 'chase' }, ...Array(8).fill({ beat: true }), ...Array(6).fill({ n: 30 }),
+  ]);
+  for (let i = 1; i < tr.length; i++) {
+    const d = tr[i][0] - tr[i - 1][0];
+    assert.ok(d > -0.05 || Math.abs(d + 1) < 0.15, `chase went back by ${d} at ${i}`);
+  }
+  const last = tr[tr.length - 1];
+  assert.ok(Math.abs(last[0]) < 0.03 && Math.abs(last[1]) < 1e-9, `not whole: ${last}`);
+});
+
+ok('Calm_drop_run_of_40_seeds_leaves_no_chase_parked', () => {
+  let parked = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const { rig } = partsRun(seed, 'drop', 100, { level: 0.5 });
+    // a chase still running gets its remaining beats (off the downbeats: no new cue), then every cue ends
+    for (let b = 0; b < 12; b++) {
+      for (let k = 0; k < 15; k++) {
+        rig.step(1 / 30, { section: 'drop', events: k === 0 ? [{ type: 'beat', beat: 1 + (b % 3), bpm: BPM }] : null, loud: 0.5, level: 0.5, vj: null });
+      }
+    }
+    for (let i = 0; i < 600; i++) rig.step(1 / 30, { section: 'drop', events: null, loud: 0.5, level: 0.5, vj: null });
+    if (Math.abs(rig.L.chase - Math.round(rig.L.chase)) > 0.03 || Math.abs(rig.T.chase - Math.round(rig.T.chase)) > 1e-9) parked++;
+  }
+  assert.equal(parked, 0);
+});
+
+ok('a_swap_respects_the_sections_allowed_cues_no_laser_or_blackout_in_the_intro', () => {
+  for (const item of ['laser', 'blackout']) {
+    const rig = createLightRig({ seed: 4 });
+    const tr = hand(rig, vOf({}), [{ swap: item }, { n: 30 }], 'intro');
+    assert.ok(tr.every((x) => x[3] === null), item);
+    assert.equal(rig.state.cues, 0);
+  }
+  const rig = createLightRig({ seed: 4 });
+  hand(rig, vOf({}), [{ swap: 'sun' }], 'intro');
+  assert.equal(rig.state.cues, 1);
+});
+
+ok('the_sweep_never_pushes_the_sun_past_the_limit_of_the_moods_side', () => {
+  const out = [0, 0];
+  assert.ok(sunOf(0, 0.3, { az: 1.4, el: 0, sweep: 1.25 }, out)[0] <= 1.4 + 1e-9);
+  assert.ok(sunOf(0, 0.3, { az: -1.4, el: 0, sweep: -1.25 }, out)[0] >= -1.4 - 1e-9);
+  for (const side of [1.4, -1.4]) {
+    for (const force of ['sweep', 'laser']) {
+      const rig = createLightRig({ seed: 6, force });
+      rig.T.az = side;
+      rig.L.az = side;
+      let worst = 0;
+      run(6, 'drop', 6, { rig, sampler: (t, r) => { worst = Math.max(worst, Math.abs(sunOf(0, 0.3, r.L, out)[0])); } });
+      assert.ok(worst <= 1.4 + 1e-9, `${force} ${side}: ${worst}`);
+    }
+  }
+});
+
+ok('the_rigs_blackout_is_skipped_while_the_VJs_blackout_moment_runs', () => {
+  const V = vOf({ part: 'drop' });
+  V.moment.kind = 'blackout';
+  const rig = createLightRig({ seed: 4 });
+  const tr = hand(rig, V, [{ swap: 'blackout' }, { n: 30 }]);
+  assert.ok(tr.every((x) => x[3] === null) && rig.L.exp === 1);
+  V.moment.kind = null;
+  hand(rig, V, [{ swap: 'blackout' }, { n: 3 }]);
+  assert.equal(rig.cue.kind, 'blackout');
 });
 
 console.log(`${n} ok`);

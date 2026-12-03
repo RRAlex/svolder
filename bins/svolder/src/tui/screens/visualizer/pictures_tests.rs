@@ -50,15 +50,18 @@ fn kitty_picker() -> Picker {
     picker
 }
 
+/// The engine on a kitty terminal outside tmux: `Picker::from_fontsize` reads `TMUX` from the real
+/// environment, so the flag is set here, not taken from it.
+fn kitty_pictures() -> Pictures {
+    Pictures::new(Some(&kitty_picker()), VisualizerPictures::Auto).in_tmux(false)
+}
+
 /// An app on the Visualizer screen in `mode`, hearing music, on a kitty terminal.
 fn playing(mode: VisualizerMode) -> App {
     let mut app = app_showing(Screen::Visualizer);
     app.host.linked = true;
     app.tui.visualizer_mode = mode;
-    app.vis_pictures = Box::new(Pictures::new(
-        Some(&kitty_picker()),
-        VisualizerPictures::Auto,
-    ));
+    app.vis_pictures = Box::new(kitty_pictures());
     let now = app.now;
     app.heard_vis_frame(&music(), true, now);
     app

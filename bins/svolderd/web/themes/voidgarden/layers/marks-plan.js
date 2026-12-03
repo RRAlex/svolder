@@ -12,6 +12,10 @@
 //   - the genre of the tags written once per track in mist over the water, drifting apart;
 //   - the section, bar and tempo in tiny type along the horizon;
 //   - fireflies on the banks, as many as the onsets are dense;
+//   - the track's title, once a track at most, when the conductor asks (`vj-title`): 4 to 6 s, as star
+//     letters in the sky, as letters lying on the land ahead, or as lights over the river tracing
+//     them (the seed picks); every piece stands in the world ahead of the camera and fades in and out
+//     of the haze, never on the screen and never in Still;
 //   - the loudness as a thin ribbon of light laid along the flight for a few bars of a build or
 //     a drop, then faded.
 // The pieces but the beat lights and the fireflies are moments: the section's change and the bars'
@@ -23,7 +27,8 @@
 //   createMarkPlan()      `{ out, reset(seed), step(input), moments(), keyOf(), chroma, state }`
 //   MARKS                 the numbers (capacities, lives, distances)
 //   CHARS, charIndex(c)   the glyph atlas's characters, and a character's cell (-1: none)
-//   STAR_FONT, starsOf(label)   the key's letters as dots
+//   STAR_FONT, starsOf(label)   the dot font (every atlas character, `m` for the key) and the key's letters as dots
+//   titleGlyphs(text, out)   the track's title as atlas cells (`out`: a Uint8Array of 24), the count
 //   keyName(note, minor)  `Am`, `C#`, `F#m`
 //   genreText(track)      the genre line of a track of the page model, or ''
 //   FLAT_WORLD            a straight river on flat ground (what a step has with no terrain)
@@ -31,15 +36,15 @@
 // `step` input: `{ t, dt, cam, events, director, live, track, world, q, calm }`: `cam` the camera's
 // place, `events` the conductor's events of this step, `director` its state, `live` (the feed's
 // step: `features`, `bands`, `running`, `silent`) or none, `track` the page model's track or none,
-// `world` the river's and the ground's functions, `q` the budget's particle share, `calm` whether the Motion level is not Full.
+// `level` the Motion level (1 Full, 0.5 Calm, 0 Still; 1 when absent), `world` the river's and the ground's functions, `q` the budget's particle share, `calm` whether the Motion level is not Full.
 
 import { BANDS, bandCentreHz } from '../../../core/viz-model.js';
 
 /** The plan's numbers. */
 export const MARKS = Object.freeze({
   /** Capacities: lights (sprites) and glyph quads. */
-  lights: 192,
-  glyphs: 64,
+  lights: 416,
+  glyphs: 96,
   /** The most moments alive at once. */
   maxMoments: 3,
   beatLights: 10,
@@ -62,6 +67,13 @@ export const MARKS = Object.freeze({
   }),
   /** The chance a bar's downbeat starts a moment (Full motion; a Calm level has the half of it). */
   chance: 0.22,
+  /** The title: the glyphs it keeps, the glyphs the dot forms show, the dots they have, its life
+   * in seconds (`lifeMin` to `lifeMax`, from the seed), and how far ahead of the camera its letters on the land,
+   * its stars and its river lights stand (`landZ`, `starZ`, `riverZ`: close, so it reads large in the frame). */
+  title: Object.freeze({
+    glyphs: 24, starGlyphs: 14, riverGlyphs: 12, dots: 224, lifeMin: 4, lifeMax: 6,
+    landZ: 72, starZ: 125, riverZ: 84,
+  }),
 });
 
 /** The atlas's characters, in cell order (eight columns), and the cell of one. */
@@ -118,7 +130,8 @@ for (let i = 0; i < BANDS; i++) {
 /** The time constant of the chroma's slow mean, seconds. */
 const CHROMA_S = 7;
 
-/** The key's letters as dots: seven rows of five columns, a letter by name, `#` and `m`. */
+/** The dot font: seven rows of five columns, a character by name (the atlas's own set, and `m` for
+ * the key's minor). */
 export const STAR_FONT = Object.freeze({
   A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
   B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
@@ -127,6 +140,40 @@ export const STAR_FONT = Object.freeze({
   E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
   F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
   G: ['01110', '10001', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  0: ['01110', '10001', '10011', '10101', '11001', '10001', '01110'],
+  1: ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  2: ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+  3: ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  4: ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  5: ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  6: ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
+  7: ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  8: ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  9: ['01110', '10001', '10001', '01111', '00001', '00010', '01100'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '/': ['00001', '00001', '00010', '00100', '01000', '10000', '10000'],
+  ':': ['00000', '01100', '01100', '00000', '01100', '01100', '00000'],
+  '·': ['00000', '00000', '00000', '00100', '00000', '00000', '00000'],
   '#': ['01010', '11111', '01010', '01010', '11111', '01010', '01010'],
   m: ['00000', '00000', '11010', '10101', '10101', '10101', '10101'],
 });
@@ -165,6 +212,98 @@ export function genreText(track) {
     if ((ch === ' ' && !text.endsWith(' ')) || charIndex(ch) >= 0) text += ch;
   }
   return text.trim();
+}
+
+/** The cell value of a space in a title's glyphs. */
+export const TITLE_SPACE = 255;
+
+/** Letters NFD leaves whole, as the letters they read as. */
+const TITLE_FOLD = Object.freeze({
+  '\u00d8': 'O', '\u00c6': 'AE', '\u0152': 'OE', '\u0141': 'L', '\u0110': 'D', '\u00d0': 'D',
+  '\u00de': 'TH', '\u0126': 'H', '\u0131': 'I',
+});
+
+/**
+ * The track's `title` as atlas cells into `out` (a Uint8Array of at least `MARKS.title.glyphs`):
+ * accents folded (NFD, the marks dropped, a small table for the letters NFD leaves), upper case, the
+ * characters the atlas has kept, any run of other characters or whitespace between kept ones one
+ * space, at most 24 glyphs (a longer title is cut back to its last whole word). Returns the count.
+ */
+export function titleGlyphs(text, out) {
+  if (typeof text !== 'string') return 0;
+  const max = MARKS.title.glyphs;
+  const chars = [...text.normalize('NFD').toUpperCase().replace(/[\u00d8\u00c6\u0152\u0141\u0110\u00d0\u00de\u0126\u0131]/g,
+    (c) => TITLE_FOLD[c])];
+  let n = 0;
+  let i = 0;
+  for (; i < chars.length && n < max; i++) {
+    const ch = chars[i];
+    const cell = charIndex(ch);
+    if (cell >= 0) out[n++] = cell;
+    else if (/[\u0300-\u036f]/.test(ch)) continue;
+    else if (n > 0 && out[n - 1] !== TITLE_SPACE) out[n++] = TITLE_SPACE;
+  }
+  if (n >= max && i < chars.length && charIndex(chars[i]) >= 0 && out[n - 1] !== TITLE_SPACE) {
+    // cut mid-word: back up to the last space (a single long word stays as far as it goes)
+    let j = n - 1;
+    while (j > 0 && out[j] !== TITLE_SPACE) j--;
+    if (j > 0) n = j;
+  }
+  while (n > 0 && out[n - 1] === TITLE_SPACE) n--;
+  return n;
+}
+
+/** The dots of the first `count` glyphs of `glyphs` (at most `limit` glyphs and `MARKS.title.dots`
+ * dots; whole glyphs only, a cut title backs up to its last whole word), flat `[x, y, ...]` into
+ * `out` in dot units, centred on x = 0 and the middle row at y = 0. Returns `{ dots, glyphs, width }`:
+ * the dots written, the glyphs shown and the span. */
+function titleDots(glyphs, count, limit, out, result) {
+  const dotsIn = (g) => {
+    const rows = g === TITLE_SPACE ? null : STAR_FONT[CHARS[g]];
+    let add = 0;
+    if (rows) for (const r of rows) for (const c of r) if (c === '1') add++;
+    return add;
+  };
+  let shown = 0;
+  let nd = 0;
+  for (let i = 0; i < Math.min(count, limit); i++) {
+    const add = dotsIn(glyphs[i]);
+    if (nd + add > MARKS.title.dots) break;
+    nd += add;
+    shown = i + 1;
+  }
+  if (shown < count && shown > 0 && glyphs[shown] !== TITLE_SPACE && glyphs[shown - 1] !== TITLE_SPACE) {
+    let j = shown - 1;
+    while (j > 0 && glyphs[j] !== TITLE_SPACE) j--;
+    if (j > 0) shown = j;
+  }
+  while (shown > 0 && glyphs[shown - 1] === TITLE_SPACE) shown--;
+  nd = 0;
+  let at = 0;
+  for (let i = 0; i < shown; i++) {
+    const g = glyphs[i];
+    const rows = g === TITLE_SPACE ? null : STAR_FONT[CHARS[g]];
+    if (rows) {
+      for (let r = 0; r < 7; r++) {
+        for (let c = 0; c < 5; c++) {
+          if (rows[r][c] === '1') {
+            out[nd * 2] = at + c;
+            out[nd * 2 + 1] = 3 - r;
+            nd++;
+          }
+        }
+      }
+    }
+    at += g === TITLE_SPACE ? 4 : 6;
+  }
+  // the span, less the gap after the last glyph, centred
+  const span = Math.max(1, at - (shown > 0 && glyphs[shown - 1] !== TITLE_SPACE ? 1 : 0));
+  const mid = (span - 1) / 2;
+  for (let i = 0; i < nd; i++) out[i * 2] -= mid;
+  result.dots = nd;
+  result.glyphs = shown;
+  result.width = span;
+  return result;
 }
 
 /** What a section can start, by weight (the rest of the weight starts nothing). */
@@ -225,9 +364,20 @@ export function createMarkPlan() {
     seed: 0, sk: 0, section: 'intro', bpm: 120, first: -1, bar: 0, dens: 0, genreShown: false,
     ring: 0, now: 0, key: null, hold: 0, lastBeat: 0, live: null, track: null, trackSeen: null, genre: '',
   };
+  // the track's title: the cells, the dots of the dot forms, the one on show
+  const titleCells = new Uint8Array(MARKS.title.glyphs);
+  const titleDot = new Float32Array(MARKS.title.dots * 2);
+  const dotsOf = { dots: 0, glyphs: 0, width: 1 };
+  const title = {
+    on: false, form: 0, born: 0, life: 5, text: '', x: 0, y: 0, z: 0, size: 1, side: 1, n: 0, dots: 0, shown: 0,
+    key: null, width: 1, wrote: { lights: 0, glyphs: 0 },
+  };
+  state.title = title;
+  let level = 1;
   let cam = { x: 0, y: 0, z: 0 };
   let world = FLAT_WORLD;
   let calm = false;
+  let towerTitle = false;
 
   function reset(seed) {
     state.seed = seed;
@@ -242,6 +392,9 @@ export function createMarkPlan() {
     state.lastBeat = 0;
     state.genre = '';
     state.trackSeen = null;
+    title.on = false;
+    title.wrote.lights = 0;
+    title.wrote.glyphs = 0;
     for (const b of beat) b.on = false;
     for (const k of KINDS) {
       moment[k].on = false;
@@ -415,6 +568,64 @@ export function createMarkPlan() {
     m.size = 3;
   }
 
+  /** Start the title of the track on show, once a track: the form (stars in the sky, letters on the
+   * land, lights over the river) and the place come from the seed, the place is ahead of the
+   * camera. Nothing for no title text, a title already shown for this track, Still, or while a tower of the
+   * objects layer shows it. */
+  function startTitle() {
+    const track = state.track;
+    if (level <= 0 || !track || towerTitle) return; // 0.43.0 3.5 hook (a tower shows it)
+    const key = `${track.headline ?? ''}\u0000${track.artist ?? ''}`;
+    if (title.key === key) return;
+    const n = titleGlyphs(track.headline, titleCells);
+    if (n === 0) return;
+    title.key = key;
+    title.n = n;
+    title.shown++;
+    title.on = true;
+    title.born = state.now;
+    const k = title.shown;
+    title.life = MARKS.title.lifeMin
+      + hx(state.sk, k, 81) * (MARKS.title.lifeMax - MARKS.title.lifeMin);
+    title.form = Math.min(2, Math.floor(hx(state.sk, k, 82) * 3));
+    // the other side from the key's stars while they are up
+    title.side = moment.stars.on ? -moment.stars.side : (hx(state.sk, k, 83) < 0.5 ? -1 : 1);
+    if (title.form === 1) {
+      // letters lying on the land beside the river, one glyph about 0.7 of its size wide
+      const z = cam.z - MARKS.title.landZ;
+      title.z = z;
+      title.size = Math.min(8, 56 / (0.7 * n));
+      title.text = '';
+      for (let i = 0; i < n; i++) {
+        title.text += titleCells[i] === TITLE_SPACE ? ' ' : CHARS[titleCells[i]];
+      }
+      const width = n * 0.7 * title.size;
+      title.x = world.riverX(z) + title.side * (world.half(z) + 7 + width / 2);
+      let g = 0;
+      for (let i = 0; i < 5; i++) {
+        g = Math.max(g, world.ground(title.x + (i / 4 - 0.5) * width, z));
+      }
+      title.y = g + 0.35;
+    } else if (title.form === 0) {
+      titleDots(titleCells, n, MARKS.title.starGlyphs, titleDot, dotsOf);
+      title.dots = dotsOf.dots;
+      title.width = dotsOf.width;
+      title.z = cam.z - MARKS.title.starZ;
+      // about 70 units across at the most, a dot's spacing from the width
+      title.size = Math.min(1.9, 36 / title.width);
+      title.x = world.riverX(title.z) + title.side * 22;
+      title.y = 34 + hx(state.sk, k, 84) * 10;
+    } else {
+      titleDots(titleCells, n, MARKS.title.riverGlyphs, titleDot, dotsOf);
+      title.dots = dotsOf.dots;
+      title.width = dotsOf.width;
+      title.z = cam.z - MARKS.title.riverZ;
+      title.size = Math.min(0.6, (1.8 * world.half(title.z)) / title.width);
+      title.x = world.riverX(title.z);
+      title.y = 1.6 + hx(state.sk, k, 85) * 1.4;
+    }
+  }
+
   function startKind(kind) {
     if (kind === 'numeral') startNumeral(state.bar);
     else if (kind === 'beacons') startBeacons();
@@ -497,7 +708,7 @@ export function createMarkPlan() {
   /** `text` laid out as glyph quads: centred on x, `size` high, `mode` 0 flat on the ground and 1
    * upright; `spread` widens the spacing, `soft` blurs, `drift` scatters. */
   function putText(
-    text, x, y, z, size, mode, hue, alpha, spread = 1, soft = 0, drift = 0, seed = 0,
+    text, x, y, z, size, mode, hue, alpha, spread = 1, soft = 0, drift = 0, seed = 0, world = 0,
   ) {
     if (alpha < 0.01) return;
     const n = text.length;
@@ -519,6 +730,7 @@ export function createMarkPlan() {
       glyphs.g1[k * 4 + 3] = soft;
       glyphs.g2[k * 4] = hue;
       glyphs.g2[k * 4 + 1] = alpha;
+      glyphs.g2[k * 4 + 2] = world;
     }
   }
 
@@ -620,6 +832,46 @@ export function createMarkPlan() {
       envelope(a, m.life, 1, 2) * reach(m.z) * near * 0.8, 1, 0, 0, 0);
   }
 
+  function writeTitle(t) {
+    const a = t - title.born;
+    const near = title.form === 1 ? title.z : title.z + (title.form === 2 ? 1.6 * a : 0);
+    if (a > title.life || level <= 0 || cam.z - near < MARKS.near) {
+      title.on = false;
+      title.wrote.lights = 0;
+      title.wrote.glyphs = 0;
+      return;
+    }
+    const env = envelope(a, title.life, 1.6, 2);
+    const l0 = lights.n;
+    const g0 = glyphs.n;
+    if (title.form === 1) {
+      // palette-coloured and a little see-through with a soft edge; `world` 1 has the layer light it and fog it
+      putText(title.text, title.x, title.y, title.z, title.size, 0, 0.9, env * reach(title.z) * 0.6,
+        1, 0.16, 0, 0, 1);
+    } else if (title.form === 0) {
+      const s = title.size;
+      const alpha = env * reach(title.z);
+      for (let i = 0; i < title.dots; i++) {
+        const tw = 0.55 + 0.45 * Math.abs(Math.sin(t * 1.3 + i * 2.1));
+        light(title.x + titleDot[i * 2] * s, title.y + titleDot[i * 2 + 1] * s, title.z, 0.8, 0.26 * s + 0.12,
+          alpha * tw * 0.7);
+      }
+    } else {
+      // the lights drift down the river as the beat lights do and take a slow pulse
+      const s = title.size;
+      const z = title.z + 1.6 * a;
+      const alpha = env * reach(z);
+      const rx = world.riverX(z) - world.riverX(title.z);
+      for (let i = 0; i < title.dots; i++) {
+        const pulse = 0.65 + 0.35 * Math.sin(t * 2.2 + i * 0.9);
+        light(title.x + rx + titleDot[i * 2] * s, title.y + 3 * s + titleDot[i * 2 + 1] * s, z, 0.2 + (i % 3) * 0.35,
+          0.8 * s + 0.08, alpha * pulse * 0.75);
+      }
+    }
+    title.wrote.lights = lights.n - l0;
+    title.wrote.glyphs = glyphs.n - g0;
+  }
+
   function writeRibbon(t, loud) {
     const m = moment.ribbon;
     const a = t - m.born;
@@ -684,6 +936,8 @@ export function createMarkPlan() {
     cam = input.cam ?? cam;
     world = input.world ?? FLAT_WORLD;
     calm = Boolean(input.calm);
+    level = Number.isFinite(input.level) ? input.level : 1;
+    towerTitle = input.towerTitle === true; // 0.43.0 3.5 hook
     state.now = t;
     state.live = live;
     state.track = input.track ?? null;
@@ -697,6 +951,7 @@ export function createMarkPlan() {
       for (const e of events) {
         if (e.type === 'beat') onBeat(e.beat, e.bpm);
         else if (e.type === 'section') onSection(e.section);
+        else if (e.type === 'vj-title') startTitle();
         else if (e.type === 'kick' || e.type === 'snare' || e.type === 'hat') state.dens += 1;
       }
     }
@@ -707,6 +962,7 @@ export function createMarkPlan() {
     if (moment.stars.on) writeStars(t);
     if (moment.genre.on) writeGenre(t);
     if (moment.horizon.on) writeHorizon(t);
+    if (title.on) writeTitle(t);
     if (moment.ribbon.on) writeRibbon(t, live?.features?.loud ?? 0.4);
     const density = clamp(state.dens / 2.5 / 5) * clamp(q) * (calm ? 0.5 : 1);
     writeFireflies(t, density);

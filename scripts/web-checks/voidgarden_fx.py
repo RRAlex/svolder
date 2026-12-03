@@ -8,11 +8,15 @@ of the canvas read in the draw's own task, never golden images and never a frame
   the_materials_compile                 `compileAsync` of the scene and a draw through the chain: no error or warning
   the_beacons_draw_and_the_switch_clears  beacons on: lit pixels in their region; off: fewer
   the_beacons_move_with_the_groove      a kick of 0 against 1 changes the readback
+  the_new_beacon_kinds_draw             each kept kind (lasers, towers, arcs, spots, pillars) writes beams and changes the picture; the pillars' beam length and base range quiet against loud
   the_marks_draw_and_shed                a forced beat + a horizon moment change the picture against marks off; grit=false equals off
+  the_title_draws_and_sheds              a forced vj-title shows lights or letters ahead of the camera and changes the picture against marks off; grit=false equals off
   the_objects_draw_and_shed              a kept black hole (shadow body, lens aimed) changes the picture against objects off; grit=false equals off
   each_post_effect_changes_the_picture  strength 0 against 1 of every effect changes the readback; one render twice is equal
   the_budget_drops_grit_then_bloom2     the grit step and the bloom's second octave change the readback
   the_haze_follows_the_changed_path     u.haze 0 against 1: the strength and the readback
+  the_resting_composite_is_lean         the lean composite draws the full one's picture at rest (2/255), and a
+                                        strength in force draws the full one at once (and it stays while the latch holds)
   an_eruption_lands_on_the_terrain      landed particles within 0.05 of the height the scene lands them on (its heights table)
   sparks_leave_on_a_hit                 a kick event puts live sparks in the pool
   the_accents_are_gated                 a drop's entry fires an accent in Full and none in Calm
@@ -99,6 +103,42 @@ CASES = """(async (shotNames) => {
   // the groove
   const k0 = await shot(frame({ director: director(0) })); const k1 = await shot(frame({ director: director(1) }));
   out.groove = { diff: diff(k0, k1) };
+  // the new kinds, each kept on by name: they draw, their beams are written, and the pillars'
+  // whole beam (base and top) moves over a wide range between quiet and loud music
+  const rdb = async (b) => new Float32Array(await gpu.renderer.getArrayBufferAsync(b.value));
+  // the beam slots in order (all = every slot, else only the ones with a length over 1)
+  const beamsOf = async (all = false) => { const s = await rdb(bl.buffers.beamS), e = await rdb(bl.buffers.beamE); const o = [];
+    for (let i = 0; i < s.length / 4; i++) { const l = Math.hypot(e[i*4]-s[i*4], e[i*4+1]-s[i*4+1], e[i*4+2]-s[i*4+2]);
+      if (all || l > 1) o.push({ len: l, base: s[i*4+1], top: e[i*4+1] }); } return o; };
+  out.kinds = {};
+  for (const name of ['lasers', 'towers', 'arcs', 'spots', 'pillars']) {
+    bl.force(name);
+    const mm = bl.state.members[0];
+    const aimK = { x: mm.x - 20, y: mm.y + 12, z: mm.z + 30, lookX: mm.x, lookY: mm.y + 6, lookZ: mm.z, fov: 70, roll: 0, aspect: W / H, dist: 1 };
+    // the pair is one state with the layer on and off: the first step places the kind, a still (step 0: the hero snaps
+    // to its still state) is drawn once unrecorded, then both shots are stills of the same frame (the sphere's
+    // fade and the groove between two stepped frames moved the lit count by more than a thin kind adds)
+    const still = () => frame({ cam: aimK, director: director(1), dt: 0 });
+    await shot(frame({ cam: aimK, director: director(1) })); await shot(still());
+    const onK = await shot(still());
+    const bs = await beamsOf();
+    layers.setOff(['beacons']); const offK = await shot(still()); layers.setOff([]);
+    out.kinds[name] = { members: bl.state.members.length, on: lit(onK), off: lit(offK), diff: diff(onK, offK), beams: bs.length, maxLen: Math.max(0, ...bs.map((b) => b.len)) };
+  }
+  // pillars: quiet against loud
+  const quiet = (kick, energy) => frame({ director: { groove: { kick, snare: 0.2, hat: 0.1, energy, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build' } });
+  await shot(quiet(0.05, 0.1)); await shot(quiet(0.05, 0.1)); const bq = await beamsOf(true);
+  await shot(quiet(1, 1)); await shot(quiet(1, 1)); const bl2 = await beamsOf(true);
+  const mx = (a, k) => Math.max(...a.map((b) => b[k])), mn = (a, k) => Math.min(...a.map((b) => b[k]));
+  out.pillarRange = { quietLen: mx(bq, 'len'), loudLen: mx(bl2, 'len'), quietBase: mn(bq, 'base'), loudBase: mx(bl2, 'base'),
+    // the same beam's base, quiet against loud (a slot with a beam in both)
+    lift: Math.max(0, ...bq.map((b, i) => (b.len > 1 && bl2[i].len > 1 ? bl2[i].base - b.base : 0))) };
+  bl.force(null);
+  // the live scene places the world on show: world 3's kinds while it shows, world 0's again for a still
+  const { worldKinds } = await import(base + 'layers/beacons.js');
+  await shot(frame({ director: { ...director(0.5), world: 3 } })); const wk3 = bl.state.kinds.slice();
+  await shot(frame()); const wk0 = bl.state.kinds.slice();
+  out.world = { k3: wk3, want3: worldKinds(7, 3), k0: wk0, want0: worldKinds(7, 0) };
   // each effect, 0 against 1; a first frame for the datamosh's previous picture
   out.effects = {};
   const effFrame = (z) => frame({ cam: cam(z), dt: 0 });
@@ -123,6 +163,20 @@ CASES = """(async (shotNames) => {
   const h0 = await shot(frame({ u: { haze: 0 } })); const l0 = post.levels().strengths.haze;
   const h1 = await shot(frame({ u: { haze: 1 } })); const l1 = post.levels().strengths.haze;
   out.haze = { l0, l1, diff: diff(h0, h1) };
+  // the resting composite: the lean one draws the same picture at rest, and the first render with an
+  // effect in force draws the full one
+  const P = post.post;
+  const rest = frame({ cam: cam(-6), dt: 0 });
+  // nothing in force (the lens director or an accent could hold one on its own)
+  const still = () => { for (const e of ['haze', 'vhs', 'mosh', 'sort', 'barcode', 'dither', 'lens']) P.strengths[e].value = 0; P.uniforms.lens.more.value = 0; };
+  for (let i = 0; i < 2; i++) await shot(rest, still);
+  P.forceVariant('full'); const fullPx = await shot(rest, still);
+  P.forceVariant('lean'); const leanPx = await shot(rest, still);
+  P.forceVariant(null);
+  let restWorst = 0; for (let i = 0; i < fullPx.length; i += 4) for (let c = 0; c < 3; c++) restWorst = Math.max(restWorst, Math.abs(fullPx[i + c] - leanPx[i + c]));
+  const busy = await shot(rest, () => { P.strengths.vhs.value = 1; }); const busyVariant = P.variant;
+  const after = await shot(rest, still); const afterVariant = P.variant;
+  out.rest = { same: diff(fullPx, leanPx), worst: restWorst, busyVariant, afterVariant, busy: diff(leanPx, busy) };
   // an eruption on the terrain
   const rd = async (b) => new Float32Array(await gpu.renderer.getArrayBufferAsync(b.value));
   // an eruption lands where the heights table puts it (the terrain read on a 1-unit grid, bilinear, as
@@ -215,6 +269,35 @@ CASES = """(async (shotNames) => {
     layers.setOff(['marks']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
     out.marks = { lights: n.lights, glyphs: n.glyphs, diff: diff(with_, without), shed: diff(shed, offGrit), ...hidden };
   }
+  // the title: a forced vj-title event shows the track's title inside the world (lights or letters
+  // ahead of the camera) and changes the picture against the layer off; the effects rung takes it
+  {
+    const mk = layers.list.find((l) => l.name === 'marks');
+    const bands = new Float32Array(240); for (const i of [60, 90, 120]) bands[i] = 1;
+    const live = { running: true, silent: false, bands: { left: bands, right: bands }, features: { l: .8, r: .6, loud: .6 } };
+    // the camera flies the flight line the plan places by (the ground forms move the river off it: seed 11's river is
+    // 165 u away from the line, and a camera on the river looks away from the letters)
+    layers.build(11);
+    const tw = layers.ctx.terrain, line = (z) => (tw.flightX ?? tw.riverX)(z);
+    const mcam = (z) => ({ x: line(z), y: 9, z, lookX: line(z - 60), lookY: 6, lookZ: z - 60, fov: 55, roll: 0, aspect: W / H, dist: 1 });
+    let tt = 80, zz = 0;
+    const track = { headline: 'Cafe Del Mar', artist: 'Title Check' };
+    const mframe = (o = {}) => frame({ t: tt, dt: 0.1, cam: mcam(zz), live, track, ...o });
+    layers.update(mframe({ events: [{ type: 'vj-title' }] }));
+    for (let i = 0; i < 25; i++) { tt += 0.1; zz -= 1; layers.update(mframe({ events: [] })); }
+    const title = mk.probe().plan.state.title;
+    const wrote = { ...title.wrote }, on = title.on, form = title.form;
+    // the stills look at the title (the plan's place: ahead of the camera, beside the line, on the seed's side)
+    const aim = { ...mcam(zz), lookX: title.x, lookY: title.y, lookZ: title.z };
+    const still = (o = {}) => { layers.update(mframe({ dt: 0, events: [], cam: aim, ...o })); layers.draw(); return grab()[1]; };
+    await still(); await new Promise((r) => setTimeout(r, 0));
+    const with_ = await still();
+    layers.setOff(['marks']); const without = await still(); layers.setOff([]);
+    const shed = await still({ budget: { grit: false, bloom2: false, q: 1 } });
+    const shedOn = mk.probe().plan.state.title.on;
+    layers.setOff(['marks']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
+    out.title = { on, form, wrote, diff: diff(with_, without), shed: diff(shed, offGrit), shedOn };
+  }
   // the objects: a kept black hole (a shaded shadow, the lens pulled in around it) over the same
   // state, against the layer switched off; the effects rung takes the layer whole
   {
@@ -227,6 +310,7 @@ CASES = """(async (shotNames) => {
     for (let i = 0; i < 60; i++) { tt += 0.1; zz -= 0.5; layers.update(oframe({ events: [] })); }
     const n = { ...ob.probe().shown };
     const lens = { ...ob.probe().lensHole };
+    let holeQuad = 0; ob.object.traverse((c) => { if (c.name === 'blackhole-quad') holeQuad = c.count; });
     const still = (o = {}) => { layers.update(oframe({ dt: 0, ...o })); layers.draw(); return grab()[1]; };
     await still(); await new Promise((r) => setTimeout(r, 0));
     const with_ = await still();
@@ -234,7 +318,7 @@ CASES = """(async (shotNames) => {
     const shed = await still({ budget: { grit: false, bloom2: false, q: 1 } });
     const hidden = { visible: ob.object.visible, shedLights: ob.probe().shown.lights, shedHole: ob.probe().lensHole.on };
     layers.setOff(['objects']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
-    out.objects = { lights: n.lights, bodies: n.bodies, lens, diff: diff(with_, without), shed: diff(shed, offGrit), ...hidden };
+    out.objects = { lights: n.lights, bodies: n.bodies, holeQuad, lens, diff: diff(with_, without), shed: diff(shed, offGrit), ...hidden };
     ob.probe().plan.force(null);
   }
   out.csp = window.__vg.csp;
@@ -268,6 +352,38 @@ STILLS = """(async () => {
     const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').drawImage(canvas, 0, 0);
     out[section] = c.toDataURL('image/png');
   }
+  return out;
+})()"""
+
+# the same page set up, then only the new kinds (a page call of its own keeps each within the timeout)
+STILLS_KINDS = """(async () => {
+  const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
+  const { createGpu } = await import(base + 'gpu.js');
+  const { createLayers } = await import(base + 'layers.js');
+  const W = 1280, H = 800;
+  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
+  const gpu = await createGpu({ canvas }); gpu.size(W, H);
+  const layers = createLayers(gpu, { seed: 7 });
+  const terrain = { height: (x, z) => Math.max(0, 3 + 0.08 * x + 1.5 * Math.sin(z / 6) + 0.8 * Math.cos(x / 5) - 2), riverX: (z) => 4 * Math.sin(z / 40) };
+  layers.ctx.terrain = terrain; layers.build(7);
+  const bl = layers.list.find((l) => l.name === 'beacons');
+  const u = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5 };
+  const out = {};
+  // each new kind kept on by name, the camera on its first member, loud music
+  for (const name of ['lasers', 'towers', 'arcs', 'spots']) {
+    bl.force(name);
+    const mm = bl.state.members[0];
+    const cam = { x: mm.x - 20, y: mm.y + 10, z: mm.z + 34, lookX: mm.x, lookY: mm.y + 14, lookZ: mm.z, fov: 70, roll: 0, aspect: W / H, dist: 1 };
+    for (let i = 0; i < 4; i++) {
+      layers.update({ t: 3 + i * .05, dt: 0.15, cam, u: { ...u, time: 3 + i * .15, gt: 3 + i * .15 }, budget: { grit: true, bloom2: true, q: 1 }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7,
+        director: { groove: { kick: 0.8, snare: 0.3, hat: 0.2, energy: 0.8, bar: 0.3, down: 0.2 }, beat: 20 + i * 0.25, bpm: 120, hits: [3, 1, 0], section: 'drop' } });
+      layers.draw();
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    const c = document.createElement('canvas'); c.width = W; c.height = H; c.getContext('2d').drawImage(canvas, 0, 0);
+    out['kind-' + name] = c.toDataURL('image/png');
+  }
+  bl.force(null);
   return out;
 })()"""
 
@@ -312,12 +428,26 @@ def cases(b, cell):
           mk['lights'] > 0 and mk['glyphs'] > 0 and mk['diff'] > 0.003, mk)
     check(f'[{cell}] marks: the effects rung takes the layer whole and the picture equals off',
           mk['visible'] is False and mk['shedLights'] == 0 and mk['shed'] < mk['diff'] / 4, mk)
+    ti = got['title']
+    check(f'[{cell}] title: a forced title writes lights or letters inside the world and changes the picture against off',
+          ti['on'] and ti['wrote']['lights'] + ti['wrote']['glyphs'] > 0 and ti['diff'] > 0.001, ti)
+    check(f'[{cell}] title: the effects rung takes it and the picture equals off',
+          ti['shedOn'] is False and ti['shed'] < ti['diff'] / 4, ti)
     ob = got['objects']
-    check(f'[{cell}] objects: a kept black hole draws (its shadow body, its lights), the lens is aimed and the picture changes against off',
-          ob['lights'] > 0 and ob['bodies'] >= 1 and ob['lens']['on'] and ob['diff'] > 0.002, ob)
+    check(f'[{cell}] objects: a kept black hole draws (its own quad: shadow, disk, stars), the lens is aimed and the picture changes against off',
+          ob['lens']['on'] and ob['holeQuad'] == 1 and ob['diff'] > 0.002, ob)
     check(f'[{cell}] objects: the effects rung takes the layer and the lens whole and the picture equals off',
           ob['visible'] is False and ob['shedLights'] == 0 and ob['shedHole'] is False and ob['shed'] < ob['diff'] / 4, ob)
     check(f'[{cell}] the beacons move with the groove', got['groove']['diff'] > 0.02, got['groove'])
+    for name, k in got['kinds'].items():
+        check(f'[{cell}] beacon kind {name}: placed, its beams are written, and it draws against the beacons off',
+              k['members'] > 0 and k['beams'] > 0 and k['maxLen'] > 5 and k['on'] >= k['off'] and k['diff'] > 0.01, k)
+    pr = got['pillarRange']
+    check(f'[{cell}] the pillars\' whole beam moves: loud music at least 3x the quiet length, the base lifted by 10+',
+          pr['loudLen'] >= 3 * pr['quietLen'] and pr['lift'] >= 10, pr)
+    wd = got['world']
+    check(f'[{cell}] the live scene draws the kinds of the world on show; a frame with no world is world 0',
+          wd['k3'] == wd['want3'] and wd['k0'] == wd['want0'] and wd['k3'] != wd['k0'], wd)
     for name, e in got['effects'].items():
         check(f'[{cell}] post effect {name}: strength 1 changes the picture, a repeat is far closer',
               e['diff'] > 0.01 and e['again'] < e['diff'] / 2, e)
@@ -326,6 +456,12 @@ def cases(b, cell):
           bg['grit'] > 0.01 and bg['bloom2'] > 0.005 and bg['gritLevel'] == 1, bg)
     hz = got['haze']
     check(f'[{cell}] the heat haze follows the changed path', hz['l0'] == 0 and hz['l1'] == 1 and hz['diff'] > 0.01, hz)
+    rs = got['rest']
+    print(f'resting composite [{cell}]', rs)
+    check(f'[{cell}] the resting composite draws the full one\'s picture at rest (within 2/255 a channel)',
+          rs['worst'] <= 2 and rs['same'] < 0.2, rs)
+    check(f'[{cell}] an effect in force draws the full composite at once, and it shows',
+          rs['busyVariant'] == 'full' and rs['afterVariant'] == 'full' and rs['busy'] > 0.01, rs)
     er = got['erupt']
     check(f'[{cell}] eruption particles land on the terrain within 0.05', er['landed'] > 0.4 * er['slice'] and er['worst'] <= 0.05, er)
     check(f'[{cell}] spectral light follows the spectrum (a quiet slice dims it)',
@@ -344,7 +480,7 @@ def cases(b, cell):
 
 
 def stills(b, cell):
-    shots = b.page(STILLS)
+    shots = {**b.page(STILLS), **b.page(STILLS_KINDS)}
     import base64
     os.makedirs(SHOTS, exist_ok=True)
     for name, url in shots.items():

@@ -78,14 +78,14 @@ export const levelOct = (top, k) => clamp(top - OCT_DROP[k], 3, top);
 export const levelStep = (k, z) => Math.max(levelTexel(k) / 2, Math.abs(z) * 2e-6);
 
 /** The tile at the centre of level `k`'s window for a camera at (x, z) looking along (fx, fz)
- * (unit, in the xz plane): the window sits ahead, by `CACHE.ahead` of its shown half. */
-export function windowOf(k, x, z, fx, fz) {
+ * (unit, in the xz plane): the window sits ahead, by `CACHE.ahead` of its shown half. Written into
+ * `out` (`{ cx, cz }`, a new one when none is handed in). */
+export function windowOf(k, x, z, fx, fz, out = { cx: 0, cz: 0 }) {
   const tau = levelTile(k);
   const half = (CACHE.shown / 2) * tau;
-  return {
-    cx: Math.round((x + fx * CACHE.ahead * half) / tau),
-    cz: Math.round((z + fz * CACHE.ahead * half) / tau),
-  };
+  out.cx = Math.round((x + fx * CACHE.ahead * half) / tau);
+  out.cz = Math.round((z + fz * CACHE.ahead * half) / tau);
+  return out;
 }
 
 /** The slot of tile index `t` along an axis. */
@@ -118,53 +118,74 @@ export function cacheTexel(terrain, k, gx, gz, top) {
  * four bytes packed where float targets are absent) and the material's two RGBA8. */
 export const cacheBytes = (packed) => CACHE.levels * RES * RES * ((packed ? 4 : 8) + 4 + 4);
 
-/** The tiles of a window side around centre `c`: the shown ones [c - 7, c + 7) and the resident
- * ones [c - 8, c + 8). */
-const shownRange = (c) => [c - CACHE.shown / 2, c + CACHE.shown / 2];
-const residentRange = (c) => [c - CACHE.tiles / 2, c + CACHE.tiles / 2];
+/** The shown tiles of a window side around centre `c` are [c - 7, c + 7), the resident ones
+ * [c - 8, c + 8). */
+const SHOWN_HALF = CACHE.shown / 2;
+const RESIDENT_HALF = CACHE.tiles / 2;
 
 /** Whether the rectangle of tiles `r` ({x0, x1, z0, z1}) lies in the resident window of centre
  * (cx, cz). */
-const inWindow = (r, cx, cz) => {
-  const [ax, bx] = residentRange(cx);
-  const [az, bz] = residentRange(cz);
-  return r.x0 >= ax && r.x1 <= bx && r.z0 >= az && r.z1 <= bz;
-};
+const inWindow = (r, cx, cz) => r.x0 >= cx - RESIDENT_HALF && r.x1 <= cx + RESIDENT_HALF
+  && r.z0 >= cz - RESIDENT_HALF && r.z1 <= cz + RESIDENT_HALF;
+
+/** The slots a list of tiles takes, one byte a slot (rows of `CACHE.tiles`), reused by every grouping. */
+const GRID = new Uint8Array(CACHE.tiles * CACHE.tiles);
+
+/** Group the first `count` tiles of `list` (each {tx, tz}) into slot rectangles written into `pool`
+ * (its records reused, a new one only past its end): runs of neighbouring slots in a row, merged
+ * down the rows where they span the same slots. Returns how many. */
+function rectsInto(list, count, pool) {
+  const side = CACHE.tiles;
+  GRID.fill(0);
+  for (let i = 0; i < count; i++) GRID[slotOf(list[i].tz) * side + slotOf(list[i].tx)] = 1;
+  let n = 0;
+  for (let y = 0; y < side; y++) {
+    let x = 0;
+    while (x < side) {
+      if (!GRID[y * side + x]) {
+        x++;
+        continue;
+      }
+      let x1 = x + 1;
+      while (x1 < side && GRID[y * side + x1]) x1++;
+      let above = -1;
+      for (let j = 0; j < n; j++) {
+        const r = pool[j];
+        if (r.x0 === x && r.x1 === x1 && r.y1 === y) {
+          above = j;
+          break;
+        }
+      }
+      if (above >= 0) {
+        pool[above].y1 = y + 1;
+      } else {
+        const r = pool[n] ?? (pool[n] = {
+          x0: 0, x1: 0, y0: 0, y1: 0,
+        });
+        r.x0 = x;
+        r.x1 = x1;
+        r.y0 = y;
+        r.y1 = y + 1;
+        n++;
+      }
+      x = x1;
+    }
+  }
+  return n;
+}
 
 /** Group the tiles `list` (each {tx, tz}) into slot rectangles: runs of neighbouring slots in a
  * row, merged down the rows where they span the same slots. */
 export function slotRects(list) {
-  const rows = new Map();
-  for (const t of list) {
-    const sy = slotOf(t.tz);
-    if (!rows.has(sy)) rows.set(sy, []);
-    rows.get(sy).push(slotOf(t.tx));
-  }
-  const runs = [];
-  for (const [sy, xs] of [...rows].sort((a, b) => a[0] - b[0])) {
-    xs.sort((a, b) => a - b);
-    let start = xs[0];
-    let prev = xs[0];
-    for (let i = 1; i <= xs.length; i++) {
-      if (i < xs.length && xs[i] === prev + 1) {
-        prev = xs[i];
-        continue;
-      }
-      runs.push({ x0: start, x1: prev + 1, y0: sy, y1: sy + 1 });
-      if (i < xs.length) {
-        start = xs[i];
-        prev = xs[i];
-      }
-    }
-  }
-  const rects = [];
-  for (const run of runs) {
-    const above = rects.find((r) => r.x0 === run.x0 && r.x1 === run.x1 && r.y1 === run.y0);
-    if (above) above.y1 = run.y1;
-    else rects.push(run);
-  }
-  return rects;
+  const pool = [];
+  return pool.slice(0, rectsInto(list, list.length, pool));
 }
+
+/** The fractional part of `v`. */
+const fr = (v) => v - Math.floor(v);
+
+/** The most tiles a level may want at once (its resident window). */
+const SLOTS = CACHE.tiles * CACHE.tiles;
 
 /**
  * The cache on `ctx`'s renderer for the terrain `nodes` (terrainNodes) and the shading `sh`
@@ -199,6 +220,8 @@ export function createLandCache(ctx, nodes, sh) {
     levels.push({
       k,
       s: levelTexel(k),
+      // the texel as the drawings read it: a uniform, so the five levels' drawings are one program each
+      su: uniform(levelTexel(k)),
       tau: levelTile(k),
       rts: null,
       // the shading: the camera's place in the window's texture (uv) and the shown square
@@ -211,29 +234,52 @@ export function createLandCache(ctx, nodes, sh) {
       m0: uniform(0),
       worlds: Array.from({ length: 4 }, () => ({
         a: uniform(new T.Vector4()), b: uniform(new T.Vector4()), c: uniform(new T.Vector4()),
-        d: uniform(new T.Vector4()),
+        d: uniform(new T.Vector4()), e: uniform(new T.Vector4()), f: uniform(new T.Vector4()),
       })),
-      // the tile each slot holds, the shown tiles, the window's centre, and the centre at which
-      // the level last needed nothing
-      keys: new Array(CACHE.tiles * CACHE.tiles).fill(null),
+      // the tile each slot holds (its x and z indices; `kon` 0: none), the shown tiles, the window's
+      // centre, and the centre at which the level last needed nothing (`idle`: whether there is one)
+      kx: new Float64Array(SLOTS),
+      kz: new Float64Array(SLOTS),
+      kon: new Uint8Array(SLOTS),
       // the drift's key each slot's tile was drawn at
-      eps: new Array(CACHE.tiles * CACHE.tiles).fill(0),
+      eps: new Float64Array(SLOTS),
       shown: null,
+      shownRect: {
+        x0: 0, x1: 0, z0: 0, z1: 0,
+      },
       cx: 0,
       cz: 0,
-      idle: null,
+      win: { cx: 0, cz: 0 },
+      idle: false,
+      idleX: 0,
+      idleZ: 0,
+      // the planning's records, made once: the resident window's tiles (the shown square's first),
+      // the shown ones not held, and this frame's tiles to draw
+      tiles: null,
+      missing: new Array(SLOTS).fill(null),
+      todo: new Array(SLOTS).fill(null),
       quads: null,
+      // the A and B drawings with the cell types' block, and whether the four worlds need them
+      cellQuads: null, // 0.43.0 2.2b hook
+      cells: false,
     });
   }
+  for (const L of levels) {
+    L.tiles = Array.from({ length: SLOTS }, () => ({
+      L, tx: 0, tz: 0, slot: 0, held: false, fresh: false, rank: 0,
+    }));
+  }
+  /** The slot rectangles a draw fills, reused. */
+  const rectPool = [];
 
   /** The drawing's nodes for level `L`: the texel's global index from its slot, its place, and the
    * world of its tile row (one of four entries around the window). */
   const texelPlace = (L) => {
     const sc = floor(screenCoordinate.xy);
     const g = L.org.add(mod(sc.sub(L.org), RES)).toVar();
-    const p = g.add(0.5).mul(L.s).toVar();
+    const p = g.add(0.5).mul(L.su).toVar();
     const tz = floor(g.y.div(tile));
-    const zc = tz.mul(tile).add(tile / 2).mul(L.s);
+    const zc = tz.mul(tile).add(tile / 2).mul(L.su);
     const m = max(floor(zc.negate().div(SEGMENT).add(0.5)), 0);
     const mi = clampN(m.sub(L.m0), 0, 2).toVar();
     const pick = (f, at) => select(at.equal(0), L.worlds[0][f],
@@ -243,7 +289,8 @@ export function createLandCache(ctx, nodes, sh) {
       riv: W.riv, ter: W.ter, ter2: W.ter2,
       arA: pick('a', mi), arB: pick('a', next), ar2A: pick('b', mi), ar2B: pick('b', next),
       ar3A: pick('c', mi), ar3B: pick('c', next), ar4A: pick('d', mi), ar4B: pick('d', next),
-      ar5A: W.ar5A, ar5B: W.ar5B, mo: W.mo,
+      ar6A: pick('e', mi), ar6B: pick('e', next), ar7A: pick('f', mi), ar7B: pick('f', next), // 0.43.0 2.2b hook
+      ar5A: W.ar5A, ar5B: W.ar5B, mo: W.mo, fm: W.fm, fm2: W.fm2, fm3: W.fm3,
       arZ: L.m0.add(mi).mul(-SEGMENT),
     };
     return { p, fns: nodes.forWorld(Wt) };
@@ -256,18 +303,20 @@ export function createLandCache(ctx, nodes, sh) {
   };
 
   /** The three drawings of level `L`: (A) the height and the normal, (B) the rock's mix and band,
-   * the strata, the snow's place, (C) the grass's shade, the strata's shade. */
-  const drawings = (L) => {
+   * the strata, the snow's place, (C) the grass's shade, the strata's shade. With `cells` false A
+   * and B leave the cell types' block out of their graph (land.js heightFrom); C reads no height,
+   * so only A and B come in two variants: the cell variant is the two of them. */
+  const drawings = (L, cells) => {
     const nd2 = sh.nd2;
     const sstN = sh.sst;
     const a = Fn(() => {
       const { p, fns } = texelPlace(L);
-      const e = max(float(L.s / 2), abs(p.y).mul(2e-6));
+      const e = max(L.su.mul(0.5), abs(p.y).mul(2e-6));
       const zt = fns.zTerms(p.y);
       const zt2 = fns.zTerms(p.y.add(e));
-      const h = fns.heightFrom(p.x, p.y, zt, 8, L.oct).toVar();
-      const hx = fns.heightFrom(p.x.add(e), p.y, zt, 8, L.oct);
-      const hz = fns.heightFrom(p.x, p.y.add(e), zt2, 8, L.oct);
+      const h = fns.heightFrom(p.x, p.y, zt, 8, L.oct, cells).toVar();
+      const hx = fns.heightFrom(p.x.add(e), p.y, zt, 8, L.oct, cells);
+      const hz = fns.heightFrom(p.x, p.y.add(e), zt2, 8, L.oct, cells);
       const n = normalize(vec3(h.sub(hx), e, h.sub(hz))).toVar();
       // packed: the normal's stereographic projection (as fine on a cliff as on the flat)
       if (packed) return vec4(encodeH(h), n.xz.div(n.y.add(1)).mul(0.5).add(0.5));
@@ -275,7 +324,7 @@ export function createLandCache(ctx, nodes, sh) {
     })();
     const b = Fn(() => {
       const { p, fns } = texelPlace(L);
-      const h = fns.heightFrom(p.x, p.y, fns.zTerms(p.y), 8, L.oct).toVar();
+      const h = fns.heightFrom(p.x, p.y, fns.zTerms(p.y), 8, L.oct, cells).toVar();
       const r1 = nd2(p.mul(0.45)).x.mul(0.6).add(nd2(p.mul(1.7)).x.mul(0.4));
       const rs = sin(h.mul(2.3).add(nd2(p.mul(0.04)).x.mul(7)));
       const st = nd2(vec2(p.x.mul(0.7).add(p.y.mul(0.5)), h.mul(2.6))).x.mul(0.6)
@@ -284,19 +333,35 @@ export function createLandCache(ctx, nodes, sh) {
         h.add(nd2(p.mul(0.15)).x.sub(0.5).mul(7)));
       return vec4(r1, rs.mul(0.5).add(0.5), st, snow);
     })();
-    const c = Fn(() => {
+    const c = cells ? null : Fn(() => {
       const { p } = texelPlace(L);
       const gc = nd2(p.mul(0.23).add(5)).x.mul(0.45).add(0.55)
         .mul(nd2(p.mul(1.9)).x.mul(0.4).add(0.8));
       return vec4(gc.div(1.2), nd2(p.mul(0.2)).x, 0, 1);
     })();
-    return [a, b, c].map((node) => {
+    return (c ? [a, b, c] : [a, b]).map((node, i) => {
       const m = new T.NodeMaterial();
       m.fragmentNode = node;
       m.depthTest = false;
       m.depthWrite = false;
-      return new T.QuadMesh(m);
+      const quad = new T.QuadMesh(m);
+      quad.userData.cells = i < 2 ? cells : null;
+      return quad;
     });
+  };
+
+  /** Draw each variant of A and B into one texel of slot 0 (no tile is held when the targets are
+   * made, so the texel is drawn over before it shows): their shaders compile with the land, not at
+   * the first flip into a cell type. */
+  const warm = (L) => {
+    for (let i = 0; i < 2; i++) {
+      for (const quad of [L.quads[i], L.cellQuads[i]]) {
+        L.rts[i].viewport.set(0, 0, 1, 1);
+        renderer.setRenderTarget(L.rts[i]);
+        quad.render(renderer);
+        renderer.backend?.gl?.flush?.();
+      }
+    }
   };
 
   const makeTargets = (L) => {
@@ -318,7 +383,9 @@ export function createLandCache(ctx, nodes, sh) {
       target(T.UnsignedByteType, T.LinearFilter),
       target(T.UnsignedByteType, T.LinearFilter),
     ];
-    L.quads = drawings(L);
+    L.quads = drawings(L, false);
+    L.cellQuads = drawings(L, true);
+    warm(L);
   };
 
   let terrain = null;
@@ -328,42 +395,56 @@ export function createLandCache(ctx, nodes, sh) {
   /** Write level `L`'s drawing uniforms for the window of centre (cx, cz): its first texel, its
    * octaves and the four worlds from the one before its nearest tile row's. */
   const prepare = (L, cx, cz) => {
-    const [x0] = residentRange(cx);
-    const [z0, z1] = residentRange(cz);
+    const x0 = cx - RESIDENT_HALF;
+    const z0 = cz - RESIDENT_HALF;
+    const z1 = cz + RESIDENT_HALF;
     L.org.value.set(x0 * tile, z0 * tile);
     L.oct.value = levelOct(TOP, L.k);
     const m0 = Math.max(0, Math.min(tileWorld(L.k, z0), tileWorld(L.k, z1 - 1)) - 1);
     L.m0.value = m0;
-    L.worlds.forEach((w, i) => {
+    // the drawings with the cell block only while one of the four worlds has a cell type
+    let cells = false;
+    for (let i = 0; i < L.worlds.length; i++) {
+      const w = L.worlds[i];
       const e = terrain.entry(m0 + i);
-      w.a.value.set(...e.a);
-      w.b.value.set(...e.b);
-      w.c.value.set(...e.c);
-      w.d.value.set(...e.d);
-    });
+      w.a.value.fromArray(e.a);
+      w.b.value.fromArray(e.b);
+      w.c.value.fromArray(e.c);
+      w.d.value.fromArray(e.d);
+      w.e.value.fromArray(e.e); // 0.43.0 2.2b hook
+      w.f.value.fromArray(e.f);
+      const ev = w.e.value;
+      const fv = w.f.value;
+      if (ev.x + ev.y + ev.z + ev.w + fv.x + fv.y + fv.z + fv.w > 0) cells = true;
+    }
+    L.cells = cells;
   };
 
-  /** Draw `list` (tiles of level `L`) into their slots, by slot rectangles. */
-  const draw = (L, list) => {
-    if (!list.length) return;
-    for (const r of slotRects(list)) {
+  /** Draw the first `count` of `list` (tiles of level `L`) into their slots, by slot rectangles. */
+  const draw = (L, list, count) => {
+    if (!count) return;
+    const rects = rectsInto(list, count, rectPool);
+    for (let ri = 0; ri < rects; ri++) {
+      const r = rectPool[ri];
       for (let i = 0; i < 3; i++) {
         const rt = L.rts[i];
         rt.viewport.set(r.x0 * tile, r.y0 * tile, (r.x1 - r.x0) * tile, (r.y1 - r.y0) * tile);
         renderer.setRenderTarget(rt);
-        L.quads[i].render(renderer);
+        (L.cells && i < 2 ? L.cellQuads : L.quads)[i].render(renderer); // 0.43.0 2.2b hook
         // Firefox on Mesa GL may drop a draw issued right after a pass of ours: flush after each
         // (the rule for a compute pass; the WebGPU tier has no GL)
         renderer.backend?.gl?.flush?.();
         counts.draws++;
       }
     }
-    for (const t of list) {
-      const slot = slotOf(t.tz) * CACHE.tiles + slotOf(t.tx);
-      L.keys[slot] = t.key;
-      L.eps[slot] = epoch;
+    for (let i = 0; i < count; i++) {
+      const t = list[i];
+      L.kx[t.slot] = t.tx;
+      L.kz[t.slot] = t.tz;
+      L.kon[t.slot] = 1;
+      L.eps[t.slot] = epoch;
     }
-    counts.tiles += list.length;
+    counts.tiles += count;
   };
 
   // the terrain's drift (`terrain.morph.key`) is the epoch each slot's tile was drawn at: a drift
@@ -372,57 +453,109 @@ export function createLandCache(ctx, nodes, sh) {
   // frame; what shows is the old tile until then, a step off
   let epoch = 0;
   let pending = 0;
-  const keyOf = (tx, tz) => `${tx},${tz}`;
 
-  /** The tiles of level `L` in the rectangle of tile ranges `xr`, `zr`: each with its key and
-   * whether its slot holds it (`held`). */
-  const tilesIn = (L, xr, zr) => {
-    const out = [];
-    for (let tz = zr[0]; tz < zr[1]; tz++) {
-      for (let tx = xr[0]; tx < xr[1]; tx++) {
-        const key = keyOf(tx, tz);
-        const slot = slotOf(tz) * CACHE.tiles + slotOf(tx);
-        const held = L.keys[slot] === key;
-        out.push({ tx, tz, key, held, fresh: held && L.eps[slot] === epoch });
-      }
-    }
-    return out;
+  /** Fill level `L`'s tile record `t` for tile (tx, tz): its slot, whether its slot holds it
+   * (`held`) at this drift (`fresh`). */
+  const look = (L, t, tx, tz) => {
+    const slot = slotOf(tz) * CACHE.tiles + slotOf(tx);
+    const held = L.kon[slot] === 1 && L.kx[slot] === tx && L.kz[slot] === tz;
+    t.tx = tx;
+    t.tz = tz;
+    t.slot = slot;
+    t.held = held;
+    t.fresh = held && L.eps[slot] === epoch;
   };
+
+  /** Level `L` shows the square of tiles [x0, x1) by [z0, z1) (its own record, rewritten). */
+  const show = (L, x0, x1, z0, z1) => {
+    const r = L.shownRect;
+    r.x0 = x0;
+    r.x1 = x1;
+    r.z0 = z0;
+    r.z1 = z1;
+    L.shown = r;
+  };
+
+  /** The tiles to draw of every level this frame, ranked: the records, and how many. */
+  const queue = new Array(CACHE.levels * SLOTS).fill(null);
+  let queued = 0;
+  /** The `FILL_PER_FRAME` best of them, in rank order (the earlier first on a tie). */
+  const best = new Array(FILL_PER_FRAME).fill(null);
 
   /** Level `L`'s window for the camera (x, z, looking along fx, fz): the tiles it still needs,
    * ranked (the shown ones missing, nearest first; then the ring ahead, the side the camera looks
-   * first). A level with nothing left to show (a seek,
-   * a new seed) draws its shown tiles at once. */
+   * first), added to `queue`; how many. A level with nothing left to show (a seek, a new seed)
+   * draws its shown tiles at once. Nothing is allocated: the level's records are rewritten. */
   const plan = (L, cam, fx, fz) => {
-    const { cx, cz } = windowOf(L.k, cam.x, cam.z, fx, fz);
+    const { cx, cz } = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
     L.cx = cx;
     L.cz = cz;
     prepare(L, cx, cz);
-    const xs = shownRange(cx);
-    const zs = shownRange(cz);
-    const inner = tilesIn(L, xs, zs);
-    const missing = inner.filter((t) => !t.held);
-    const rect = { x0: xs[0], x1: xs[1], z0: zs[0], z1: zs[1] };
-    if (!missing.length) {
-      L.shown = rect;
+    const x0 = cx - SHOWN_HALF;
+    const x1 = cx + SHOWN_HALF;
+    const z0 = cz - SHOWN_HALF;
+    const z1 = cz + SHOWN_HALF;
+    // the shown square's tiles first (row by row), then the resident ring around it
+    let n = 0;
+    let missing = 0;
+    for (let tz = z0; tz < z1; tz++) {
+      for (let tx = x0; tx < x1; tx++) {
+        const t = L.tiles[n++];
+        look(L, t, tx, tz);
+        if (!t.held) L.missing[missing++] = t;
+      }
+    }
+    const inner = n;
+    for (let tz = cz - RESIDENT_HALF; tz < cz + RESIDENT_HALF; tz++) {
+      for (let tx = cx - RESIDENT_HALF; tx < cx + RESIDENT_HALF; tx++) {
+        if (tx >= x0 && tx < x1 && tz >= z0 && tz < z1) continue;
+        look(L, L.tiles[n++], tx, tz);
+      }
+    }
+    if (!missing) {
+      show(L, x0, x1, z0, z1);
     } else if (!(L.shown && inWindow(L.shown, cx, cz))) {
-      draw(L, missing);
+      draw(L, L.missing, missing);
       counts.sync++;
-      for (const t of missing) t.held = true;
-      L.shown = rect;
+      for (let i = 0; i < missing; i++) L.missing[i].held = true;
+      show(L, x0, x1, z0, z1);
     }
-    const near = (t) => Math.hypot((t.tx + 0.5) * L.tau - cam.x, (t.tz + 0.5) * L.tau - cam.z);
-    const want = [];
-    for (const t of inner) {
+    const from = queued;
+    for (let i = 0; i < inner; i++) {
+      const t = L.tiles[i];
       // a tile the window has no copy of goes before every stale one (the shown square keeps up)
-      if (!t.fresh) want.push({ L, t, rank: near(t) - (t.held ? 0 : GONE) });
+      if (t.fresh) continue;
+      const dx = (t.tx + 0.5) * L.tau - cam.x;
+      const dz = (t.tz + 0.5) * L.tau - cam.z;
+      // a square root, not Math.hypot (the builtin call boxes its numbers)
+      t.rank = Math.sqrt(dx * dx + dz * dz) - (t.held ? 0 : GONE);
+      queue[queued++] = t;
     }
-    for (const t of tilesIn(L, residentRange(cx), residentRange(cz))) {
-      if (t.fresh || (t.tx >= xs[0] && t.tx < xs[1] && t.tz >= zs[0] && t.tz < zs[1])) continue;
+    for (let i = inner; i < n; i++) {
+      const t = L.tiles[i];
+      if (t.fresh) continue;
       const ahead = ((t.tx + 0.5) * L.tau - cam.x) * fx + ((t.tz + 0.5) * L.tau - cam.z) * fz;
-      want.push({ L, t, rank: 1e6 - ahead - (t.held ? 0 : GONE) });
+      t.rank = 1e6 - ahead - (t.held ? 0 : GONE);
+      queue[queued++] = t;
     }
-    return want;
+    return queued - from;
+  };
+
+  /** The `FILL_PER_FRAME` least ranks of the queue into `best`, in order (a tie keeps the queue's
+   * order, as a stable sort would); how many. */
+  const pickBest = () => {
+    let count = 0;
+    for (let i = 0; i < queued; i++) {
+      const t = queue[i];
+      if (count === FILL_PER_FRAME && t.rank >= best[count - 1].rank) continue;
+      let j = count < FILL_PER_FRAME ? count++ : count - 1;
+      while (j > 0 && best[j - 1].rank > t.rank) {
+        best[j] = best[j - 1];
+        j--;
+      }
+      best[j] = t;
+    }
+    return count;
   };
 
   return {
@@ -430,8 +563,8 @@ export function createLandCache(ctx, nodes, sh) {
     levels,
 
     /** Move the windows to the camera of `frame` and draw what they need, for the mirror's
-     * `terrain`. The cache is keyed on the terrain's seed: another object of the same seed (a
-     * `build` of it) keeps the tiles. */
+     * `terrain`. The cache is keyed on the terrain's chain of worlds (its `key`, else its seed):
+     * another object of the same chain (a `build` of it) keeps the tiles. */
     update(frame, next) {
       // a renderer that cannot draw into a target (the node checks' stand-in) draws no tile
       if (!renderer?.setRenderTarget) return;
@@ -439,15 +572,16 @@ export function createLandCache(ctx, nodes, sh) {
       const drift = next.morph?.key ?? 0;
       if (drift !== epoch) {
         epoch = drift;
-        for (const L of levels) L.idle = null;
+        for (const L of levels) L.idle = false;
       }
-      if (next.seed !== seed) {
-        // another seed: no tile of the last one is kept
-        seed = next.seed;
+      if ((next.key ?? next.seed) !== seed) {
+        // another seed (or another chain of worlds of it: a check's forced land): no tile of the
+        // last one is kept
+        seed = next.key ?? next.seed; // 0.43.0 2.2b hook
         for (const L of levels) {
-          L.keys.fill(null);
+          L.kon.fill(0);
           L.shown = null;
-          L.idle = null;
+          L.idle = false;
         }
       }
       const { cam } = frame;
@@ -464,29 +598,32 @@ export function createLandCache(ctx, nodes, sh) {
       const wasTarget = renderer.getRenderTarget();
       const wasClear = renderer.autoClear;
       renderer.autoClear = false;
-      const queue = [];
+      queued = 0;
       for (const L of levels) {
         if (!L.rts) makeTargets(L);
         // a level whose window holds every tile it needs at these octaves has nothing to do
         // until the window moves
-        const at = windowOf(L.k, cam.x, cam.z, fx, fz);
-        if (L.idle && L.idle.cx === at.cx && L.idle.cz === at.cz) continue;
-        const want = plan(L, cam, fx, fz);
-        L.idle = want.length ? null : at;
-        queue.push(...want);
+        const at = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
+        if (L.idle && L.idleX === at.cx && L.idleZ === at.cz) continue;
+        L.idle = plan(L, cam, fx, fz) === 0;
+        L.idleX = L.cx;
+        L.idleZ = L.cz;
       }
-      pending = queue.length;
-      queue.sort((p, q) => p.rank - q.rank);
-      const now = new Map();
-      for (const { L, t } of queue.slice(0, FILL_PER_FRAME)) {
-        if (!now.has(L)) now.set(L, []);
-        now.get(L).push(t);
+      pending = queued;
+      // the best few, drawn level by level in the order their first tile ranks
+      const chosen = pickBest();
+      for (let i = 0; i < chosen; i++) {
+        const L = best[i].L;
+        let seen = false;
+        for (let j = 0; j < i; j++) if (best[j].L === L) seen = true;
+        if (seen) continue;
+        let count = 0;
+        for (let j = i; j < chosen; j++) if (best[j].L === L) L.todo[count++] = best[j];
+        draw(L, L.todo, count);
       }
-      for (const [L, list] of now) draw(L, list);
       renderer.setRenderTarget(wasTarget);
       renderer.autoClear = wasClear;
       // the shading's uniforms: the camera's place in each window's texture, the shown square
-      const fr = (v) => v - Math.floor(v);
       for (const L of levels) {
         const span = L.s * RES;
         L.off.value.set(fr(cam.x / span), fr(cam.z / span));
@@ -584,12 +721,13 @@ export function createLandCache(ctx, nodes, sh) {
     reset() {
       for (const L of levels) {
         for (const rt of L.rts ?? []) rt.dispose();
-        for (const q of L.quads ?? []) q.material.dispose();
+        for (const q of [...(L.quads ?? []), ...(L.cellQuads ?? [])]) q.material.dispose();
         L.rts = null;
         L.quads = null;
-        L.keys.fill(null);
+        L.cellQuads = null;
+        L.kon.fill(0);
         L.shown = null;
-        L.idle = null;
+        L.idle = false;
       }
       seed = null;
       pending = 0;

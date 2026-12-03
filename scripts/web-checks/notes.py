@@ -289,6 +289,29 @@ def stroke(b, pts, pressed, ms=16):
                                       'parameters': {'pointerType': 'mouse'}, 'actions': acts}]})
 
 
+def stroke_in_page(b, pts, pressed=False, ms=15):
+    """A pointer stroke made of pointer events the page itself dispatches back to back, `ms` apart
+    on its own clock (a spin, in bursts of six moves with a frame rendered between them, so a slow
+    frame loop cannot stretch the gaps inside a burst). The smoke
+    measures a move's speed on the event's own time stamp: through the driver, Firefox on
+    llvmpipe (about 12 fps) spaces the moves about 190 ms apart whatever `duration` says, which
+    puts every move under the smoke's speed floor (0.6 short sides a second) and a stir of
+    any length adds nothing."""
+    for i in range(0, len(pts), 6):
+        fr = val(b, 'window.__st().frames', 0)
+        do(b, f"""const P = {json.dumps([[round(x), round(y)] for x, y in pts[i:i + 6]])};
+          for (const [x, y] of P) {{
+            const end = performance.now() + {ms};
+            window.dispatchEvent(new PointerEvent('pointermove', {{ pointerId: 1,
+              pointerType: 'mouse', clientX: x, clientY: y, buttons: 0, bubbles: true }}));
+            while (performance.now() < end) {{}}
+          }}""")
+        # let the smoke render before the next burst: its dye and its time move with frames
+        end = time.time() + 2.0
+        while val(b, 'window.__st().frames', 0) <= fr and time.time() < end:
+            b.sleep(0.02)
+
+
 def line(x0, y0, x1, y1, n):
     return [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
 
@@ -653,7 +676,11 @@ def visible_section(dac):
         pts = []
         for _ in range(4):
             pts += line(300, 880, 300, 700, 3) + line(300, 700, 300, 880, 3)
-        stroke(b, pts, False, ms=15)
+        fr0 = val(b, 'window.__st().frames', 0)
+        t0 = time.time()
+        (stroke_in_page if browser == 'firefox' else stroke)(b, pts, False, ms=15)
+        print(f'      the stir took {time.time() - t0:.2f} s, '
+              f'{val(b, "window.__st().frames", 0) - fr0} frames')
         for _ in range(80):
             if val(b, 'window.__tr.hit !== null', False):
                 break
@@ -921,9 +948,22 @@ def run():
             cs = b.ev("[...document.querySelectorAll('.meters figure.meter')].map((f) => {"
                       " const r = f.getBoundingClientRect();"
                       " return [r.left + r.width / 2, r.top + r.height / 2]; })")
-            do(b, f"""const L = {json.dumps([0.99] * len(cs))}, Z = L.map(() => 0);
-              window.__t = setInterval(() => window.__fx.meters(L), 50);
-              setTimeout(() => {{ clearInterval(window.__t); window.__fx.meters(Z); }}, 200);""")
+            # the peak lasts 0.2 s of the smoke MODEL's time (the sum of the steps it integrated,
+            # each clamped to 0.05 s), not of the wall clock: the agitation it adds per model
+            # second is fixed, so a slow software renderer still gets what a 60 fps one gets
+            # (wall cap 10 s)
+            sim0 = val(b, 'window.__st().simSecs', 0)
+            fr0 = val(b, 'window.__st().frames', 0)
+            t0 = time.time()
+            do(b, f"window.__fx.meters({json.dumps([0.99] * len(cs))})")
+            while (val(b, 'window.__st().simSecs', 0) - sim0 < 0.2
+                   and time.time() - t0 < 10.0):
+                b.sleep(0.01)
+            held = time.time() - t0
+            fr1 = val(b, 'window.__st().frames', 0)
+            do(b, f"window.__fx.meters({json.dumps([0] * len(cs))})")
+            print(f'      the peak was held {held:.2f} s over {fr1 - fr0} frames '
+                  f'({(fr1 - fr0) / max(held, 1e-3):.1f} fps)')
             b.sleep(1.0)
             mn = wait_stamped(b, 1, 3.5)
             last = mn.get('last') or {}

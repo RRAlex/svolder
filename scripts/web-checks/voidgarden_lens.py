@@ -8,6 +8,7 @@ GPU's against layers/lens.js `shapeSdf`). A cell is one engine at one tier (as v
   the_pure_ikeda_is_black_and_white    the pure Ikeda's pixels in a full-frame lens sit within half the range of the bare scene (capped at 0.5)
   the_ikeda_moves_fast                 two frames 1/30 s apart differ a lot inside the Ikeda, and its mean light stays steady
   the_budget_drops_the_lens            the grit step takes the lens off the picture
+  lenses:3 keeps slots 2 and 3 on and drawn; the lenses rung cuts them
 With WEB_CHECK_SHOTS=<dir>, one still per style (in its natural shape) is written there as
 lens-<engine>-<cell>-<style>.png.
 Usage: python3 voidgarden_lens.py chromium|firefox [webgl2,webgpu]"""
@@ -103,7 +104,7 @@ CASES = """(async (withShots) => {
     const anchor = ['ring', 'sphere', 'strips', 'full'].includes(shape) ? null : { x: 0.3, y: 0.3 };
     const g = await full('posterize', shape, {}, false, false, anchor);
     const s = post.lens.state;
-    const p = { cx: s.cx, cy: s.cy, r: s.r, rot: s.rot, ph: s.ph, asp: W / H };
+    const p = { cx: s.cx, cy: s.cy, r: s.r, rot: s.rot, ph: s.ph, sd: s.sd, asp: W / H };
     const sd = (x, y) => shapeSdf(shape, (x + 0.5) / W, 1 - (y + 0.5) / H, p);
     const m = 0.03;
     const cl = (await full('posterize', shape, {}, false, true, anchor))[1];
@@ -144,6 +145,39 @@ CASES = """(async (withShots) => {
   const bare = await full('thermal', 'full', { budget: { grit: false, bloom2: true, q: 1 } }, false, true);
   const bare1 = await full('thermal', 'full', {}, false, true);
   out.budget = { lens: diff(bare1[1], withLens[1]), dropped: diff(bare[1], noGrit[1]) };
+  // three lenses at once: slots 2 and 3 (the director's extras, kept on by `lenses:3`) draw on top of the first
+  // `rung` is the budget's lenses rung from the first step on: no extra starts past it
+  const three = async (n, o = {}, rung = 3) => {
+    post.setEffectsOff([]);
+    post.lens.reset(7); post.lens.want(n); post.setLens('thermal', 'full');
+    for (let i = 0; i < 4; i++) post.lens.step(0.1, { section: 'drop', energy: 0.8, bar: true, rung });
+    for (let i = 0; i < 30; i++) post.lens.step(0.1, { section: 'drop', energy: 0.8, rung });
+    layers.update(frame({ dt: 0, ...o })); layers.draw(); const g = grab(); await tick();
+    return [g[1], post.lens.slots.map((x) => ({ on: x.on, amt: x.amt, style: x.name, shape: x.shapeName }))];
+  };
+  const one = await three(1);
+  const all = await three(3);
+  const two = await three(3, { budget: { grit: true, bloom2: true, q: 1, lenses: 2 } }, 2);
+  const rung1 = await three(3, { budget: { grit: true, bloom2: true, q: 1, lenses: 1 } }, 1);
+  // three lenses running, then the rung drops to 1: the running extras keep drawing until they end, and a bar
+  // later none restarts. `post.lens.step` here is the same director the frame loop steps.
+  const bud1 = { budget: { grit: true, bloom2: true, q: 1, lenses: 1 } };
+  await three(3);
+  post.lens.step(0.1, { section: 'drop', energy: 0.8, rung: 3 });
+  layers.update(frame({ dt: 0 })); layers.draw(); const ref = grab(); await tick();
+  await three(3);
+  post.lens.step(0.1, { section: 'drop', energy: 0.8, rung: 1 });
+  layers.update(frame({ dt: 0, ...bud1 })); layers.draw(); const kept = grab(); await tick();
+  const keptOn = post.lens.slots.map((x) => x.on);
+  for (let i = 0; i < 40; i++) post.lens.step(0.1, { section: 'drop', energy: 0.8, bar: true, rung: 1 });
+  for (let i = 0; i < 30; i++) post.lens.step(0.1, { section: 'drop', energy: 0.8, rung: 1 });
+  layers.update(frame({ dt: 0, ...bud1 })); layers.draw(); const after = grab(); await tick();
+  out.slots = {
+    states: all[1], three: diff(one[0], all[0]), two: diff(one[0], two[0]), rung1: diff(one[0], rung1[0]),
+    upTo2: diff(two[0], all[0]), keptOn, kept: diff(ref[1], kept[1]), keptVsOne: diff(one[0], kept[1]),
+    afterOn: post.lens.slots.map((x) => x.on), after: diff(one[0], after[1]),
+  };
+  post.lens.want(0);
   // the barcode accent plays beside a running lens: its strips change the sides, the middle is the lens's alone
   const lensOnly = await full('thermal', 'full');
   post.post.strengths.barcode.value = 1; layers.draw(); const both = grab(); await tick();
@@ -200,6 +234,17 @@ def cases(b, cell):
     check(f'[{cell}] the blended Ikeda keeps a hue (the palette) and the land', k['blendedHue'] > 20, k)
     check(f'[{cell}] the Ikeda moves between frames 1/30 s apart, its mean light steady',
           k['move'] > 25 and abs(k['m1'] - k['m2']) < 0.1 * max(k['m1'], 1), k)
+    sl = got['slots']
+    check(f'[{cell}] lenses:3 keeps slots 2 and 3 on, drawn on top of the first (the picture changes)',
+          all(x['on'] and x['amt'] > 0.9 for x in sl['states']) and sl['three'] > 0.5, sl)
+    # a build at rung 2 starts one extra, at rung 1 none (red if extras kept starting past the rung: rung1 would
+    # then differ from one lens); a rung given up while extras run cuts none (red if cut at once: kept would equal
+    # the one-lens picture), and after they end none starts again (red if one restarts: after would differ)
+    check(f'[{cell}] past the lenses rung no new extra starts: rung 2 builds one extra, rung 1 none',
+          0.2 < sl['two'] and sl['upTo2'] > 0.1 and sl['rung1'] < 0.3, sl)
+    check(f'[{cell}] a rung given up lets the running extras draw on until they end, then none starts',
+          all(sl['keptOn']) and sl['kept'] < 0.3 and sl['keptVsOne'] > 0.5
+          and not any(sl['afterOn']) and sl['after'] < 0.3, sl)
     ac = got['accent']
     check(f'[{cell}] the barcode accent draws at the sides beside a running lens, and leaves the middle to it',
           ac['sides'] > 20 and ac['middle'] < 0.5, ac)

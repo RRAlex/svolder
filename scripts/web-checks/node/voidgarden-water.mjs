@@ -1,0 +1,471 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// Node harness for Void Garden's underwater and mirror worlds (0.43.0 task 2.6: worlds/underwater.js,
+// worlds/mirror.js, tsl/underwater.js, tsl/mirror.js): the seabed is never above the land, the kelp strands are a
+// pure function of the seed and a window that follows the camera without allocating, the dive and the flip hand the
+// camera through continuously and end where they began, the mirror's horizon follows the camera's pitch (y down),
+// and the modules set their hooks as the worlds contract says: the underwater post only while `wfx` allows it.
+// Run: node voidgarden-water.mjs [part of a case's name]
+import assert from 'node:assert/strict';
+import {
+  DIVE_DEPTH, FADE, KELP, SURFACE_RISE, WATER_DEEP, createKelpWindow, kelpRow, seabedY, waterColour,
+} from '../../../bins/svolderd/web/themes/voidgarden/tsl/underwater.js';
+import { LINE_MAX, LINE_MIN, horizonY, lineY, mirrorSide } from '../../../bins/svolderd/web/themes/voidgarden/tsl/mirror.js';
+import { SURFACE_SIZE, createUnderwater, diveMove } from '../../../bins/svolderd/web/themes/voidgarden/worlds/underwater.js';
+import { createMirror, FLIP_TURN, flipMove } from '../../../bins/svolderd/web/themes/voidgarden/worlds/mirror.js';
+import { IDENTITY, createWorldRuntime, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import {
+  CLEAR, FLOOR_EASE, JOURNEYS, MOVES, createJourney, createJourneyCam, journeyPose,
+} from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
+import { createVj } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
+import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { createTerrain, wetLine } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { readFileSync } from 'node:fs';
+
+let n = 0;
+const only = process.argv[2];
+const ok = (name, fn) => {
+  if (only && !name.includes(only)) return;
+  fn();
+  n++;
+  console.log('ok', name);
+};
+
+/** A stand-in for the vendored namespaces: every call, member and construction answers another stand-in, so a
+ * module's build runs without a GPU. */
+const fake = () => {
+  const target = function stand() {};
+  return new Proxy(target, {
+    get: (_, key) => (key === 'then' || typeof key === 'symbol' ? undefined : fake()),
+    apply: () => fake(),
+    construct: () => fake(),
+    set: () => true,
+  });
+};
+const TAU = Math.PI * 2;
+
+/** A layers context as a world is handed: the namespaces, a scene that remembers what is added, the hooks. */
+const makeCtx = () => {
+  const added = [];
+  const scene = { background: { clone: () => ({ was: true }), copy() {}, set() {} }, add: (o) => added.push(o), remove: (o) => added.splice(added.indexOf(o), 1) };
+  const applied = [];
+  const ctx = {
+    T: fake(), S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096), needsUpdate: false } }), upload() {}, spr: fake(), finish: fake() },
+    sprites: { make: () => fake() }, scene, u: fake(), added, applied,
+    terrain: { height: (x, z) => 3 + Math.sin(x * 0.1) + Math.cos(z * 0.07), flightX: (z) => z * 0.01, flightY: () => 0, riverX: (z) => z * 0.01 },
+    chain: { applyWorld: () => applied.push('chain') },
+    land: { applyWorld: () => applied.push('land') },
+  };
+  return ctx;
+};
+const frameAt = (z, wfx, t = 1) => ({
+  t, cam: { x: 0, y: 4, z, lookX: 0, lookY: 3, lookZ: z - 30, roll: 0, fov: 55, aspect: 1.6 }, wfx, budget: { wfx },
+});
+
+ok('the_seabed_is_never_above_the_land_and_flattens_the_hills', () => {
+  let last = -Infinity;
+  for (let y = -40; y <= 90; y += 0.5) {
+    const s = seabedY(y);
+    assert.ok(s <= y + 1e-9, `the seabed at ${y} is ${s}`);
+    assert.ok(s >= last, 'monotone: the land keeps its order');
+    last = s;
+  }
+  assert.ok(seabedY(60) < 40, 'a tall hill is much lower');
+  assert.ok(seabedY(0) < -2, 'the shore is under the surface');
+});
+
+ok('the_kelp_rows_are_pure_in_the_seed_and_follow_the_camera_without_allocating', () => {
+  const height = (x, z) => 2 + Math.sin(x * 0.2) * Math.cos(z * 0.2);
+  const line = (z) => z * 0.01;
+  const a = createKelpWindow();
+  const b = createKelpWindow();
+  assert.equal(a.buffer.length, KELP.rows * KELP.perRow * 4);
+  assert.equal(a.update(-500, 7, height, line), true, 'the first update fills the window');
+  assert.equal(a.update(-500, 7, height, line), false, 'nothing moved: nothing to send');
+  b.update(-500, 7, height, line);
+  assert.deepEqual([...a.buffer], [...b.buffer], 'the same seed and place: the same strands');
+  const c = createKelpWindow();
+  c.update(-500, 8, height, line);
+  assert.notDeepEqual([...a.buffer], [...c.buffer], 'another seed: other strands');
+  for (let z = -500; z > -3000; z -= 7.3) {
+    a.update(z, 7, height, line);
+    for (let i = 0; i < a.buffer.length; i += 4) {
+      const sz = a.buffer[i + 2];
+      assert.ok(sz <= z + KELP.behind + KELP.rowStep && sz >= z - KELP.ahead - KELP.rowStep, `strand at ${sz} for a camera at ${z}`);
+      assert.ok(a.buffer[i + 1] <= seabedY(height(a.buffer[i], sz)) + 1e-6 + 0.01, 'rooted in the seabed');
+      assert.ok(a.buffer[i + 3] >= 0 && a.buffer[i + 3] <= 1);
+    }
+  }
+  // the window reached the same place two ways: the same strands
+  const d = createKelpWindow();
+  d.update(-3000, 7, height, line);
+  a.update(-3000, 7, height, line);
+  assert.deepEqual([...a.buffer], [...d.buffer], 'a window is a function of where the camera is, not of the way there');
+  const row = new Float32Array(KELP.perRow * 4);
+  kelpRow(7, 12, row, 0, height, line);
+  assert.ok(row.every((v) => Number.isFinite(v)));
+  const body = String(a.update);
+  assert.ok(!/\bnew\b|=>|\.map\(|\.slice\(|\[\s*\.\.\.|Array\.from|\bfunction\b/.test(body), 'the step makes no object, array or closure');
+});
+
+ok('the_dive_is_continuous_and_ends_where_it_began', () => {
+  assert.equal(MOVES.dive, diveMove, 'the journey table runs the world\'s own move');
+  const cam = { x: 1, y: 4, z: -40, lookX: 1, lookY: 3, lookZ: -70, roll: 0.01, fov: 55 };
+  for (const reverse of [false, true]) {
+    const at = (k) => ({ ...journeyPose(cam, { kind: 'dive', k, reverse }, 0) });
+    assert.deepEqual(at(0), cam, 'no offset at the start');
+    assert.deepEqual(at(1), cam, 'none at the end');
+    const mid = at(0.5);
+    assert.ok(Math.abs(cam.y - mid.y - DIVE_DEPTH) < 1e-9, 'the deepest point is the dive\'s depth');
+    assert.ok(mid.lookY < cam.lookY, 'the view tips down');
+  }
+  // through the runner at 30 fps with the camera flying on
+  const J = createJourney();
+  let prev = null;
+  let worst = 0;
+  for (let i = 0; i <= 5 * 30 + 2; i++) {
+    const t = i / 30;
+    const out = J.step(1 / 30, { from: 'ground', to: 'underwater', cam: { ...cam, z: cam.z - 30 * t, lookZ: cam.lookZ - 30 * t }, t });
+    if (prev) worst = Math.max(worst, Math.hypot(out.cam.x - prev.x, out.cam.y - prev.y, out.cam.z - prev.z));
+    prev = { ...out.cam };
+  }
+  assert.ok(worst < 2, `the camera moves ${worst} u in a 30th of a second`);
+});
+
+ok('the_flip_is_one_full_turn_of_the_roll_and_does_not_move_the_camera', () => {
+  assert.equal(MOVES.flip, flipMove);
+  assert.ok(Math.abs(FLIP_TURN - TAU) < 1e-9);
+  const cam = { x: 1, y: 4, z: -40, lookX: 1, lookY: 3, lookZ: -70, roll: 0.05, fov: 55 };
+  const at = (k, reverse = false) => ({ ...journeyPose(cam, { kind: 'flip', k, reverse }, 0) });
+  assert.deepEqual(at(0), cam);
+  const end = at(1);
+  assert.ok(Math.abs(end.roll - cam.roll - TAU) < 1e-9, 'a full turn');
+  assert.ok(Math.abs(at(1, true).roll - cam.roll + TAU) < 1e-9, 'the other way round when reversed');
+  assert.ok(Math.abs(at(0.5).roll - cam.roll - Math.PI) < 1e-9, 'upside down at the middle, under the cover');
+  let worst = 0;
+  let last = at(0).roll;
+  for (let i = 1; i <= 90; i++) {
+    const r = at(i / 90).roll;
+    worst = Math.max(worst, Math.abs(r - last));
+    last = r;
+    assert.equal(at(i / 90).x, cam.x);
+    assert.equal(at(i / 90).y, cam.y);
+  }
+  assert.ok(worst < 0.2, `the roll steps ${worst} rad a 30th of a second`);
+});
+
+ok('the_mirror_horizon_follows_the_pitch_with_y_down', () => {
+  const level = { x: 0, y: 4, z: 0, lookX: 0, lookY: 4, lookZ: -30, fov: 55 };
+  assert.ok(Math.abs(horizonY(level) - 0.5) < 1e-9, 'level: the horizon is the middle');
+  const up = { ...level, lookY: 4 + 30 * Math.tan(0.2) };
+  const down = { ...level, lookY: 4 - 30 * Math.tan(0.2) };
+  assert.ok(horizonY(up) > 0.5, 'looking up: the horizon sinks down the screen (y grows)');
+  assert.ok(horizonY(down) < 0.5, 'looking down: the horizon climbs (y shrinks)');
+  const edge = { ...level, lookY: 4 + 30 * Math.tan((55 / 2) * Math.PI / 180) };
+  assert.ok(Math.abs(horizonY(edge) - 1) < 1e-6, 'looking up by half the field of view: the horizon is the bottom edge');
+  assert.ok(Math.abs(horizonY(up) - 0.5 - Math.tan(0.2) / (2 * Math.tan(27.5 * Math.PI / 180))) < 1e-9);
+  const steep = { ...level, lookY: 4 - 30 * Math.tan(0.7) };
+  assert.ok(horizonY(steep) < 0, 'looking steeply down the horizon is off the top');
+  assert.equal(lineY(steep), LINE_MIN, 'the mirror line stays on the screen');
+  assert.equal(lineY({ ...level, lookY: 4 + 30 * Math.tan(0.7) }), LINE_MAX);
+  assert.equal(lineY(level), 0.5);
+  // the line through the horizon, turned by the roll (aspect corrected): which side a point is on and where it
+  // reflects to
+  const under = mirrorSide(0.5, 0.9, 0.5, 0, 1.6);
+  const over = mirrorSide(0.5, 0.2, 0.5, 0, 1.6);
+  assert.ok(under.d > 0 && over.d < 0, 'a point under the horizon (y bigger) is on the positive side');
+  const r = mirrorSide(0.3, 0.8, 0.5, 0, 1.6);
+  assert.ok(Math.abs(r.x - 0.3) < 1e-9 && Math.abs(r.y - 0.2) < 1e-9, 'level: the reflection is the flip about y = 0.5');
+  const turned = mirrorSide(0.5, 0.2, 0.5, Math.PI, 1.6);
+  assert.ok(turned.d > 0, 'turned half way round, the sides swap');
+  const q = mirrorSide(0.8, 0.3, 0.5, 0.4, 1.6);
+  const back = mirrorSide(q.x, q.y, 0.5, 0.4, 1.6);
+  assert.ok(Math.abs(back.x - 0.8) < 1e-9 && Math.abs(back.y - 0.3) < 1e-9, 'reflecting twice is the point again');
+});
+
+ok('the_underwater_module_sets_its_hooks_and_the_post_only_with_wfx', () => {
+  const m = createUnderwater();
+  assert.ok(Object.isFrozen(m));
+  assert.deepEqual(m.journey, { from: 'ground', kind: 'dive' });
+  assert.ok(['sky', 'river', 'flora'].every((l) => m.off.includes(l)), 'the sky, the river and the trees give way');
+  assert.ok(!m.off.includes('land'), 'the land is the seabed');
+  for (const wfx of [true, false]) {
+    const ctx = makeCtx();
+    const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), underwater: createUnderwater() });
+    rt.select('underwater');
+    rt.build(5);
+    assert.equal(typeof ctx.world.vertex, 'function');
+    assert.notEqual(ctx.world.vertex, IDENTITY, 'the seabed hook');
+    assert.notEqual(ctx.world.colour, IDENTITY, 'the water\'s colour hook');
+    assert.equal(ctx.world.post, IDENTITY, 'no post before the first frame says whether it may run');
+    assert.ok(ctx.added.length >= 2, 'the surface and the bubbles and the kelp are in the scene');
+    ctx.applied.length = 0;
+    rt.update(frameAt(-100, wfx));
+    if (wfx) {
+      assert.notEqual(ctx.world.post, IDENTITY, 'haze and ripples while the rung allows');
+      assert.deepEqual(ctx.applied, ['chain'], 'the chain is told once');
+    } else {
+      assert.equal(ctx.world.post, IDENTITY, 'rung shed: the plain render');
+      assert.deepEqual(ctx.applied, [], 'and the chain is not touched');
+    }
+    const hook = ctx.world.post;
+    ctx.applied.length = 0;
+    rt.update(frameAt(-130, !wfx));
+    assert.equal(ctx.world.post, hook, 'wfx is read once a visit');
+    assert.deepEqual(ctx.applied, []);
+    rt.select('ground');
+    assert.equal(ctx.added.length, 0, 'leaving frees what build added');
+  }
+});
+
+ok('the_underwater_module_keeps_its_state_per_mount_and_its_hooks_stable', () => {
+  const a = createUnderwater();
+  const b = createUnderwater();
+  assert.notEqual(a, b);
+  const ctx = makeCtx();
+  const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), underwater: a });
+  rt.select('underwater');
+  rt.build(1);
+  const v = ctx.world.vertex;
+  const c = ctx.world.colour;
+  rt.select('underwater');
+  rt.build(2);
+  assert.equal(ctx.world.vertex, v, 'the same hook each build: the land does not rewire');
+  assert.equal(ctx.world.colour, c);
+  // the surface follows the camera
+  const surface = ctx.added[0];
+  assert.ok(surface !== undefined);
+  assert.ok(SURFACE_RISE > 2);
+});
+
+ok('the_mirror_module_draws_its_picture_twice_through_a_post_hook', () => {
+  const m = createMirror();
+  assert.ok(Object.isFrozen(m));
+  assert.deepEqual(m.journey, { from: 'ground', kind: 'flip' });
+  assert.deepEqual([...m.off], [], 'the land stays: it is what is drawn twice');
+  const ctx = makeCtx();
+  const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), mirror: m });
+  rt.select('mirror');
+  rt.build(3);
+  const plain = ctx.world.post;
+  assert.notEqual(plain, IDENTITY, 'the mirror is the body: in force from the build (a still has no frame)');
+  ctx.applied.length = 0;
+  rt.update(frameAt(-100, false));
+  assert.equal(ctx.world.post, plain, 'wfx shed: the plain mirror stays');
+  assert.deepEqual(ctx.applied, [], 'and the chain is not told again');
+  rt.select('mirror');
+  rt.build(3);
+  assert.equal(ctx.world.post, plain, 'the same hook each build');
+  ctx.applied.length = 0;
+  rt.update(frameAt(-100, true));
+  const rich = ctx.world.post;
+  assert.notEqual(rich, plain, 'wfx: the rippled mirror with its tint');
+  assert.deepEqual(ctx.applied, ['chain']);
+  // the next visit builds with the hook the last one's wfx chose: the chain compiles one hook, not two
+  rt.select('mirror');
+  rt.build(3);
+  assert.equal(ctx.world.post, rich, 'the build picks the hook the last visit settled on');
+  ctx.applied.length = 0;
+  rt.update(frameAt(-100, true));
+  assert.equal(ctx.world.post, rich);
+  assert.deepEqual(ctx.applied, [], 'the first frame changes nothing');
+  rt.select('ground');
+  assert.equal(ctx.world.post, IDENTITY);
+});
+
+ok('the_mirror_line_turns_about_the_screen_centre_like_the_true_horizon', () => {
+  const aspect = 1.6;
+  for (const h of [0.28, 0.4, 0.5, 0.65, 0.72]) {
+    for (const roll of [0, 0.3, -0.5, 1.2, Math.PI / 2, 2.4, Math.PI, 4, -2.9]) {
+      // the horizon of a camera rolled by `roll`: the line at distance (h - 0.5) from the centre along the
+      // turned screen-down direction, in aspect-corrected units, y down
+      const dx = -Math.sin(roll);
+      const dy = Math.cos(roll);
+      const x = 0.5 + ((h - 0.5) * dx) / aspect;
+      const y = 0.5 + (h - 0.5) * dy;
+      const side = mirrorSide(x, y, h, roll, aspect);
+      assert.ok(Math.abs(side.d) < 1e-9, `h ${h} roll ${roll}: a horizon point is ${side.d} off the line`);
+      assert.ok(Math.abs(side.x - x) < 1e-9 && Math.abs(side.y - y) < 1e-9, 'and is its own reflection');
+      // the centre of the screen is the distance (h - 0.5) from it
+      assert.ok(Math.abs(mirrorSide(0.5, 0.5, h, roll, aspect).d + (h - 0.5)) < 1e-9, 'the centre keeps its distance from the line');
+    }
+  }
+});
+
+ok('the_mirror_follows_a_rolled_camera_on_the_real_rig_horizon', () => {
+  // three.js: a camera of fov 55 rolled about its view axis, the horizon seen in screen y (down) at the centre column
+  const fov = 55;
+  const k = 1 / (2 * Math.tan((fov / 2) * Math.PI / 180));
+  for (const pitch of [-0.1, 0.05, 0.15]) {
+    const cam = { x: 0, y: 4, z: 0, lookX: 0, lookY: 4 + 30 * Math.tan(pitch), lookZ: -30, fov };
+    const h = horizonY(cam);
+    assert.ok(Math.abs(h - (0.5 + Math.tan(pitch) * k)) < 1e-9);
+    for (const roll of [0.5, 1.5, Math.PI]) {
+      // a world point on the horizon at the roll: pixel = centre + R(roll) * (0, h - 0.5)
+      const x = 0.5 + ((h - 0.5) * -Math.sin(roll)) / 1.6;
+      const y = 0.5 + (h - 0.5) * Math.cos(roll);
+      assert.ok(Math.abs(mirrorSide(x, y, h, roll, 1.6).d) < 1e-9);
+    }
+  }
+});
+
+ok('the_underwater_horizon_fades_to_the_background_not_a_strip', () => {
+  const ctx = makeCtx();
+  const seen = [];
+  ctx.scene.background.set = (...rgb) => seen.push(rgb);
+  const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), underwater: createUnderwater() });
+  rt.select('underwater');
+  rt.build(5);
+  assert.deepEqual(seen[0], [...WATER_DEEP], 'the scene background is the deep colour the water fades to');
+  assert.ok(FADE.to <= SURFACE_SIZE / 2 - 10, 'the land is fully the deep colour before the surface plane ends');
+  assert.ok(FADE.from < FADE.to);
+  // waterColour mixes the land toward the deep colour over FADE
+  const calls = [];
+  const rec2 = (name) => new Proxy(function f() {}, {
+    get: (_, k) => (k === 'then' || typeof k === 'symbol' ? undefined : rec2(k)),
+    apply: (_, __, a) => { calls.push([name, ...a]); return rec2(name); },
+  });
+  const S = new Proxy({}, { get: (_, k) => rec2(k) });
+  waterColour(S, { time: rec2(), colA: rec2() }, rec2());
+  const sm = calls.find((c) => c[0] === 'smoothstep' && c[1] === FADE.from && c[2] === FADE.to);
+  assert.ok(sm, 'smoothstep(FADE.from, FADE.to, distance) fades the land to the deep colour');
+});
+
+ok('the_dive_keeps_the_camera_over_the_bank_through_the_journey_floor', () => {
+  // the dip before the switch (k 0.5) is capped by how far the cover is up: little at k 0.25, the full depth under it
+  const dip = (k) => { const p = { y: 4, lookY: 3 }; diveMove(p, k); return 4 - p.y; };
+  assert.ok(dip(0.25) < 0.5, `dip at k 0.25 is ${dip(0.25)}`);
+  assert.ok(dip(0.4) < DIVE_DEPTH * 0.8);
+  assert.ok(Math.abs(dip(0.5) - DIVE_DEPTH) < 1e-9, 'the full depth at the switch');
+  let last = 0;
+  for (let k = 0; k <= 1; k += 0.01) {
+    const v = dip(k);
+    assert.ok(Math.abs(v - last) < 0.9, `smooth: ${v} after ${last}`);
+    last = v;
+  }
+  assert.equal(dip(0), 0);
+  assert.equal(dip(1), 0);
+  // the real rig over the wet seeds through the page's journey camera and its floor (vj/journey.js createJourneyCam with
+  // the land as the seam): never inside the land, and CLEAR over it once the floor's ease at the start is past
+  const rigStep = (rig, terrain, i) => rig.step(1 / 30, {
+    motion: 'full', features: { loud: 0.4 }, cues: {}, director: { section: 'build', groove: { energy: 0.3, bar: 0, kick: 0 }, beat: i / 15 }, events: [], aspect: 1.6, terrain,
+  });
+  let worst = -Infinity;
+  let short = -Infinity;
+  // the seeds a dive starts from: a ground with water under its flight line (the conductor warps from the others)
+  let flown = 0;
+  for (const a of [7, 8, 3, 12.34, 55.5, 21, 99, 2, 10, 22, 26]) {
+    if (!wetLine(a)) continue;
+    flown++;
+    for (const dur of [5, 7.5]) {
+      const rig = createRig({ seed: a });
+      const t = createTerrain(a);
+      const terrain = {
+        height: t.height, riverX: t.riverX, flightX: t.groundX, flightY: () => 0, groundY: t.groundY, floorAt: null,
+      };
+      const cam = createJourneyCam();
+      for (let i = 0; i < 90; i++) rigStep(rig, terrain, i);
+      for (let i = 0; i < dur * 15; i++) {
+        rigStep(rig, terrain, 90 + i);
+        const k = i / 30 / dur;
+        const o = cam.pose(rig.cam, { kind: 'dive', k, reverse: false }, i / 30, 0, terrain);
+        const ground = terrain.height(o.x, o.z);
+        worst = Math.max(worst, ground - o.y);
+        if (k * JOURNEYS.dive.dur * 30 >= FLOOR_EASE) short = Math.max(short, ground + CLEAR - o.y);
+      }
+    }
+  }
+  assert.ok(flown >= 5, `${flown} seeds dive`);
+  assert.ok(worst <= 0, `the camera is ${worst.toFixed(2)} u inside the land before the switch`);
+  assert.ok(short <= 1e-9, `the camera is ${short.toFixed(2)} u under the floor's clearance before the switch`);
+});
+
+/** A conductor over a hand-made director for the flip: the world after the ground is the mirror. */
+const synthFlip = (level) => {
+  const vj = createVj({ seed: 5 });
+  const kinds = ['ground', 'mirror', 'mirror', 'mirror', 'mirror'];
+  const d = {
+    seed: 5, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+    groove: { energy: 0.05, kick: 0, snare: 0, hat: 0 }, worldKind: 'ground',
+    worldSeed: (w) => 5 + w * 1.3,
+    worldAt: (w) => ({ kind: kinds[((w % kinds.length) + kinds.length) % kinds.length], seed: 5 + w * 1.3 }),
+  };
+  const out = [];
+  const jumps = [];
+  const cam = { x: 0, y: 4, z: 0, lookX: 0, lookY: 3, lookZ: -34 };
+  const run = (seconds) => {
+    for (let i = 0; i < Math.round(seconds * 30); i++) {
+      d.beat += (1 / 30) * 2;
+      cam.z -= 1;
+      const events = [];
+      vj.step(1 / 30, {
+        director: d, values: { loud: 0.6, flux: 0.2 }, events, level, afford: { drift: 1, vjfx: true }, wallMs: 0, cam,
+        jump: (index, cover, kind) => { jumps.push({ index, cover, kind }); d.world = index; d.worldKind = kind ?? d.worldAt(index).kind; },
+      });
+      out.push(...events);
+    }
+  };
+  return { run, out, jumps, d, vj };
+};
+
+ok('calm_reaches_the_mirror_by_a_cover_and_still_by_nothing', () => {
+  for (const [level, journeys, covered] of [[1, 1, 0], [0.5, 0, 1], [0, 0, 0]]) {
+    const s = synthFlip(level);
+    s.run(10);
+    s.d.section = 'drop';
+    s.run(14);
+    const ofType = (t) => s.out.filter((e) => e.type === t);
+    assert.equal(ofType('vj-journey').filter((e) => e.kind === 'flip').length, journeys, `level ${level}: flips`);
+    assert.equal(ofType('vj-warp').length >= 1 ? 1 : 0, covered, `level ${level}: a covered change`);
+    if (level === 0.5) assert.equal(s.d.worldKind, 'mirror', 'Calm still gets there');
+    if (level === 0) assert.equal(s.jumps.length, 0, 'Still: no change at all');
+  }
+});
+
+ok('a_dive_starts_and_ends_only_on_a_ground_with_water_under_its_line_and_the_others_reach_the_water_by_a_cover', () => {
+  // seeds 22 (follow) and 2 (lake) have water under the line; 9 (open) and 7 (plains) have none, 8 (offset) has it off the line
+  assert.deepEqual([22, 2, 9, 7, 8].map(wetLine), [true, true, false, false, false]);
+  for (const [seed, wet] of [[22, true], [2, true], [9, false], [7, false], [8, false]]) {
+    for (const down of [true, false]) {
+      // down: from the ground into the water; up: from the water to the ground (the ground's seed decides both)
+      const vj = createVj({ seed: 5 });
+      const kinds = down ? ['ground', 'underwater'] : ['underwater', 'ground'];
+      const d = {
+        seed, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
+        groove: { energy: 0.05, kick: 0, snare: 0, hat: 0 }, worldKind: kinds[0],
+        worldSeed: () => seed, worldAt: (w) => ({ kind: kinds[w === 0 ? 0 : 1], seed }),
+      };
+      const out = [];
+      const cam = { x: 0, y: 4, z: 0, lookX: 0, lookY: 3, lookZ: -34 };
+      const run = (seconds) => {
+        for (let i = 0; i < Math.round(seconds * 30); i++) {
+          d.beat += (1 / 30) * 2;
+          cam.z -= 1;
+          const events = [];
+          vj.step(1 / 30, {
+            director: d, values: { loud: 0.6, flux: 0.2 }, events, level: 1, afford: { drift: 1, vjfx: true }, wallMs: 0, cam,
+            jump: (index, cover, kind) => { d.world = index; d.worldKind = kind ?? d.worldAt(index).kind; },
+          });
+          out.push(...events);
+        }
+      };
+      run(10);
+      d.section = 'drop';
+      run(14);
+      const dives = out.filter((e) => e.type === 'vj-journey' && e.kind === 'dive').length;
+      const warps = out.filter((e) => e.type === 'vj-warp').length;
+      const at = `seed ${seed} ${down ? 'down' : 'up'}`;
+      if (wet) assert.ok(dives >= 1, `${at}: a dive`);
+      else assert.equal(dives, 0, `${at}: no dive into dry land`);
+      if (!wet) assert.ok(warps >= 1, `${at}: a covered change`);
+      assert.equal(d.worldKind, kinds[1], `${at}: it gets there`);
+    }
+  }
+});
+
+ok('the_two_worlds_are_in_the_themes_file_list', () => {
+  const rs = readFileSync(new URL('../../../bins/svolderd/src/web/themes.rs', import.meta.url), 'utf8');
+  for (const f of ['tsl/underwater.js', 'tsl/mirror.js']) assert.ok(rs.includes(f), `${f} is served`);
+});
+
+console.log(`${n} ok`);

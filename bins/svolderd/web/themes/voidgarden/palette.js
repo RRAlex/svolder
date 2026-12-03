@@ -2,21 +2,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The scene's two colours. From a cover: a 32x32 downsample's two dominant hues, found by a k-means
 // of 2 over the pixels' hue (each weighted by how saturated and how far from black or white it
-// is), lifted into the lightness and saturation range of the scene's own eight pairs. Without a
-// cover, or from one that is grey: one of the eight pairs, chosen by the track's title and artist.
+// is), lifted into the lightness and saturation range of the scene's own sixteen pairs. Without a
+// cover, or from one that is grey: one of the sixteen pairs, chosen by the track's title and artist.
 // Pure: no canvas (the page hands in the downsample's RGBA bytes), no randomness.
 //
 //   palette(pixels, { title, artist })   two hex colours `['#rrggbb', '#rrggbb']`
 //   fromCover(pixels)                    the pair from a cover, or null for a grey or empty one
 //   seeded(title, artist)                the pair the track's text picks
-//   PALETTES                             the scene's eight pairs
+//   PALETTES                             the scene's sixteen pairs
 
 import { hashStr } from './rng.js';
 
-/** The scene's eight pairs. */
+/** The scene's sixteen pairs. */
 export const PALETTES = Object.freeze([
   ['#7fe0ff', '#ff7a4d'], ['#a58bff', '#d8ff6a'], ['#5ff0c8', '#ff5fa8'], ['#9db8ff', '#ffc35c'],
   ['#ff6464', '#62ffe9'], ['#c6f4ff', '#7a5cff'], ['#ffd1e8', '#3fd0ff'], ['#b6ff8a', '#ff7ae0'],
+  ['#d170ff', '#5cff89'], ['#ff6694', '#fff170'], ['#5cff6c', '#999dff'], ['#ffa047', '#d885ff'],
+  ['#5297ff', '#ff7081'], ['#fdff8f', '#85c4ff'], ['#ffa05c', '#8dff7a'], ['#8fffff', '#ffdd85'],
 ].map((pair) => Object.freeze(pair)));
 
 /** The lightness and saturation the pairs span (HSL, 0 to 1): a cover's colours are lifted into it. */
@@ -66,7 +68,7 @@ export function hex(h, s, l) {
 /** A hue and its saturation and lightness, lifted into the scene's range, as hex. */
 const lifted = (h, s, l) => hex(((h % 1) + 1) % 1, clamp(s, SATURATION_MIN, 1), clamp(l, LIGHTNESS[0], LIGHTNESS[1]));
 
-/** The pair `title` and `artist` pick: `Math.floor(seed * 7.31) % 8` of a seed of 0 to 100. */
+/** The pair `title` and `artist` pick: `Math.floor(seed * 7.31) % 16` of a seed of 0 to 100. */
 export function seeded(title, artist) {
   const seed = (hashStr(`${title ?? ''}\u0000${artist ?? ''}`) % 10000) / 100;
   return [...PALETTES[Math.floor(seed * 7.31) % PALETTES.length]];

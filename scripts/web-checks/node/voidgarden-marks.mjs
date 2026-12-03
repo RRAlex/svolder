@@ -11,10 +11,11 @@
 import assert from 'node:assert/strict';
 import { BANDS, bandCentreHz } from '../../../bins/svolderd/web/core/viz-model.js';
 import {
-  ATLAS, BAND_PC, CHARS, MARKS, createMarkPlan, genreText, hx, keyName, starsOf,
+  ATLAS, BAND_PC, CHARS, MARKS, createMarkPlan, genreText, hx, keyName, starsOf, titleGlyphs,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks-plan.js';
-import { sdfOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks.js';
+import { frameLevel, sdfOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks.js';
 import { createLayers, ORDER } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
+import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
@@ -633,6 +634,266 @@ for (const tier of ['webgl2', 'webgpu']) {
     layers.dispose();
   });
 }
+
+// ---- the track's title, inside the world
+
+const SPACE = 255;
+const glyphText = (text) => {
+  const out = new Uint8Array(24);
+  const count = titleGlyphs(text, out);
+  return [...out.subarray(0, count)].map((i) => (i === SPACE ? ' ' : CHARS[i])).join('');
+};
+
+ok('title_glyphs_fold_and_drop', () => {
+  assert.equal(glyphText('Café Del Mar'), 'CAFE DEL MAR');
+  assert.equal(glyphText('Björk — Ünïcode'), 'BJORK UNICODE');
+  assert.equal(glyphText('  a   b!? '), 'A B');
+  assert.equal(glyphText('Track 01: Intro (Mix)'), 'TRACK 01: INTRO MIX');
+  assert.equal(glyphText('日本語'), '');
+  // any run of dropped characters between kept ones is one gap
+  assert.equal(glyphText('AB日本CD'), 'AB CD');
+  assert.equal(glyphText('Hello\u2014World'), 'HELLO WORLD');
+  assert.equal(glyphText('A!?*B'), 'A B');
+  // the letters NFD leaves whole
+  assert.equal(glyphText('R\u00f8yksopp'), 'ROYKSOPP');
+  assert.equal(glyphText('\u0141\u00f3d\u017a \u00c6on'), 'LODZ AEON');
+  assert.equal(glyphText('Stra\u00dfe'), 'STRASSE');
+  assert.equal(glyphText('\u0110or\u0111e \u00deor \u0152uvre'), 'DORDE THOR OEUVRE');
+  // a long title is cut back to its last whole word
+  assert.equal(glyphText('Bohemian Rhapsody Remastered'), 'BOHEMIAN RHAPSODY');
+  assert.equal(glyphText('Everything In Its Right Place'), 'EVERYTHING IN ITS RIGHT');
+  assert.equal(glyphText(''), '');
+  assert.equal(glyphText(null), '');
+  assert.equal(glyphText('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'), 'ABCDEFGHIJKLMNOPQRSTUVWX');
+  const out = new Uint8Array(24);
+  assert.equal(titleGlyphs('Ab', out), 2);
+  assert.equal(out[0], CHARS.indexOf('A'));
+});
+
+const TRACK_A = { headline: 'Café Del Mar', artist: 'X' };
+const TRACK_B = { headline: 'Another Song', artist: 'Y' };
+
+/** A plan stepped for `seconds` at 30 steps a second with the camera flying; `titleAt` the times a
+ * vj-title event arrives; `onFrame(out, t, cam)` after each step. */
+function flyTitle(seed, {
+  seconds = 9, titleAt = [1], track = TRACK_A, level = 1, calm = false, onFrame = null, plan = null,
+  speed = 10, world = WORLD,
+}) {
+  const p = plan ?? createMarkPlan();
+  if (!plan) p.reset(seed);
+  const dt = 1 / 30;
+  const cam = { x: 0, y: 7, z: 0 };
+  const todo = [...titleAt];
+  for (let t = dt; t <= seconds + 1e-9; t += dt) {
+    cam.z -= speed * dt;
+    const events = [];
+    while (todo.length && todo[0] <= t) { todo.shift(); events.push({ type: 'vj-title' }); }
+    p.step({ t, dt, cam, events, director: { beat: 0 }, live: null, track, world, q: 1, calm, level });
+    if (onFrame) onFrame(p.out, t, cam, p);
+  }
+  return p;
+}
+
+/** The seeds' forms (0 stars, 1 glyph-land, 2 river lights), found by running each. */
+function formsBySeed() {
+  const seen = {};
+  for (let s = 0; s < 60 && Object.keys(seen).length < 3; s++) {
+    flyTitle(s, { seconds: 1.5, onFrame: (o, t, c, p) => { if (p.state.title.on) seen[p.state.title.form] ??= s; } });
+  }
+  return seen;
+}
+
+ok('title_shows_once_per_track', () => {
+  const lit = (o) => o.lights.n + o.glyphs.n;
+  // a title event shows the title, a second event for the same track shows nothing new
+  let second = 0;
+  const p = flyTitle(3, {
+    seconds: 20, titleAt: [1, 12],
+    onFrame: (o, t) => { if (lit(o) > 0 && t > 11 && t < 17) second++; },
+  });
+  assert.ok(p.state.title.shown >= 1);
+  assert.equal(p.state.title.shown, 1, 'one title for the track');
+  assert.equal(second, 0, 'no second showing for the same track');
+  // a new track shows again
+  flyTitle(3, { seconds: 6, titleAt: [1], track: TRACK_B, plan: p, level: 1 });
+  assert.equal(p.state.title.shown, 2);
+  // no title text, or nothing but dropped characters: nothing
+  const none = flyTitle(3, { seconds: 4, track: { headline: '日本語' } });
+  assert.equal(none.state.title.shown, 0);
+  assert.equal(flyTitle(3, { seconds: 4, track: null }).state.title.shown, 0);
+  // Still (level 0) never shows it, Calm does
+  assert.equal(flyTitle(3, { seconds: 4, level: 0 }).state.title.shown, 0);
+  assert.equal(flyTitle(3, { seconds: 4, level: 0.5, calm: true }).state.title.shown, 1);
+  // a still (no event) shows none
+  assert.equal(flyTitle(3, { seconds: 4, titleAt: [] }).state.title.shown, 0);
+  // Still arriving mid-title takes it away
+  const q = flyTitle(3, { seconds: 2, titleAt: [0.1] });
+  assert.ok(q.state.title.on);
+  flyTitle(3, { seconds: 1, titleAt: [], plan: q, level: 0 });
+  assert.equal(q.state.title.on, false);
+  assert.equal(q.out.lights.n + q.out.glyphs.n, 0);
+});
+
+ok('title_never_overlays: every piece of every form is a world anchor ahead of the camera, 4 to 6 s, fading', () => {
+  const forms = formsBySeed();
+  assert.deepEqual(Object.keys(forms).sort(), ['0', '1', '2'], 'the seed picks all three forms');
+  for (const [form, seed] of Object.entries(forms)) {
+    let first = -1;
+    let last = -1;
+    let peak = 0;
+    let atStart = 0;
+    let maxLit = 0;
+    flyTitle(seed, {
+      seconds: 10, titleAt: [1],
+      onFrame: (o, t, cam, p) => {
+        if (!p.state.title.on) return;
+        if (first < 0) first = t;
+        last = t;
+        const a = t - p.state.title.born;
+        // the title's own pieces: the plan marks how many of each it wrote
+        const { lights: nl, glyphs: ng } = p.state.title.wrote;
+        assert.ok(nl + ng > 0 || a < 0.6 || a > p.state.title.life - 0.5, `form ${form} writes pieces`);
+        for (let i = o.lights.n - nl; i < o.lights.n; i++) {
+          assert.ok(cam.z - o.lights.pos[i * 4 + 2] >= MARKS.near, `light ahead of the camera (z ${o.lights.pos[i * 4 + 2]})`);
+          assert.ok(o.lights.pos[i * 4 + 1] > 0 && Number.isFinite(o.lights.pos[i * 4]));
+        }
+        for (let i = o.glyphs.n - ng; i < o.glyphs.n; i++) {
+          assert.ok(cam.z - o.glyphs.g0[i * 4 + 2] >= MARKS.near, 'glyph ahead of the camera');
+          assert.ok(o.glyphs.g0[i * 4 + 3] <= 8, 'small');
+        }
+        if (nl > 0) {
+          // the span over the distance: a dot form never fills the sky (a screen fraction at 55 deg, 16:9)
+          let x0 = Infinity;
+          let x1 = -Infinity;
+          for (let i = o.lights.n - nl; i < o.lights.n; i++) {
+            x0 = Math.min(x0, o.lights.pos[i * 4]);
+            x1 = Math.max(x1, o.lights.pos[i * 4]);
+          }
+          const dist = cam.z - o.lights.pos[(o.lights.n - 1) * 4 + 2];
+          assert.ok((x1 - x0) / dist < 0.6, `form ${form} span ${x1 - x0} at ${dist}`);
+          assert.ok(form !== '0' || x1 - x0 <= 37, `star form is at most ~36 units (${x1 - x0})`);
+        }
+        const lit = Math.max(0, ...Array.from({ length: nl }, (_, k) => o.lights.lit[o.lights.n - nl + k]),
+          ...Array.from({ length: ng }, (_, k) => o.glyphs.g2[(o.glyphs.n - ng + k) * 4 + 1]));
+        peak = Math.max(peak, lit);
+        if (a < 0.3) atStart = Math.max(atStart, lit);
+        maxLit = Math.max(maxLit, nl + ng);
+      },
+    });
+    const dur = last - first;
+    assert.ok(dur >= 3.9 && dur <= 6.1, `form ${form} lasts ${dur} s`);
+    assert.ok(peak > 0.15, `form ${form} shows (peak ${peak})`);
+    assert.ok(atStart < peak * 0.5, `form ${form} comes out of the haze (start ${atStart}, peak ${peak})`);
+    assert.ok(maxLit > 0);
+  }
+});
+
+ok('title_sits_in_the_world: closer than before, palette hues, a little see-through, lit and fogged by the layer', () => {
+  assert.ok(MARKS.title.landZ <= 78 && MARKS.title.starZ <= 130 && MARKS.title.riverZ <= 90, 'closer to the camera');
+  const forms = formsBySeed();
+  for (const [form, seed] of Object.entries(forms)) {
+    let seen = 0;
+    flyTitle(seed, {
+      seconds: 4, titleAt: [0.5],
+      onFrame: (o, t, cam, p) => {
+        if (!p.state.title.on) return;
+        const { lights: nl, glyphs: ng } = p.state.title.wrote;
+        for (let i = o.lights.n - nl; i < o.lights.n; i++) {
+          assert.ok(o.lights.pos[i * 4 + 3] <= 1, `form ${form}: a palette hue, not white (${o.lights.pos[i * 4 + 3]})`);
+          assert.ok(o.lights.lit[i] <= 0.8, 'a little see-through');
+          seen++;
+        }
+        for (let i = o.glyphs.n - ng; i < o.glyphs.n; i++) {
+          assert.equal(o.glyphs.g2[i * 4 + 2], 1, 'the layer lights and fogs the letters');
+          assert.ok(o.glyphs.g2[i * 4] <= 1 && o.glyphs.g2[i * 4 + 1] <= 0.62, 'palette hue, see-through');
+          assert.ok(o.glyphs.g1[i * 4 + 3] >= 0.1, 'a soft glowing edge');
+          seen++;
+        }
+      },
+    });
+    assert.ok(seen > 0, `form ${form} wrote pieces`);
+  }
+  // the other glyphs of the layer are not blended
+  const p = flyTitle(3, { seconds: 12, titleAt: [], track: TRACK_A });
+  for (let i = 0; i < p.out.glyphs.n; i++) assert.equal(p.out.glyphs.g2[i * 4 + 2], 0, 'only the title blends');
+});
+
+const LONG_TITLES = ['Smells Like Teen Spirit', 'Everything In Its Right Place', 'Supercalifragilistic Expialidocious'];
+
+ok('title_dot_forms: a cut title ends on a whole word, centred without a trailing gap, the star form capped', () => {
+  const star = formsBySeed()[0];
+  for (const headline of LONG_TITLES) {
+    const p = flyTitle(star, { seconds: 1.2, track: { headline, artist: 'X' } });
+    const t = p.state.title;
+    assert.ok(t.on && t.form === 0);
+    assert.ok(t.size * t.width <= 36.001, `${headline}: ${t.size * t.width} units`);
+  }
+  // 'SMELLS LIKE TE' (14 glyphs) backs up to 'SMELLS LIKE': 10 letters of 6 dots, a gap of 4, less the last gap
+  const a = flyTitle(star, { seconds: 1.2, track: { headline: 'Smells Like Teen Spirit', artist: 'X' } });
+  assert.equal(a.state.title.width, 6 * 10 + 4 - 1);
+  // a space as the 14th glyph is not counted: 13 letters, no trailing gap, centred on title.x
+  const b = flyTitle(star, { seconds: 1.2, track: { headline: 'ABCDEFGHIJKLM NOP', artist: 'X' } });
+  assert.equal(b.state.title.width, 6 * 13 - 1);
+  const o = b.out;
+  const nl = b.state.title.wrote.lights;
+  let x0 = Infinity;
+  let x1 = -Infinity;
+  for (let i = o.lights.n - nl; i < o.lights.n; i++) {
+    x0 = Math.min(x0, o.lights.pos[i * 4]);
+    x1 = Math.max(x1, o.lights.pos[i * 4]);
+  }
+  assert.ok(Math.abs((x0 + x1) / 2 - b.state.title.x) < 0.01 * (x1 - x0), 'centred');
+});
+
+ok('title_takes_the_other_side: a title starting while the key\'s stars are up stands on the opposite side', () => {
+  const dt = 1 / 30;
+  let checked = 0;
+  for (let seed = 1; seed < 60 && checked < 6; seed++) {
+    let at = -1;
+    const scan = createMarkPlan();
+    scan.reset(seed);
+    sim(scan, { seconds: 100, script: SECTIONS, onFrame: (out, t) => { if (at < 0 && scan.moments().includes('stars') && placed('stars', out).length >= 6) at = t; } });
+    if (at < 0) continue;
+    const plan = createMarkPlan();
+    plan.reset(seed);
+    const cam = sim(plan, { seconds: at + 1e-6, script: SECTIONS });
+    const [sx, , sz] = placed('stars', plan.out);
+    const starSide = Math.sign(sx - WORLD.riverX(sz));
+    plan.step({
+      t: at + dt, dt, cam, events: [{ type: 'vj-title' }], director: { beat: 0 }, live: live(),
+      track: { headline: 'Some Title', artist: 'Y' }, world: WORLD, q: 1, calm: false, level: 1,
+    });
+    if (!plan.state.title.on) continue;
+    assert.equal(plan.state.title.side, -starSide, `seed ${seed}`);
+    checked++;
+  }
+  assert.ok(checked >= 4, `checked ${checked}`);
+});
+
+ok('frame_level: the lower of the VJ level and the rig light, so vj:off in Still stays still', () => {
+  assert.equal(frameLevel({ vj: { level: 1 }, u: { light: 0 } }), 0);
+  assert.equal(frameLevel({ vj: { level: 0.5 }, u: { light: 1 } }), 0.5);
+  assert.equal(frameLevel({ u: { light: 0 } }), 0);
+  assert.equal(frameLevel({}), 1);
+});
+
+ok('title_life_is_seeded_between_4_and_6_s', () => {
+  const lives = new Set();
+  for (let s = 0; s < 25; s++) {
+    const p = flyTitle(s, { seconds: 0.5, titleAt: [0.1] });
+    const l = p.state.title.life;
+    assert.ok(l >= 4 && l <= 6, `life ${l}`);
+    lives.add(l.toFixed(3));
+  }
+  assert.ok(lives.size > 10, 'the life varies with the seed');
+});
+
+ok('forced_title_word: the debug word reaches the VJ and shows the title for one event', () => {
+  assert.equal(debugOf('?vg-debug=title').vj.title, true);
+  assert.equal(debugOf('?vg-debug=vj:off').vj.title, false);
+  const p = flyTitle(5, { seconds: 2, titleAt: [0.2] });
+  assert.equal(p.state.title.on, true);
+});
 
 ok('the layer is off with the bisect switch of its name and stays off the backdrop', async () => {
   const layers = createLayers(fakeGpu('webgl2'), { seed: 3, off: new Set(['marks']) });

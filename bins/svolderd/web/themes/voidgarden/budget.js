@@ -3,7 +3,9 @@
 // The frame budget: smooth first, the least perceptible loss. The scene aims at 60 a second where
 // the display and the GPU allow it (a desktop), else at 30 paced evenly (a phone, or a screen
 // that cannot do 60); it never aims lower, it gives picture up instead. The ladder is a hierarchy
-// of small steps, the backdrop first and the central sphere and the effects last: the backdrop's
+// of small steps, the live VJ's first (the motion image drift at half size, then off, then the heavy frame
+// moments off, then the abstract worlds' own effects off: a rung given up applies at the next start, never mid-effect; a phone starts at the half
+// drift), the backdrop next and the central sphere and the effects last: the backdrop's
 // detail in two rounds (the sky's, the water's, the land's detail normals and rings, the trees'
 // density, then the backdrop's share of the resolution: the sky, the land, the river and the trees
 // drawn smaller and laid under the rest), then the particles, then the post chain's cost (its bloom
@@ -16,26 +18,36 @@
 // compositor), and a hitch is not one: giving 60 up or taking the effects waits for the slowness
 // to last. A step back up comes after a calm spell and is on trial; one that is too much is undone
 // and the way up shuts for a while (longer each time); a step given up is not tried again for
-// five minutes. 30 is never for good: 60 is tried again, on trial at the end of the backdrop's
-// steps, whenever its wait is over and the picture has been calm for a spell, and a failed trial
-// goes back to 30 at once. The draws-a-second floors follow the display's own rate (what the
-// offered frames measure): a 50 Hz screen paces the 30 cap as 25 and is not slow for it. A saved
-// tier is keyed by the tier, the GPU and the size class (a step number means one thing on one
-// ladder), and a resize maps the levels by their meaning. A phone's backdrop share stops at 0.6
-// and its frame's last resort is 0.75.
+// five minutes, unless the rate alone gave it up and a chase found it raised nothing (or it is a
+// live VJ's rung). A chase keeps its steps until the rate has held its floor for a spell, so a rate
+// that hovers at the floor does not walk the ladder down. A live VJ's rung costs nothing while its feature rests, so a step back up into one
+// counts only the draws in which that feature drew (`drew`: a drift held, a heavy moment or a frame
+// warp, a world's own effects, the lenses at once): with none the trial waits, the way up stays
+// shut, and a kept tier names the step below it. 30 is never for good: 60 is tried again, on
+// trial at the end of the backdrop's steps (or where it stands, when the GPU's own time says that is
+// cheap at 60 too), whenever its wait is over (a few minutes, seeded jitter, for as long as the page
+// holds 30), the draws hold 30 and the picture has been calm for a spell, and a failed trial goes
+// back to 30 at once. A GPU that is clearly idle climbs back on a shorter calm spell. The
+// draws-a-second floors follow the display's own rate (what the offered frames measure): a 50 Hz
+// screen paces the 30 cap as 25 and is not slow for it. A saved tier is keyed by the tier, the GPU
+// and the size class (a step number means one thing on one ladder), and a resize maps the levels by
+// their meaning. A phone's backdrop share stops at 0.6 and its frame's last resort is 0.75.
 // Pure and time-based: the draw time, the GPU time (where the browser gives one) and the clock
 // (seconds) are handed in, so the same draws give the same steps at 30, 60 or 144 a second;
 // `forceDrawMs(ms)` hands in a fixed draw time for the checks. The `Detail` pref: 'auto' is all of
 // the above, 'high' pins the top (no step down, 60), 'low' pins the whole ladder (30).
 //
-//   createBudget({ coarse, start, detail, device })   `size(w, h, density)`, `device(id)` (the GPU,
+//   createBudget({ coarse, start, detail, device, seed })   `seed` (the retry of 60's jitter),
+//                                     `size(w, h, density)`, `device(id)` (the GPU,
 //                                     once known), `offer(frameMs)` (a frame the display offered),
-//                                     `sample({ ms, gpuMs, seconds, full })` (true when the render
-//                                     scale changed), `probe()`, `pause()`, `forceDrawMs(ms)`,
+//                                     `sample({ ms, gpuMs, seconds, full, drew })` (true when the
+//                                     render scale changed; `drew` `{ drift, vjfx, wfx, lenses }`: what
+//                                     of the VJ's rungs the draw drew, null: every rung), `probe()`,
+//                                     `pause()`, `forceDrawMs(ms)`,
 //                                     `setDetail(detail)`, `hold(step, fps)` (the checks and the
 //                                     measure: a step held); reads the levels (`sky`, `water`,
 //                                     `det`, `rings`, `flora`, `back`, `q`, `post`, `bloom2`,
-//                                     `grit`, `hero`, `scale`), `capped`, `target`, `step`,
+//                                     `grit`, `hero`, `scale`, `drift`, `vjfx`, `wfx`, `lenses`), `capped`, `target`, `step`,
 //                                     `steps`, `tier`, `held`, `levels`
 //   baseScale(w, h, density)          the backing pixels per CSS pixel before any step
 //   paceUnder({ asked, capped })      the least ms between draws once the cap is counted
@@ -44,8 +56,13 @@
 //   tierKey(device, base)             the key a saved tier carries
 //   rateFloors(hz)                    the draws a second under which 60 and 30 are not held on a display
 
+import { mulberry } from './rng.js';
+
 /** The `Detail` pref's values: the budget (auto), the top tier held, the lowest tier held. */
 export const DETAILS = ['auto', 'high', 'low'];
+
+/** The seed of the retry of 60's jitter when none is handed in. */
+const JITTER_SEED = 0x60f0;
 
 /** The budget's numbers. */
 export const BUDGET = Object.freeze({
@@ -101,14 +118,28 @@ export const BUDGET = Object.freeze({
    * be worth going on. */
   chaseSteps: 5,
   chaseGain: 4,
+  /** How long the draws a second must stay at or over the floor before the way back to 60 is tried,
+   * seconds (a chase itself ends only after `upAfterS` at the floor: a rate that hovers at the floor
+   * crosses it now and then, and a chase that forgot its steps at each crossing would walk the whole
+   * ladder down and never ask whether they helped). */
+  chaseKeepS: 3,
   /** How long a rate must stay low before it counts, seconds. */
   lowForS: 1,
-  /** How long comfortable it stays before a step back up, seconds. */
+  /** How long comfortable it stays before a step back up, seconds; and, while the GPU's own time is
+   * under `idle` of the limit and the draws hold their floor (the GPU is clearly idle), the shorter
+   * spell that is enough. */
   upAfterS: 12,
+  upIdleS: 2,
+  idle: 0.4,
   /** How long a step that was given up is not tried again, seconds, and how long a cost read at a
    * step is evidence of what it costs now. */
   retryStepS: 300,
   costKeepS: 120,
+  /** The most the rate rule stays off after a chase of 30 raised nothing, seconds: `retryStepS` the
+   * first time, doubling each time the next chase finds nothing again (a page the display or the CPU
+   * starves below 30 does not shed the VJ's rungs every five minutes for nothing); the rate held for
+   * `held60S` starts it again. */
+  rateOffMaxS: 1200,
   /** How long a step back up is on trial, seconds, how long the way up then shuts, and the most
    * that doubles to. */
   trialS: 5,
@@ -120,18 +151,16 @@ export const BUDGET = Object.freeze({
   lowBottomS: 6,
   lowLookS: 4,
   /** How long 60 stays given up after the quiet steps did not hold it (or a trial of it failed),
-   * seconds, doubling each time to the most; then it is tried again at the end of the quiet steps,
-   * on trial. */
+   * seconds, doubling each time to the most, each wait moved by up to `retry60Jitter` of itself
+   * (seeded): 60 is tried again every 3 to 5 minutes for as long as the page holds 30, on trial, so
+   * a load that ends gives 60 back without a reload. */
   retry60S: 60,
-  retry60MaxS: 480,
+  retry60MaxS: 240,
+  retry60Jitter: 0.25,
   /** A bottom that read over this many times the 60 limit, lately (seconds), is not tried again:
    * the trial would be a blip for nothing. */
   retryOverX: 2,
   retryCostS: 600,
-  /** How many trials of 60 may fail in a row before 60 is given up until the page is loaded again
-   * (the user, 11-27: "only happen twice before giving up and requiring a reload"); 60 holding for
-   * `held60S` starts the count again. */
-  retry60Tries: 2,
   /** How long 60 must hold for the next give-up to wait the first time again, seconds. */
   held60S: 30,
   /** The cap's draws a second (the 30 target's pace). */
@@ -139,7 +168,7 @@ export const BUDGET = Object.freeze({
   /** How long a probe reads fast, seconds. */
   probeS: 2,
   /** The kept tier's format version, and the most steps it may name. */
-  version: 4,
+  version: 7,
   maxStep: 40,
 });
 
@@ -188,12 +217,24 @@ export function tierKey(device, base) {
   return `${device ?? ''}|${Math.round(base * 20)}`;
 }
 
-/** The ladder's groups, in the order they are given up: the backdrop, the particles, the post
- * chain's cost, the effects, the hero (its particles, then the frame's resolution). */
-export const GROUPS = Object.freeze(['backdrop', 'particles', 'post', 'effects', 'hero']);
+/** The live VJ's rungs at the head of the ladder: the drift at half size, off, the heavy frame moments off, the
+ * abstract worlds' own effects off. */
+const VJ_LADDER = Object.freeze([
+  Object.freeze({ what: 'drift', value: 0.5 }), Object.freeze({ what: 'drift', value: 0 }), Object.freeze({ what: 'vjfx', value: 0 }),
+  Object.freeze({ what: 'wfx', value: 0 }),
+]);
+/** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs. */ // 0.43.0 3.1 hook
+const LENS_LADDER = Object.freeze([Object.freeze({ what: 'lenses', value: 2 }), Object.freeze({ what: 'lenses', value: 1 })]);
+const VJ_RUNGS = VJ_LADDER.length + LENS_LADDER.length; // 0.43.0 3.1 hook
+
+/** The ladder's groups, in the order they are given up: the live VJ's (the motion image drift's size,
+ * then the heavy frame moments), the backdrop, the particles, the post chain's cost, the effects, the
+ * hero (its particles, then the frame's resolution). */
+export const GROUPS = Object.freeze(['vj', 'backdrop', 'particles', 'post', 'effects', 'hero']);
 
 const GROUP_OF = Object.freeze({
-  sky: 'backdrop', water: 'backdrop', det: 'backdrop', rings: 'backdrop', flora: 'backdrop',
+  lenses: 'vj', // 0.43.0 3.1 hook
+  drift: 'vj', vjfx: 'vj', wfx: 'vj', sky: 'backdrop', water: 'backdrop', det: 'backdrop', rings: 'backdrop', flora: 'backdrop',
   back: 'backdrop', q: 'particles', post: 'post', bloom2: 'effects', grit: 'effects', hero: 'hero',
   scale: 'hero',
 });
@@ -206,14 +247,15 @@ export const groupOf = (what) => GROUP_OF[what];
 export const groupOfStep = (step) => step?.group ?? groupOf(step?.what);
 
 /** The steps of the ladder for a base scale `base`, in order: `{ what, value }`, `what` one of
- * `sky`, `water`, `det`, `rings`, `flora`, `back` (the backdrop's share of the resolution), `q`
+ * `drift` (the motion image drift's size), `vjfx` (the heavy frame moments), `wfx` (the abstract worlds' own effects), `sky`, `water`, `det`, `rings`, `flora`, `back` (the backdrop's share of the resolution), `q`
  * (the particles), `post` (the bloom's share), `bloom2`, `grit`, `hero` (the hero's particles),
  * `scale` (the whole frame's backing pixels per CSS pixel). The backdrop's two rounds come first (each the
  * sky, the water, the land, the trees, then the backdrop's share), then the particles, the post
  * chain's cost, the effects, the hero's particles, and the frame's resolution last of all. A phone
  * (`coarse`) keeps a backdrop share of 0.6 at least and has 0.75 for its frame's last resort. */
 export function ladderOf(base, coarse = false) {
-  const out = [];
+  // the live VJ first: the drift at half size, the drift off, the heavy frame moments off
+  const out = [...VJ_LADDER, ...LENS_LADDER].map((step) => ({ ...step })); // 0.43.0 3.1 hook
   const backFloor = coarse ? BUDGET.phoneBackFloor : 0;
   // a frame denser than 1.0 CSS px (a hi-DPI screen) gives the density above 1.0 up with the
   // backdrop's first round (hardly seen on such a screen), by `scaleStep` to 1.0
@@ -256,19 +298,30 @@ export function ladderOf(base, coarse = false) {
 /** The levels at the top of the ladder for a base scale `base`. */
 const topLevels = (base) => ({
   sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true,
-  hero: 1, scale: base,
+  hero: 1, scale: base, drift: 1, vjfx: true, wfx: true, lenses: 3, // 0.43.0 3.1 hook
 });
+
+/** The steps that are a switch (their level is on or off). */
+const OFF_ONLY = new Set(['bloom2', 'grit', 'vjfx', 'wfx']);
 
 /** Fold step `s` into the levels `lv`. */
 function apply(lv, s) {
-  if (s.what === 'bloom2' || s.what === 'grit') lv[s.what] = false;
+  if (OFF_ONLY.has(s.what)) lv[s.what] = false;
   else lv[s.what] = Math.min(lv[s.what], s.value);
 }
 
 /** Whether the levels `lv` have given step `s` up already. */
 function taken(lv, s) {
-  if (s.what === 'bloom2' || s.what === 'grit') return !lv[s.what];
+  if (OFF_ONLY.has(s.what)) return !lv[s.what];
   return lv[s.what] <= s.value + EPS;
+}
+
+/** Whether the draw drew the feature of the VJ's step `s` (`drew` from the caller; null: every feature): a drift
+ * held, a heavy moment or a frame warp, the world's own effects, more lenses at once than the step leaves. */
+function drewRung(s, drew) {
+  if (!drew) return true;
+  if (s.what === 'lenses') return (drew.lenses ?? 0) > s.value;
+  return drew[s.what] === true;
 }
 
 /** The step count of ladder `lad` that leaves what the levels `lvl` leave: every step from the top
@@ -292,21 +345,23 @@ function stepOfLevel(lad, lvl) {
 
 /**
  * The step-down for a scene. `coarse` (a finger for a pointer: a phone) aims at 30 and starts one
- * step down; `start` (`{ v, key, step, fps }`, the kept tier) is where a viewer's next visit
+ * backdrop step down with the live VJ's rungs shed; `start` (`{ v, key, step, fps }`, the kept tier) is where a viewer's next visit
  * begins when its key is the one of this tier, GPU (`device`: an id, or null until `device(id)`
  * says it) and size class; otherwise the visit starts at the top with a probe. `detail` ('auto',
  * 'high', 'low') pins the top or the whole ladder: the start and the draw times then change
  * nothing.
  */
 export function createBudget({
-  coarse = false, start = null, detail = 'auto', device = '',
+  coarse = false, start = null, detail = 'auto', device = '', seed = JITTER_SEED,
 } = {}) {
+  const jitter = mulberry(seed);
   let base = coarse ? 1 : BUDGET.density;
   let dev = device;
   let sized = false;
   let pending = start?.v === BUDGET.version && typeof start.key === 'string'
     && Number.isInteger(start.step) && start.step >= 0 && start.step <= BUDGET.maxStep ? start : null;
-  let n = coarse ? 1 : 0;
+  // a phone starts one backdrop step down, with the live VJ's rungs all shed
+  let n = coarse ? VJ_RUNGS + 1 : 0;
   let target = coarse ? 30 : 60;
   let forced = null;
   let mode = DETAILS.includes(detail) ? detail : 'auto';
@@ -331,16 +386,21 @@ export function createBudget({
   let calmSince = null;
   let lowSince = null;
   let overSince = null;
+  /** Since when the draws a second have held their floor (or were not read), the clock; null while
+   * they are under it. */
+  let rateOkSince = null;
   let blockedUntil = -Infinity;
   let blockFor = BUDGET.heldS;
   let giveUp60Until = -Infinity;
   let giveUpFor = BUDGET.retry60S;
-  let failed60 = 0;
   let rateOffUntil = -Infinity;
-  let at60Since = null;
-  /** A step up on trial, or the retry of 60: `{ from, fps, until }`. */
+  let rateOffFor = BUDGET.retryStepS;
+  /** A step up on trial, or the retry of 60: `{ from, fps, until, rung, drawn, at }`; `rung` is the VJ's step it
+   * gives back (null for another), `drawn` the seconds of draws in which its feature drew, `at` the last draw's
+   * clock. */
   let trial = null;
-  /** The chase of 60 by the rate alone: `{ rate, steps }` at its start and its steps so far. */
+  /** The chase of 60 by the rate alone: `{ rate, steps, from }` at its start, its steps so far and
+   * the step it began at. */
   let chase = null;
   /** The same at 30: `{ rate, steps, from }`, the step it began at. */
   let chase30 = null;
@@ -361,9 +421,9 @@ export function createBudget({
     const group = groupOfStep(ladder[n]);
     return group === 'effects' || group === 'hero';
   };
-  /** The steps spent chasing 60: the backdrop's. */
+  /** The steps spent chasing 60: the live VJ's and the backdrop's. */
   const quiet = () => {
-    const at = ladder.findIndex((s) => groupOfStep(s) !== 'backdrop');
+    const at = ladder.findIndex((s) => groupOfStep(s) !== 'backdrop' && groupOfStep(s) !== 'vj');
     return at < 0 ? ladder.length : at;
   };
 
@@ -468,6 +528,7 @@ export function createBudget({
     calmSince = null;
     lowSince = null;
     overSince = null;
+    rateOkSince = null;
     freshAt = seconds;
   }
 
@@ -492,43 +553,55 @@ export function createBudget({
   /** 60 is given up: the target is 30 from the least step that holds it, and 60 is tried again
    * after a while (longer each time). */
   function giveUp60(seconds, to = stepFor30(n, seconds)) {
-    giveUp60Until = seconds + giveUpFor;
+    giveUp60Until = seconds + giveUpFor * (1 + BUDGET.retry60Jitter * (2 * jitter() - 1));
     giveUpFor = Math.min(BUDGET.retry60MaxS, giveUpFor * 2);
     chase = null;
-    at60Since = null;
     return move(seconds, to, 30);
   }
 
-  /** The target is not held at `cost`: one step down (two when far over), or, at the end of the
-   * quiet steps while chasing 60, the target 30. */
-  function lower(seconds, cost) {
+  /** The target is not held at `cost` (`byRate`: the draws a second say so, not the times): one step
+   * down (two when far over), or, at the end of the quiet steps while chasing 60, the target 30. A
+   * live VJ's rung given up on the rate alone is not shut for `retryStepS`: it gives no rate while
+   * its feature rests, and its way back is a trial of the draws in which the feature drew. */
+  function lower(seconds, cost, byRate = false) {
     costs[n] = cost;
     costAt[n] = seconds;
-    if (trial && seconds <= trial.until) {
+    if (trial && (trial.rung || seconds <= trial.until)) {
       const { from, fps } = trial;
       trial = null;
       // the retry of 60 was too much: back to 30 at once, and the next waits longer
-      if (fps !== target) {
-        failed60 += 1;
-        return giveUp60(seconds, from);
-      }
+      if (fps !== target) return giveUp60(seconds, from);
       // the step up on trial was too much: back, and the way up shuts for longer
       blockedUntil = seconds + blockFor;
       blockFor = Math.min(BUDGET.heldMaxS, blockFor * 2);
       return move(seconds, from, fps);
     }
     trial = null;
-    failedAt[n] = seconds;
+    if (!byRate || groupOfStep(ladder[n]) !== 'vj') failedAt[n] = seconds;
     if (target === 60 && n >= quiet()) return giveUp60(seconds);
     const far = cost > BUDGET.farOver * limit() && n + 1 < (target === 60 ? quiet() : total());
     return move(seconds, n + (far ? 2 : 1));
   }
 
+  /** The steps from `from` to the current one were given up by a chase of the rate that did not
+   * raise it: they were not what held the rate down, so they are open to come back. */
+  function forgive(from) {
+    for (let i = Math.max(0, from); i < n; i++) failedAt[i] = undefined;
+  }
+
   /** One step up, on trial; whether the render scale changed. */
   function raise(seconds) {
-    trial = { from: n, fps: target, until: seconds + BUDGET.trialS };
+    const back = ladder[n - 1];
+    trial = {
+      from: n, fps: target, until: seconds + BUDGET.trialS, rung: groupOfStep(back) === 'vj' ? back : null,
+      drawn: 0, at: seconds,
+    };
     return move(seconds, n - 1);
   }
+
+  /** Whether the trial is over and held: a VJ rung's after `trialS` of draws in which its feature drew, any
+   * other's after `trialS` on the clock. */
+  const trialHeld = (seconds) => (trial.rung ? trial.drawn >= BUDGET.trialS - EPS : seconds > trial.until);
 
   const api = {
     /** The canvas's CSS size and the screen's density, once known and at each resize: the levels
@@ -536,6 +609,11 @@ export function createBudget({
     size(width, height, density) {
       const next = coarse ? 1 : baseScale(width, height, density);
       if (sized && Math.abs(next - base) < 1e-9) return;
+      // a VJ rung on trial is not this screen's yet: its step goes back first
+      if (trial?.rung) {
+        n = trial.from;
+        lv = null;
+      }
       const was = sized ? { ...level(), scaled: level().scale < base - EPS } : null;
       const lad = ladderOf(next, coarse);
       if (was) n = stepOfLevel(lad, was);
@@ -576,6 +654,7 @@ export function createBudget({
       // the pref is read again and again: only a change of it ends a held step
       if (want === mode || (mode === 'hold' && want === 'auto')) return false;
       mode = want;
+      trial = null;
       reset(null);
       pin();
       return api.scale !== was;
@@ -601,6 +680,12 @@ export function createBudget({
     get bloom2() { return level().bloom2; },
     /** The share of the hero's particles that is drawn. */
     get hero() { return level().hero; },
+    get drift() { return level().drift; },
+    get vjfx() { return level().vjfx; },
+    /** Whether the abstract worlds' own effects (sky, space, underwater... passes of their own) may run. */
+    get wfx() { return level().wfx; },
+    /** The lenses the post chain draws at once (3, 2, 1). */
+    get lenses() { return level().lenses; }, // 0.43.0 3.1 hook
     /** The backing pixels per CSS pixel of the frame now. */
     get scale() { return level().scale; },
     /** Every level, as one object (the budget's own: read it, do not keep or change it). */
@@ -614,7 +699,7 @@ export function createBudget({
     /** What a viewer's next visit starts from. */
     get tier() {
       return {
-        v: BUDGET.version, key: tierKey(dev, base), step: n, fps: target,
+        v: BUDGET.version, key: tierKey(dev, base), step: trial?.rung ? trial.from : n, fps: target,
       };
     },
 
@@ -630,6 +715,7 @@ export function createBudget({
     hold(step, fps = 60) {
       const was = api.scale;
       mode = 'hold';
+      trial = null;
       n = Math.max(0, Math.min(total(), step));
       target = fps === 30 ? 30 : 60;
       lv = null;
@@ -642,7 +728,7 @@ export function createBudget({
      * render scale changed (the caller sizes its targets again). A forced draw time stands in for
      * both. */
     sample({
-      ms, gpuMs = null, seconds, full = false,
+      ms, gpuMs = null, seconds, full = false, drew = null,
     }) {
       if (mode !== 'auto') {
         const was = api.scale;
@@ -652,6 +738,11 @@ export function createBudget({
       const cpu = forced ?? ms;
       const gpu = forced ?? gpuMs;
       freshAt ??= seconds;
+      // a VJ rung on trial counts the time of the draws in which its feature drew
+      if (trial?.rung) {
+        if (drewRung(trial.rung, drew)) trial.drawn += Math.min(Math.max(0, seconds - trial.at), BUDGET.windowS);
+        trial.at = seconds;
+      }
       stampAt[(stampHead + stampLen) % CAP] = seconds;
       if (stampLen < CAP) stampLen++;
       else popStamp();
@@ -683,10 +774,23 @@ export function createBudget({
       // what the display can give
       const floors = rateFloors(displayHz(seconds));
       const minFps = target === 60 ? floors.f60 : floors.f30;
-      const slowRate = forced === null && full && seconds - freshAt >= 1 - EPS
-        && seconds >= rateOffUntil && stampLen < minFps;
+      // the rate is read whenever it means something (the real clock, every frame asked); while the
+      // rule rests (`rateOffUntil`) it takes no step but still says whether the rate holds
+      const rateRead = forced === null && full;
+      const readable = seconds - freshAt >= 1 - EPS;
+      const slowRead = rateRead && readable && stampLen < minFps;
+      // a rest of the rule is for the chase of 30; a trial of 60 is judged by the rate whatever the rest
+      const slowRate = slowRead && (target === 60 || seconds >= rateOffUntil);
       if (slowRate) lowSince ??= seconds;
       else lowSince = null;
+      // the rate held: at or over its floor (or not read) since `rateOkSince`; the first second
+      // after a move is no reading either way
+      if (slowRead) rateOkSince = null;
+      else if (readable || !rateRead) rateOkSince ??= seconds;
+      // the 60 retry's gate: the rate at its floor for `chaseKeepS`; a chase ends only after `upAfterS`
+      const rateHeld = rateOkSince !== null && seconds - rateOkSince >= BUDGET.chaseKeepS - EPS;
+      const chaseOver = rateOkSince !== null && seconds - rateOkSince >= BUDGET.upAfterS - EPS;
+      if (rateRead && rateOkSince !== null && seconds - rateOkSince >= BUDGET.held60S - EPS) rateOffFor = BUDGET.retryStepS;
       const lowFor = holdFor();
       if (lowSince !== null && seconds - lowSince >= lowFor - EPS) {
         lowSince = null;
@@ -698,21 +802,25 @@ export function createBudget({
           if (chase30.steps >= BUDGET.chaseSteps && stampLen < chase30.rate + BUDGET.chaseGain) {
             const back = chase30.from;
             chase30 = null;
-            rateOffUntil = seconds + BUDGET.retryStepS;
+            forgive(back);
+            rateOffUntil = seconds + rateOffFor;
+            rateOffFor = Math.min(BUDGET.rateOffMaxS, rateOffFor * 2);
             return move(seconds, back, 30);
           }
-          chase30.steps++;
-          return lower(seconds, cost);
+          // a VJ rung gives no rate while V rests: it is not one of the chase's steps
+          if (groupOfStep(ladder[n]) !== 'vj') chase30.steps++;
+          return lower(seconds, cost, true);
         }
         // the draws do not come at 60, whatever the times say: the quiet steps are spent until they
         // do. When `chaseSteps` of them have not raised the rate the screen cannot show 60, and the
         // budget aims at 30 from the least step that holds it.
-        chase ??= { rate: stampLen, steps: 0 };
+        chase ??= { rate: stampLen, steps: 0, from: n };
         if (chase.steps >= BUDGET.chaseSteps && stampLen < chase.rate + BUDGET.chaseGain) {
+          forgive(chase.from);
           return giveUp60(seconds);
         }
-        chase.steps++;
-        return lower(seconds, cost);
+        if (groupOfStep(ladder[n]) !== 'vj') chase.steps++;
+        return lower(seconds, cost, true);
       }
       if (seconds - freshAt < windowS - EPS) return false;
       if (cost > limit()) {
@@ -728,34 +836,34 @@ export function createBudget({
       overSince = null;
       costs[n] = cost;
       costAt[n] = seconds;
-      if (trial && seconds > trial.until) {
+      if (trial && trialHeld(seconds)) {
         trial = null;
         blockFor = BUDGET.heldS;
       }
-      if (!slowRate) {
+      // a chase is over once the rate has held for a spell, not at one crossing of the floor
+      if (chaseOver) {
         chase = null;
         chase30 = null;
       }
-      if (target === 60) {
-        at60Since ??= seconds;
-        if (seconds - at60Since >= BUDGET.held60S) {
-          giveUpFor = BUDGET.retry60S;
-          failed60 = 0;
-        }
-      }
+      if (target === 60 && rateOkSince !== null && seconds - rateOkSince >= BUDGET.held60S) giveUpFor = BUDGET.retry60S;
       // 30 is not for good: once its wait is over and the picture has been calm for a spell, 60 is
-      // tried at the end of the quiet steps, on trial (a failed one goes back to 30 at once)
-      if (target === 30 && !coarse && !trial && failed60 < BUDGET.retry60Tries && seconds >= giveUp60Until
-          && seconds - freshAt >= BUDGET.upAfterS - EPS) {
+      // tried at the end of the quiet steps, on trial (a failed one goes back to 30 at once); not
+      // while the draws do not even hold 30 (the page is starved, not the GPU: the trial would fail
+      // for nothing)
+      if (target === 30 && !coarse && !trial && seconds >= giveUp60Until
+          && seconds - freshAt >= BUDGET.upAfterS - EPS && rateHeld) {
         const bottom = quiet();
         const read = costs[bottom];
         const hopeless = read !== undefined && read !== null
           && seconds - costAt[bottom] <= BUDGET.retryCostS
           && read > BUDGET.retryOverX * BUDGET.limit60Ms;
         if (!hopeless) {
-          at60Since = null;
           trial = { from: n, fps: 30, until: seconds + BUDGET.trialS + BUDGET.lowForS };
-          return move(seconds, bottom, 60);
+          // where the GPU's own time says this step is cheap at 60 too, the backdrop's steps would
+          // add nothing the trial can measure: it is tried here, not at their end (from where the
+          // way back up is a calm spell a step)
+          const cheap = gpuMid !== null && cost <= BUDGET.calm * BUDGET.limit60Ms;
+          return move(seconds, cheap ? Math.min(n, bottom) : bottom, 60);
         }
       }
       if (cost >= BUDGET.calm * limit()) {
@@ -765,8 +873,14 @@ export function createBudget({
       calmSince ??= seconds;
       // the step above was given up not long ago: it is not tried again yet
       const failed = n > 0 && seconds - (failedAt[n - 1] ?? -Infinity) < BUDGET.retryStepS;
-      if (seconds - calmSince < BUDGET.upAfterS - EPS || seconds < blockedUntil - EPS || n === 0
-          || failed) {
+      // a GPU that is clearly idle (its own time, read and not forced, far under the limit, the draws
+      // at their floor since the step) climbs on a shorter calm spell; each step is still on trial, so
+      // one too many comes straight back. A phone keeps the long spell (its heat builds slowly)
+      const idle = !coarse && forced === null && gpuMid !== null && cost <= BUDGET.idle * limit()
+        && rateOkSince !== null;
+      // (a VJ rung on trial that has not drawn enough yet keeps the way up shut)
+      if (seconds - calmSince < (idle ? BUDGET.upIdleS : BUDGET.upAfterS) - EPS || seconds < blockedUntil - EPS || n === 0
+          || failed || trial?.rung) {
         if (n === 0) calmSince = null;
         return false;
       }
@@ -788,6 +902,7 @@ export function createBudget({
       reset(null);
       giveUp60Until = -Infinity;
       rateOffUntil = -Infinity;
+      rateOffFor = BUDGET.retryStepS;
       failedAt = [];
     },
   };

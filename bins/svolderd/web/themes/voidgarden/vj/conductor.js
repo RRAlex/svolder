@@ -1,0 +1,816 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The live VJ: picks the crazy moments, the full-page hits, the warps, the motion image drift, the
+// swaps of content and the big swings from the song grammar (vj/grammar.js), the surprise budget
+// (vj/surprise.js) and the memory (vj/memory.js), and writes them into `V` (vj/state.js). Stepped by the
+// feed right after the director. Pure: no DOM, no timers, no randomness but the seeded kind; the wall
+// clock arrives as `wallMs` and goes to the memory only.
+//
+//   createVj({ seed, force, memory, world })   `V`, `step(sdt, input)`, `reseed(seed)`, `reset()`; `world` the
+//                                       kind the debug word `world:<kind>` shows for every seed (null: the set's)
+//   kindsOf(seed)                       the world kinds a seed makes: `{ land, archetype, sky, flora,
+//                                       water }`, each a name (the memory's `world:<kind>` categories)
+//
+// `force` (the address's words, debug.js `vj`): `{ part, moment, hit, warp, journey, title }`, each a name or
+// null: a forced moment, hit, warp or journey fires on the next downbeat and again 2 bars after it ends, and
+// obeys the level (Still: nothing; Calm: no jerky kind); `part` keeps a part; `title` asks for the
+// title once (never at Still or reduced motion). A forced word skips the budget's `afford` (a forced
+// `warp:streaks` runs at `vjfx` 0), as debugging wants; the concurrency rules still hold. A forced journey from a
+// world that is not its `from` chains through the worlds between (ground, sky, space for `climb-further`).
+// `input`: `{ director, values, events, level, afford: { drift, vjfx }, wallMs, jump(index, cover, kind) }`:
+// the director's state and the step's events (the VJ pushes its own `vj-*` events into them), the
+// Motion level (1 / 0.5 / 0), what the budget affords (`drift`: 1 / 0.5 / 0; `vjfx`: whether the heavy
+// frame moments may run; `wfx` is the worlds' own effects, which never gate a world change) and the director's world change without the fade (`cover` 'warp', 'drift' or 'journey'; `kind` the world kind to
+// show when the debug word forces one).
+//
+// What it spends, and when (the numbers are `TUNING`'s, vj/surprise.js):
+//   a drop       a world change (a journey when the two worlds have one, else a warp or a drift) when a
+//                token allows, to the freshest of the next 4 worlds, kinds weighted by the music (worlds/index.js
+//                `kindWeights`; the freshness of a kind counts most), a swing of 2 categories (3 to
+//                5 on a big drop: energy 0.7 and over, or louder than the track's earlier drops) and
+//                maybe a hit; a lift is a small drop (a swing of 2). When the drop changes the world, its swing
+//                waits for the new world (the change rebuilds the objects, the lens and the light) and is
+//                picked and shown at the switch
+//   a section    maybe a hit
+//   a groove     one swap at a time on a downbeat, the chance scaled by the music's density (a break:
+//                less)
+//   a groove     a world change (a warp or a journey, off a drop) once it is due (`warpGap`) and the warps' bucket pays
+//   a downbeat   once the next crazy moment is due (a seeded wait, about a minute on average, `momentGap`): a moment
+//   a track       `titleChance` of the tracks (one draw from the seed) get one `vj-title`, on the first
+//                 downbeat in a break or groove 30 s in; never at Still or reduced motion
+//   a new track  while its fade is out, a jump to the freshest of the track's first 4 worlds
+// A hit lasts its `HIT_SPEC` length in beats (tsl/hits.js; a plug to the next downbeat), the `inverse` and `blackout`
+// moments a bar; no `blackout` in a world that hides the beacons (it keeps only their light). A moment, a hit and a
+// warp are one each at a time; no moment runs during a drift or a journey,
+// a warp never overlaps a moment or a journey; a moment starts `TUNING.momentGapS` or more after the last one
+// ended, and after a moment it waits (`TUNING.momentWaitS` at most) for a warp, hit, journey or drift. A step gap ends
+// every effect and performs a world change owed (a journey changes the world in its middle): `sdt` over 1 s, or the input's `gapS` over 1 s (the
+// scene sets it only when the page was away, never for a slow frame). Nothing is spent while the music is silent, paused or
+// muted; at Still nothing but swaps and parts.
+
+import { CATEGORIES } from './categories.js';
+import { createGrammar } from './grammar.js';
+import { createMemory } from './memory.js';
+import { kindFitsWorld } from '../layers/objects-plan.js'; // 0.43.0 R.2b-fix hook
+import {
+  HEAVY, HITS, JERKY, MOMENTS, RARE, WARPS, createV, neutral,
+} from './state.js';
+import {
+  FLASH, FREEZE, HIT_SPEC, flashLength,
+} from '../tsl/hits.js';
+import { createSurprise, TUNING } from './surprise.js';
+import { hashStr, mulberry } from '../rng.js';
+import { createMood, MOODS } from '../layers/sky.js';
+import { MODULES, journeyBetween, kindWeights } from '../worlds/index.js';
+import { JOURNEYS, createJourney } from './journey.js';
+import { ARCHETYPES, LANDS, createTerrain, wetLine } from '../layers/land.js'; // 0.43.0 2.2a hook (wetLine)
+import { FLORA } from '../layers/flora-kinds.js';
+import { WATER, waterIndexOf } from '../layers/water-kinds.js'; // 0.43.0 2.4 hook
+
+export { TUNING };
+
+const KINDS_CACHE = new Map();
+const KINDS_CACHE_MAX = 64;
+
+/** The kinds of the world a seed makes, from the pure pickers (the terrain's first world, the mood a
+ * sky starts in, the river's water): names, so the memory can tell what was shown. Only what the world
+ * seed decides: the sky is the mood it starts in (2 of the moods), and the palette is left out, being
+ * the track's pair (from its cover or text). The water is layers/water-kinds.js's pick. */
+export function kindsOf(seed) {
+  const cached = KINDS_CACHE.get(seed);
+  if (cached) return cached;
+  const e = createTerrain(seed).entry(0);
+  const out = {
+    land: LANDS[e.land].name,
+    archetype: ARCHETYPES[e.arch].name,
+    sky: MOODS[createMood({ seed }).index].name,
+    flora: FLORA[e.flora].name,
+    water: WATER[waterIndexOf(seed)].name, // 0.43.0 2.4 hook
+  };
+  if (KINDS_CACHE.size >= KINDS_CACHE_MAX) KINDS_CACHE.clear();
+  KINDS_CACHE.set(seed, out);
+  return out;
+}
+
+/** The categories a swap changes. */
+const SWAP_CATS = ['shot', 'lens', 'object', 'river', 'light'];
+/** A warp's length in seconds, and where in it the world changes (a fraction); a drift changes `DRIFT_SWITCH_S`
+ * after its keyframe. */
+const WARP_S = {
+  streaks: [0.7, 1.1], portal: [1.8, 2.6], fold: [1.2, 1.8], flash: [0.6, 1],
+};
+const WARP_SWITCH = {
+  streaks: 0.5, portal: 0.5, fold: 0.5, flash: 0.3,
+};
+const DRIFT_SWITCH_S = 0.1;
+/** The streaks' pull lets go over about a bar after the switch (the bar, seconds, at most this long). */
+const STREAKS_OUT_MAX_S = 3.5;
+/** A shatter's least length: the cracks' beat, the shards' fall and the last fade. */
+const SHATTER_MIN_S = 3.4;
+/** The warps with a frame stage of their own: the `vjfx` rung sheds them (a flash or a drift is left). */
+export const FRAME_WARPS = Object.freeze(['streaks', 'portal', 'fold']);
+/** A crazy moment's length (seconds, ending on a downbeat) and a drift's (bars). */
+const MOMENT_S = [2, 8];
+/** A rewind's longest length, seconds, after Calm's stretch. */
+const REWIND_MAX_S = 4;
+const DRIFT_BARS = [1, 4];
+/** The bars a forced word waits after its effect ended. */
+const FORCE_WAIT_BARS = 2;
+/** The track's first worlds a new track chooses among, and the next worlds a warp does. */
+const FIRST_WORLDS = 4;
+const NEXT_WORLDS = 4;
+/** Where in a journey the world changes (a fraction of it). */
+const JOURNEY_SWITCH = 0.5;
+/** A step longer than this ends every effect. */
+const GAP_S = 1;
+/** The loudness under which the music counts as silence, and the kick that makes an accent. */
+const SILENT_LOUD = 0.08;
+const ACCENT_KICK = 0.6;
+const CALM = 0.5;
+/** Calm stretches a duration by this. */
+const CALM_STRETCH = 1.5;
+
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+/** Whether the world `kind` hides the beacons (worlds/index.js: a module's `off`). */
+const hidesBeacons = (kind) => MODULES[kind]?.off?.includes('beacons') === true;
+
+function clearSlot(s) {
+  s.kind = null;
+  s.age = 0;
+  s.dur = 0;
+  s.k = 0;
+}
+
+export function createVj({
+  seed = 0, force = null, memory = createMemory(), world = null,
+} = {}) {
+  const V = createV();
+  const grammar = createGrammar({ seed });
+  const surprise = createSurprise({ seed });
+  const own = { seed, force, memory };
+  let rng = mulberry(hashStr(`vj:${seed}`));
+  let wall = 0;
+  let clock = 0;
+  let bar = null;
+  let barNow = 0;
+  let partPrev = null;
+  let expectSeed = null;
+  let trackFadePrev = false;
+  let owed = null;
+  // a forced journey's hops still to run (filled at its pick, emptied in place)
+  const chain = [];
+  let owedCover = 'warp';
+  let owedKind = null;
+  // the swing a drop owes the world it changes to: its count of categories and whether it is big (0: none)
+  const swing = { count: 0, big: false };
+  const run = createJourney();
+  // the journey runner's input, rewritten in place each step
+  const runIn = { from: null, to: null, t: 0 };
+  // the inputs of the budget and the grammar, rewritten in place each step
+  const surpriseIn = { values: null, groove: null, level: 1 };
+  const grammarIn = { director: null, values: null, events: null };
+  let nextSwapBar = 0;
+  let momentDue = -1;
+  let warpDue = -1;
+  let momentRng = mulberry(hashStr(`vj-moment:${seed}`));
+  let warpRng = mulberry(hashStr(`vj-warp:${seed}`));
+  const track = {
+    maxDrop: -1, drops: 0, titled: false, startedAt: 0, seed, wants: null,
+  };
+  const picks = {};
+  const lastSwap = {};
+  const forced = {
+    moment: 0, hit: 0, warp: 0, journey: 0, title: false,
+  };
+  const bind = () => {
+    V.fresh = (cat, ranked) => own.memory.pick(cat, ranked, wall);
+    V.seen = (cat, item) => own.memory.see(cat, item, wall);
+  };
+  bind();
+
+  const barS = (d) => 240 / Math.max(d.bpm || 120, 30);
+
+  /** `list` in this pick's seeded order (a new order each pick of the category). */
+  function rank(cat, list) {
+    const n = (picks[cat] = (picks[cat] ?? 0) + 1);
+    const r = mulberry(hashStr(`vj:${own.seed}:${cat}:${n}`));
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(r() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  /** The item of `list` to show: in the seeded order, kept by `accept`. A rare special that the memory
+   * allows (one roll a pick) is the pick; otherwise the others, by the memory's. Null when nothing is left. */
+  function choose(cat, list, accept) {
+    const roll = rng();
+    const rares = RARE[cat];
+    const ranked = rank(cat, list);
+    let item = null;
+    if (rares) {
+      item = ranked.find((x) => rares.includes(x) && (!accept || accept(x)) && own.memory.rareOk(cat, x, wall, roll)) ?? null;
+    }
+    if (item === null) {
+      const ok = ranked.filter((x) => !rares?.includes(x) && (!accept || accept(x)));
+      if (!ok.length) return null;
+      item = own.memory.pick(cat, ok, wall);
+    }
+    own.memory.see(cat, item, wall);
+    return item;
+  }
+
+  /** Whether the level and the budget allow a moment, hit or warp of this kind (and the world on show: a blackout
+   * keeps only the beacons' light, so not where the world hides them). */
+  const allowed = (item, input, heavy) => {
+    if (input.level < 1 && JERKY.includes(item)) return false;
+    if (item === 'blackout' && hidesBeacons(kindHere(input.director))) return false;
+    if (heavy && !input.afford.vjfx && HEAVY.includes(item)) return false;
+    return !(item === 'drift' && !(input.afford.drift > 0));
+  };
+
+  const lk = (input) => (input.level < 1 ? CALM : 1);
+  const stretch = (input) => (input.level < 1 ? CALM_STRETCH : 1);
+
+  function startDrift(dur, input) {
+    const f = V.drift;
+    f.on = true;
+    f.age = 0;
+    f.dur = dur;
+    f.k = lk(input);
+    f.resolve = rng() < TUNING.dropSnap ? 'snap' : 'ease';
+    f.capture = true;
+  }
+
+  function endDrift() {
+    const f = V.drift;
+    f.on = false;
+    f.age = 0;
+    f.dur = 0;
+    f.k = 0;
+    f.capture = false;
+  }
+
+  function startMoment(kind, d, input) {
+    const m = V.moment;
+    const bs = barS(d);
+    m.kind = kind;
+    m.age = 0;
+    m.k = lk(input);
+    m.seed = Math.floor(rng() * 1e6);
+    if (kind === 'drift') {
+      m.dur = Math.round(lerp(DRIFT_BARS[0], DRIFT_BARS[1], rng())) * bs * stretch(input);
+      startDrift(m.dur, input);
+    } else if (kind in HIT_SPEC) {
+      // the hit stage's own moments (`inverse`, `blackout`): their spec's length, in whole bars
+      m.dur = Math.max(1, Math.round((HIT_SPEC[kind].beats / 4) * stretch(input))) * bs;
+    } else {
+      const top = kind === 'rewind' ? REWIND_MAX_S : MOMENT_S[1] * stretch(input);
+      const bars = Math.round((lerp(MOMENT_S[0], MOMENT_S[1], rng()) * stretch(input)) / bs);
+      const least = kind === 'shatter' ? Math.ceil(SHATTER_MIN_S / bs) : 1;
+      m.dur = Math.min(Math.max(least, Math.floor(top / bs)), Math.max(least, bars)) * bs;
+    }
+    input.events.push({ type: 'vj-moment', kind });
+  }
+
+  function startHit(kind, d, input, dur = 0) {
+    const h = V.hit;
+    const bs = barS(d);
+    h.kind = kind;
+    h.age = 0;
+    h.k = lk(input);
+    h.seed = Math.floor(rng() * 1e6);
+    if (dur > 0) {
+      h.dur = dur;
+    } else if (kind === 'plug') {
+      const toNext = ((Math.floor(d.beat / 4) + 1) * 4 - d.beat) * (60 / Math.max(d.bpm || 120, 30));
+      h.dur = toNext < 0.4 ? toNext + bs : toNext;
+    } else {
+      // the kind's spec length in beats (a freeze burst: at least the span its pattern fits)
+      const own = HIT_SPEC[kind].beats * (60 / Math.max(d.bpm || 120, 30)) * stretch(input);
+      h.dur = kind === 'freeze' ? Math.max(FREEZE.spanMinS, own) : own;
+    }
+    input.events.push({ type: 'vj-hit', kind });
+  }
+
+  /** The kind the debug word `world:<kind>` shows for every seed, or null. */
+  const forcedWorld = typeof world === 'string' && Object.hasOwn(MODULES, world) ? world : null;
+  /** World `w` of the director's set: its kind and seed (a director without kinds has only the ground; a forced
+   * world is that kind for every seed). */
+  const worldAt = (d, w) => {
+    if (forcedWorld !== null) return { kind: forcedWorld, seed: d.worldSeed ? d.worldSeed(w) : d.worldAt(w).seed };
+    return d.worldAt ? d.worldAt(w) : { kind: 'ground', seed: d.worldSeed(w) };
+  };
+  /** The kind of the world on show. */
+  const kindHere = (d) => forcedWorld ?? d.worldKind ?? 'ground';
+
+  /** The world among `count` from index `from` that suits the music and was shown least. A candidate's plain score
+   * is the weight of its kind for the part and the energy (worlds/index.js `kindWeights`), a little more for each
+   * of its other kinds (land, sky...) not shown lately. The abstract kinds are ranked among themselves with
+   * their freshness (`TUNING.kindFresh` for a kind not shown lately; the ground is always shown, so it has none
+   * and the freshness never tips a choice between the ground and an abstract world), then the best abstract
+   * world's plain score is set against the best ground's times `TUNING.groundLean`. */
+  function freshestWorld(d, from, count, part = V.part ?? 'build') {
+    const weights = kindWeights(part, d.groove?.energy ?? 0.3);
+    const best = { abstract: null, ground: null };
+    for (let i = 0; i < count; i++) {
+      const at = worldAt(d, from + i);
+      const kinds = kindsOf(at.seed);
+      let fresh = 0;
+      let total = 0;
+      for (const cat of Object.keys(kinds)) {
+        total++;
+        if (own.memory.fresh(`world:${cat}`, kinds[cat], wall)) fresh++;
+      }
+      const plain = (weights[at.kind] ?? 1) * (1 + (TUNING.othersFresh * fresh) / total);
+      const ground = at.kind === 'ground';
+      const rank = ground || !own.memory.fresh('world:kind', at.kind, wall) ? plain : plain * TUNING.kindFresh;
+      const mine = ground ? 'ground' : 'abstract';
+      if (best[mine] === null || rank > best[mine].rank) best[mine] = { index: from + i, plain, rank };
+    }
+    if (best.abstract === null) return best.ground?.index ?? from;
+    if (best.ground === null) return best.abstract.index;
+    return best.abstract.plain > best.ground.plain * TUNING.groundLean ? best.abstract.index : best.ground.index;
+  }
+
+  function seeWorld(seedNow, kind = 'ground') {
+    const kinds = kindsOf(seedNow);
+    for (const cat of Object.keys(kinds)) own.memory.see(`world:${cat}`, kinds[cat], wall);
+    own.memory.see('world:kind', kind, wall);
+  }
+
+  function startWarp(kind, d, input, index) {
+    const w = V.warp;
+    const bs = barS(d);
+    w.kind = kind;
+    w.age = 0;
+    w.k = lk(input);
+    w.switched = false;
+    w.seed = Math.floor(rng() * 1e6);
+    if (kind === 'drift') {
+      w.dur = Math.round(lerp(DRIFT_BARS[0], DRIFT_BARS[1], rng())) * bs * stretch(input);
+      w.switchAt = DRIFT_SWITCH_S;
+      startDrift(w.dur, input);
+    } else {
+      w.dur = lerp(WARP_S[kind][0], WARP_S[kind][1], rng()) * stretch(input);
+      w.switchAt = w.dur * WARP_SWITCH[kind];
+      if (kind === 'streaks') {
+        // fast in, slow out: the rise takes the warp's own length, the pull eases back over about a bar
+        w.switchAt = w.dur;
+        w.dur += Math.min(bs, STREAKS_OUT_MAX_S) * stretch(input);
+      } else if (kind === 'flash') {
+        // white from just before the switch until just after it, then a quick fade
+        w.switchAt = lerp(FLASH.inS[0], FLASH.inS[1], rng()) * stretch(input);
+        w.dur = flashLength(w.switchAt);
+        startHit('white', d, input, w.dur);
+      }
+    }
+    owed = index;
+    owedCover = kind === 'drift' ? 'drift' : 'warp';
+    owedKind = null;
+    input.events.push({ type: 'vj-warp', kind });
+  }
+
+  const idle = () => !V.journey.kind;
+
+  /** A journey from `from` to `to` (world kinds; the move is `journeyBetween`'s) ending in world `index`, shown as
+   * `kind` when the debug word forces one: the world changes in its middle. */
+  function startJourney(index, from, to, kind, input) {
+    const j = V.journey;
+    const move = journeyBetween(from, to);
+    j.kind = move.kind;
+    j.from = from;
+    j.to = to;
+    j.age = 0;
+    j.k = 0;
+    j.dur = JOURNEYS[move.kind].dur * stretch(input);
+    j.switched = false;
+    j.reverse = move.reverse;
+    run.reset();
+    owed = index;
+    owedCover = 'journey';
+    owedKind = kind;
+    input.events.push({ type: 'vj-journey', kind: move.kind, from, to });
+  }
+
+  function clearJourney() {
+    const j = V.journey;
+    j.kind = null;
+    j.from = null;
+    j.to = null;
+    j.age = 0;
+    j.dur = 0;
+    j.k = 0;
+    j.switched = false;
+    j.reverse = false;
+    run.reset();
+  }
+
+  /** The world change a warp owes, now (at its peak, or at once when the effect ends early), then the swing the
+   * drop owes it (the change rebuilds the objects, the lens and the light: a swap shown before it is lost). */
+  function performOwed(d, input) {
+    if (owed === null) return;
+    const index = owed;
+    const kind = owedKind;
+    owed = null;
+    if (V.journey.kind) V.journey.switched = true;
+    else V.warp.switched = true;
+    if (d.fadeDir === 0) {
+      const at = worldAt(d, index);
+      expectSeed = at.seed;
+      input.jump(index, owedCover, kind);
+      seeWorld(expectSeed, kind ?? at.kind);
+      shownKind = forcedWorld ?? kind ?? at.kind; // 0.43.0 R.2b-fix hook: the swing's object swap suits the new world
+    }
+    swingNow(input);
+  }
+
+  /** The swing a drop owes: `swing.count` categories in the seeded order (a big drop's may take a rare item). */
+  function swingNow(input) {
+    const count = swing.count;
+    if (count === 0) return;
+    swing.count = 0;
+    const order = rank('swing', SWAP_CATS);
+    for (let i = 0; i < count; i++) swap(order[i], input, swing.big);
+  }
+
+  function endAll() {
+    chain.length = 0;
+    clearSlot(V.moment);
+    momentDue = -1;
+    clearSlot(V.hit);
+    clearSlot(V.warp);
+    V.warp.switchAt = 0;
+    V.warp.switched = false;
+    endDrift();
+    clearJourney();
+    V.hold = false;
+  }
+
+  function resetTrack(seedNow, kind) {
+    rng = mulberry(hashStr(`vj:${seedNow}`));
+    track.maxDrop = -1;
+    track.drops = 0;
+    track.titled = false;
+    track.startedAt = clock;
+    track.seed = seedNow;
+    track.wants = null;
+    for (const k of Object.keys(picks)) delete picks[k];
+    nextSwapBar = 0;
+    owed = null;
+    swing.count = 0;
+    endAll();
+    seeWorld(seedNow, kind);
+  }
+
+  /** The seed the director shows: a jump's own is the same track, any other is a new one. */
+  function syncSeed(next, kind = 'ground') {
+    if (next === own.seed) return;
+    own.seed = next;
+    if (next === expectSeed) {
+      expectSeed = null;
+      return;
+    }
+    resetTrack(next, kind);
+  }
+
+  /** The world on show, for the objects a swap may take. */
+  let shownKind = 'ground'; // 0.43.0 R.2b-fix hook
+
+  /** The swap of a category: a rare item (`RARE[cat]`) is accepted only on a big drop (`big`). */
+  function swap(cat, input, big = false) {
+    const item = choose(cat, CATEGORIES[cat], (x) => (big || !RARE[cat]?.includes(x)) && (cat !== 'object' || kindFitsWorld(x, shownKind))); // 0.43.0 R.2b-fix hook
+    if (item === null) return;
+    input.events.push({ type: 'vj-swap', cat, item });
+    lastSwap[cat] = barNow;
+  }
+
+  /** The least recently swapped category (the seeded order breaks ties). */
+  function leastRecent() {
+    const order = rank('swapcat', SWAP_CATS);
+    let best = order[0];
+    for (const cat of order) if ((lastSwap[cat] ?? -99) < (lastSwap[best] ?? -99)) best = cat;
+    return best;
+  }
+
+  function maybeHit(d, input) {
+    if (V.hit.kind || own.force?.hit || !surprise.can(TUNING.cost.hit, 'hit')) return;
+    const kind = choose('hit', HITS, (item) => allowed(item, input, false));
+    if (!kind) return;
+    surprise.spend('hit', TUNING.cost.hit);
+    startHit(kind, d, input);
+  }
+
+  function maybeWarp(d, input) {
+    if (own.force?.warp || own.force?.journey || V.warp.kind || V.journey.kind || V.moment.kind
+      || d.fadeDir !== 0 || d.fade < 1) return false;
+    if (!surprise.can(TUNING.cost.warp, 'warp')) return false;
+    // the world to go to decides the way: a journey when the two have one
+    const index = freshestWorld(d, d.world + 1, NEXT_WORLDS);
+    const from = kindHere(d);
+    const to = worldAt(d, index).kind;
+    // 0.43.0 2.2a hook: a dive needs water under the ground's line (the ground's seed: here, else the next world's)
+    const way = journeyBetween(from, to, wetLine(from === 'ground' ? d.seed : worldAt(d, index).seed)); // 0.43.0 2.2a hook
+    // Calm reaches the flip's world by a covered change: a full turn of the picture is not a calm move
+    if (way && !(input.level < 1 && way.kind === 'flip')) { // 0.43.0 2.6 hook
+      surprise.spend('warp', TUNING.cost.warp);
+      startJourney(index, from, to, null, input);
+      return true;
+    }
+    const hitFree = !V.hit.kind;
+    const kind = choose('warp', WARPS, (item) => allowed(item, input, false) && (input.afford.vjfx || !FRAME_WARPS.includes(item)) && (item !== 'flash' || (hitFree && !own.force?.hit)));
+    if (!kind) return false;
+    surprise.spend('warp', TUNING.cost.warp);
+    startWarp(kind, d, input, index);
+    return true;
+  }
+
+  function dropEntry(d, input, lift, motion) {
+    const energy = d.groove.energy;
+    if (!lift) track.drops++;
+    const big = !lift && (energy >= 0.7 || (track.drops > 1 && energy > track.maxDrop));
+    if (!lift) track.maxDrop = Math.max(track.maxDrop, energy);
+    const world = motion && !lift && maybeWarp(d, input);
+    swing.count = big ? 3 + Math.floor(rng() * 3) : 2;
+    swing.big = big;
+    // the world it changes to shows the swing: it waits for the switch (performOwed)
+    if (!world) swingNow(input);
+    if (motion && !world && rng() < TUNING.dropHit) maybeHit(d, input);
+  }
+
+  /** The kind a journey leads into `kind` from (the ground has none). */
+  const parentOf = (kind) => MODULES[kind]?.journey?.from ?? null;
+  const lineage = (kind) => {
+    const up = [kind];
+    for (let k = parentOf(kind); k !== null; k = parentOf(k)) up.push(k);
+    return up;
+  };
+
+  /** The hops from the world `here` to the world `to`: up the journeys' chain to the world they share (the ground
+   * at the farthest), then down it. Each hop is a pair `{ from, to }` of kinds that have a journey between them. */
+  function routeTo(here, to) {
+    const up = lineage(here);
+    const down = lineage(to);
+    const meet = up.find((k) => down.includes(k));
+    const hops = [];
+    for (let i = 0; up[i] !== meet; i++) hops.push({ from: up[i], to: up[i + 1] });
+    for (let i = down.indexOf(meet); i > 0; i--) hops.push({ from: down[i], to: down[i - 1] });
+    return hops;
+  }
+
+  /** The forced journey: the world that owns it is the next world's kind, whatever the set holds; from the world
+   * that owns it the journey runs the other way, from any other world it chains through the worlds between
+   * (ground, sky, space for `climb-further`), one journey after the other. */
+  function forceJourney(kind, d, input) {
+    const owner = Object.values(MODULES).find((m) => m.journey?.kind === kind);
+    if (!owner) return;
+    const here = kindHere(d);
+    const hops = here === owner.name ? [{ from: owner.name, to: owner.journey.from }] : routeTo(here, owner.name);
+    if (!hops.length) return;
+    chain.length = 0;
+    for (let i = 1; i < hops.length; i++) chain.push(hops[i]);
+    startJourney(d.world + 1, hops[0].from, hops[0].to, hops[0].to, input);
+  }
+
+  function forcedStep(d, input) {
+    const f = own.force;
+    const calmHeld = (kind) => input.level < 1 && JERKY.includes(kind);
+    const free = () => !V.moment.kind && !V.warp.kind && !V.journey.kind && !V.drift.on;
+    if (f.moment && free() && barNow >= forced.moment && !calmHeld(f.moment)) startMoment(f.moment, d, input);
+    if (f.hit && !V.hit.kind && barNow >= forced.hit && !calmHeld(f.hit)) startHit(f.hit, d, input);
+    if (f.warp && free() && !V.hit.kind && barNow >= forced.warp && d.fadeDir === 0
+      && !(f.warp === 'drift' && !(input.afford.drift > 0))) {
+      startWarp(f.warp, d, input, freshestWorld(d, d.world + 1, NEXT_WORLDS));
+    }
+    if (f.journey && free() && barNow >= forced.journey && d.fadeDir === 0) forceJourney(f.journey, d, input);
+    if (f.title && !forced.title) {
+      forced.title = true;
+      input.events.push({ type: 'vj-title' });
+    }
+  }
+
+  function ageEffects(sdt, d, input, down) {
+    if (V.moment.kind) {
+      V.moment.age += sdt;
+      // a moment ends on a downbeat step (a bpm change moves the beat off its length: a bar later at most)
+      const bs = barS(d);
+      // (a rewind never runs past REWIND_MAX_S, whatever the tempo does)
+      const late = V.moment.kind === 'rewind' ? Math.min(V.moment.dur + bs, REWIND_MAX_S) : V.moment.dur + bs;
+      if ((V.moment.age >= V.moment.dur - 0.25 * bs && down) || V.moment.age >= late) {
+        if (V.moment.kind === 'drift') endDrift();
+        clearSlot(V.moment);
+        momentDue = clock + momentGap(surprise.density);
+        forced.moment = barNow + FORCE_WAIT_BARS;
+      }
+    }
+    if (V.hit.kind) {
+      V.hit.age += sdt;
+      if (V.hit.age >= V.hit.dur) {
+        clearSlot(V.hit);
+        forced.hit = barNow + FORCE_WAIT_BARS;
+      }
+    }
+    if (V.warp.kind) {
+      V.warp.age += sdt;
+      if (!V.warp.switched && V.warp.age >= V.warp.switchAt) performOwed(d, input);
+      // a drift that snaps ends in the moments' downbeat window; one that eases ends at its length
+      const snaps = V.warp.kind === 'drift' && V.drift.resolve === 'snap';
+      const bs = barS(d);
+      if (snaps ? (V.warp.age >= V.warp.dur - 0.25 * bs && down) || V.warp.age >= V.warp.dur + bs
+        : V.warp.age >= V.warp.dur) {
+        performOwed(d, input);
+        if (V.warp.kind === 'drift') endDrift();
+        clearSlot(V.warp);
+        V.warp.switchAt = 0;
+        V.warp.switched = false;
+        forced.warp = barNow + FORCE_WAIT_BARS;
+      }
+    }
+    if (V.journey.kind) {
+      const j = V.journey;
+      runIn.from = j.from;
+      runIn.to = j.to;
+      runIn.t = clock;
+      const r = run.step(sdt / stretch(input), runIn);
+      j.age += sdt;
+      j.k = r.k;
+      if (!j.switched && r.k >= JOURNEY_SWITCH) performOwed(d, input);
+      if (r.done) {
+        performOwed(d, input);
+        clearJourney();
+        forced.journey = barNow + FORCE_WAIT_BARS;
+        const next = chain.shift();
+        if (next && d.fadeDir === 0) startJourney(d.world + 1, next.from, next.to, next.to, input);
+        else chain.length = 0;
+      }
+    }
+    if (V.drift.on) {
+      V.drift.capture = V.drift.age === 0;
+      V.drift.age += sdt;
+    }
+  }
+
+  /** Whether this track gets a title: one draw from its seed, `TUNING.titleChance` of the tracks. */
+  function wantsTitle() {
+    track.wants ??= mulberry(hashStr(`vj-title:${track.seed}`))() < TUNING.titleChance;
+    return track.wants;
+  }
+
+  /** Seconds from the end of a crazy moment to the next: `TUNING.momentGapS` and a seeded exponential extra of mean
+   * `TUNING.momentMeanS`, shorter the denser the music (the mean over 0.5 + density), so about one a minute at
+   * a normal density, fewer in a calm track, more in a loud one. */
+  function momentGap(density) {
+    return TUNING.momentGapS - (Math.log(1 - momentRng() * 0.999) * TUNING.momentMeanS) / (0.5 + density);
+  }
+
+  /** Seconds to the next world change off a drop: `TUNING.warpGapS` and a seeded exponential extra of mean
+   * `TUNING.warpMeanS` over 0.5 + density. */
+  function warpGap(density) {
+    return TUNING.warpGapS - (Math.log(1 - warpRng() * 0.999) * TUNING.warpMeanS) / (0.5 + density);
+  }
+
+  /** What a downbeat may bring: a swap, a crazy moment, the track's title (a track's first eligible
+   * downbeat, when its draw says so). The swap's draw is made on every downbeat. */
+  function downbeat(d, input, g, part, motion) {
+    const density = surprise.density;
+    const bs = barS(d);
+    const swapRoll = rng();
+    if ((part === 'groove' || (part === 'break' && g.partAge > 7.5 * bs)) && barNow >= nextSwapBar) {
+      const scale = part === 'break' ? TUNING.breakSwapScale : 1;
+      if (swapRoll < (TUNING.swapBase + TUNING.swapGain * density) * scale) {
+        nextSwapBar = barNow + TUNING.swapGapBars[0]
+          + Math.floor(rng() * (TUNING.swapGapBars[1] - TUNING.swapGapBars[0] + 1));
+        swap(leastRecent(), input);
+      }
+    }
+    if (!motion) return;
+    if (momentDue < 0) momentDue = clock + momentGap(density);
+    if (warpDue < 0) warpDue = clock + warpGap(density);
+    // a world change off a drop: in a groove, when the warps' own bucket pays
+    if (clock >= warpDue && part === 'groove' && !own.force?.moment && !V.moment.kind && !V.hit.kind && !V.drift.on) {
+      swing.count = 0;
+      if (maybeWarp(d, input)) warpDue = clock + warpGap(density);
+    }
+    // never two crazy moments in a row: after a moment the next waits (`momentWaitS` at most) for a warp, a hit,
+    // a journey or a drift to come between
+    if (clock >= momentDue && (!surprise.lastWasMoment || clock >= momentDue + TUNING.momentWaitS)
+      && part !== 'break' && !own.force?.moment && !V.moment.kind && !V.warp.kind && idle()
+      && !V.drift.on && surprise.can(TUNING.cost.moment, 'moment')) {
+      const kind = choose('moment', MOMENTS, (item) => allowed(item, input, true));
+      if (kind) {
+        surprise.spend('moment', TUNING.cost.moment);
+        startMoment(kind, d, input);
+        momentDue = 1e18;
+      }
+    }
+    if (!track.titled && (part === 'break' || part === 'groove') && clock - track.startedAt > 30 && wantsTitle()) {
+      track.titled = true;
+      input.events.push({ type: 'vj-title' });
+    }
+  }
+
+  return {
+    V,
+    get seed() { return own.seed; },
+    get force() { return own.force; },
+    get memory() { return own.memory; },
+    get tokens() { return surprise.tokens; },
+    step(sdt, input) {
+      const level = input?.level ?? 1;
+      V.level = level;
+      const d = input?.director;
+      if (!d) return;
+      const { events } = input;
+      wall = input.wallMs ?? wall;
+      clock += sdt;
+      for (let i = 0; i < events.length; i++) {
+        if (events[i].type === 'reseed' && !events[i].jump) {
+          own.seed = NaN;
+          expectSeed = null;
+        }
+      }
+      shownKind = kindHere(d); // 0.43.0 R.2b-fix hook
+      syncSeed(d.seed, shownKind);
+      barNow = Math.floor(d.beat / 4);
+      const down = bar !== null && barNow !== bar;
+      bar = barNow;
+      const gapped = sdt > GAP_S || (input.gapS ?? 0) > GAP_S;
+      if (gapped || level === 0) {
+        performOwed(d, input);
+        endAll();
+        forced.moment = barNow + FORCE_WAIT_BARS;
+        forced.hit = forced.moment;
+        forced.warp = forced.moment;
+        forced.journey = forced.moment;
+      }
+
+      const quiet = d.still === true || (input.values?.loud ?? 0) < SILENT_LOUD;
+      const motion = !quiet && level > 0 && !gapped;
+      surpriseIn.values = input.values;
+      surpriseIn.groove = d.groove;
+      surpriseIn.level = level;
+      surprise.step(sdt, surpriseIn);
+      grammarIn.director = d;
+      grammarIn.values = input.values;
+      grammarIn.events = events;
+      const g = grammar.step(sdt, grammarIn);
+      const part = own.force?.part ?? g.part;
+      V.part = part;
+      V.tension = g.tension;
+      V.partAge = g.partAge;
+      const drainTo = part === 'build' ? 0.25 * g.tension : 0;
+      V.drain += (drainTo - V.drain) * (1 - Math.exp(-sdt * 1.5));
+      if (part !== partPrev) {
+        partPrev = part;
+        events.push({ type: 'vj-part', part });
+        if (part === 'drop' && !own.force?.part && !quiet) dropEntry(d, input, g.lift, motion);
+      }
+
+      // a new track's fade: the black takes the freshest of its first worlds
+      if (d.trackFade && !trackFadePrev) input.jump(freshestWorld(d, 0, FIRST_WORLDS, 'newtrack'), 'fade');
+      trackFadePrev = d.trackFade === true;
+
+      const count = events.length;
+      if (motion) {
+        let accent = 0;
+        for (let i = 0; i < count; i++) {
+          const e = events[i];
+          if (e.type === 'section' && e.section !== 'drop'
+            && rng() < TUNING.sectionHit * (0.4 + 0.6 * surprise.density)) maybeHit(d, input);
+          if (accent === 0 && (part === 'build' || part === 'drop')) {
+            if (e.type === 'peak') accent = clamp(d.peak || 1);
+            else if (e.type === 'kick' && e.amp >= ACCENT_KICK) accent = e.amp;
+          }
+        }
+        if (accent > 0) events.push({ type: 'vj-accent', amp: accent });
+      }
+
+      if (down) {
+        if (!quiet) downbeat(d, input, g, part, motion);
+        if (own.force && level > 0 && !gapped) forcedStep(d, input);
+      }
+      ageEffects(sdt, d, input, down);
+      V.tokens = surprise.tokens;
+    },
+    reseed(next, kind = 'ground') {
+      syncSeed(next, forcedWorld ?? kind);
+    },
+    reset() {
+      neutral(V);
+      bind();
+      endAll();
+      owedKind = null;
+      swing.count = 0;
+      surprise.reset();
+      momentRng = mulberry(hashStr(`vj-moment:${own.seed}`));
+      momentDue = -1;
+      warpRng = mulberry(hashStr(`vj-warp:${own.seed}`));
+      warpDue = -1;
+      owed = null;
+      bar = null;
+      partPrev = null;
+    },
+  };
+}

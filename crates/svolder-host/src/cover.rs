@@ -7,8 +7,10 @@
 //! ([`CoverPlaces`]). A `file://` address names one file, read only if it resolves, symbolic
 //! links followed, to a regular file under one of the roots. Spotify's own
 //! `https://i.scdn.co/image/<id>` address is looked up in the picture cache Spotify's embedded
-//! browser keeps on disk. Every other address, and every file that is missing, too large or
-//! not a JPEG, PNG or WebP picture by its first bytes, is no cover. Nothing here opens a
+//! browser keeps on disk, and an album cover id is looked up there at the other sizes Spotify
+//! files the same picture under when the named size is not cached. Every other address, and
+//! every file that is missing, too large or not a JPEG, PNG or WebP picture by its first bytes,
+//! is no cover. Nothing here opens a
 //! socket or runs a program, so an address a player chose can cost at most a bounded read of
 //! a local file.
 
@@ -32,6 +34,12 @@ const CACHE_HEADER: usize = 24;
 const CACHE_KEY_LEN_AT: usize = 12;
 /// Where a Spotify cover lives on the image server; nothing else is looked up in the cache.
 const SPOTIFY_IMAGE_PREFIX: &str = "https://i.scdn.co/image/";
+/// The start of a Spotify album cover id; it is followed by a 4 hex digit size code and a 24 hex
+/// digit picture hash.
+const SPOTIFY_ALBUM_PREFIX: &str = "ab67616d0000";
+/// The size codes an album cover id carries, largest picture first: 640 px (`b273` and `aa54`),
+/// 300 px (`e1a3` and `1e02`) and 64 px (`4851`).
+const SPOTIFY_SIZE_CODES: [&str; 5] = ["b273", "aa54", "e1a3", "1e02", "4851"];
 /// Where the cache entries are, below one of Spotify's cache directories.
 const CACHE_DATA: &str = "Browser/Cache/Cache_Data";
 
@@ -181,14 +189,45 @@ fn hex_digit(byte: u8) -> Option<u8> {
     char::from(byte).to_digit(16).map(|digit| digit as u8)
 }
 
-/// The Spotify picture for `art_url`, from the first cache directory that has it.
+/// The Spotify picture for `art_url`: for each of [`spotify_candidates`] in turn, the first cache
+/// directory that has it.
 fn spotify_cover(art_url: &str, places: &CoverPlaces) -> Option<Cover> {
-    let name = format!("{}_0", spotify_cache_name(art_url));
-    let key = spotify_key(art_url);
-    places
-        .spotify
-        .iter()
-        .find_map(|dir| cache_entry(&dir.join(&name), dir, key.as_bytes()))
+    spotify_candidates(art_url).into_iter().find_map(|url| {
+        let name = format!("{}_0", spotify_cache_name(&url));
+        let key = spotify_key(&url);
+        places
+            .spotify
+            .iter()
+            .find_map(|dir| cache_entry(&dir.join(&name), dir, key.as_bytes()))
+    })
+}
+
+/// The addresses to look up for `art_url`: itself first, then, for an album cover id (the prefix,
+/// a 4 hex digit size code, 24 hex digits of hash), the same hash at each of
+/// [`SPOTIFY_SIZE_CODES`] that is not the one it names. Any other id has only itself.
+fn spotify_candidates(art_url: &str) -> Vec<String> {
+    let mut out = vec![art_url.to_owned()];
+    let Some(id) = art_url.strip_prefix(SPOTIFY_IMAGE_PREFIX) else {
+        return out;
+    };
+    let Some(rest) = id.strip_prefix(SPOTIFY_ALBUM_PREFIX) else {
+        return out;
+    };
+    let lower_hex = |text: &str| {
+        text.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    if rest.len() != 28 || !lower_hex(rest) {
+        return out;
+    }
+    let (size, hash) = rest.split_at(4);
+    out.extend(
+        SPOTIFY_SIZE_CODES
+            .iter()
+            .filter(|code| **code != size)
+            .map(|code| format!("{SPOTIFY_IMAGE_PREFIX}{SPOTIFY_ALBUM_PREFIX}{code}{hash}")),
+    );
+    out
 }
 
 /// The key Spotify's browser files its cache entry under.

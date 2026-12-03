@@ -1,0 +1,182 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The space world: depth-parallax stars and a nebula with the land off, reached by climbing further from the sky
+// (the journey `climb-further`). The land, the river, the flora and the sky layer are hidden (the world writes the
+// sky layer's light itself, so the sun, the palette and the mood still move). The stars are three wrapped fields
+// of sprites (worlds/field.js) at different depths, so the near ones stream past the camera and the far ones hardly
+// move; the nebula is a dome of noise coloured from the palette pair, whose sample point moves a little with the
+// camera, and a pale band of the galaxy across it. The camera floats on a line of its own, seeded. Its extras (a
+// rung of the budget's `wfx`): a second nebula layer, nearer, that moves faster against the first, and dust
+// that streaks by close to the camera.
+//
+//   STARS                     the star layers, near to far: `{ box, count, size }` (units, sprites, pixels)
+//   ranges()                  `{ total }` the stars drawn
+//   CLIMB_FURTHER, climbFurtherMove(pose, k, reverse, t)
+//                             the camera's move of the journey `climb-further` (vj/journey.js
+//                             `MOVES['climb-further']`): a longer lift, the gaze up, the view widening
+//   createSpace()             the module (worlds/index.js); `look()` says the numbers of this seed's sky
+
+import { hashStr, mulberry } from '../rng.js';
+import { bump } from './sky.js';
+import { addBody, createField, removeBody } from './field.js';
+
+export const STARS = Object.freeze([
+  Object.freeze({ box: 56, count: 600, size: 5 }),
+  Object.freeze({ box: 130, count: 1400, size: 3.4 }),
+  Object.freeze({ box: 330, count: 2800, size: 2.4 }),
+]);
+
+export const ranges = () => ({ total: STARS.reduce((s, l) => s + l.count, 0) });
+
+export const CLIMB_FURTHER = Object.freeze({
+  lift: 50, pitch: 32, roll: 0.07, fov: 12,
+});
+
+export function climbFurtherMove(pose, k, reverse) {
+  const b = bump(k);
+  pose.y += CLIMB_FURTHER.lift * b;
+  pose.lookY += (CLIMB_FURTHER.lift + CLIMB_FURTHER.pitch) * b;
+  const lean = k < 0.5 ? bump(2 * k) : -bump(2 * k - 1);
+  pose.roll += (reverse ? -1 : 1) * CLIMB_FURTHER.roll * lean;
+  pose.fov += CLIMB_FURTHER.fov * b;
+}
+
+/** The dome and the far depth of the sky layer's own (sky.js): the dome is drawn at the far plane. */
+const DOME = Object.freeze({ radius: 300, width: 40, height: 20 });
+const SKY_DEPTH = 0.9999999;
+
+export const createSpace = () => {
+  let bodies = [];
+  let fields = [];
+  let extras = [];
+  let read = false;
+  let look = null;
+  let domes = [];
+  let nebulaOf = null;
+  /** The second nebula layer and the dust (once, at the world's first frame, with `wfx` on). */
+  const makeExtras = (ctx, c) => {
+    const { S, u } = ctx;
+    const second = nebulaOf({ scale: 2.9, par: 0.0022, octaves: 3, strength: 0.25, shift: 2, additive: true });
+    second.position.set(c.x, c.y, c.z);
+    domes.push(second);
+    const dust = createField(ctx, {
+      count: 480, box: [24, 24, 24], salt: 9, mode: 'px', size: [1, 2.4],
+      colour: (h) => S.mix(S.vec3(0.8, 0.85, 1), S.mix(u.colA, u.colB, h), 0.4), alpha: 0.7, twinkle: 0, near: [1.2, 4], additive: true,
+    });
+    dust.seed(look.glow * 7);
+    extras = [second, dust.object];
+    for (const e of extras) addBody(ctx, e);
+  };
+  return Object.freeze({
+    name: 'space',
+    off: Object.freeze(['sky', 'land', 'river', 'flora']),
+    journey: Object.freeze({ from: 'sky', kind: 'climb-further' }),
+    // a slow wander of its own, seeded by the terrain it is handed (the phases come from the river's places)
+    flight: (terrain) => {
+      const a = terrain.riverX(-137.3) * 0.31 + 1.7;
+      const b = terrain.riverX(-911.7) * 0.27 + 4.1;
+      return {
+        flightX: (z) => 9 * Math.sin(z * 0.0037 + a) + 4 * Math.sin(z * 0.0121 + b),
+        flightY: (z) => 24 + 5 * Math.sin(z * 0.0061 + b) + 2 * Math.sin(z * 0.017 + a),
+      };
+    },
+
+    /** The numbers of the seed's sky (for the checks and the readout). */
+    look: () => look,
+
+    build(ctx, seed) {
+      const { T, S, lib, u } = ctx;
+      const { env } = ctx.shading;
+      const rng = mulberry(hashStr(`space:${seed}`));
+      const axis = [rng() - 0.5, rng() * 0.7 - 0.2, rng() - 0.5];
+      const norm = Math.hypot(...axis);
+      look = {
+        scale: 1.5 + rng() * 1.2, hue: rng(), glow: 0.7 + rng() * 0.5,
+        axis: axis.map((v) => v / norm), off: [rng() * 40, rng() * 40, rng() * 40],
+      };
+      const {
+        Fn, float, vec3, vec4, normalize, dot, mix, exp, uniform, positionLocal, cameraProjectionMatrix, modelViewMatrix,
+        cameraPosition,
+      } = S;
+      const uAxis = uniform(new T.Vector3(...look.axis));
+      const sst = (a, b, x) => ctx.shading.sst(a, b, x);
+      const fbm = (p, octaves) => {
+        let sum = float(0);
+        let q = p;
+        let a = 0.5;
+        let total = 0;
+        for (let i = 0; i < octaves; i++) {
+          sum = sum.add(lib.vn(q).mul(a));
+          total += a;
+          q = q.mul(2.03).add(vec3(17.3, 9.1, 4.7));
+          a *= 0.5;
+        }
+        return sum.div(total);
+      };
+      /** A nebula dome: `layer` the sample's scale, `par` how far the camera moves the sample, `octaves`, `strength`. */
+      const nebula = ({ scale, par, octaves, strength, shift, additive }) => {
+        const material = new T.MeshBasicNodeMaterial();
+        material.side = T.BackSide;
+        material.depthTest = true;
+        material.depthWrite = false;
+        if (additive) {
+          material.transparent = true;
+          material.blending = T.AdditiveBlending;
+        }
+        const clip = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1)));
+        material.vertexNode = vec4(clip.x, clip.y, clip.w.mul(SKY_DEPTH), clip.w);
+        material.colorNode = Fn(() => {
+          const d = normalize(positionLocal).toVar();
+          const drift = vec3(0, 0, u.time.mul(0.004));
+          const q = d.mul(scale * look.scale).add(vec3(...look.off).mul(shift)).add(cameraPosition.mul(par)).add(drift);
+          const n = fbm(q, octaves);
+          const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(look.off[1], look.off[2], look.off[0]).mul(shift))));
+          const dens = sst(0.46, 0.9, n).mul(patch.mul(0.7).add(0.3));
+          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(look.off[2], look.off[0], 3).mul(shift))));
+          const tint = mix(u.colA, u.colB, hue.mul(0.8).add(look.hue * 0.2));
+          const band = exp(dot(d, uAxis).pow(2).negate().div(0.02));
+          const bandN = lib.vn(d.mul(5).add(vec3(...look.off).mul(shift)));
+          const music = u.loud.mul(0.4).add(u.bass.mul(0.6)).add(1);
+          const core = tint.mul(dens).mul(0.6).add(vec3(0.85, 0.9, 1).mul(dens.pow(3)).mul(0.3));
+          const arm = mix(u.colB, u.colA, bandN).mul(band).mul(bandN.mul(0.75).add(0.25)).mul(0.5);
+          let col = core.add(arm).mul(look.glow * strength).mul(music);
+          if (!additive) col = col.add(env.zenC.mul(0.16)).add(vec3(0.004, 0.005, 0.011));
+          return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
+        })();
+        const geometry = new T.SphereGeometry(DOME.radius, DOME.width, DOME.height);
+        const mesh = new T.Mesh(geometry, material);
+        mesh.renderOrder = additive ? 11 : 10;
+        return mesh;
+      };
+      const starColour = (h) => S.mix(S.vec3(0.9, 0.93, 1), S.mix(u.colA, u.colB, h), 0.5).mul(1.6);
+      domes = [nebula({ scale: 1.6, par: 0.0007, octaves: 4, strength: 0.42, shift: 1, additive: false })];
+      fields = STARS.map((layer, i) => createField(ctx, {
+        count: layer.count, box: [layer.box, layer.box, layer.box], salt: i, mode: 'px', size: [layer.size * 0.55, layer.size],
+        colour: starColour, alpha: 1.6 + 0.5 * (STARS.length - 1 - i), twinkle: 0.6, near: null, additive: true,
+      }));
+      for (const [i, f] of fields.entries()) f.seed(look.hue * 10 + i);
+      bodies = [...domes, ...fields.map((f) => f.object)];
+      for (const b of bodies) addBody(ctx, b);
+      extras = [];
+      read = false;
+      nebulaOf = nebula;
+    },
+
+    update(ctx, f) {
+      ctx.shading.sync(f);
+      const c = f.cam;
+      for (let i = 0; i < domes.length; i++) domes[i].position.set(c.x, c.y, c.z);
+      if (read) return;
+      read = true;
+      if (f.wfx) makeExtras(ctx, c);
+    },
+
+    dispose(ctx) {
+      for (const b of [...bodies, ...extras]) removeBody(ctx, b);
+      bodies = [];
+      fields = [];
+      extras = [];
+      domes = [];
+    },
+  });
+};

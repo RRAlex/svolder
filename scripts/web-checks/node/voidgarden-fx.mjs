@@ -24,6 +24,7 @@ import {
 import {
   EFFECTS, GRIT, BLOOM2, createMix, createSurge, eventsOf, grooveOf, levelsOf, mixOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import * as POST from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -496,13 +497,13 @@ ok('the stone rings lean out and back over 8 bars each way, continuous at every 
   assert.ok(unfold(33, true) < unfold(33, false), 'Calm eases slower');
 });
 
-ok('a world draws four of the six kinds, the first one the sculpted four, a cluster always near', () => {
+ok('a world draws four of the ten kinds, the first one the sculpted four, a cluster always near', () => {
   assert.deepEqual(worldKinds(5, 0), [3, 5, 0, 2]);
   const sets = new Set();
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
     const ks = worldKinds(seed, 1);
     assert.equal(new Set(ks).size, 4);
-    assert.ok(ks.every((k) => k >= 0 && k <= 5));
+    assert.ok(ks.every((k) => [0, 1, 2, 3, 4, 5, 6, 8, 9, 10].includes(k)));
     sets.add([...ks].sort().join());
     for (const m of placeBeacons({ seed, cells: cellsAt(0), terrain: hills, kinds: ks })) {
       assert.ok(ks.includes(m.kind), `seed ${seed}: kind ${m.kind} is not in ${ks}`);
@@ -716,6 +717,49 @@ ok('the fx files hold no Math.random, Date.now or Points object, and the beacons
   }
   const beacons = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js', import.meta.url), 'utf8');
   assert.ok(/ctx\.terrain\s*\?\?\s*FLAT/.test(beacons), 'the ground is ctx.terrain with the flat fallback');
+});
+
+ok('the composites latch: lean at rest, the full one from the first render with an effect, lean again after a spell at rest', () => {
+  const { createRestLatch, REST_RENDERS, REST_EPS } = POST;
+  assert.ok(REST_RENDERS >= 10 && REST_RENDERS <= 60 && REST_EPS > 0 && REST_EPS <= 2e-3, `${REST_RENDERS} renders, eps ${REST_EPS}`);
+  const latch = createRestLatch();
+  assert.equal(latch.step(true), true, 'a page starts lean');
+  assert.equal(latch.step(false), false, 'an effect draws the full one at once');
+  for (let i = 1; i < REST_RENDERS; i++) assert.equal(latch.step(true), false, `held full ${i} render(s) at rest`);
+  assert.equal(latch.step(true), true, `lean after ${REST_RENDERS} renders at rest`);
+  // an effect that flickers about zero keeps the full one: no swap a frame
+  let swaps = 0;
+  let was = latch.lean;
+  for (let i = 0; i < 200; i++) {
+    const now = latch.step(i % 7 !== 0);
+    if (now !== was) swaps++;
+    was = now;
+  }
+  assert.equal(swaps, 1, 'one swap (to full), then held');
+});
+
+ok('the lean composite leaves out every effect\'s code, and the latch watches every strength it leaves out', () => {
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const compositeOf = (lean) =>');
+  assert.ok(from > 0, 'the composite is built twice, full and lean');
+  const body = src.slice(from, src.indexOf('\n  });\n', from));
+  assert.ok(/const vuv = lean \? screenUV : moments\.uv\(hits\.uv\(screenUV\)\);/.test(body), 'the lean one reads the screen\'s own coordinates');
+  const effect = /hole\.|holeRemap|st\.(haze|vhs|mosh|sort|barcode|dither|lens)\b|u\.tear|drift\.color|moments\.color|hits\.color|lens\.(apply|strips)|lensU\.more|prevTex/;
+  let inLean = false;
+  let guarded = 0;
+  for (const line of body.split('\n')) {
+    if (line === '    if (!lean) {') { inLean = true; continue; }
+    if (inLean && line === '    }') { inLean = false; continue; }
+    if (effect.test(line)) {
+      assert.ok(inLean, `an effect outside the lean guard: ${line.trim()}`);
+      guarded++;
+    }
+  }
+  assert.ok(guarded >= 20, `${guarded} effect lines guarded`);
+  const watched = src.slice(src.indexOf('const watched = ['), src.indexOf('];', src.indexOf('const watched = [')));
+  for (const name of ['st.haze', 'st.vhs', 'st.mosh', 'st.sort', 'st.barcode', 'st.dither', 'st.lens', 'lensU.more', 'hole.r', 'u.tear', 'drift, hits, moments']) {
+    assert.ok(watched.includes(name), `the latch watches ${name}`);
+  }
 });
 
 console.log(`voidgarden-fx.mjs: ${n} passed`);

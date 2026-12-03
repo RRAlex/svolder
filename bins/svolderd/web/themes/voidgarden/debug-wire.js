@@ -44,6 +44,8 @@ export function wireDebug({
       scope: asked.scope,
       force: asked.force,
       river: asked.river,
+      vj: asked.vj, // 0.43.0 1.1 hook
+      world: asked.world,
     }).join('\n');
   }
 

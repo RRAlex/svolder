@@ -1,22 +1,30 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The scene's beacons layer: the lights the music lifts, and the particles it throws. Six kinds of
+// The scene's beacons layer: the lights the music lifts, and the particles it throws. Ten kinds of
 // beacon stand in clusters on the ground ahead (pillars that fire on the kick, masts that run a
 // 16th chaser on the hats, a lighthouse that sweeps once a bar, obelisks that swell with sustained
 // mids, a runway of lamps along the river, a ring of stones that lights its next stone on each
-// snare). Their instance data is written by compute passes each frame (a sculpted body, a lamp, a
-// beam), from the groove the director hands in and the audio, and drawn as instanced bodies, soft
-// lamps, beams and their reflections on the water. Eruptions and sparks are stateful particles in
-// compute: an eruption rises from the ground ahead and lands on the terrain (a heights table the
-// pass reads); sparks leave the hero's place on each hit. The ground is `ctx.terrain` (`height`,
-// `riverX`), flat when the land layer has not set it. Optional seams the context may carry:
-// `ctx.hero.at` (`{ x, y, z, size }`, where the sparks leave from; else ahead of the camera) and
-// `ctx.fx` (the layers' shared scratch).
+// snare, rows of lasers that sweep the crowd, towers that strobe on the 16ths, arcs of light that
+// rise and fall with the music, spotlights that wander the sky). The pillars' and obelisks' beams
+// move as a whole: base and top both rise and fall over a wide range with the music. Their instance
+// data is written by compute passes each frame (a sculpted body, a lamp, a beam), from the groove the
+// director hands in and the audio, and drawn as instanced bodies, soft lamps, beams and their
+// reflections on the water. Eruptions and sparks are stateful particles in compute: an eruption rises
+// from the ground ahead and lands on the terrain (a heights table the pass reads); sparks leave the
+// hero's place on each hit. The ground is `ctx.terrain` (`height`, `riverX`), flat when the land layer
+// has not set it. Optional seams the context may carry: `ctx.hero.at` (`{ x, y, z, size }`, where the
+// sparks leave from; else ahead of the camera) and `ctx.fx` (the layers' shared scratch).
 // A frame carries the director's `events`, `director`, `section`.
 //
 //   BEACON                       the numbers of the placement
 //   placeBeacons({ seed, cells, terrain, kinds, near })   the members of the clusters in `cells`
 //   worldKinds(seed, world)      the four kinds a world of the seed's flight draws
+//   kindsFor(name, seed, world)  the kinds the `beacon:<kind>` word keeps, else the world's
+//   worldOf(frame), needsPlace   the world a frame shows; whether the clusters are placed anew
+//   pillarBeam, obeliskBeam      where a beam's base and top stand over its source, from the music
+//   laserDir, spotDir, arcApex   the fan, the sky light's direction and the arc's apex height
+//   strobeOn(beat, j, slot)      whether a tower's lamp is lit on the 16th grid
+//   strobeLit(beat, j, slot, am) its level: the strobe in full, a steady mean in calm
 //   unfold(beat, calm)           the stone rings' lean, continuous across the 8-bar flips
 //   packStatic(members, slots)   the per-slot arrays the compute passes read
 //   countsOf(q, caps)            how many eruption and spark particles are drawn
@@ -25,6 +33,8 @@
 //   beaconsLayer(ctx)            the layer factory
 
 import { hashStr, mulberry } from '../rng.js';
+import { ASKED } from '../debug.js';
+import { ALL_KINDS, kindOfName } from './beacon-kinds.js';
 import { shading } from './sky.js';
 import {
   createMix, createSurge, eventsOf, grooveOf,
@@ -54,7 +64,7 @@ const FLAT = Object.freeze({ height: () => 0, riverX: () => 0 });
 export const SHAPE_LISTS = Object.freeze({
   0: [0, 5], 1: [5], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2],
 });
-const KINDS = [0, 1, 2, 3, 4, 5];
+const KINDS = ALL_KINDS;
 
 /** The beats a stone ring takes to lean out or back (3, or 10 in Calm); it flips each 8 bars. */
 export const UNFOLD = Object.freeze({ half: 32, ease: 3, easeCalm: 10 });
@@ -81,9 +91,9 @@ export function unfold(beat, calm = 0) {
   return was + ((k % 2) - was) * e;
 }
 
-/** The kinds world `world` of a seed's flight draws, four of the six: a function of the seed and
+/** The kinds world `world` of a seed's flight draws, four of the ten: a function of the seed and
  * the index alone. World 0, where every track opens, gets the sculpted four (obelisks, stone
- * rings, pillars and the lighthouse); later worlds take four of the six from the seed. */
+ * rings, pillars and the lighthouse); later worlds take four of the ten from the seed. */
 export function worldKinds(seed, world = 0) {
   if (world === 0) return [3, 5, 0, 2];
   const r = mulberry(hashStr(`kinds:${seed}:${world}`));
@@ -95,7 +105,106 @@ export function worldKinds(seed, world = 0) {
   return ks.slice(0, 4);
 }
 
+/** The kinds the `beacon:<kind>` word `name` keeps (that one kind), else the world's four. */
+export function kindsFor(name, seed, world = 0) {
+  const id = name ? kindOfName(name) : null;
+  return id === null ? worldKinds(seed, world) : [id];
+}
+
+/** The world a live frame shows: the director's index, 0 for a frame with no director (a still). */
+export const worldOf = (frame) => frame?.director?.world ?? 0;
+
+/** Whether the clusters are placed anew: a new seed, a new window of cells, a new terrain or a
+ * new world (which draws other kinds). `placed` holds what the last placement used. */
+export function needsPlace(placed, { seed, first, terrain, world }) {
+  return seed !== placed.seed || first !== placed.first || terrain !== placed.terrain
+    || world !== placed.world;
+}
+
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+
+/** Where a beam stands, in units: the pillars' (a base lift, a shortest and a longest length) and
+ * the obelisks'. A beam's base rises off its source and its top climbs with the music, so the whole
+ * beam moves, not only its top. */
+export const BEAM = Object.freeze({
+  pillar: Object.freeze({ min: 8, max: 240, lift: 50 }),
+  obelisk: Object.freeze({ min: 4, max: 150, lift: 18 }),
+});
+
+/** The beams' lengths before 0.43.0: the pillars' (70 to 125 on the kick) and the obelisks'
+ * (3 to 33 on the mids), for the range the new beams are measured against. */
+export const LEGACY_BEAM = Object.freeze({
+  pillar: (on) => 70 + 55 * on,
+  obelisk: (sw) => 3 + 30 * sw,
+});
+
+/** A pillar's beam over its crystal's top: `y0` the base and `y1` the top, from the kick gate `on`,
+ * the energy `E`, the surge `F` and a slow wobble `wob` (0 to 1) of the member. */
+export function pillarBeam({ on, E, F = 0, wob = 0.5 }) {
+  const d = clamp(0.1 + 0.5 * E + 0.5 * on + 0.3 * F) * (0.8 + 0.2 * wob);
+  const y0 = BEAM.pillar.lift * d * d;
+  return { y0, y1: y0 + BEAM.pillar.min + (BEAM.pillar.max - BEAM.pillar.min) * d };
+}
+
+/** An obelisk's beam over its top, from the sustained mids `sw` and the energy `E`. */
+export function obeliskBeam({ sw, E, F = 0 }) {
+  const d = clamp(0.1 + 0.9 * sw + 0.3 * E + 0.2 * F);
+  const y0 = BEAM.obelisk.lift * d * d;
+  return { y0, y1: y0 + BEAM.obelisk.min + (BEAM.obelisk.max - BEAM.obelisk.min) * d };
+}
+
+/** The bearing a crowd laser member's fan is centred on: toward the flight line `AIM_AHEAD` units
+ * ahead of it (the flight runs toward -z along the river). */
+const AIM_AHEAD = 40;
+const aimedRot = (m, terrain) => Math.atan2(-AIM_AHEAD, (terrain.flightX ?? terrain.riverX)(m.z - AIM_AHEAD) - m.x);
+
+/** The unit direction of a heading `yaw` and elevation `el`. */
+const aim = (yaw, el) => [Math.cos(yaw) * Math.cos(el), Math.sin(el), Math.sin(yaw) * Math.cos(el)];
+
+/** A crowd laser's heading at time `t`: it sweeps `+-0.9` rad around the member's bearing `rot`
+ * (the second laser of a member, `side` -1, the other way) and sits low over the crowd in quiet
+ * music, rising with the energy `E` and the kick `on`. Returns `{ yaw, el, len, dir }`. */
+export function laserDir({ t, E, on, j, ph, rot, side }) {
+  const d = clamp(0.5 * E + 0.7 * on);
+  const yaw = rot + side * 0.9 * Math.sin(t * (0.5 + 0.6 * E) + ph + j * 0.6);
+  const el = 0.04 + 0.95 * d;
+  return { yaw, el, len: 70 + 50 * d, dir: aim(yaw, el) };
+}
+
+/** The apex height of an arc spanning `h`, over its ends: it rises and falls with the music. */
+export function arcApex(h, { E, on, F = 0 }) {
+  return 1 + 0.9 * h * clamp(0.5 * E + 0.8 * on + 0.3 * F);
+}
+
+/** A spotlight's heading at time `t`: it wanders in bearing (faster with the energy `E`) and in
+ * elevation; the second light of a member (`slot` 1) turns the other way. */
+export function spotDir({ t, E, ph, slot }) {
+  const s = slot ? -1 : 1;
+  const yaw = ph + s * t * (0.12 + 0.3 * E) + 0.8 * Math.sin(t * 0.17 + ph);
+  const el = 0.35 + 0.9 * (0.5 + 0.5 * Math.sin(t * 0.23 + ph * 2 + slot * 2));
+  return { yaw, el, len: 90, dir: aim(yaw, el) };
+}
+
+/** The strobe: the lamp `slot` of tower `j` is lit for `duty` of each 16th (`rate` a beat). */
+export const STROBE = Object.freeze({ rate: 4, duty: 0.22 });
+export const strobeOn = (beat, j, slot) => {
+  const f = beat * STROBE.rate + slot * 0.25 + j * 0.37;
+  return f - Math.floor(f) < STROBE.duty;
+};
+
+/** The lamp's level, 0 to 1, with the layer's amount `am` (1 full, below 1 calm) and whether the music is
+ * live: full and live strobes on the 16ths, calm (and silence, pause, mute) holds the duty's mean steadily,
+ * so nothing blinks at 8 Hz. */
+export const strobeLit = (beat, j, slot, am = 1, live = true) => (am < 1 || !live ? STROBE.duty : +strobeOn(beat, j, slot));
+
+/** The strobe is live while the director's beat events keep coming (the clock runs on in silence, pause and
+ * mute, the events do not): `state.since` counts the seconds since the last one. */
+export const STROBE_LIVE_S = 1.5;
+export function strobeLive(state, dt, events) {
+  state.since += dt;
+  for (let i = 0; i < events.length; i++) if (events[i].type === 'beat') state.since = 0;
+  return state.since < STROBE_LIVE_S;
+}
 
 /** Whether an event erupts: a drop's entry, or a peak in a drop, past the gap. No flash limit: it
  * erupts unless the director marked it no flash (`e.flash === false`, an explore effect outside
@@ -189,7 +298,7 @@ export function placeBeacons({
       kind = near.kind;
     }
     if (r() > 0.8 && !here) continue;
-    const c0 = terrain.riverX(zc);
+    const c0 = (terrain.flightX ?? terrain.riverX)(zc); // 0.43.0 2.2a hook: the flight line
     const side = r() < 0.5 ? -1 : 1;
     const RV = BEACON.river;
     let ax = c0 + side * (RV + r() * (kind === 2 ? 6 : 34));
@@ -229,13 +338,33 @@ export function placeBeacons({
           members.push({ x: terrain.riverX(z) + sd * RV * 0.7, z, h: 0, w: sd, rw: true });
         }
       }
-    } else {
+    } else if (kind === 5) {
       const cx = c0 + side * (RV + 2.6 + r() * 14);
       for (let j = 0; j < 9; j++) {
         const a = (j / 9) * TAU;
         members.push({
           x: cx + Math.cos(a) * 7.5, z: zc + Math.sin(a) * 7.5, h: 2.2 + r() * 1.6, w: 0,
         });
+      }
+    } else if (kind === 6) {
+      // a row of laser heads across the crowd's side of the flight
+      for (let j = 0; j < 5; j++) {
+        members.push({ x: ax + (r() - 0.5) * 6, z: zc + (j - 2) * 5, h: 0, w: 0 });
+      }
+    } else if (kind === 8) {
+      for (let j = 0, n = 2 + Math.floor(r() * 2); j < n; j++) {
+        const s = snap(ax + (r() - 0.5) * 30, zc + (r() - 0.5) * 30, 4, r);
+        members.push({ x: s.x, z: s.z, h: 9 + r() * 8, w: 0 });
+      }
+    } else if (kind === 9) {
+      // an arc starts at each member and lands `h` away, along the member's own bearing
+      for (let j = 0; j < 4; j++) {
+        members.push({ x: ax + (r() - 0.5) * 10, z: zc + (j - 1.5) * 11, h: 14 + r() * 18, w: 0 });
+      }
+    } else {
+      for (let j = 0, n = 2 + Math.floor(r() * 2); j < n; j++) {
+        const s = snap(ax + (r() - 0.5) * 36, zc + (r() - 0.5) * 36, 5, r);
+        members.push({ x: s.x, z: s.z, h: 0, w: 0 });
       }
     }
     if (out.length + members.length > BEACON.members) continue;
@@ -263,7 +392,7 @@ export function placeBeacons({
         h: m.h,
         w: m.w,
         ph,
-        rot: r() * TAU,
+        rot: kind === 6 ? (r(), aimedRot(m, terrain)) : r() * TAU,
         cx,
         cy,
         cz,
@@ -276,16 +405,17 @@ export function placeBeacons({
   return out;
 }
 
-/** The bit layout of a member's integers packed in one float (exact below 2^24): the kind (3 bits),
- * the light mode (2), whether it stands by the water (1), the width class (5), the index in its
- * cluster (6) and the cluster's size (6). */
-export const BITS = Object.freeze({ kind: 0, lm: 3, wet: 5, wq: 6, j: 11, n: 17 });
+/** The bit layout of a member's integers packed in one float (exact below 2^24): the kind (3 bits,
+ * and a high bit that adds 8 for the new kinds, 8 to 10), the light mode (2), whether it stands by
+ * the water (1), the width class (5), the index in its cluster (6) and the cluster's size (6). */
+export const BITS = Object.freeze({ kind: 0, lm: 3, wet: 5, wq: 6, j: 11, n: 17, kindHi: 23 });
 
 /** The width class of `w` (a width of 0.7 to 1.3, or a side, -1 or 1). */
 export const widthClass = (w) => Math.round((w + 1) * 10);
 
 /** The integers of a member as one float. */
-export const packInts = (m) => m.kind + m.lm * 2 ** BITS.lm + m.wet * 2 ** BITS.wet
+export const packInts = (m) => (m.kind & 7) + (m.kind >> 3) * 2 ** BITS.kindHi
+  + m.lm * 2 ** BITS.lm + m.wet * 2 ** BITS.wet
   + widthClass(m.w) * 2 ** BITS.wq + m.j * 2 ** BITS.j + m.n * 2 ** BITS.n;
 
 /**
@@ -345,7 +475,7 @@ export const beaconsLayer = (ctx) => {
   /** The groove and the section as the passes read them, written each frame. */
   const bu = {
     kk: U(), sn: U(), ht: U(), dn: U(), E: U(0.3), bt: U(), bp: U(), kn: U(), sqn: U(), sus: U(),
-    bg: U(0.55), am: U(1), drop: U(), F: U(), sK: U(), sN: U(), sH: U(), sD: U(), sU: U(),
+    bg: U(0.55), am: U(1), lv: U(), drop: U(), F: U(), sK: U(), sN: U(), sH: U(), sD: U(), sU: U(),
   };
   const spec = ctx.audio;
 
@@ -407,7 +537,7 @@ export const beaconsLayer = (ctx) => {
     const slot = float(i).mod(slots);
     const g = bu.bg.mul(bu.E.mul(0.75).add(0.45));
     const am = bu.am;
-    const kind = bits(BITS.kind, 3);
+    const kind = bits(BITS.kind, 3).add(bits(BITS.kindHi, 1).mul(8));
     const j = bits(BITS.j, 6);
     const n = bits(BITS.n, 6);
     const w = bits(BITS.wq, 5).div(10).sub(1);
@@ -504,6 +634,11 @@ export const beaconsLayer = (ctx) => {
         light({ lm: r.lm, j: float(0), n: float(1), ph: r.ph, pal: kc(2) }),
         r.k2.mul(1.6).add(0.5), fixed(3));
     });
+    // strobing towers: a thin monolith with a lantern that flashes on the 16ths
+    If(r.kind.equal(8).and(first), () => {
+      put(r.h.div(3.1), 0, float(3.1), float(0), float(0), float(0), r.ph,
+        { rgb: kc(4), spec: float(-1) }, r.g.mul(0.2).add(0.1), fixed(1));
+    });
     // obelisks: monuments that grow and turn with sustained mids
     If(r.kind.equal(3).and(first), () => {
       const s3 = bu.F.mul(0.15).add(bu.kk.mul(bu.am).mul(0.28)).add(1).mul(r.w).mul(2.5);
@@ -572,6 +707,39 @@ export const beaconsLayer = (ctx) => {
       lamp(r.y.add(0.3), r.on5.mul(bu.am).mul(2).add(2.4), r.k5.mul(1.5),
         light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(1), alt: 1 }));
     });
+    // laser heads: a small lamp on the kick
+    If(r.kind.equal(6).and(s0), () => {
+      lamp(r.y.add(1.8), r.gateK.mul(bu.am).mul(1.4).add(1.2), r.k0.mul(1.6).add(0.4),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(1), alt: 1 }));
+    });
+    // towers: four lamps up the shaft strobing a 16th apart, white-hot (`strobeOn`)
+    If(r.kind.equal(8), () => {
+      const f = fract(bu.bt.mul(STROBE.rate).add(r.slot.mul(0.25)).add(r.j.mul(0.37)));
+      const lit = select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty),
+        select(f.lessThan(STROBE.duty), float(1), float(0)));
+      const amp = bu.am.mul(0.75).add(0.25);
+      lamp(r.y.add(r.h.mul(r.slot.add(1)).div(4)), lit.mul(amp).mul(2.4).add(1.1),
+        lit.mul(amp).mul(3.2).add(0.2).mul(r.g).add(bu.F.mul(1.5)),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(4), alt: r.slot }));
+    });
+    // arcs: a lamp at each end and one at the apex
+    If(r.kind.equal(9).and(r.slot.lessThan(2.5)), () => {
+      const on = r.gateK.mul(bu.am);
+      const d = S.clamp(bu.E.mul(0.5).add(on.mul(0.8)).add(bu.F.mul(0.3)), 0, 1);
+      const along = select(r.slot.lessThan(0.5), float(0), select(r.slot.lessThan(1.5), float(1),
+        float(0.5)));
+      const up = select(r.slot.greaterThan(1.5), d.mul(r.h).mul(0.9).add(1), float(0.6));
+      P.assign(vec4(r.x.add(cos(r.rot0).mul(r.h).mul(along)), r.y.add(up),
+        r.z.add(sin(r.rot0).mul(r.h).mul(along)), 0));
+      Z.assign(on.mul(1.6).add(2));
+      C.assign(vec4(light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(2), alt: 1 }).rgb
+        .mul(r.k2.mul(1.8).add(0.3)), -1));
+    });
+    // spotlights: a lamp at the foot
+    If(r.kind.equal(10).and(s0), () => {
+      lamp(r.y.add(0.6), float(3), r.k2.mul(1.6).add(0.3),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3) }));
+    });
     // the ring's own heart lamp, once per cluster: the ring's centre is its first stone's place
     // less the ring's radius
     If(r.kind.equal(5).and(r.slot.equal(1)).and(r.j.equal(0)), () => {
@@ -598,13 +766,22 @@ export const beaconsLayer = (ctx) => {
       B.assign(vec4(x1, y1, z1, w1));
       C.assign(vec4(lit.rgb.mul(k), lit.spec));
     };
+    const unit = (x) => S.clamp(x, 0, 1);
+    /** A heading as a unit direction: `aimNode(yaw, el)` (the nodes of `aim`). */
+    const aimNode = (yaw, el) => vec3(cos(yaw).mul(cos(el)), sin(el), sin(yaw).mul(cos(el)));
+    // pillars: the beam's base rises off the crystal and its top climbs with the music (`pillarBeam`)
     If(r.kind.equal(0).and(first), () => {
       const s = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1).mul(2.1);
       const top = r.y.add(s.mul(1.5));
       const on = r.gateK.mul(bu.am);
-      beam(r.x, top, r.z, on.mul(0.9).add(0.6), r.x, top.add(on.mul(55).add(70)), r.z,
-        on.mul(3).add(1.8), light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }),
-        r.k0.mul(2.6));
+      const wob = sin(u.time.mul(0.4).add(r.ph)).mul(0.5).add(0.5);
+      const d = unit(bu.E.mul(0.5).add(on.mul(0.5)).add(bu.F.mul(0.3)).add(0.1))
+        .mul(wob.mul(0.2).add(0.8));
+      const y0 = top.add(d.mul(d).mul(BEAM.pillar.lift));
+      beam(r.x, y0, r.z, on.mul(0.9).add(0.6), r.x,
+        y0.add(d.mul(BEAM.pillar.max - BEAM.pillar.min).add(BEAM.pillar.min)), r.z,
+        on.mul(3).add(1.8).add(d.mul(3)),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }), r.k0.mul(2.6));
     });
     If(r.kind.equal(1).and(first), () => {
       beam(r.x, r.y, r.z, float(0.12), r.x, r.y.add(r.h), r.z, float(0.08),
@@ -625,9 +802,68 @@ export const beaconsLayer = (ctx) => {
     If(r.kind.equal(3).and(first), () => {
       const s3 = r.w.mul(2.5);
       const top = r.y.add(s3.mul(1.2).mul(r.h.mul(r.sw.mul(1.1).add(1)).div(s3)));
-      beam(r.x, top, r.z, r.sw.mul(0.6).add(0.2), r.x, top.add(r.sw.mul(30)).add(3), r.z,
-        r.sw.mul(2.5).add(1), light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(5), alt: 1 }),
-        r.k3.mul(r.sw).mul(1.1));
+      const d = unit(r.sw.mul(0.9).add(bu.E.mul(0.3)).add(bu.F.mul(0.2)).add(0.1));
+      const y0 = top.add(d.mul(d).mul(BEAM.obelisk.lift));
+      beam(r.x, y0, r.z, r.sw.mul(0.6).add(0.2), r.x,
+        y0.add(d.mul(BEAM.obelisk.max - BEAM.obelisk.min).add(BEAM.obelisk.min)), r.z,
+        r.sw.mul(2.5).add(1).add(d.mul(2)),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(5), alt: 1 }),
+        r.k3.mul(r.sw.mul(0.8).add(0.25)).mul(1.1));
+    });
+    // crowd lasers: two heads a member, sweeping opposite ways, low in quiet music (`laserDir`)
+    If(r.kind.equal(6), () => {
+      const side = select(first, float(1), float(-1));
+      const on = r.gateK.mul(bu.am);
+      const d = unit(bu.E.mul(0.5).add(on.mul(0.7)));
+      const yaw = r.rot0.add(side.mul(0.9).mul(sin(u.time.mul(bu.E.mul(0.6).add(0.5))
+        .add(r.ph).add(r.j.mul(0.6)))));
+      const el = d.mul(0.95).add(0.04);
+      const from = vec3(r.x, r.y.add(1.8), r.z);
+      const to = from.add(aimNode(yaw, el).mul(d.mul(50).add(70)));
+      beam(from.x, from.y, from.z, float(0.1), to.x, to.y, to.z, d.mul(1.2).add(0.6),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(1), alt: side }), r.k0.mul(1.8));
+    });
+    // strobing towers: a beam up from the lamp that flashes with it (`strobeOn`)
+    If(r.kind.equal(8).and(first), () => {
+      const f = fract(bu.bt.mul(STROBE.rate).add(r.j.mul(0.37)));
+      const lit = select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty),
+        select(f.lessThan(STROBE.duty), float(1), float(0)));
+      const amp = bu.am.mul(0.75).add(0.25);
+      const top = r.y.add(r.h);
+      beam(r.x, top, r.z, float(0.25), r.x, top.add(lit.mul(amp).mul(50).add(8)), r.z,
+        lit.mul(amp).mul(1.4).add(0.3),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(4) }),
+        lit.mul(amp).mul(2.2).add(0.25).mul(r.g).add(bu.F.mul(1.2)));
+    });
+    // arcs: up to an apex and down to the partner `h` away along the member's bearing (`arcApex`)
+    If(r.kind.equal(9), () => {
+      const on = r.gateK.mul(bu.am);
+      const d = unit(bu.E.mul(0.5).add(on.mul(0.8)).add(bu.F.mul(0.3)));
+      const p0 = vec3(r.x, r.y.add(0.6), r.z);
+      const p1 = vec3(r.x.add(cos(r.rot0).mul(r.h)), r.y.add(0.6), r.z.add(sin(r.rot0).mul(r.h)));
+      const apex = p0.add(p1).mul(0.5).add(vec3(0, d.mul(r.h).mul(0.9).add(1), 0));
+      const lit = light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(2), alt: 1 });
+      If(first, () => {
+        beam(p0.x, p0.y, p0.z, float(0.3), apex.x, apex.y, apex.z, float(0.9), lit,
+          r.k2.mul(1.4));
+      });
+      If(first.not(), () => {
+        beam(apex.x, apex.y, apex.z, float(0.9), p1.x, p1.y, p1.z, float(0.3), lit,
+          r.k2.mul(1.4));
+      });
+    });
+    // spotlights: two heads a member, wandering the sky the other way round (`spotDir`)
+    If(r.kind.equal(10), () => {
+      const s = select(first, float(1), float(-1));
+      const t = u.time;
+      const yaw = r.ph.add(s.mul(t).mul(bu.E.mul(0.3).add(0.12)))
+        .add(sin(t.mul(0.17).add(r.ph)).mul(0.8));
+      const el = sin(t.mul(0.23).add(r.ph.mul(2)).add(select(first, float(0), float(2))))
+        .mul(0.45).add(0.8);
+      const from = vec3(r.x, r.y.add(0.6), r.z);
+      const to = from.add(aimNode(yaw, el).mul(90));
+      beam(from.x, from.y, from.z, float(0.5), to.x, to.y, to.z, float(7),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3), alt: s }), r.k2.mul(1.1));
     });
     return { A, B, C };
   };
@@ -1006,19 +1242,22 @@ export const beaconsLayer = (ctx) => {
   // ------------------------------------------------------------------ the layer
   const mix6 = createMix();
   const surge = createSurge();
+  const strobe = { since: STROBE_LIVE_S };
   const seenPeak = { peak: 0 };
   const state = {
     seed: null, first: null, terrain: null, spawnAt: -1e9, erupts: 0, eruptsAt: 0, sparksAt: 0, sparkSeq: 0,
-    members: [], eruptions: 0, spinWas: 0, kinds: null,
+    members: [], eruptions: 0, spinWas: 0, kinds: null, forced: null, world: 0,
   };
+  ctx.beacons = state; // 0.43.0 1.4 hook (read by layers/post.js for the blackout)
 
   /** Place the clusters of the window the camera is in and send them to the passes. */
-  function place(seed, z) {
+  function place(seed, z, world = state.world) {
     const terrain = terrainOf(ctx);
     const cells = cellsAt(z);
-    // the world's four kinds: a function of the seed and the world's index (0 here, the start of
-    // the seed's flight), so a seed's frame never depends on what the page built before it
-    state.kinds = worldKinds(seed, 0);
+    // the world's four kinds: a function of the seed and the world's index (0 at a seed's start
+    // and in a still), so a seed's frame never depends on what the page built before it
+    state.kinds = kindsFor(state.forced ?? ASKED?.beacon ?? null, seed, world);
+    state.world = world;
     state.seed = seed;
     state.first = cells[0];
     state.terrain = ctx.terrain;
@@ -1061,10 +1300,18 @@ export const beaconsLayer = (ctx) => {
       for (const key of ['sK', 'sN', 'sH', 'sD', 'sU']) bu[key].value = 0;
       mix6.reset();
       surge.reset();
+      strobe.since = STROBE_LIVE_S;
       seenPeak.peak = 0;
       Object.assign(state, { spawnAt: -1e9, eruptsAt: 0, sparksAt: 0, pendingSpawn: false });
       state.clear = true;
-      place(seed, state.cam ?? 0);
+      place(seed, state.cam ?? 0, 0);
+    },
+
+    /** Keep one kind (a name of `KIND_NAMES`) on, or all the world's again with null: the clusters
+     * are placed anew. The address's `beacon:<kind>` word is the same. */
+    force(name) {
+      state.forced = name;
+      place(state.seed ?? 0, state.cam ?? 0);
     },
 
     /** Start an eruption at (`x`, `z`): the heights table from the terrain, and the spawn pass. */
@@ -1092,8 +1339,9 @@ export const beaconsLayer = (ctx) => {
       const events = eventsOf(ctx, frame, seenPeak);
       // the window of cells follows the camera; a new seed or terrain places it again
       const first = cellsAt(cam.z)[0];
-      if (frame.seed !== state.seed || first !== state.first || ctx.terrain !== state.terrain) {
-        place(frame.seed ?? state.seed ?? 0, cam.z);
+      const world = worldOf(frame);
+      if (needsPlace(state, { seed: frame.seed, first, terrain: ctx.terrain, world })) {
+        place(frame.seed ?? state.seed ?? 0, cam.z, world);
       }
       bu.kk.value = calm ? 0.3 : groove.kick;
       bu.sn.value = calm ? 0.3 : groove.snare;
@@ -1101,6 +1349,7 @@ export const beaconsLayer = (ctx) => {
       bu.dn.value = calm ? 0 : groove.down;
       bu.E.value = groove.energy;
       bu.bt.value = groove.beat;
+      bu.lv.value = strobeLive(strobe, dt, events) ? 1 : 0;
       bu.bp.value = groove.bar;
       bu.kn.value = groove.kn;
       bu.sqn.value = groove.sn;

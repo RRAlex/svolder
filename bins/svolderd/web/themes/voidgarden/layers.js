@@ -5,19 +5,31 @@
 // dispose() }` (layers/*.js); this module makes the context (the vendored namespaces, the shared
 // shading `lib` and `sprites`, the capability bag, the uniform block, the audio buffers, the scene
 // and the camera), builds the layers in order under the scene, moves the camera and the uniforms
-// from the rig each frame, and hides a layer the bisect switches turned off.
+// from the rig each frame, and hides a layer the bisect switches turned off or the world on show hides
+// (worlds/index.js: `ctx.world` holds the land's hooks, the world's body is built after the layers).
 //
-//   createLayers(gpu, { off, seed })   -> `{ ctx, list, build(seed), update(frame), setOff(names),
-//                                          refit(), draw(), readStats(target), dispose() }`
+//   createLayers(gpu, { off, seed, kind, world })
+//                                      -> `{ ctx, list, build(seed, kind), update(frame), setOff(names),
+//                                          refit(), draw(), readStats(target), dispose(), seed, asked, world,
+//                                          builds, hiddenByWorld }`
+//                                          (`kind` the world kind built, ground by default; `world` a kind that
+//                                          every build takes instead: the address's `world:<kind>`; `asked` the
+//                                          kind the last build was asked for, `world` the kind it shows, `builds`
+//                                          how many builds there have been)
+//   needsBuild(view, seed, kind)       whether layers whose `seed` and `asked` are `view`'s must be built again
+//                                      for `seed` and `kind` (the scene's check each step: a forced `world:<kind>`
+//                                      shows that kind whatever is asked, so the kind asked is what it compares)
 //   ORDER                             the layer names, in the order they are built and drawn
 //   BACKDROP                          the layers drawn at the budget's share of the resolution
 //   frameStats(pixels, w, h)          the statistics of a small readback
 
 import { createLib } from './tsl/lib.js';
 import { createSprites } from './tsl/sprite.js';
+import { createWorldRuntime } from './worlds/index.js';
 import { beaconsLayer } from './layers/beacons.js';
 import { floraLayer } from './layers/flora.js';
 import { heroLayer } from './layers/hero.js';
+import { journeyCoverLayer } from './layers/journey-cover.js'; // 0.43.0 L2.3 hook
 import { landLayer } from './layers/land.js';
 import { marksLayer } from './layers/marks.js';
 import { objectsLayer } from './layers/objects.js'; // 0.41.0 3.4 hook
@@ -26,6 +38,7 @@ import { postLayer } from './layers/post.js';
 import { riverLayer } from './layers/river.js';
 import { skyLayer } from './layers/sky.js';
 import { BACK_LAYER } from './tsl/post.js';
+import { FOV_MAX } from './motion.js'; // 0.43.0 L2.11 hook
 
 /** The night the scene is drawn on (the page's own ground, #030406). */
 const GROUND = '#030406';
@@ -35,6 +48,7 @@ const FACTORIES = [
   ['sky', skyLayer], ['land', landLayer], ['river', riverLayer], ['flora', floraLayer],
   ['beacons', beaconsLayer], ['hero', heroLayer], ['particles', particlesLayer],
   ['marks', marksLayer], ['objects', objectsLayer], // 0.41.0 3.4 hook
+  ['cover', journeyCoverLayer], // 0.43.0 L2.3 hook
   ['post', postLayer],
 ];
 
@@ -45,14 +59,19 @@ export const ORDER = FACTORIES.map(([name]) => name);
  * pass); the hero, the beacons and the particles are drawn at the canvas's own. */
 export const BACKDROP = Object.freeze(['sky', 'land', 'river', 'flora']);
 
-/** Move `camera` to the rig's `cam`. */
-function aimCamera(camera, cam) {
+/** Whether layers (`view`: their `seed` and the kind `asked` of their last build) must be built again. */
+export const needsBuild = (view, seed, kind) => seed !== view.seed || kind !== (view.asked ?? view.world);
+
+/** Move `camera` to the rig's `cam` (a frame's final camera: a journey or the timewarp may have widened the rig's
+ * lens): the lens never opens past `FOV_MAX`, which the lens and hole maths read. */
+export function aimCamera(camera, cam) {
   camera.position.set(cam.x, cam.y, cam.z);
   camera.up.set(0, 1, 0);
   camera.lookAt(cam.lookX, cam.lookY, cam.lookZ);
   camera.rotateZ(cam.roll);
-  if (Math.abs(camera.fov - cam.fov) > 0.01 || camera.aspect !== cam.aspect) {
-    camera.fov = cam.fov;
+  const fov = Math.min(cam.fov, FOV_MAX); // 0.43.0 L2.11 hook
+  if (Math.abs(camera.fov - fov) > 0.01 || camera.aspect !== cam.aspect) {
+    camera.fov = fov;
     camera.aspect = cam.aspect;
     camera.updateProjectionMatrix();
   }
@@ -98,7 +117,9 @@ export function frameStats(pixels, w, h) {
  * The layers on `gpu` (gpu.js), built for `seed`. `off` is the set of layer names the bisect
  * switches turned off (a hidden layer is not updated).
  */
-export function createLayers(gpu, { off = new Set(), seed = 0 } = {}) {
+export function createLayers(gpu, {
+  off = new Set(), seed = 0, kind = 'ground', world = null,
+} = {}) {
   const { T, S } = gpu;
   const lib = createLib(T, S, gpu.tier);
   const sprites = createSprites(T, S, lib);
@@ -112,6 +133,7 @@ export function createLayers(gpu, { off = new Set(), seed = 0 } = {}) {
     audio: lib.audio(), terrain: null,
     render: null,
   };
+  const worlds = createWorldRuntime(ctx);
   const factories = FACTORIES.map(([, factory]) => factory);
   const list = factories.map((factory) => factory(ctx));
   for (const layer of list) {
@@ -119,27 +141,59 @@ export function createLayers(gpu, { off = new Set(), seed = 0 } = {}) {
     scene.add(layer.object);
     if (BACKDROP.includes(layer.name)) layer.object.traverse((o) => o.layers.set(BACK_LAYER));
   }
-  let hidden = new Set(off);
+  let userOff = new Set(off);
+  let hidden = userOff;
   let seeded = null;
+  let shown = 'ground';
+  let asked = 'ground';
+  let builds = 0;
+  // what the world on show is handed each frame (rewritten in place)
+  const worldFrame = {};
+  /** The layers hidden: the bisect switches' and the world's. */
+  const hide = () => {
+    hidden = new Set(userOff);
+    for (const name of worlds.off) hidden.add(name);
+    for (const layer of list) if (layer.object) layer.object.visible = !hidden.has(layer.name);
+    for (const layer of list) if (hidden.has(layer.name)) layer.hide?.(); // 0.43.0 3.11 hook (a layer lets go of what it published)
+  };
 
   const api = {
     ctx,
     list,
     get seed() { return seeded; },
+    /** The kind of the world built (the forced one when the address forces one). */
+    get world() { return shown; },
+    /** The kind the last build was asked for. */
+    get asked() { return asked; },
+    /** How many builds there have been. */
+    get builds() { return builds; },
+    /** The layer names the world on show hides. */
+    get hiddenByWorld() { return worlds.off; },
+    /** Whether the world on show draws its own effects, and the lenses the post chain drew at once (the budget's
+     * VJ rungs: scene-wire.js `drewOf`). */
+    get worldEffects() { return worlds.effects; },
+    get lensesDrawn() { return ctx.chain?.lenses ?? 0; },
 
-    /** Place everything the seed places. */
-    build(next) {
+    /** Place everything the seed places, then the world of kind `next` (`world`'s, when the address forces
+     * one). */
+    build(next, nextKind = 'ground') {
       seeded = next;
+      asked = nextKind;
+      builds++;
+      shown = world ?? nextKind;
       // a new world starts with no hero placed: the hero publishes it again in its first update, so
       // no layer reads the place of another world's last frame
       ctx.hero = null;
+      worlds.select(shown);
       for (const layer of list) layer.build(next);
+      worlds.build(next);
+      hide();
     },
 
     /** The bisect switches: the names of the layers to leave out. */
     setOff(names) {
-      hidden = new Set(names);
-      for (const layer of list) if (layer.object) layer.object.visible = !hidden.has(layer.name);
+      userOff = new Set(names);
+      hide();
     },
 
     /** One frame: the camera and the uniforms from the rig (`frame.cam`, `frame.u`), then each
@@ -147,6 +201,12 @@ export function createLayers(gpu, { off = new Set(), seed = 0 } = {}) {
     update(frame) {
       aimCamera(camera, frame.cam);
       lib.setUniforms(ctx.u, frame.u, frame.palette ?? null);
+      if (worlds.kind !== 'ground') {
+        Object.assign(worldFrame, frame);
+        worldFrame.camera = camera;
+        worldFrame.caps = gpu.caps;
+        worlds.update(worldFrame);
+      }
       for (const layer of list) {
         if (!hidden.has(layer.name)) layer.update({ ...frame, camera, caps: gpu.caps });
       }
@@ -176,10 +236,11 @@ export function createLayers(gpu, { off = new Set(), seed = 0 } = {}) {
     },
 
     dispose() {
+      worlds.dispose();
       for (const layer of list) layer.dispose();
     },
   };
-  api.build(seed);
+  api.build(seed, kind);
   // the switches the page was opened with hide their layers from the first frame
   api.setOff(off);
   return api;

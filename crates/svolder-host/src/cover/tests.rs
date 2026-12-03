@@ -271,6 +271,63 @@ fn the_first_cache_root_with_the_cover_wins_and_a_missing_root_is_skipped() {
     assert_eq!(got.unwrap().mime, "image/jpeg");
 }
 
+/// `ART` with its size code `b273` replaced by `code`.
+fn art_at(code: &str) -> String {
+    ART.replace("b273", code)
+}
+
+fn put_entry(cache: &Path, url: &str, body: &[u8]) {
+    let file = cache.join(format!("{}_0", spotify_cache_name(url)));
+    std::fs::write(file, cache_file(&spotify_key(url), body)).unwrap();
+}
+
+#[test]
+fn a_cover_cached_at_another_size_is_read_when_the_named_size_is_missing() {
+    let cache = scratch("spotify-size");
+    put_entry(&cache, &art_at("e1a3"), JPEG);
+    let got = cover(ART, &places(&[], &[&cache]));
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(got.expect("a cover").bytes, JPEG);
+}
+
+#[test]
+fn the_named_size_wins_over_another_one() {
+    let cache = scratch("spotify-both");
+    put_entry(&cache, &art_at("e1a3"), JPEG);
+    put_entry(&cache, ART, PNG);
+    let got = cover(ART, &places(&[], &[&cache]));
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(got.expect("a cover").bytes, PNG);
+}
+
+#[test]
+fn an_id_that_is_not_an_album_cover_has_no_other_sizes() {
+    let cache = scratch("spotify-other");
+    let hash = "dabb260cf41a2fbb2c842787";
+    let url = format!("https://i.scdn.co/image/ab67616e0000b273{hash}");
+    let other = format!("https://i.scdn.co/image/ab67616e0000e1a3{hash}");
+    put_entry(&cache, &other, PNG);
+    // An album id with a short hash is not one either.
+    let short = "https://i.scdn.co/image/ab67616d0000b273dabb";
+    put_entry(&cache, &short.replace("b273", "e1a3"), PNG);
+    let got = (
+        cover(&url, &places(&[], &[&cache])),
+        cover(short, &places(&[], &[&cache])),
+    );
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert!(got.0.is_none() && got.1.is_none());
+}
+
+#[test]
+fn a_candidate_that_is_not_a_picture_is_skipped_for_the_next() {
+    let cache = scratch("spotify-skip");
+    put_entry(&cache, &art_at("e1a3"), b"<html>not a picture</html>");
+    put_entry(&cache, &art_at("aa54"), PNG);
+    let got = cover(ART, &places(&[], &[&cache]));
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(got.expect("a cover").bytes, PNG);
+}
+
 /// An id that is more than letters and digits (a path, an escape) never reaches the cache,
 /// even where a well-formed entry sits under the name its address would give.
 #[test]

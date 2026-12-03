@@ -12,7 +12,7 @@
 //                          height(x, z, oct = 5), heightWith(ref, x, z, oct), riverX(z),
 //                          riverS(z) }`
 //   SEGMENT, WATER_LEVEL   the distance between two worlds along z, the water's height (0)
-//   ARCHETYPES, FLORA, WATER   the world tables
+//   ARCHETYPES, LANDS      the world tables (the flora and water tables: flora-kinds.js, water-kinds.js)
 //   terrainNodes(ctx)      the same function in TSL (`riverX`, `riverS`, `height(oct)`) and its
 //                          world uniforms
 //   landLayer(ctx)         the layer factory: sets `ctx.terrain = { height, riverX }` and
@@ -21,9 +21,11 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { grooveOf } from '../tsl/post.js';
+import { CLASSIC, LAND_ROWS, NEW_SHARE } from './flora-kinds.js';
 import { createLandCache } from './land-cache.js';
+import { CELL_CLEAR, cellNodes, cellShapes } from './land-types.js'; // 0.43.0 2.2b hook
 import {
-  LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedLand, createMorph, createWall,
+  ARCH_WORDS, FORM_WORDS, LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedArch, askedLand, askedGround, createMorph, createWall,
 } from './land-morph.js';
 import { shading } from './sky.js';
 
@@ -65,7 +67,26 @@ export const ARCHETYPES = Object.freeze([
     0.95], wf: 0.6 },
   { name: 'fjord', a: [0.3, 0.2, 0, 0.4], b: [0.9, 1, 0, 0.004], c: [0.8, 0.3, 0.4, 0.55],
     wf: 0.7 },
+  // the later rows (ids 10 on, drawn by ARCH_SHARE): the same terms in other proportions
+  { name: 'twin rivers', a: [1, 0.25, 0, 0.1], b: [0.25, 0, 0.8, 0.007], c: [0.1, 0.2, 0.3, 0.8],
+    wf: 0.4 },
+  { name: 'tablelands', a: [0.3, 0.5, 0.8, 0], b: [0.5, 0, 3, 0.004], c: [0.4, 0.3, 0.9, 0.3],
+    wf: 0.6 },
+  { name: 'lake district', a: [0.6, 1.3, 0, 0.6], b: [0, 0, 0, 0.006], c: [0, 0.1, 0.3, 0.85],
+    wf: 0.3 },
+  { name: 'badlands', a: [0.3, 0.1, 0.6, 0], b: [0.8, 0, 2.5, 0.004], c: [0.9, 0.6, 0.8, 0.2],
+    wf: 0.3 },
+  { name: 'sea cliffs', a: [0.3, 0.3, 0, 0.5], b: [0.6, 1, 1.5, 0.004], c: [0.3, 0.2, 1, 0.4],
+    wf: 0.8 },
+  { name: 'needle range', a: [0.3, 0, 0, 0.05], b: [0.7, 0, 2, 0.005], c: [0.5, 1, 0.5, 0.5],
+    wf: 0.7 },
 ]);
+
+/** The archetypes the bag draws (the first ten); a world takes one of the later rows in place of
+ * the bag's pick by this chance (one in sixteen each), from a stream of its own, so every world that
+ * keeps its pick is the one the ten drew. */
+const ARCH_BAG = 10;
+const ARCH_SHARE = (ARCHETYPES.length - ARCH_BAG) / ARCHETYPES.length;
 
 /** The land types, one per world from the seed (the archetype's shape under it): `d` the weights of
  * dunes, ice shelves, floating islands and blocks (read by the height), `m` the weights of the art
@@ -85,30 +106,121 @@ export const LANDS = Object.freeze([
   { name: 'contour lines', word: LAND_WORDS[7], d: [0, 0, 0, 0], m: [0, 1, 0, 0] },
   { name: 'blocks', word: LAND_WORDS[8], d: [0, 0, 0, 1], m: [0, 0, 0, 0] },
   { name: 'glyph field', word: LAND_WORDS[9], d: [0, 0, 0, 0], m: [0, 0, 1, 0] },
+  // the cell types (land-types.js): `e` = crater, crystal, coral, lava; `f` = salt, city, voxel, ribbon
+  { name: 'crater field', word: LAND_WORDS[10], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [1, 0, 0, 0] },
+  { name: 'crystal', word: LAND_WORDS[11], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 1, 0, 0] },
+  { name: 'coral', word: LAND_WORDS[12], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 0, 1, 0] },
+  { name: 'lava fields', word: LAND_WORDS[13], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 0, 0, 1] },
+  { name: 'salt flats', word: LAND_WORDS[14], d: [0, 0, 0, 0], m: [0, 0, 0, 0], f: [1, 0, 0, 0] },
+  { name: 'city grid', word: LAND_WORDS[15], d: [0, 0, 0, 0], m: [0, 0, 0, 0], f: [0, 1, 0, 0] },
+  { name: 'voxel', word: LAND_WORDS[16], d: [0, 0, 0, 0], m: [0, 0, 0, 0], f: [0, 0, 1, 0] },
+  { name: 'ribbon ridges', word: LAND_WORDS[17], d: [0, 0, 0, 0], m: [0, 0, 0, 0], f: [0, 0, 0, 1] },
 ]);
 
 /** The ids of the land types a seed draws from: plain three times, so a world is often as the
  * archetype made it. */
 const LAND_BAG = Object.freeze([0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
+/** The cell types (ids 10 on): a world swaps its pick for one of them by this chance, from a bag
+ * and a stream of their own, so every world that keeps its pick is the one the ten types drew. */
+const CELL_BAG = Object.freeze([10, 11, 12, 13, 14, 15, 16, 17]);
+const CELL_SHARE = 0.38;
+
 /** The id of the land type a `?vg-debug=land:<word>` names, or -1. */
 export const landOfWord = (word) => LANDS.findIndex((l) => l.word === word);
 
-/** The tree pairs: share of kind A, kind A, kind B (the shore kind), size. Kinds: 0 pine,
- * 1 cypress, 2 broadleaf, 3 bare, 4 palm, 5 crystal, 6 willow. */
-export const FLORA = Object.freeze([
-  { name: 'pine forest', f: [0.85, 0, 6, 1] }, { name: 'cypress groves', f: [0.8, 1, 2, 1.05] },
-  { name: 'broadleaf wood', f: [0.85, 2, 6, 0.95] }, { name: 'winter woods', f: [0.6, 3, 0, 1] },
-  { name: 'palm shore', f: [0.55, 2, 4, 1] }, { name: 'crystal grove', f: [0.6, 5, 3, 1] },
-  { name: 'willow banks', f: [0.7, 0, 6, 1] }, { name: 'mixed wood', f: [0.55, 0, 2, 1] },
-  { name: 'dead pines', f: [0.65, 3, 1, 1.05] },
+/** The archetype's id of a debug word (`arch:<word>`), or -1. */
+export const archOfWord = (word) => ARCH_WORDS.indexOf(word);
+
+/** The ground's forms, one per seed (what the river is to the flight): `follow` the river under the flight line
+ * (the land as it was), `offset` the river 45 to 100 units to a side of the line, `away` a river that swings 140
+ * to 260 units off the line and back, `plains` no river and low open country, `open` no river and rolling country
+ * with a dry valley or a ridge under the line, `lake` the river opening into lakes under the line. `share` is the
+ * chance of the form (they sum to 1). */
+export const FORMS = Object.freeze([
+  { name: 'follow', word: FORM_WORDS[0], share: 0.15 },
+  { name: 'offset', word: FORM_WORDS[1], share: 0.15 },
+  { name: 'away', word: FORM_WORDS[2], share: 0.2 },
+  { name: 'plains', word: FORM_WORDS[3], share: 0.15 },
+  { name: 'open', word: FORM_WORDS[4], share: 0.2 },
+  { name: 'lake', word: FORM_WORDS[5], share: 0.15 },
 ]);
 
-/** The water styles: chop, flow, dark horizon, glow. */
-export const WATER = Object.freeze([
-  { name: 'mirror', w: [0.3, 0.4, 1, 0] }, { name: 'choppy', w: [1.4, 1.2, 0.6, 0] },
-  { name: 'glass river', w: [0.6, 0.8, 0.9, 0] }, { name: 'glowing', w: [0.7, 0.6, 0.8, 1] },
-]);
+/** The id of the form a `?vg-debug=ground:<word>` names, or -1. */
+export const formOfWord = (word) => FORMS.findIndex((f) => f.word === word);
+
+/** Whether the ground of `seed` has water under its flight line: its form (as the address's `ground:<form>` forces
+ * it) is `follow` or `lake`. A dive into the river starts and ends only there. */
+export function wetLine(seed) {
+  const word = askedGround(globalThis.location?.search);
+  const name = formOf(seed, word ? formOfWord(word) : -1).name;
+  return name === 'follow' || name === 'lake';
+}
+
+/** The ground forms' numbers: the `away` swing's spatial frequency, the lakes' noise frequency, the half-width,
+ * ridge height and floor height of the dry valley or ridge under the flight line, the cut of the relief at
+ * `flat` 1, the half-width of the low country along the flight line. */
+const AWAY_F = 0.0013;
+const LAKE_F = 0.0016;
+const GL_W = 30;
+/** The probes of the ground level under the flight line, and their spacing. */
+const GROUND_PROBES = 9;
+const GROUND_STEP = 10;
+const GL_RIDGE = 6;
+const GL_FLOOR = 1.4;
+const FLAT_CUT = 0.95;
+const COR_W = 95;
+const TAME_CUT = 1;
+
+/** The form of `seed`: its own stream, so no other draw of the seed moves. `{ id, name, off, away, awayPh,
+ * flat, lake, gl, none, reach, cor }`: the channel's offset and swing (and the swing's phase), the relief's cut, the lakes'
+ * widening, the flight line's feature (-1 a dry valley, 1 a ridge, 0 none) and whether the ground has no river
+ * (the ground stands `reach` of the way up the valley wall's rise). `force` is a form's id or -1. */
+export function formOf(seed, force = -1) {
+  const r = mulberry(hashStr(`rf${seed}`));
+  const u = r();
+  const side = r() < 0.5 ? -1 : 1;
+  const a = r();
+  const b = r();
+  const c = r();
+  let id = 0;
+  if (force >= 0) id = force;
+  else {
+    let acc = 0;
+    id = FORMS.length - 1;
+    for (let i = 0; i < FORMS.length; i++) {
+      acc += FORMS[i].share;
+      if (u < acc) { id = i; break; }
+    }
+  }
+  const f = {
+    id, name: FORMS[id].name, off: 0, away: 0, awayPh: 0, flat: 0, lake: 0, gl: 0, none: 0, reach: 0, cor: 0,
+  };
+  const pick = (v) => Math.floor(v * 3) - 1;
+  if (f.name === 'offset') {
+    f.off = side * (45 + a * 55);
+    f.cor = 0.8;
+    f.gl = pick(b);
+  } else if (f.name === 'away') {
+    f.away = side * (140 + a * 120);
+    f.awayPh = b * TAU;
+    f.cor = 0.8;
+    f.gl = pick(c);
+  } else if (f.name === 'plains') {
+    f.none = 1;
+    f.reach = 0.3;
+    f.flat = 0.82 + a * 0.1;
+  } else if (f.name === 'open') {
+    f.none = 1;
+    f.reach = 0.5;
+    f.flat = 0.35 + a * 0.25;
+    f.cor = 0.5;
+    f.gl = b < 0.5 ? -1 : 1;
+  } else if (f.name === 'lake') {
+    f.lake = 7 + a * 7;
+  }
+  return f;
+}
 
 /** The next of `list` from a shuffled bag (`bag` is refilled when empty), never `avoid` right after
  * it. */
@@ -125,6 +237,7 @@ function bagNext(bag, list, rng, avoid) {
   return bag.shift();
 }
 
+const ZERO4 = Object.freeze([0, 0, 0, 0]);
 const indices = (n) => Array.from({ length: n }, (_, i) => i);
 
 const NO_EVENTS = Object.freeze([]);
@@ -191,35 +304,69 @@ const RIVER_F = Object.freeze([0.0105, 0.023, 0.0047]);
  * the noise's lattice hash: the integer one the GPU reproduces bit for bit, or a stand-in (the node
  * proof hands in the reference terrain's float hash to compare against its heights).
  */
-export function createTerrain(seed, { hash = latticeHash, lands = true, forceLand = -1 } = {}) {
+export function createTerrain(seed, {
+  hash = latticeHash, lands = true, forceLand = -1, forceForm = -1, forceArch = -1, newTypes = true,
+} = {}) {
   const r = mulberry(hashStr(`rv${seed}`));
   const riv = [r() * TAU, r() * TAU, r() * TAU, 16 + r() * 12];
   const ter = [1 / (34 + r() * 10), 24 + r() * 10, 26 + r() * 12, 4.6 + r() * 2];
   const ter2 = [0, 12 + r() * 8, 3 + r() * 40, 0];
-  const params = { riv, rivF: RIVER_F, ter, ter2 };
+  // the ground's form (`lands: false` is the reference terrain: the river under the flight line)
+  const form = formOf(seed, lands ? forceForm : 0);
+  const params = { riv, rivF: RIVER_F, ter, ter2, form };
   const archBag = [];
-  const archIds = indices(ARCHETYPES.length);
-  const floraIds = indices(FLORA.length);
+  const archIds = indices(ARCH_BAG);
+  const floraIds = indices(CLASSIC);
   const first = bagNext(archBag, archIds, r, -1);
   const make = (arch, rng, flora) => {
     const A = ARCHETYPES[arch];
     const b = A.b.slice();
     if (A.b[1]) b[1] = rng() < 0.5 ? -1 : 1;
     return {
-      arch, name: A.name, a: A.a.slice(), b, c: A.c.slice(), wf: A.wf, flora, land: 0,
-      landName: LANDS[0].name, d: [0, 0, 0, 0], m: [0, 0, 0, 0],
+      arch, archBase: arch, name: A.name, a: A.a.slice(), b, c: A.c.slice(), wf: A.wf, flora, land: 0,
+      landName: LANDS[0].name, d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 0, 0, 0], f: [0, 0, 0, 0],
     };
+  };
+  // the later archetypes: a chance, a row and a coast side drawn in every world from their own
+  // stream; `archOf` is the row a world takes (-1: the bag's), `withArch` puts it in an entry
+  const archSwap = mulberry(hashStr(`ra${seed}`));
+  const archOf = (before) => {
+    const take = archSwap();
+    const which = archSwap();
+    if (lands && forceArch >= 0) return forceArch;
+    if (!lands || !newTypes || take >= ARCH_SHARE) return -1;
+    const n = ARCHETYPES.length - ARCH_BAG;
+    const i = Math.floor(which * n);
+    return ARCH_BAG + (ARCH_BAG + i === before ? (i + 1) % n : i);
+  };
+  const withArch = (e, id) => {
+    const side = archSwap() < 0.5 ? -1 : 1;
+    if (id < 0) return e;
+    const A = ARCHETYPES[id];
+    e.arch = id;
+    e.name = A.name;
+    e.a = A.a.slice();
+    e.b = A.b.slice();
+    if (A.b[1]) e.b[1] = side;
+    e.c = A.c.slice();
+    e.wf = A.wf;
+    return e;
   };
   // the land type: its own stream and bag, so the archetypes and trees a seed draws stay as they
   // were; `lands: false` is the plain archetype (the reference terrain's)
   const landRng = mulberry(hashStr(`rl${seed}`));
   const landBag = [];
+  const cellRng = mulberry(hashStr(`rc${seed}`));
+  const cellBag = [];
+  let basePrev = -1;
   const landOf = (e, id) => {
     const L = LANDS[id];
     e.land = id;
     e.landName = L.name;
     e.d = L.d.slice();
     e.m = L.m.slice();
+    e.e = (L.e ?? ZERO4).slice();
+    e.f = (L.f ?? ZERO4).slice();
     const o = L.over;
     if (o) {
       if (o.a1 !== undefined) e.a[1] = o.a1;
@@ -230,9 +377,28 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
     }
     return e;
   };
+  // the later flora rows: a world takes one in place of the bag's pair, from a stream of its own, so
+  // the bag's picks (and the plain reference terrain's) stay as they were
+  const floraSwap = mulberry(hashStr(`rf${seed}`));
+  // (the dry-land rows only: kelp is the water's; never the row the world before took)
+  const swapFlora = (base, before = -1) => {
+    const take = floraSwap();
+    const which = floraSwap();
+    if (!lands || take >= NEW_SHARE) return base;
+    const i = Math.floor(which * LAND_ROWS.length);
+    const row = LAND_ROWS[i];
+    return row === before ? LAND_ROWS[(i + 1) % LAND_ROWS.length] : row;
+  };
+  // the ten types' stream is drawn as it always was (`basePrev` is its own last pick); the cell
+  // stream draws a chance and a type in every world, so both stay a function of the seed alone
   const drawLand = (avoid) => {
     if (forceLand >= 0) return forceLand;
-    return lands ? bagNext(landBag, LAND_BAG, landRng, avoid) : 0;
+    if (!lands) return 0;
+    const base = bagNext(landBag, LAND_BAG, landRng, basePrev);
+    basePrev = base;
+    const swap = cellRng() < CELL_SHARE;
+    const cell = bagNext(cellBag, CELL_BAG, cellRng, avoid);
+    return newTypes && swap && cell !== avoid ? cell : base;
   };
   // the first two entries draw as the first world does: the side behind, the tree pair, the side
   // ahead; both take the second tree pair of the bag
@@ -240,8 +406,13 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
   const sideBehind = make(first, r, 0);
   const pair = bagNext(floraBag, floraIds, r, 0);
   const sideAhead = make(first, r, 0);
-  sideBehind.flora = bagNext(floraBag, floraIds, r, pair);
+  sideBehind.floraBase = bagNext(floraBag, floraIds, r, pair);
+  sideBehind.flora = swapFlora(sideBehind.floraBase);
+  sideAhead.floraBase = sideBehind.floraBase;
   sideAhead.flora = sideBehind.flora;
+  const firstArch = archOf(-1);
+  withArch(sideBehind, firstArch);
+  withArch(sideAhead, firstArch);
   const firstLand = drawLand(-1);
   landOf(sideBehind, firstLand);
   landOf(sideAhead, firstLand);
@@ -255,9 +426,13 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
     const k = m < chain.length || m < 2 + LAP ? m : 2 + ((m - 2) % LAP);
     while (chain.length <= k) {
       const prev = chain[chain.length - 1];
-      const arch = bagNext(archBag, archIds, next, prev.arch);
-      chain.push(landOf(make(arch, next, bagNext(nextFlora, floraIds, next, prev.flora)),
-        drawLand(prev.land)));
+      const arch = bagNext(archBag, archIds, next, prev.archBase);
+      const base = bagNext(nextFlora, floraIds, next, prev.floraBase);
+      const e = make(arch, next, base);
+      e.floraBase = base;
+      e.flora = swapFlora(base, prev.flora);
+      withArch(e, archOf(prev.arch));
+      chain.push(landOf(e, drawLand(prev.land)));
     }
     return chain[k];
   }
@@ -273,11 +448,14 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
   const ar3 = [0, 0, 0, 0];
   const ar4 = [0, 0, 0, 0];
   const ar5 = [0, 0, 0, 0];
+  const ar6 = [0, 0, 0, 0]; // 0.43.0 2.2b hook
+  const ar7 = [0, 0, 0, 0];
   // the drift's knobs (land-morph.js), rounded to 1 / MORPH_Q: the land cache redraws on a change
   const mo = [0, 0, 0, 0];
   const morph = { v: mo, key: 0, n: 0 };
   const nz = [0, 0, 0];
   const lo = [0, 0, 0];
+  const cellNoise = (px, py) => noise2(px, py, lo, hash); // 0.43.0 2.2b hook
 
   function blend(ref, z) {
     const w = sst(ref.arZ + FLIP, ref.arZ - FLIP, z);
@@ -287,18 +465,39 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
       ar3[i] = lerp(ref.A.c[i], ref.B.c[i], w);
       ar4[i] = lerp(ref.A.d[i], ref.B.d[i], w);
       ar5[i] = lerp(ref.A.m[i], ref.B.m[i], w);
+      ar6[i] = lerp(ref.A.e[i], ref.B.e[i], w);
+      ar7[i] = lerp(ref.A.f[i], ref.B.f[i], w);
     }
   }
 
-  const riverXAt = (z) => riv[3] * (
+  /** The flight line over the ground: the river's winding before the form moves the channel off it. */
+  const groundXAt = (z) => riv[3] * (
     Math.sin(z * RIVER_F[0] + riv[0]) + 0.5 * Math.sin(z * RIVER_F[1] + riv[1])
     + 0.25 * Math.sin(z * RIVER_F[2] + riv[2])
   );
+  /** The channel's x: the flight line, moved by the form's offset and swing. */
+  const riverXAt = (z) => groundXAt(z) + form.off + form.away * Math.sin(z * AWAY_F + form.awayPh);
+  /** How far the lakes widen the channel at `z` (0 outside a lake). */
+  const lakeAt = (z, sz) => (form.lake > 0
+    ? form.lake * sst(0.52, 0.64, noise2(z * LAKE_F, sz * 2.3 + 9, lo, hash)) : 0);
+
+  /** The ground level the flight line runs over at `z`: the mean of the ground (never below the water) under the
+   * line over the stretch ahead, so the camera's look can be measured from it. 0 where the river is under the line. */
+  const groundYAt = (z) => {
+    if (!form.none && !form.off && !form.away && !form.gl) return 0;
+    let sum = 0;
+    for (let i = 0; i < GROUND_PROBES; i++) {
+      const zz = z - i * GROUND_STEP;
+      sum += Math.max(heightWith(refAt(zz), groundXAt(zz), zz, 3), 0);
+    }
+    return sum / GROUND_PROBES;
+  };
 
   /** The half-separation of the fork's two channels at `z` (0 where the river is one). */
   function riverSAt(ref, z) {
     blend(ref, z);
-    return ar[0] * ter[3] * 3.4 * sst(0.36, 0.68, noise2(z * ar2[3], ter2[2] * 1.7 + 3, lo, hash));
+    return ar[0] * ter[3] * 3.4 * sst(0.36, 0.68, noise2(z * ar2[3], ter2[2] * 1.7 + 3, lo, hash))
+      * (1 - form.none);
   }
 
   /** The terrain's height at (x, z) in `ref`'s blend with `oct` octaves of noise. */
@@ -307,12 +506,12 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
     const c = riverXAt(z);
     const s = riverSAt(ref, z);
     const dx = x - c;
-    const dr = Math.min(Math.abs(dx - s), Math.abs(dx + s));
+    const dr0 = Math.min(Math.abs(dx - s), Math.abs(dx + s));
     const isl = sst(s - 0.5 * ter[3], s - 1.5 * ter[3], Math.abs(dx))
       * sst(ter[3] * 1.1, ter[3] * 2.2, s);
     const reg = 0.65 + 0.6 * noise2(z * 0.0023, sz, lo, hash);
-    const amp = ter[1] * reg * (1 + 0.8 * ar2[0]);
-    const bw = ter[3] * (1 + ar[1] * 3);
+    const amp = ter[1] * reg * (1 + 0.8 * ar2[0]) * (1 - FLAT_CUT * form.flat);
+    const bw = ter[3] * (1 + ar[1] * 3) * (1 + lakeAt(z, sz));
     // blocks: the noise is read at the centre of a cell, so the ground steps in squares
     const qx = ar4[3] > 0.01 ? lerp(x, (Math.floor(x / BLOCK) + 0.5) * BLOCK, ar4[3]) : x;
     const qz = ar4[3] > 0.01 ? lerp(z, (Math.floor(z / BLOCK) + 0.5) * BLOCK, ar4[3]) : z;
@@ -333,18 +532,31 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
       px = nx;
     }
     const m = a * 0.62;
+    const wallTo = Math.max(ter[2] * reg * (1 + ar[1] * 1.5),
+      form.lake > 0 ? bw * 0.9 + ter[2] * reg * 0.5 : 0);
+    // no river: the ground stands at a fixed place on the valley wall's rise instead of at a distance from the channel
+    const dr = lerp(dr0, bw * 0.9 + (wallTo - bw * 0.9) * form.reach, form.none);
     const bank = sst(bw * 0.75, bw * 1.35, dr);
-    const wall = Math.pow(sst(bw * 0.9, ter[2] * reg * (1 + ar[1] * 1.5), dr), lerp(1, 0.5, ar2[0]))
+    let wall = Math.pow(sst(bw * 0.9, wallTo, dr), lerp(1, 0.5, ar2[0]))
       * (1 - 0.62 * isl);
+    // the flight line's own low country, where the river is not under it
+    let tame = form.none;
+    if (form.cor > 0) {
+      const cu = form.cor * sst(COR_W, 0, Math.abs(x - groundXAt(z)));
+      wall *= 1 - cu;
+      tame = Math.max(tame, cu);
+    }
     const mm = m - 0.2;
     const base = -1.5 + 2 * bank + amp * 0.35 * Math.pow(wall, 1.5) + ar2[2] * 8 * wall;
     const il = ar[3] * Math.max(noise2(x * 0.045 + sz + 5, z * 0.045 + sz + 5, lo, hash) - 0.52, 0)
       * 30 * (1 - wall * 0.7);
     let h = base + amp * 0.5 * (mm + Math.sqrt(mm * mm + 0.003)) * 1.25 * wall
       + il * (0.8 + 0.4 * m);
-    if (ar[2] > 0.01 && h > 1) {
+    // the low country has gentler steps and rifts (a stair of mesas under the flight line is not open country)
+    const terrace = ar[2] * (1 - TAME_CUT * tame);
+    if (terrace > 0.01 && h > 1) {
       const hs = h / 6;
-      h = lerp(h, 6 * (Math.floor(hs) + sst(0.55, 1, hs - Math.floor(hs))), ar[2]);
+      h = lerp(h, 6 * (Math.floor(hs) + sst(0.55, 1, hs - Math.floor(hs))), terrace);
     }
     if (Math.abs(ar2[1]) > 0.01) {
       h = lerp(h, -2 + il * 1.2, sst(bw * 1.5, bw * 6, dx * Math.sign(ar2[1])) * Math.abs(ar2[1]));
@@ -357,16 +569,20 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
       const rv = Math.abs(noise2(x * 0.0045 + z * 0.0012 + sz * 0.7 + 40,
         z * 0.0062 + sz * 0.7 + 40, lo, hash)
         - 0.5);
-      const rk = ar3[0] * sst(0.05, 0.022, rv) * sst(0.15, 0.6, wall);
+      const rk = ar3[0] * sst(0.05, 0.022, rv) * sst(0.15, 0.6, wall) * (1 - TAME_CUT * tame);
       h = lerp(h, -3.5 + rv * 20, rk);
     }
-    return shaped(h, x, z, wall, sz);
+    if (form.gl !== 0) {
+      const u = sst(GL_W, 0, Math.abs(x - groundXAt(z))) * bank;
+      h = form.gl > 0 ? h + GL_RIDGE * u : lerp(h, GL_FLOOR + 0.5 * m, u);
+    }
+    return shaped(h, x, z, x - groundXAt(z), wall, sz);
   }
 
-  /** The land type's shapes and the drift on `h`: dunes, ice shelves, floating islands, blocks, then
-   * the morph's ridges, flood and terrace steps. Each is skipped at a weight of zero (the GPU's
-   * twin skips it too). */
-  function shaped(hIn, x, z, wall, sz) {
+  /** The land type's shapes and the drift on `h`: dunes, ice shelves, floating islands, blocks, the
+   * cell types (`dg` the distance from the flight line), then the morph's ridges, flood and terrace
+   * steps. Each is skipped at a weight of zero (the GPU's twin skips it too). */
+  function shaped(hIn, x, z, dg, wall, sz) {
     let h = hIn;
     if (ar4[0] > 0.01) {
       const u = (x * 0.55 + z * 0.3) * 0.045
@@ -389,6 +605,7 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
       h = lerp(h, -3 + (top + 3) * mask, ar4[2] * wall);
     }
     if (ar4[3] > 0.01) h = lerp(h, Math.floor(h / BLOCK_H) * BLOCK_H, ar4[3]);
+    h = cellShapes(h, x, z, dg, wall, sz, ar6, ar7, hash, cellNoise); // 0.43.0 2.2b hook
     if (mo[0] > 0) {
       const rn = Math.abs(noise2(x * 0.01 + mo[3] * 0.1 + sz + 140, z * 0.01 + mo[3] * 0.04 + sz + 150,
         lo, hash) - 0.5);
@@ -414,6 +631,9 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
 
   return {
     seed,
+    /** The chain's key: the seed and the options that change its worlds or its ground form (the land
+     * cache's tiles are a function of it). */
+    key: `${seed}/${forceLand}/${forceForm}/${forceArch}/${+lands}/${+newTypes}`, // 0.43.0 2.2b hook
     params,
     entry,
     refAt,
@@ -433,6 +653,12 @@ export function createTerrain(seed, { hash = latticeHash, lands = true, forceLan
     },
     heightWith,
     riverX: riverXAt,
+    lakeAt: (z) => lakeAt(z, ter2[2]),
+    /** The flight line over the ground (the camera's, unless a world has its own) and its lift. */
+    groundX: groundXAt,
+    groundY: groundYAt,
+    flightX: groundXAt,
+    flightY: () => 0,
     riverS: (z) => riverSAt(refAt(z), z),
     /** The height at (x, z) with `oct` octaves of noise (the seam's five by default). */
     height: (x, z, oct = 5) => heightWith(refAt(z), x, z, oct),
@@ -546,8 +772,12 @@ export function terrainNodes(ctx) {
   const W = {
     riv: v4(), ter: v4(), ter2: v4(), arA: v4(), arB: v4(), ar2A: v4(), ar2B: v4(), ar3A: v4(),
     ar3B: v4(), ar4A: v4(), ar4B: v4(), ar5A: v4(), ar5B: v4(), mo: v4(), arZ: uniform(0),
+    fm: v4(), fm2: v4(), fm3: v4(),
+    ar6A: v4(), ar6B: v4(), ar7A: v4(), ar7B: v4(), // 0.43.0 2.2b hook
   };
-  const nodes = { W, lattice, nd2, forWorld: (world) => terrainFns(world, { S, sst, nd2 }) };
+  const nodes = { W, lattice, nd2, forWorld: (world) => terrainFns(world, {
+    S, sst, nd2, lattice,
+  }) };
   Object.assign(nodes, nodes.forWorld(W));
   return nodes;
 }
@@ -555,25 +785,32 @@ export function terrainNodes(ctx) {
 /** The terrain's functions of (x, z) on the world `W` (its numbers as nodes: the camera's
  * uniforms, or a tile's world picked per texel): `riverX`, `riverS`, `blend`, `zTerms`,
  * `heightFrom`, `height(oct)`. */
-function terrainFns(W, { S, sst, nd2 }) {
+function terrainFns(W, {
+  S, sst, nd2, lattice,
+}) {
   const {
-    Fn, If, float, vec2, mix, sin, abs, max, min, sign, step, floor, fract, pow, sqrt,
+    Fn, If, float, vec2, mix, sin, abs, max, min, sign, step, floor, fract, pow, sqrt, select,
   } = S;
-  const riverX = (z) => W.riv.w.mul(
+  const groundX = (z) => W.riv.w.mul(
     sin(z.mul(RIVER_F[0]).add(W.riv.x))
       .add(sin(z.mul(RIVER_F[1]).add(W.riv.y)).mul(0.5))
       .add(sin(z.mul(RIVER_F[2]).add(W.riv.z)).mul(0.25)),
   );
+  /** The channel's offset from the flight line at `z` (the form's offset and swing). */
+  const riverOff = (z) => W.fm.x.add(W.fm.y.mul(sin(z.mul(AWAY_F).add(W.fm2.x))));
+  const riverX = (z) => groundX(z).add(riverOff(z));
   /** The world's blend at `z`: `{ ar, ar2, ar3 }` as vec4 nodes. */
   const blend = (z) => {
     const w = sst(W.arZ.add(FLIP), W.arZ.sub(FLIP), z);
     return {
       ar: mix(W.arA, W.arB, w), ar2: mix(W.ar2A, W.ar2B, w), ar3: mix(W.ar3A, W.ar3B, w),
       ar4: mix(W.ar4A, W.ar4B, w), ar5: mix(W.ar5A, W.ar5B, w),
+      ar6: mix(W.ar6A, W.ar6B, w), ar7: mix(W.ar7A, W.ar7B, w), // 0.43.0 2.2b hook
     };
   };
   const riverSIn = (ar, ar2, z) => ar.x.mul(W.ter.w).mul(3.4)
-    .mul(sst(0.36, 0.68, nd2(vec2(z.mul(ar2.w), W.ter2.z.mul(1.7).add(3))).x));
+    .mul(sst(0.36, 0.68, nd2(vec2(z.mul(ar2.w), W.ter2.z.mul(1.7).add(3))).x))
+    .mul(float(1).sub(W.fm2.z));
   const riverS = (z) => {
     const { ar, ar2 } = blend(z);
     return riverSIn(ar, ar2, z);
@@ -586,20 +823,38 @@ function terrainFns(W, { S, sst, nd2 }) {
     const ar2 = b.ar2.toVar();
     const ar3 = b.ar3.toVar();
     const ar4 = b.ar4.toVar();
-    const c = riverX(z).toVar();
+    const ar6 = b.ar6.toVar(); // 0.43.0 2.2b hook
+    const ar7 = b.ar7.toVar();
+    const g0 = groundX(z).toVar();
+    const c = g0.add(W.fm.x).add(W.fm.y.mul(sin(z.mul(AWAY_F).add(W.fm2.x)))).toVar();
     const s = riverSIn(ar, ar2, z).toVar();
     const reg = nd2(vec2(z.mul(0.0023), W.ter2.z)).x.mul(0.6).add(0.65).toVar();
-    const amp = W.ter.y.mul(reg).mul(ar2.x.mul(0.8).add(1)).toVar();
-    const bw = W.ter.w.mul(ar.y.mul(3).add(1)).toVar();
-    return { ar, ar2, ar3, ar4, mo: W.mo, c, s, reg, amp, bw };
+    const amp = W.ter.y.mul(reg).mul(ar2.x.mul(0.8).add(1)).mul(float(1).sub(W.fm.z.mul(FLAT_CUT))).toVar();
+    // the lakes widen the channel, the wall's foot moves out with it
+    const lk = float(0).toVar();
+    If(W.fm.w.greaterThan(0), () => {
+      lk.assign(W.fm.w.mul(sst(0.52, 0.64, nd2(vec2(z.mul(LAKE_F), W.ter2.z.mul(2.3).add(9))).x)));
+    });
+    const bw = W.ter.w.mul(ar.y.mul(3).add(1)).mul(lk.add(1)).toVar();
+    const wallTo = max(W.ter.z.mul(reg).mul(ar.y.mul(1.5).add(1)),
+      bw.mul(0.9).add(W.ter.z.mul(reg).mul(0.5)).mul(step(0.0001, W.fm.w))).toVar();
+    return {
+      ar, ar2, ar3, ar4, ar6, ar7, mo: W.mo, c, s, reg, amp, bw, wallTo, g0,
+    };
   };
+  const cellTypes = cellNodes(S, { nd2, lattice });
   /** The height at (x, z) given the terms of z: `top` octaves of noise, or (with `oct` a float
-   * node) the first `oct` of them, the rest skipped, so a far pixel pays for fewer. */
-  const heightFrom = (x, z, zt, top, oct = null) => {
+   * node) the first `oct` of them, the rest skipped, so a far pixel pays for fewer. `cells` false
+   * leaves the cell types' block out of the graph (a height that only needs the relief). */
+  const heightFrom = (x, z, zt, top, oct = null, cells = true) => { // 0.43.0 2.2b hook
     const sz = W.ter2.z;
-    const { ar, ar2, ar3, ar4, mo, c, s, reg, amp, bw } = zt;
+    const {
+      ar, ar2, ar3, ar4, ar6, ar7, mo, c, s, reg, amp, bw, wallTo, g0,
+    } = zt;
     const dx = x.sub(c).toVar();
-    const dr = min(abs(dx.sub(s)), abs(dx.add(s))).toVar();
+    const dr0 = min(abs(dx.sub(s)), abs(dx.add(s)));
+    // no river: the ground stands at a fixed place on the wall's rise
+    const dr = mix(dr0, bw.mul(0.9).add(wallTo.sub(bw.mul(0.9)).mul(W.fm2.w)), W.fm2.z).toVar();
     const isl = sst(s.sub(W.ter.w.mul(0.5)), s.sub(W.ter.w.mul(1.5)), abs(dx))
       .mul(sst(W.ter.w.mul(1.1), W.ter.w.mul(2.2), s));
     // blocks: the noise is read at the centre of a cell, so the ground steps in squares
@@ -622,9 +877,16 @@ function terrainFns(W, { S, sst, nd2 }) {
     const m = a.mul(0.62).toVar();
     const bank = sst(bw.mul(0.75), bw.mul(1.35), dr);
     const wall = pow(
-      sst(bw.mul(0.9), W.ter.z.mul(reg).mul(ar.y.mul(1.5).add(1)), dr),
+      sst(bw.mul(0.9), wallTo, dr),
       mix(float(1), float(0.5), ar2.x),
     ).mul(float(1).sub(isl.mul(0.62))).toVar();
+    // the flight line's own low country, where the river is not under it
+    const tame = W.fm2.z.toVar();
+    If(W.fm3.x.greaterThan(0), () => {
+      const cu = W.fm3.x.mul(sst(COR_W, 0, abs(x.sub(g0))));
+      wall.mulAssign(float(1).sub(cu));
+      tame.assign(max(tame, cu));
+    });
     const mm = m.sub(0.2);
     const base = float(-1.5).add(bank.mul(2))
       .add(amp.mul(0.35).mul(pow(wall, 1.5))).add(ar2.z.mul(8).mul(wall));
@@ -641,7 +903,8 @@ function terrainFns(W, { S, sst, nd2 }) {
     // mesa terraces
     const hs = h.div(6);
     const terraced = float(6).mul(floor(hs).add(sst(0.55, 1, fract(hs))));
-    h.assign(mix(h, terraced, ar.z.mul(step(0.01, ar.z)).mul(step(1, h))));
+    const terrace = ar.z.mul(float(1).sub(tame.mul(TAME_CUT)));
+    h.assign(mix(h, terraced, terrace.mul(step(0.01, terrace)).mul(step(1, h))));
     // the coast: land falls to a sea on one side
     const coast = sst(bw.mul(1.5), bw.mul(6), dx.mul(sign(ar2.y))).mul(abs(ar2.y))
       .mul(step(0.01, abs(ar2.y)));
@@ -658,8 +921,14 @@ function terrainFns(W, { S, sst, nd2 }) {
         x.mul(0.0045).add(z.mul(0.0012)).add(sz.mul(0.7)).add(40),
         z.mul(0.0062).add(sz.mul(0.7)).add(40),
       )).x.sub(0.5));
-      const rk = ar3.x.mul(sst(0.05, 0.022, rv)).mul(sst(0.15, 0.6, wall));
+      const rk = ar3.x.mul(sst(0.05, 0.022, rv)).mul(sst(0.15, 0.6, wall)).mul(float(1).sub(tame.mul(TAME_CUT)));
       h.assign(mix(h, rv.mul(20).sub(3.5), rk));
+    });
+    // the flight line's dry valley or ridge
+    If(W.fm2.y.notEqual(0), () => {
+      const gu = sst(GL_W, 0, abs(x.sub(g0))).mul(bank);
+      h.assign(select(W.fm2.y.greaterThan(0), h.add(gu.mul(GL_RIDGE)),
+        mix(h, m.mul(0.5).add(GL_FLOOR), gu)));
     });
     // the land type's shapes, then the drift's (the mirror's `shaped`)
     const at = (sx, sy, ox, oy) => nd2(vec2(sx.mul(ox[0]).add(sz).add(ox[1]), sy.mul(oy[0])
@@ -686,6 +955,11 @@ function terrainFns(W, { S, sst, nd2 }) {
     If(ar4.w.greaterThan(0.01), () => {
       h.assign(mix(h, floor(h.div(BLOCK_H)).mul(BLOCK_H), ar4.w));
     });
+    // the cell types (land-types.js), one gated block // 0.43.0 2.2b hook
+    if (cells) {
+      If(ar6.x.add(ar6.y).add(ar6.z).add(ar6.w).add(ar7.x).add(ar7.y).add(ar7.z).add(ar7.w)
+        .greaterThan(0.01), () => cellTypes(h, x, z, x.sub(g0), wall, sz, ar6, ar7));
+    }
     If(mo.x.greaterThan(0), () => {
       const rn = abs(nd2(vec2(
         x.mul(0.01).add(mo.w.mul(0.1)).add(sz).add(140),
@@ -704,14 +978,18 @@ function terrainFns(W, { S, sst, nd2 }) {
     return h;
   };
   const heights = new Map();
-  /** The terrain's height as a function `(x, z) => node` with `oct` octaves of noise. */
-  const height = (oct) => {
-    if (heights.has(oct)) return heights.get(oct);
-    const fn = Fn(([x, z]) => heightFrom(x, z, zTerms(z), oct));
-    heights.set(oct, fn);
+  /** The terrain's height as a function `(x, z) => node` with `oct` octaves of noise (`cells`
+   * false: without the cell types, see heightFrom). */
+  const height = (oct, { cells = true } = {}) => { // 0.43.0 2.2b hook
+    const key = `${oct}${cells ? '' : ' relief'}`;
+    if (heights.has(key)) return heights.get(key);
+    const fn = Fn(([x, z]) => heightFrom(x, z, zTerms(z), oct, null, cells));
+    heights.set(key, fn);
     return fn;
   };
-  return { riverX, riverS, blend, height, heightFrom, zTerms };
+  return {
+    riverX, groundX, riverOff, riverS, blend, height, heightFrom, zTerms,
+  };
 }
 
 /** The numbers of `terrain`'s world around depth `z`, written to the uniforms of `W`. */
@@ -731,10 +1009,22 @@ function writeWorld(W, terrain, z) {
   W.ar4B.value.set(...ref.B.d);
   W.ar5A.value.set(...ref.A.m);
   W.ar5B.value.set(...ref.B.m);
+  W.ar6A.value.set(...ref.A.e); // 0.43.0 2.2b hook
+  W.ar6B.value.set(...ref.B.e);
+  W.ar7A.value.set(...ref.A.f);
+  W.ar7B.value.set(...ref.B.f);
   W.mo.value.set(...terrain.morph.v);
+  const { form } = params;
+  W.fm.value.set(form.off, form.away, form.flat, form.lake);
+  W.fm2.value.set(form.awayPh, form.gl, form.none, form.reach);
+  W.fm3.value.set(form.cor, 0, 0, 0);
   W.arZ.value = ref.arZ;
   return ref;
 }
+
+/** The world's land hooks of a context (the identity where there is no world: a layer built alone). */
+const NO_HOOKS = Object.freeze({ vertex: (node) => node, colour: (node) => node });
+const hooksOf = (ctx) => ctx.world ?? NO_HOOKS;
 
 /** The factory of the layer. */
 export const landLayer = (ctx) => {
@@ -747,7 +1037,10 @@ export const landLayer = (ctx) => {
   } = S;
   let terrain = createTerrain(0);
   // the drift of the height field and the hue of the walls, per song (land-morph.js)
-  const asked = askedLand(globalThis.location?.search);
+  const asked = {
+    ...askedLand(globalThis.location?.search), form: askedGround(globalThis.location?.search),
+    arch: askedArch(globalThis.location?.search),
+  };
   const momentIn = { section: null, events: [], calm: false, settled: true };
   let drive = createMorph(0);
   let wall = createWall(0);
@@ -761,6 +1054,11 @@ export const landLayer = (ctx) => {
   const seam = {
     height: (x, z, oct) => terrain.height(x, z, oct),
     riverX: (z) => terrain.riverX(z),
+    // the camera's flight line: the ground's (a world may replace it: worlds/index.js)
+    flightX: (z) => terrain.groundX(z),
+    flightY: () => 0,
+    groundY: (z) => terrain.groundY(z),
+    ground: { flightX: (z) => terrain.groundX(z), flightY: () => 0, groundY: (z) => terrain.groundY(z) },
   };
   ctx.terrain = seam;
   ctx.land = {
@@ -787,6 +1085,20 @@ export const landLayer = (ctx) => {
     /** For the checks: true shades the land straight from the terrain per fragment (the cache's
      * reference, the mockup's per-fragment land) instead of from the cache. */
     direct: false,
+    /** Take the world's land hooks (`ctx.world.vertex(node)` of the ring's world position, `.colour(node)` of its
+     * colour): the ring materials are wired again when a hook changed since they were last wired, else nothing. */
+    applyWorld() {
+      const hooks = hooksOf(ctx);
+      if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return;
+      wiredWith.vertex = hooks.vertex;
+      wiredWith.colour = hooks.colour;
+      for (const r of rings) {
+        r.wire();
+        r.material.needsUpdate = true;
+        r.direct?.dispose();
+        r.direct = null;
+      }
+    },
     /** Write the world's uniforms for the camera's depth (every layer that reads the terrain's
      * nodes calls it, so a hidden land leaves them current). */
     sync: (frame) => writeWorld(W, terrain, frame.cam.z),
@@ -810,6 +1122,8 @@ export const landLayer = (ctx) => {
   };
   const ripple = { kn: null };
   const object = new T.Group();
+  // the world's land hooks (`ctx.world.vertex` / `.colour`: the identity at rest) the ring materials were wired with
+  const wiredWith = { vertex: hooksOf(ctx).vertex, colour: hooksOf(ctx).colour };
   const rings = RINGS.map((spec, i) => {
     const uRing = uniform(new T.Vector2());
     // the ring's centre less the camera's, in doubles: the cache is read by the place relative to
@@ -817,7 +1131,7 @@ export const landLayer = (ctx) => {
     const uRel = uniform(new T.Vector2());
     const uInner = uniform(new T.Vector4(0, 0, 0, i ? 1 : 0));
     const hOf = nodes.height(spec.oct);
-    const hLow = nodes.height(3);
+    const hLow = nodes.height(3, { cells: false }); // 0.43.0 2.2b hook
     const material = new T.MeshBasicNodeMaterial();
     material.side = T.DoubleSide;
     const q = vec2(positionLocal.x.add(uRing.x), positionLocal.z.add(uRing.y));
@@ -829,21 +1143,29 @@ export const landLayer = (ctx) => {
       const h = cache.ready() ? cache.sample(rel, 'h').h : hOf(q.x, q.y);
       return vec3(q.x, max(h, WATER_LEVEL), q.y);
     })();
-    material.positionNode = world;
     // the shading reads the terrain per fragment (`terrainColour`): only the position and the
     // smooth low-octave height the occlusion compares against ride the vertices
-    const vW = varying(world, 'vW');
-    // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
-    const toCam = world.sub(S.cameraPosition);
-    const vMist = varying(sh.mistI(toCam, S.length(toCam)), 'vMist');
     const vLo = varying(hLow(q.x, q.y), 'vLo');
     // (the geometry's own place: positionLocal is the moved one once the position node is set)
     const vRel = varying(vec2(positionGeometry.x.add(uRel.x), positionGeometry.z.add(uRel.y)),
       'vRel');
-    const colour = (direct) => Fn(() => terrainColour({
-      ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
-    }))();
-    material.colorNode = colour(false);
+    // the position and the colour through the world's land hooks (the identity for the ground: the nodes
+    // are the land's own)
+    let colour;
+    const wire = () => {
+      const hooks = hooksOf(ctx);
+      const placed = hooks.vertex(world);
+      material.positionNode = placed;
+      const vW = varying(placed, 'vW');
+      // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
+      const toCam = placed.sub(S.cameraPosition);
+      const vMist = varying(sh.mistI(toCam, S.length(toCam)), 'vMist');
+      colour = (direct) => hooks.colour(Fn(() => terrainColour({
+        ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
+      }))());
+      material.colorNode = colour(false);
+    };
+    wire();
     // the checks' reference: the same material reading the terrain per fragment, made when asked
     const reference = () => {
       const m = material.clone();
@@ -854,7 +1176,7 @@ export const landLayer = (ctx) => {
     mesh.frustumCulled = false;
     object.add(mesh);
     return {
-      spec, mesh, material, reference, direct: null, uRing, uRel, uInner, sp: spec.sp, half: 1,
+      spec, mesh, material, reference, wire, direct: null, uRing, uRel, uInner, sp: spec.sp, half: 1,
       cx: 0, cz: 0, share: -1,
     };
   });
@@ -880,7 +1202,7 @@ export const landLayer = (ctx) => {
     if (g.kn !== ripple.kn) {
       if (ripple.kn !== null) {
         const z = cam.z - 16 - 10 * g.energy;
-        rip.value.set(terrain.riverX(z), z, 0, (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am);
+        rip.value.set(terrain.groundX(z), z, 0, (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am);
       }
       ripple.kn = g.kn;
     }
@@ -933,7 +1255,10 @@ export const landLayer = (ctx) => {
       groove.rip.value.set(0, 0, 9, 0);
       ripple.kn = null;
       const word = asked.land ? landOfWord(asked.land) : -1;
-      terrain = createTerrain(seed, { forceLand: word });
+      terrain = createTerrain(seed, {
+        forceLand: word, forceForm: asked.form ? formOfWord(asked.form) : -1,
+        forceArch: asked.arch ? archOfWord(asked.arch) : -1,
+      });
       drive = createMorph(seed, { forced: asked.morph });
       wall = createWall(seed);
       wallSection = null;
@@ -1121,7 +1446,6 @@ function terrainColour({
   );
   const dif = max(dot(n, env.sunDir), 0);
   const fill = max(dot(n, normalize(vec3(env.sunDir.x.negate(), 0.6, env.sunDir.z.negate()))), 0);
-  const ao = clamp(h.sub(vLo).mul(0.12).add(0.45), 0.1, 1);
   const rock = mix(vec3(0.045, 0.042, 0.04), vec3(0.11, 0.1, 0.092), c.r1).mul(c.rs);
   const snow = c.snow.mul(sst(0.6, 0.85, n.y));
   let alb = mix(rock, vec3(0.62, 0.66, 0.72), snow);
@@ -1146,6 +1470,17 @@ function terrainColour({
     bz.ar4.x.mul(sst(0.5, 0.85, n.y)).mul(sst(0.3, 1.2, h)).mul(0.75));
   alb = mix(alb, vec3(0.55, 0.68, 0.8).mul(env.albT),
     bz.ar4.y.mul(sst(0.55, 0.85, n.y)).mul(sst(0.8, 2.5, h)).mul(0.85));
+  // salt flats lie in an off-white salt, as far from the flight line as their cells stand
+  // the distances from the flight line and from the channel (the river's mist), the line's sines taken once
+  const dxg = vW.x.sub(nodes.groundX(vW.z)).toVar();
+  const dxr = dxg.sub(nodes.riverOff(vW.z));
+  const cellsOut = sst(CELL_CLEAR[0], CELL_CLEAR[1], abs(dxg)); // 0.43.0 2.2b hook
+  alb = mix(alb, vec3(0.85, 0.84, 0.8).mul(env.albT), bz.ar7.x.mul(cellsOut).mul(0.9));
+  // the occlusion: the height over the smooth relief under it; in a cell type's world over its low
+  // floor instead (the cells press the relief away), so its cones, blocks and columns stand lit and
+  // its floor reads as level ground
+  const cellW = clamp(dot(bz.ar6, vec4(1)).add(dot(bz.ar7, vec4(1))), 0, 1).mul(cellsOut);
+  const ao = clamp(h.sub(mix(vLo, float(1), cellW)).mul(0.12).add(0.45), 0.1, 1); // 0.43.0 2.2b hook
   const sun = env.sunC.mul(env.sunI);
   const ambient = env.ambC.mul(n.y.mul(0.5).add(0.2).add(fill.mul(0.9))).mul(ao);
   const glare = pow(max(dot(vd, env.sunDir), 0), 5);
@@ -1160,6 +1495,12 @@ function terrainColour({
     .mul(max(dot(n, hv.div(sqrt(hd2.add(0.001)))), 0)).mul(float(60).div(hd2.add(60)));
   col = col.add(alb.mul(sky).mul(n.y.mul(0.65).add(0.35)).mul(ao)).add(heroLit)
     .add(fogCol(vd).mul(rim).mul(0.35));
+  // lava fields glow in their cracks: the ground under the plates, by the height less a fifth of
+  // the relief under it (the plates stand 1.6 to 2.7 over it, a crack under 1), above the water,
+  // where the cells stand in full (not on the slope they fade in by)
+  const crack = sst(0.9, 0, h.sub(vLo.mul(0.2))).mul(sst(-0.4, 0.1, h)) // 0.43.0 2.2b hook
+    .mul(sst(CELL_CLEAR[1], CELL_CLEAR[1] + 8, abs(dxg)));
+  col = col.add(vec3(1, 0.3, 0.06).mul(crack).mul(bz.ar6.w));
   // the land breathes with the groove: a light band runs out from each kick, a swell on the bar
   const { rip, gr: gv } = groove;
   const kd = length(vW.xz.sub(rip.xy));
@@ -1177,9 +1518,8 @@ function terrainColour({
   });
   col = lit;
   // crossfeed on: a mist of the two palette colours blended lies along the river, stereo meeting
-  const dxr = vW.x.sub(nodes.riverX(vW.z));
   const xmist = exp(dxr.div(18).pow(2).negate()).mul(u.cross).mul(smoothstep(160, 20, dist));
   col = col.add(mix(u.colA, u.colB, 0.5).mul(0.1).mul(xmist));
   col = fog(col, V, dist, vW.y, direct ? null : vMist);
-  return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
+  return vec4(lib.frost(col, u.frost).mul(u.fade).mul(lib.dimLand(u)), 1); // 0.43.0 3.1 hook (the eclipse's dimming)
 }

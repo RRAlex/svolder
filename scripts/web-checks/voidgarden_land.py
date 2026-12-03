@@ -31,14 +31,26 @@ a frame rate.
   the_terrain_cache                        texels = the mirror's, no tile seam, cached land = direct land,
                                            streamed = cold, a build keeps it warm, a seek draws first, <= 32 MB,
                                            reset, packed RGBA8 (its own page evaluations), the step's detail term
-  the_land_types                           each of the ten land types (a type per world from the seed, the art
-                                           modes among them): the vertex function is the mirror with a drift
-                                           on, each draws and differs from the plain land, the drifted tiles
+  the_land_types                           each of the eighteen land types (a type per world from the seed, the
+                                           art modes among them): the vertex function is the mirror with a drift
+                                           on, each draws and differs from the plain land, lava glows and salt
+                                           lies pale, the drifted tiles
                                            are the drifted land (cached = direct), a drift changes the
                                            picture, a section changes the walls' hue, crossfeed tints the land,
                                            and `?vg-debug=land:<type>,morph:1` reaches the real theme
+  the_ground_forms                         each of the six ground forms (land.js FORMS): the vertex function is
+                                           the mirror at the river and under the flight line (two depths), each
+                                           draws from its flight line and differs from the river-follow ground,
+                                           and `?vg-debug=ground:<form>` reaches the real theme
+  the_sky_moods                            each of the twelve moods, held, draws the sky alone with nothing logged;
+                                           no two moods draw the same picture; the effect mood's own dome shows only in the
+                                           five moods with an effect and its pixels are the effect's (the same
+                                           frame with the effect's strength 0 differs); every colour program
+                                           recolours the sky
+  the_sky_words                            `?vg-debug=sky:<mood>` and `program:<name>` reach the real theme: the
+                                           mood and program held, another mood another frame
   no_console_error_warning_or_csp          every page of the cell: none
-Usage: python3 voidgarden_land.py chromium|firefox [webgl2,webgpu]"""
+Usage: python3 voidgarden_land.py chromium|firefox [webgl2,webgpu]  (VG_ONLY=types|sky|cache runs those cases alone)"""
 import os
 import sys
 import time
@@ -86,6 +98,19 @@ def poll(read, secs=8.0, every=0.2):
     return got
 
 
+def page_long(b, expression, secs=900.0):
+    """A page evaluation that may outlast the browser driver's 60 s reply: started in the page, its
+    value (or its error) read back when it is done."""
+    b.page(f'(window.__vgLong = null, Promise.resolve({expression}).then((v) => {{ window.__vgLong = {{ v }}; }}, '
+           '(e) => { window.__vgLong = { err: String((e && e.stack) || e) }; }), 1)')
+    got = poll(lambda: b.page('window.__vgLong'), secs, 1.0)
+    if not got:
+        raise RuntimeError(f'the page evaluation did not finish in {secs:.0f} s')
+    if 'err' in got:
+        raise RuntimeError(got['err'])
+    return got['v']
+
+
 def make(cell):
     if engine == 'chromium':
         b = common.Chromium(size=(1280, 800), args=CHROMIUM_WEBGPU if cell == 'webgpu' else [])
@@ -116,7 +141,9 @@ def logs(b):
 
 
 # The page-level cases. One renderer and one layer list of a 160 x 100 target; `look(seed, z, over)`
-# builds the seed, puts the camera on the river at depth `z` and reads the pixels back (RGBA bytes).
+# builds the seed, puts the camera on the river at depth `z` and reads the pixels back (RGBA bytes). The pages
+# of these cases take the river-follow ground form (`vg-debug=ground:follow`, `forceForm: 0`): their pictures need a
+# river under the flight line; the form cases (`the_ground_forms`) draw every form.
 PRELUDE = """(async () => {
   const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
   const { createGpu } = await import(base + 'gpu.js');
@@ -144,7 +171,7 @@ PRELUDE = """(async () => {
   let plainLand = false;
   const look = async (seed, z, over = {}, palette = 0, bud = budget, big = false, hero = null) => {
     layers.build(seed);
-    if (plainLand) ctx.land.use(land.createTerrain(seed, { forceLand: 0 }));
+    if (plainLand) ctx.land.use(land.createTerrain(seed, { forceForm: 0, forceLand: 0 }));
     ctx.hero = hero;
     const t = ctx.terrain;
     const cam = { x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 4, lookZ: z - 34,
@@ -281,7 +308,7 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
   out.seam = [];
   for (const seed of [4242, 7]) {
     layers.build(seed);
-    const mir = land.createTerrain(seed);
+    const mir = land.createTerrain(seed, { forceForm: 0 });
     let worst = 0;
     for (const [x, z] of [[0, -50], [30, -400], [-60, -900], [12, -1500], [5, 40], [80, -2500],
       [-20, -3100], [44, -150], [-9, -700], [3, -1900]]) {
@@ -289,7 +316,7 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
         Math.abs(ctx.terrain.riverX(z) - mir.riverX(z)));
     }
     out.seam.push({ seed, worst, other: Math.abs(ctx.terrain.riverX(-400)
-      - land.createTerrain(seed === 7 ? 4242 : 7).riverX(-400)) });
+      - land.createTerrain(seed === 7 ? 4242 : 7, { forceForm: 0 }).riverX(-400)) });
   }
   // shared state survives a hidden layer: a sky hidden from the first frame, a land hidden across
   // a world change
@@ -401,6 +428,16 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
 # streamed against cold, the step, a seek, memory, reset. Each evaluation is well under the 60 s the
 # CDP/BiDi evaluate allows.
 CACHE_CASES = PRELUDE + """
+  // the cache's first update on a fresh renderer: its drawings compile there (the warm draws), one program each
+  // (a vertex and a fragment stage) for A, B, C and the cell variant's A and B whatever the level (a level's
+  // texel is a uniform): 10 stages, where a texel baked per level made 30
+  {
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: land.landOfWord('crystal') });
+    const before = gpu.renderer.info.memory.programs;
+    ctx.land.cache.update({ cam: { x: t.riverX(-1200), y: 9, z: -1200, lookX: t.riverX(-1234), lookY: 4,
+      lookZ: -1234 } }, t);
+    out.programs = gpu.renderer.info.memory.programs - before;
+  }
   // the cache's plumbing on the plain land: a block edge or a thin line moves with a float's last digit
   plainLand = true;
   only('land');
@@ -496,7 +533,7 @@ CACHE_CASES = PRELUDE + """
       sync: flown1.sync - flown0.sync, coldSync: coldL.ctx.land.cache.stats().sync };
     // `build` of the live seed (a new terrain object: driver.frame ends with one) keeps the cache
     layers.build(7);
-    ctx.land.use(land.createTerrain(7, { forceLand: 0 }));
+    ctx.land.use(land.createTerrain(7, { forceForm: 0, forceLand: 0 }));
     flyTo(-400);
     const kept = cache.stats();
     out.cache.keep = { tiles: kept.tiles - flown1.tiles, sync: kept.sync - flown1.sync,
@@ -519,7 +556,8 @@ CACHE_CASES = PRELUDE + """
       const sh = Lv.shown;
       let held = 0;
       for (let tz = sh.z0; tz < sh.z1; tz++) for (let tx = sh.x0; tx < sh.x1; tx++) {
-        if (Lv.keys[LC.slotOf(tz) * LC.CACHE.tiles + LC.slotOf(tx)] === `${tx},${tz}`) held++;
+        const slot = LC.slotOf(tz) * LC.CACHE.tiles + LC.slotOf(tx);
+        if (Lv.kon[slot] === 1 && Lv.kx[slot] === tx && Lv.kz[slot] === tz) held++;
       }
       return { centred: sh.x0 === Lv.cx - 7 && sh.z0 === Lv.cz - 7 && sh.x1 === Lv.cx + 7 && sh.z1 === Lv.cz + 7, held };
     }) };
@@ -597,7 +635,7 @@ PACKED_CASES = PRELUDE + """
     const packedLayers = createLayers(gpu, { seed: 7 });
     delete gpu.caps.floatTargets;
     packedLayers.setOff(packedLayers.list.map((l) => l.name).filter((n) => n !== 'land'));
-    packedLayers.ctx.land.use(land.createTerrain(7, { forceLand: 0 }));
+    packedLayers.ctx.land.use(land.createTerrain(7, { forceForm: 0, forceLand: 0 }));
     {
       const t = packedLayers.ctx.terrain;
       packedLayers.update({ t: 20, dt: 0, cam: { x: t.riverX(-175), y: 9, z: -175, lookX: t.riverX(-209),
@@ -625,7 +663,7 @@ PACKED_CASES = PRELUDE + """
 TYPES_CASES = PRELUDE + """
   only('land');
   const { createMorph } = await import(base + 'layers/land-morph.js');
-  const IDS = [...Array(10).keys()];
+  const IDS = [...Array(land.LANDS.length).keys()];
   const camAt = (t, z) => ({ x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 4, lookZ: z - 34,
     fov: 55, roll: 0, aspect: W / H, dist: 1 });
   const lookWith = async (terrain, z, over = {}, extra = {}, big = false) => {
@@ -651,8 +689,8 @@ TYPES_CASES = PRELUDE + """
     return n;
   };
   // the vertex function is the mirror, per land type, with and without a drift
-  const gpuHeights = async (terrain, z0) => {
-    const cx = terrain.riverX(z0);
+  const gpuHeights = async (terrain, z0, onLine = false) => {
+    const cx = onLine ? terrain.groundX(z0) : terrain.riverX(z0);
     layers.update({ t: 1, dt: 0, cam: { x: cx, y: 9, z: z0, lookX: cx, lookY: 4, lookZ: z0 - 34, fov: 55, roll: 0, aspect: 1, dist: 1 },
       u: { ...rigU, colRate: 1 }, budget, palette: pairs[0], seed: 7 });
     const nodes = ctx.land.nodes;
@@ -670,41 +708,127 @@ TYPES_CASES = PRELUDE + """
     gpu.renderer.render(scene, new T.OrthographicCamera(-1, 1, 1, -1, -1, 1));
     gpu.renderer.setRenderTarget(null);
     const raw = await gpu.renderer.readRenderTargetPixelsAsync(rt, 0, 0, 16, 16);
-    let worst = 0, bad = 0;
+    const zs0 = z0; let worst = 0, bad = 0, at = null; const badAt = [];
     for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
       const p = (j * 16 + i) * 4;
       const xs = x0 + ((i + 0.5) / 16) * xspan;
       const zs = z0 - zspan / 2 + raw[p + 3] * zspan;
       const e = Math.max(Math.abs(raw[p] - 500 - terrain.height(xs, zs, 5)), Math.abs(raw[p + 1] - 500 - terrain.height(xs, zs, 7)));
       if (!(e < 1e9)) { bad++; continue; }
-      if (e > 0.05) bad++;
+      if (e > 0.05) { bad++; if (badAt.length < 14) badAt.push([+xs.toFixed(1), +zs.toFixed(1), +(raw[p] - 500 - terrain.height(xs, zs, 5)).toFixed(3)]); }
+      if (e > worst) at = [xs, zs, raw[p] - 500, terrain.height(xs, zs, 5), raw[p + 1] - 500, terrain.height(xs, zs, 7)];
       worst = Math.max(worst, e);
     }
     rt.dispose(); m.dispose();
-    return { worst, bad };
+    return { worst, bad, at, badAt, river: terrain.riverX(zs0), line: terrain.groundX(zs0) };
   };
   out.gpu = [];
   for (const id of IDS) {
     for (const drift of [false, true]) {
-      const t = land.createTerrain(7, { forceLand: id });
+      const t = land.createTerrain(7, { forceForm: 0, forceLand: id });
       if (drift) t.setMorph([0.8, 0.5, 0.7, 0.4]);
       ctx.land.use(t);
       const r = await gpuHeights(t, -1800 * 2 - 300.37);
       out.gpu.push({ id, drift, ...r });
     }
   }
+  // the ground's forms (land.js FORMS): the vertex function is the mirror at the river and under the flight line
+  out.gpuForms = [];
+  // (seed 7 for every form, and the first seed whose open form has a dry valley under the line)
+  let dryValley = 1;
+  while (land.formOf(dryValley, land.formOfWord('open')).gl >= 0) dryValley++;
+  for (const [seed, ids] of __GPUFORMS__) {
+    for (const id of ids) {
+      // on the ten types' chain (the away form is guarded there only): the sixteen's tablelands stand in cliffs of
+      // 6 units a unit at seed 7's z -3900, where the away swing's GPU sine (0.03 units of river x) reads as 0.2 of
+      // height; the row below carries the offset form on the merged chain
+      const t = land.createTerrain(seed, { forceForm: id, newTypes: false });
+      ctx.land.use(t);
+      for (const onLine of [false, true]) {
+        for (const z0 of [-300.37, -1800 * 2 - 300.37]) {
+          out.gpuForms.push({ id, seed, gl: t.params.form.gl, name: land.FORMS[id].name, onLine, z0, ...(await gpuHeights(t, z0, onLine)) });
+        }
+      }
+    }
+  }
+  // the merged chain's cells on the offset form, under the flight line: the GPU clears the line, not the channel
+  if (__CELLROW__) {
+    const id = land.formOfWord('offset');
+    const t = land.createTerrain(7, { forceForm: id, forceLand: land.landOfWord('crystal') });
+    ctx.land.use(t);
+    for (const z0 of [-300.37, -1800 * 2 - 300.37]) {
+      out.gpuForms.push({ id, seed: 7, gl: t.params.form.gl, name: 'offset with crystal', onLine: true, z0,
+        cells: true, ...(await gpuHeights(t, z0, true)) });
+    }
+  }
   // each type draws, and differs from the plain land
-  const plain = land.createTerrain(7, { forceLand: 0 });
+  const plain = land.createTerrain(7, { forceForm: 0, forceLand: 0 });
   const still = await lookWith(plain, -1200);
   out.looks = [];
   for (const id of IDS) {
-    const t = land.createTerrain(7, { forceLand: id });
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: id });
     const px = await lookWith(t, -1200);
     out.looks.push({ id, name: land.LANDS[id].word, lit: stat(px).lit, differs: differ(still, px) });
   }
+  // the colour of lava and salt: the same ground with and without its type's colour weights (the
+  // camera's world uniforms: the cache's tiles, drawn from the chain's entries, keep the shape), seen
+  // from above the river
+  const colourOff = (t) => ({ ...t, refAt: (z, m) => {
+    const r = t.refAt(z, m);
+    return { ...r, A: { ...r.A, e: [0, 0, 0, 0], f: [0, 0, 0, 0] }, B: { ...r.B, e: [0, 0, 0, 0], f: [0, 0, 0, 0] } };
+  } });
+  const above = (t, z) => ({ x: t.riverX(z) + 6, y: 26, z, lookX: t.riverX(z - 90) + 20, lookY: 2, lookZ: z - 90,
+    fov: 60, roll: 0, aspect: W / H, dist: 1 });
+  const lookAbove = async (t) => {
+    ctx.land.use(t);
+    for (let n = 0; n < 400; n++) {
+      layers.update({ t: 20, dt: 0, cam: above(t, -1300), u: { ...rigU, time: 20, colRate: 1, loud: 0.4 },
+        budget, palette: pairs[0], seed: 7 });
+      if (n > 3 && ctx.land.cache.settled()) break;
+    }
+    ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
+    const px = await gpu.read(ctx.scene, ctx.camera, target);
+    let warm = 0;
+    for (let i = 0; i < W * H; i++) if (px[i * 4] > 70 && px[i * 4] > 1.8 * px[i * 4 + 1]) warm++;
+    const st = stat(px);
+    return { warm, luma: 0.2126 * st.r + 0.7152 * st.g + 0.0722 * st.b, sat: st.sat };
+  };
+  out.colour = {};
+  for (const word of ['lava', 'salt']) {
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: land.landOfWord(word) });
+    out.colour[word] = { on: await lookAbove(t), off: await lookAbove(colourOff(t)) };
+  }
+  // each form draws from its own flight line, and differs from the river-follow ground
+  if (__LOOKS__) {
+    const follow = land.createTerrain(7, { forceForm: 0 });
+    const lineCam = (t, z) => ({ ...camAt(t, z), x: t.groundX(z), lookX: t.groundX(z - 34) });
+    const still0 = await lookWith(follow, -1200);
+    // the lake form is looked at where its lake is (a lake is in stretches)
+    const lakeT = land.createTerrain(7, { forceForm: land.formOfWord('lake') });
+    let lakeZ = -1200;
+    for (let z = -200; z > -9000; z -= 40) if (lakeT.lakeAt(z) > 6) { lakeZ = z; break; }
+    out.formLooks = [];
+    for (let id = 0; id < land.FORMS.length; id++) {
+      const zl = land.FORMS[id].name === 'lake' ? lakeZ : -1200;
+      const against = zl === -1200 ? still0 : await lookWith(follow, zl);
+      const t = land.createTerrain(7, { forceForm: id });
+      ctx.land.use(t);
+      const camT = lineCam(t, zl);
+      const mk = () => layers.update({ t: 20, dt: 0, cam: camT, u: { ...rigU, time: 20, colRate: 1, loud: 0.4 },
+        budget, palette: pairs[0], seed: 7 });
+      mk();
+      for (let n = 0; n < 400 && !ctx.land.cache.settled(); n++) mk();
+      ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
+      const px = await gpu.read(ctx.scene, ctx.camera, target);
+      out.formLooks.push({ id, name: land.FORMS[id].name, lit: stat(px).lit, differs: differ(against, px), z: zl });
+    }
+  }
   // a drift changes the picture, and the tiles redrawn for it are the drifted land (cached = direct)
   {
-    const t = land.createTerrain(7, { forceLand: 0 });
+    // the river-follow form and the ten archetypes' chain (braided delta here): the tolerance is the texels'
+    // on smooth ground; a terraced world (seed 7's tablelands on the sixteen) steps between texels and adds
+    // its own error
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: 0, newTypes: false });
     const z = -1800 * 2 + 300;
     settle(t, z);
     const calm = await lookWith(t, z, {}, {}, true);
@@ -724,7 +848,7 @@ TYPES_CASES = PRELUDE + """
   }
   // a section takes a new hue for the walls: after a change of section the picture differs
   {
-    const t = land.createTerrain(7, { forceLand: land.landOfWord('canyon') });
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: land.landOfWord('canyon') });
     ctx.land.use(t);
     const z = -1200;
     let time = 20;
@@ -746,12 +870,23 @@ TYPES_CASES = PRELUDE + """
   }
   // crossfeed on tints the land along the river
   {
-    const t = land.createTerrain(7, { forceLand: 0 });
+    const t = land.createTerrain(7, { forceForm: 0, forceLand: 0 });
     const off = await lookWith(t, -1200, { cross: 0 });
     const on = await lookWith(t, -1200, { cross: 1 });
     out.cross = { changed: differ(off, on), lit: stat(off).lit };
   }
 """ + TAIL
+
+
+# The ground forms' cases are a page of their own (one evaluation is cut at 60 s): the same prelude and helpers as the
+# types' page, the vertex function per form and the form pictures.
+_FORMS_GPU = TYPES_CASES.index("  // the ground's forms (land.js FORMS)")
+_LOOKS = TYPES_CASES.index("  // each type draws, and differs from the plain land")
+_FORMS_LOOK = TYPES_CASES.index("  // each form draws from its own flight line")
+_DRIFT = TYPES_CASES.index("  // a drift changes the picture")
+FORMS_CASES = (TYPES_CASES[:TYPES_CASES.index("  out.gpu = [];")] + TYPES_CASES[_FORMS_GPU:_LOOKS]
+               + TYPES_CASES[_FORMS_LOOK:_DRIFT] + TAIL)
+TYPES_CASES = TYPES_CASES[:_FORMS_GPU] + TYPES_CASES[_LOOKS:_FORMS_LOOK] + TYPES_CASES[_DRIFT:]
 
 
 # `?vg-debug=morph:1,land:plain` on the page: the land's drift in scene seconds with the real cache. A few
@@ -790,10 +925,10 @@ MORPH_CASES = PRELUDE + """
 
 
 def morph_cases(b, d, cell):
-    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain,ground:follow', settle=1.0)
     b.page(BOOT)
     m = b.page(MORPH_CASES.replace('__FRAMES__', '100'))['morph']
-    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=land:plain,ground:follow', settle=1.0)
     b.page(BOOT)
     held = b.page(MORPH_CASES.replace('__FRAMES__', '20'))['morph']
     print(f'     [{cell}] frame cost (update + draw + readback): {m["forcedMs"]:.1f} ms with morph:1, '
@@ -804,7 +939,7 @@ def morph_cases(b, d, cell):
 
 def land_cases(b, d, cell):
     harvest(b)
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
     got = b.page(LAND_CASES)
     for name, c in got['compile'].items():
@@ -828,18 +963,48 @@ def land_cases(b, d, cell):
 
 
 def types_cases(b, d, cell):
-    """The ten land types and the drift, on a page evaluation of their own, then the real theme with
+    """The eighteen land types and the drift, on a page evaluation of their own, then the real theme with
     `?vg-debug=land:<type>,morph:1`."""
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
-    got = b.page(TYPES_CASES)
+    got = page_long(b, TYPES_CASES)
     for g in got['gpu']:
         check(f'[{cell}] the vertex function is the mirror for land type {g["id"]}'
               f'{" with a drift on" if g["drift"] else ""} (a point or two on a block or shelf edge may differ)',
               g['worst'] < 0.05 or g['bad'] <= 2, g)
+    forms = {'gpuForms': [], 'formLooks': []}
+    # three evaluations: a page is cut at 60 s, and a form's vertex function is a shader of its own
+    for sets, looks, cellrow in (('[[7, [0, 1, 2]]]', 'false', 'false'), ('[[7, [3, 4, 5]]]', 'false', 'true'),
+                                 ("[[dryValley, [land.formOfWord('open')]]]", 'true', 'false')):
+        b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
+        b.page(BOOT)
+        part = b.page(FORMS_CASES.replace('__GPUFORMS__', sets).replace('__LOOKS__', looks)
+                      .replace('__CELLROW__', cellrow))
+        forms['gpuForms'] += part['gpuForms']
+        forms['formLooks'] += part.get('formLooks', [])
+    for g in forms['gpuForms']:
+        check(f'[{cell}] the vertex function is the mirror for ground form {g["name"]} '
+              f'(seed {g["seed"]}{", a dry valley" if g["gl"] < 0 else ""}, '
+              f'{"under the flight line" if g["onLine"] else "at the river"}, z {g["z0"]})',
+              # the away form's swing is up to 260 units of a sine the GPU evaluates to about 1e-4 (0.03 units of river
+              # x), and its banks are cliffs of 3 units a unit: a few points differ by up to 0.15 there
+              g['worst'] < 0.05 or g['bad'] <= 2 or (g['name'] == 'away' and g['worst'] < 0.25), g)
+    check(f'[{cell}] the offset form with a cell type is compared on the merged chain too',
+          sum(1 for g in forms['gpuForms'] if g.get('cells')) == 2, None)
+    check(f'[{cell}] the dry-valley branch of the open form is compared too',
+          any(g['gl'] < 0 for g in forms['gpuForms']), None)
+    for lk in forms['formLooks']:
+        check(f'[{cell}] ground form {lk["name"]} draws from its flight line'
+              f'{"" if lk["id"] == 0 else ", and differs from the river-follow ground"}',
+              lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
     for lk in got['looks']:
         check(f'[{cell}] land type {lk["name"]} draws, and differs from the plain land',
               lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
+    lv, st = got['colour']['lava'], got['colour']['salt']
+    check(f'[{cell}] lava fields glow in their cracks (warm bright pixels the same ground uncoloured has not)',
+          lv['on']['warm'] > lv['off']['warm'] + 150, lv)
+    check(f'[{cell}] salt flats lie in a pale salt (the same ground uncoloured is darker)',
+          st['on']['luma'] > 1.25 * st['off']['luma'], st)
     dr = got['drift']
     check(f'[{cell}] a drift changes the land\'s picture, and the tiles redrawn for it equal the land drawn '
           'per fragment (mean |difference| under 5 % of its light)',
@@ -851,7 +1016,7 @@ def types_cases(b, d, cell):
     check(f'[{cell}] crossfeed on tints the land along the river (u.cross reaches the picture)',
           got['cross']['changed'] > 80, got['cross'])
     seen = {}
-    for word in ('wire', 'dunes'):
+    for word in ('wire', 'dunes', 'crater', 'city'):
         b.goto(f'{d.url}?theme=voidgarden&vg-debug=land:{word},morph:1', settle=1.0)
         b.page(BOOT)
         poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
@@ -859,14 +1024,45 @@ def types_cases(b, d, cell):
         time.sleep(1.5)
         seen[word] = b.page(f'{DRIVER}.frame(7, 2)')
     check(f'[{cell}] ?vg-debug=land:<type> reaches the real theme: another type, another frame',
-          seen['wire']['lit'] > 100 and seen['dunes']['lit'] > 100 and seen['wire'] != seen['dunes'], seen)
+          all(v['lit'] > 100 for v in seen.values()) and len({str(v) for v in seen.values()}) == len(seen), seen)
+    grounds = {}
+    stills = os.environ.get('VG_STILLS', '/tmp/svolder/voidgarden_land/stills')
+    os.makedirs(stills, exist_ok=True)
+    for word in ('follow', 'offset', 'away', 'plains', 'open', 'lake'):
+        b.goto(f'{d.url}?theme=voidgarden&vg-debug=ground:{word}', settle=1.0)
+        b.page(BOOT)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        b.page(HIDDEN)
+        time.sleep(1.5)
+        grounds[word] = b.page(f'{DRIVER}.frame(7, 2)')
+        # for looking: the page's own picture of each form
+        with open(f'{stills}/ground-{word}-{engine}-{cell}.png', 'wb') as f:
+            f.write(b.shot())
+    check(f'[{cell}] ?vg-debug=ground:<form> reaches the real theme: another form, another frame',
+          grounds['plains']['lit'] > 100 and grounds['lake']['lit'] > 100 and grounds['plains'] != grounds['lake'],
+          grounds)
+    archs = {}
+    for word in ('tablelands', 'needles'):
+        b.goto(f'{d.url}?theme=voidgarden&vg-debug=arch:{word}', settle=1.0)
+        b.page(BOOT)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        b.page(HIDDEN)
+        time.sleep(1.5)
+        archs[word] = b.page(f'{DRIVER}.frame(7, 2)')
+        with open(f'{stills}/arch-{word}-{engine}-{cell}.png', 'wb') as f:
+            f.write(b.shot())
+    check(f'[{cell}] ?vg-debug=arch:<name> reaches the real theme: another archetype, another frame',
+          all(v['lit'] > 100 for v in archs.values()) and archs['tablelands'] != archs['needles'], archs)
 
 
 def cache_cases(b, d, cell):
     """The terrain cache and its packed encoding, each on a page evaluation of its own."""
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
-    c = b.page(CACHE_CASES)['cache']
+    got = b.page(CACHE_CASES)
+    check(f'[{cell}] the cache\'s drawings are one program per drawing for the five levels: its first update '
+          'compiles at most 10 shader stages', 0 < got['programs'] <= 10, got['programs'])
+    c = got['cache']
     for t in c['texels']:
         check(f'[{cell}] the cache\'s texels are the mirror\'s at every level (seed {t["seed"]}): height within '
               '0.08, normal within 1.5 deg', all(r['n'] >= 140 and r['dh'] < 0.08 and r['dn'] < 1.5
@@ -898,12 +1094,96 @@ def cache_cases(b, d, cell):
           and c['bytes'] == c['stated'], (c['bytes'], c['stated']))
     check(f'[{cell}] a reset cache drops its tiles and draws the place again, the cold one',
           c['reset']['moved'] == 0, c['reset'])
-    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
     p = b.page(PACKED_CASES)['packed']
     check(f'[{cell}] the packed RGBA8 cache gives the float one\'s land and the mirror\'s texels',
           p['isPacked'] and p['meanDiff'] < 0.02 * p['meanLum']
           and all(r['dh'] < 0.08 and r['dn'] < 1.5 and r['seam'] < 0.08 for r in p['texels']), p)
+
+
+# The sky's moods: the sky alone, each mood held through the layer's own seam
+# (`ctx.holdSky`), the camera tilted up so the whole sky shows.
+SKY_CASES = PRELUDE + """  const MOODS = (await import(base + 'layers/sky-kinds.js'));
+  const sky = await import(base + 'layers/sky.js');
+  only('sky');
+  const seen = (px) => { const g = []; for (let i = 0; i < W * H; i += 7) g.push(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]); return g; };
+  const fxShown = () => { let n = 0; ctx.scene.traverse((o) => { if (o.isMesh && o.renderOrder === 11 && o.visible) n++; }); return n; };
+  const lookSky = async (slug, bud = budget, program = null) => {
+    layers.build(7);
+    ctx.holdSky(slug, program);
+    const t = ctx.terrain;
+    const z = -175;
+    const cam = { x: t.riverX(z), y: 9, z, lookX: t.riverX(z - 34), lookY: 20, lookZ: z - 34,
+      fov: 55, roll: 0, aspect: W / H, dist: 1 };
+    layers.update({ t: 20, dt: 0, cam, u: { ...rigU, time: 20, colRate: 1, loud: 0.4 }, budget: bud,
+      palette: pairs[0], seed: 7 });
+    ctx.camera.aspect = W / H; ctx.camera.updateProjectionMatrix();
+    return gpu.read(ctx.scene, ctx.camera, target);
+  };
+  out.moods = [];
+  const shots = [];
+  for (const m of MOODS.MOODS) {
+    const slug = MOODS.moodSlug(m.name);
+    const before = window.__vg.logs.length;
+    const px = await lookSky(slug);
+    const shown = fxShown();
+    const mean = stat(px);
+    shots.push(px);
+    const effect = m.aur + m.neb + m.sun2 + m.ecl + m.blood > 0;
+    let off = 0, starved = 0;
+    if (effect) {
+      for (const k of ['aur', 'neb', 'sun2', 'ecl', 'blood']) ctx.env[k].value = 0;
+      off = differ(px, await gpu.read(ctx.scene, ctx.camera, target));
+      // the budget's last rung (the sky's detail 0) leaves the effect dome out
+      await lookSky(slug, { ...budget, sky: 0 });
+      starved = fxShown();
+    }
+    out.moods.push({ name: m.name, effect, shown, off, starved, lit: mean.lit, logged: window.__vg.logs.slice(before) });
+  }
+  out.pairs = [];
+  for (let i = 0; i < shots.length; i++) for (let j = i + 1; j < shots.length; j++) {
+    out.pairs.push([MOODS.MOODS[i].name, MOODS.MOODS[j].name, differ(shots[i], shots[j])]);
+  }
+  out.programs = [];
+  for (const name of sky.PROGRAMS) {
+    const before = window.__vg.logs.length;
+    const px = await lookSky('dusk', budget, name);
+    out.programs.push({ name, shot: seen(px), logged: window.__vg.logs.slice(before) });
+  }
+""" + TAIL
+
+
+def sky_cases(b, d, cell):
+    """The twelve sky moods and the sky words on the real theme."""
+    b.goto(f'{d.url}?theme=paper', settle=1.0)
+    b.page(BOOT)
+    got = b.page(SKY_CASES)
+    for m in got['moods']:
+        check(f'[{cell}] the {m["name"]} sky alone draws lit pixels and logs nothing',
+              m['logged'] == [] and m['lit'] > 300, m)
+        check(f'[{cell}] the {m["name"]} sky shows the effect dome {"and its pixels are the effect" if m["effect"] else "never"}'
+              f'{", and the budget\'s last rung drops it" if m["effect"] else ""}',
+              (m['shown'] == 1 and m['off'] > 40 and m['starved'] == 0) if m['effect'] else m['shown'] == 0, m)
+    check(f'[{cell}] each of the {len(got["programs"])} colour programs recolours the sky (no two the same picture) '
+          'and logs nothing', len(got['programs']) >= 10 and all(p['logged'] == [] for p in got['programs'])
+          and len({str(p['shot']) for p in got['programs']}) == len(got['programs']), got['programs'])
+    worst = min(got['pairs'], key=lambda p: p[2])
+    print(f'     [{cell}] the two moods nearest in picture: {worst[0]} / {worst[1]}, {worst[2]} pixels differ', flush=True)
+    check(f'[{cell}] no two of the twelve moods draw the same sky (each pair differs in over 150 pixels)',
+          len(got['pairs']) == 66 and all(p[2] > 150 for p in got['pairs']), [p for p in got['pairs'] if p[2] <= 150])
+    seen = {}
+    for word in ('sky:aurora', 'sky:blood-moon,program:vapor', 'sky:neon-haze',
+                 'sky:dusk,program:sunset-ramp', 'sky:dusk,program:warm-cool-duotone'):
+        b.goto(f'{d.url}?theme=voidgarden&vg-debug={word}', settle=1.0)
+        b.page(BOOT)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        b.page(HIDDEN)
+        time.sleep(1.5)
+        seen[word] = b.page(f'{DRIVER}.frame(7, 2)')
+    check(f'[{cell}] ?vg-debug=sky:<mood>,program:<name> reach the real theme: each word a frame of its own',
+          all(v['lit'] > 100 for v in seen.values())
+          and len({str(v) for v in seen.values()}) == len(seen), seen)
 
 
 def land_rest(b, got, cell):
@@ -973,11 +1253,18 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        only_types = os.environ.get('VG_ONLY') == 'types'
-        if not only_types:
-            land_cases(b, d, cell)
-        types_cases(b, d, cell)
-        morph_cases(b, d, cell)
+        only = os.environ.get('VG_ONLY')
+        only_types = only in ('types', 'sky')
+        if only == 'cache':
+            pass
+        elif only == 'sky':
+            sky_cases(b, d, cell)
+        else:
+            if not only_types:
+                land_cases(b, d, cell)
+            types_cases(b, d, cell)
+            morph_cases(b, d, cell)
+            sky_cases(b, d, cell)
         if not only_types:
             cache_cases(b, d, cell)
         harvest(b)

@@ -114,6 +114,13 @@ demo-knobs-check: ## Fail if the env line the demos start with does not run
 
 ##@ Try it
 ##@ Install
+.PHONY: voidgarden-vj-sim
+#: A simulated evening of the live VJ over the song fixtures, one line per event (time, part, event,
+#: kind, the surprise budget's tokens): the tuning harness of the surprise numbers (`TUNING` in
+#: vj/surprise.js). `make voidgarden-vj-sim ARGS='--hours 2 --motion calm --tune momentMeanS=20'`.
+voidgarden-vj-sim: ## Void Garden's VJ: print a simulated evening's timeline
+	@node scripts/voidgarden-vj-sim.mjs $(ARGS)
+
 ##@ Check
 ##@ Long checks (not part of check)
 #: Closes a pty on `svolder add` at a daemon walk's name step (a hangup, as a closed terminal
@@ -728,6 +735,16 @@ voidgarden-shots: deps-build ## Void Garden's stills into target/web-shots/voidg
 voidgarden-measure: deps-build ## Void Garden's frame cost and budget on the real GPU
 	@$(CARGO) build -q -p svolderd
 	@python3 scripts/web-checks/voidgarden_measure.py $(ARGS)
+
+.PHONY: voidgarden-vj-record
+#: Prints the recorded still statistics of scripts/web-checks/voidgarden_vj.py (its `BASE`) for both engines
+#: and both tiers, from the web directory `WEB` (a worktree's bins/svolderd/web at the look to record): re-record
+#: when the stills' look changes (a new world, a palette, a layer) and paste the lines into `BASE`.
+#: `make voidgarden-vj-record WEB=/path/to/worktree/bins/svolderd/web`.
+voidgarden-vj-record: deps-build ## Void Garden's VJ check: print the still statistics to record
+	@$(CARGO) build -q -p svolderd
+	@SMOKE_WEB=$(WEB) python3 scripts/web-checks/voidgarden_vj.py chromium --record
+	@SMOKE_WEB=$(WEB) python3 scripts/web-checks/voidgarden_vj.py firefox --record
 
 ##@ Check
 #: Needs python3 only.

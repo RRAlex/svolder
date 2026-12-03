@@ -21,11 +21,49 @@
 //   createMix()                 `step(dt, section)` -> the mix, eased by time constants
 //   levelsOf(input)             the strength of each effect for a frame (see there)
 //   createPost(parts)           `{ pipeline, strengths, update(), render(), setBloom2(on),
-//                               setHistory(on), setBack(share), setPost(share), dispose() }`
+//                               setHistory(on), setBack(share), setPost(share), setWorld(hook), variant,
+//                               forceVariant(name), dispose() }`
+//   createRestLatch(renders)    `step(resting)` -> whether the lean composite is drawn (see below)
+//   REST_EPS, REST_RENDERS      a strength that is no effect; the renders at rest before the lean one
 //   BACK_LAYER, PRIME_LAYER     the camera layers of the backdrop and of the quad that lays it under
 //                               the rest
+//
+// The live VJ's seams: three stages (tsl/drift.js, tsl/hits.js, tsl/moments.js) the chain
+// is built with. The composite samples through `vuv = moments.uv(hits.uv(screenUV))`; the scene's
+// colour goes through `drift.color`; the display-referred colour goes through `moments.color` and
+// then (after the vignette) `hits.color` after the lens and the barcode strips, before the grain and
+// the dither; the lens and the barcode strips read the picture through `vuv` too; `drain` (a uniform, 0 to 1) pulls the saturation toward the luma. `held` is the stages'
+// shared pair of half-float targets (sized by the first `held.capture()`, which copies the scene
+// pass into `held[0]`; `held.swap()` ping-pongs them). `uniforms.prevViewProj` and `viewProjInv`
+// follow the camera each render. `setVj(V, frame)` moves the stages' uniforms; with a neutral `V`
+// (or none) every strength is 0 and every stage's branch is skipped, as the datamosh's is.
+//
+// Two composites, both built and compiled at the first render: the full one above, and a lean one with
+// only what a picture at rest draws (the barrel, the chromatic split, the light, the tone, the drain and
+// the cover (one mix each), the vignette, the grain and the dither). A big graph costs even where its
+// branches are skipped, so while no moment, hit, drift, lens, accent, haze, tear, 1-bit grade, black hole
+// or world hook has a strength over
+// `REST_EPS` for `REST_RENDERS` renders in a row the lean one is drawn; the first render with one draws
+// the full one (the latch reads the uniforms as they stand when the chain renders). At rest the two are
+// the same arithmetic: the swap shows nothing.
+//
+// The worlds' seams (worlds/index.js): a journey's cover (vj/journey.js `coverOf`) is a small mix toward its
+// colour on the finished picture, strength 0 at rest (a branch of one mix, skipped). A world's own post hook
+// (`setWorld(hook)`) is not in the composite at all: while a hook other than the identity is set the composite is
+// drawn into a target of its own and `hook(texture)` is the pipeline's output (a pass and a material of their
+// own); with the identity the pipeline's output is the composite itself, as it always was.
 
-import { createLens, createLensUniforms } from './lens.js';
+import { createDriftStage } from './drift.js';
+import { createHitStage } from './hits.js';
+import { createLens, createLensUniforms, LENS_SLOTS } from './lens.js';
+import { createMomentStage } from './moments.js';
+import { IDENTITY } from '../worlds/index.js'; // 0.43.0 2.1 hook
+import { createV } from '../vj/state.js';
+import { coverOf } from '../vj/journey.js'; // 0.43.0 2.1 hook
+import { holeRemap } from './blackhole.js'; // 0.43.0 3.6 hook
+
+/** The `V` of a frame that carries none: neutral. */
+const NEUTRAL_V = createV();
 
 /** The post effects, each with a strength uniform of its own. */
 export const EFFECTS = Object.freeze([
@@ -155,7 +193,7 @@ export function createMix() {
  * off, and the accents' are 0 in Calm.
  */
 export function levelsOf({
-  u, groove, mix, accents, signal, budget, calm = false, off = new Set(), lens = IDLE_LENS,
+  u, groove, mix, accents, signal, budget, calm = false, off = new Set(), lens = IDLE_LENS, lenses = null, lensRung = null,
 }) {
   const g = mix.bg * (0.45 + 0.75 * groove.energy);
   const loud = u.loud ?? 0.35;
@@ -184,7 +222,62 @@ export function levelsOf({
   for (const name of off) if (name in strengths) strengths[name] = 0;
   const exposure = mix.exposure * (0.9 + 0.25 * loud) * (1 + FLOOD_EXPOSURE * flood)
     * (1 + (0.05 * (groove.down ?? 0) + 0.04 * groove.kick) * groove.energy * quiet);
-  return { strengths, exposure, lens };
+  return { strengths, exposure, lens, lenses: slotsOf(lenses, budget, accent, off, lensRung) };
+}
+
+/** The lens slots after the first for a frame: `lenses` (the lens director's states for slots 2 and 3, each
+ * like `lens`, or null) cut to the budget's `lenses` rung (3, 2, 1: the slots drawn at once) and to nothing in
+ * Calm (`accent` 0) or with the lens switched off. A slot's Ikeda is never the pure black and white, so the
+ * Ikeda and the barcodes stay at most half opaque together: only slot 1 gives the barcode way. */
+const NO_SLOTS = Object.freeze([]);
+const slotRecord = () => ({
+  style: 1, shape: 8, amt: 0, pure: 0, r: 0.2, cx: 0.5, cy: 0.5, rot: 0, ph: 0, pulse: 0, sd: 0,
+});
+/** The records `slotsOf` hands out, made once and written in place each frame: one list per count. */
+const SLOT_RECORDS = Array.from({ length: LENS_SLOTS - 1 }, slotRecord);
+const SLOT_LISTS = Array.from({ length: LENS_SLOTS }, (_, n) => Object.freeze(SLOT_RECORDS.slice(0, n)));
+function slotsOf(lenses, budget, accent, off, held) {
+  // `held`: the rung the lens director keeps while an extra lens runs on (lens.js `drawRung`), else the budget's
+  const rung = held ?? budget.lenses;
+  if (!lenses || lenses.length === 0) return NO_SLOTS;
+  const n = Math.min(Math.max(1, Math.min(LENS_SLOTS, rung ?? LENS_SLOTS)) - 1, lenses.length, SLOT_RECORDS.length);
+  const dark = off.has('lens') || !budget.grit;
+  for (let i = 0; i < n; i++) {
+    const l = lenses[i];
+    const o = SLOT_RECORDS[i];
+    o.style = l.style;
+    o.shape = l.shape;
+    o.amt = dark ? 0 : clamp(l.amt) * accent;
+    o.pure = 0;
+    o.r = l.r;
+    o.cx = l.cx;
+    o.cy = l.cy;
+    o.rot = l.rot;
+    o.ph = l.ph;
+    o.pulse = l.pulse;
+    o.sd = l.sd;
+  }
+  return SLOT_LISTS[n];
+}
+
+/** A strength (or a black hole's radius) at or under this is no effect: the lean composite drops it. */
+export const REST_EPS = 1e-3;
+/** How many renders in a row the picture must be at rest before the lean composite is drawn again, so
+ * an effect that flickers about zero (a lens's fade, an accent's tail) does not swap it each frame. */
+export const REST_RENDERS = 30;
+
+/** The latch between the composites: `step(resting)` (whether nothing has a strength this render) returns
+ * whether the lean one is drawn. It starts lean; any render not at rest draws the full one at once, and
+ * `renders` renders at rest in a row go back to the lean one. Pure. */
+export function createRestLatch(renders = REST_RENDERS) {
+  let calm = renders;
+  return {
+    step(resting) {
+      calm = resting ? Math.min(renders, calm + 1) : 0;
+      return calm >= renders;
+    },
+    get lean() { return calm >= renders; },
+  };
 }
 
 /** What a full flood adds: to the bloom and the anamorphic streaks, and the exposure's share. */
@@ -197,6 +290,14 @@ const FLOOD_EXPOSURE = 0.3;
  * (its colour and its depth) under the rest, which is drawn at the canvas's own (layer 0). */
 export const BACK_LAYER = 1;
 export const PRIME_LAYER = 2;
+
+/** The chain's output under a world's post hook: the hook's picture of the composite `pass`. The hook is
+ * handed `full` (the hits stage's strength of the kinds that set the frame's colour) so a black, white, plug,
+ * strobe or blackout is the last word on the frame: a world that colours the picture (the underwater haze) scales
+ * its own colouring by `1 - full`, a world that moves it (the mirror) ignores it. */
+export function worldOutput(S, hook, pass, full) {
+  return hook(pass, full);
+}
 
 /** The scene's bright pass threshold (linear), the blur's spread and the anamorphic taps. */
 const THRESHOLD = 0.9;
@@ -222,7 +323,18 @@ export function createPost({
   // the black hole's lens (0.41.0 3.4 fix 1 hook): its centre in `screenUV`, its radius in screen
   // heights (0: none); the picture is pulled in around it, apart from the one lens
   const hole = { c: uniform(new T.Vector2(0.5, 0.5)), r: uniform(0) };
+  // a journey's cover of the switch: its strength (0: none) and colour (display colour)
+  const cover = uniform(0);
+  const coverC = uniform(new T.Vector3(0, 0, 0));
+  const coverNow = { strength: 0, r: 0, g: 0, b: 0 }; // 0.43.0 2.1 hook
   const res = uniform(new T.Vector2(1, 1));
+  // the VJ's: the colour drained toward grey, and the camera's matrices (this render's, the last
+  // render's) for the stages that read the depth
+  const drain = uniform(0);
+  const prevViewProj = uniform(new T.Matrix4());
+  const viewProjInv = uniform(new T.Matrix4());
+  const viewProj = new T.Matrix4();
+  const lastViewProj = new T.Matrix4();
   const texel = [0, 1, 2].map(() => uniform(new T.Vector2(1, 1)));
   const [t0, t1, t2] = texel;
 
@@ -317,6 +429,45 @@ export function createPost({
   copyMaterial.fragmentNode = vec4(at(sceneTex, screenUV).rgb, 1);
   const copyQuad = new T.QuadMesh(copyMaterial);
 
+  // the stages' pair of targets, at the drawing buffer's size x the drift level; they take their size
+  // (and so their memory) at the first capture
+  const held = [
+    new T.RenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false }),
+    new T.RenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false }),
+  ];
+  held.share = 1;
+  held.want = false; // 0.43.0 3.5 hook (a copy is asked for; `got` is the answer)
+  held.got = false; // 0.43.0 3.5 hook
+  const heldMaterial = new T.NodeMaterial();
+  heldMaterial.fragmentNode = vec4(at(sceneTex, screenUV).rgb, 1);
+  const heldQuad = new T.QuadMesh(heldMaterial);
+  let drawn = false;
+  // copies the scene pass as the last draw left it; returns false (copying nothing) before the first draw
+  held.capture = () => {
+    if (!drawn) return false;
+    renderer.getDrawingBufferSize(size);
+    const hw = Math.max(1, Math.floor(size.x * held.share));
+    const hh = Math.max(1, Math.floor(size.y * held.share));
+    for (const target of held) if (target.width !== hw || target.height !== hh) target.setSize(hw, hh);
+    renderer.setRenderTarget(held[0]);
+    heldQuad.render(renderer);
+    renderer.setRenderTarget(null);
+    return true;
+  };
+  held.swap = () => {
+    const first = held[0];
+    held[0] = held[1];
+    held[1] = first;
+  };
+  const stageParts = {
+    T, S, lib, u, renderer, held, uniforms: { prevViewProj, viewProjInv, res, px, exposure }, // 0.43.0 1.5 hook
+    sceneTex, depthTex: scenePass.getTextureNode('depth'), camera, // 0.43.0 1.3 hook
+  };
+  const drift = createDriftStage(stageParts);
+  const hits = createHitStage(stageParts);
+  const moments = createMomentStage(stageParts);
+  const stages = [drift, hits, moments];
+
   const lum = (c) => dot(c, vec3(0.2126, 0.7152, 0.0722));
   const aces = (x) => S.clamp(
     x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0, 1,
@@ -333,52 +484,53 @@ export function createPost({
     S, lib, u, L: lensU, st, sceneTex, prevTex, bloomTex: b1, res, px, tone, encode, lum, bayer4, at, barSeed,
   });
 
-  const composite = S.Fn(() => {
+  // the composite, full or `lean` (only what a picture at rest draws: see the header)
+  const compositeOf = (lean) => S.Fn(() => {
     const asp = vec2(res.x.div(res.y), 1);
     const cc0 = screenUV.sub(0.5).mul(asp);
     const r2 = dot(cc0, cc0);
     const frag = screenCoordinate.xy;
     const gt = u.gt;
+    // the coordinates the picture is read at, through the VJ's hits and moments (the screen's own
+    // while they rest)
+    const vuv = lean ? screenUV : moments.uv(hits.uv(screenUV));
     // the warps of the picture's coordinates, one after the other; an effect at rest draws nothing
     // (each is a no-op at a strength of 0, so its taps and noise are not drawn then)
-    const p = screenUV.sub(0.5).mul(float(1).sub(st.barrel.mul(r2))).add(0.5).toVar();
-    If(hole.r.greaterThan(0), () => {
-      // the picture at a radius `rho` from the hole shows what lies nearer it, by r^2 / rho: the
-      // shadow's edge (rho = r) shows the middle, and the pull falls away to nothing by 5 r
-      const d = p.sub(hole.c).mul(asp);
-      const rho = S.length(d).max(1e-4);
-      const w = float(1).sub(smoothstep(hole.r.mul(1.1), hole.r.mul(5), rho));
-      const pulled = rho.sub(w.mul(hole.r).mul(hole.r).div(max(rho, hole.r))).max(0);
-      p.assign(hole.c.add(d.mul(pulled.div(rho)).div(asp)));
-    });
-    If(st.haze.greaterThan(0), () => {
-      const hz = vec2(
-        lib.vn(vec3(p.mul(vec2(9, 22)), u.time.mul(1.4))),
-        lib.vn(vec3(p.mul(vec2(9, 22)).add(5), u.time.mul(1.4))),
-      );
-      p.addAssign(hz.sub(0.5).mul(0.012).mul(st.haze));
-    });
-    If(st.vhs.greaterThan(0), () => {
-      const wobble = lib.vn(vec3(p.y.mul(40), gt.mul(3), 1)).sub(0.5).mul(0.006).mul(st.vhs)
-        .add(step(0.985, lib.h11(floor(p.y.mul(res.y).div(3)).add(floor(gt.mul(20)))))
-          .mul(0.01).mul(st.vhs).mul(sin(p.y.mul(3).add(u.time.mul(1.3))).mul(0.5).add(0.5)));
-      p.assign(vec2(p.x.add(wobble), p.y));
-    });
-    If(u.tear.greaterThan(0), () => {
-      const band = float(1).sub(step(
-        lib.h11(floor(gt.mul(9)).add(2)).mul(0.03).add(0.035),
-        abs(p.y.sub(u.tearY.mul(0.5).add(0.5))),
-      ));
-      const shift = band.mul(u.tear).mul(lib.h11(floor(gt.mul(14))).sub(0.35)).mul(0.11);
-      p.assign(vec2(p.x.add(shift), p.y));
-    });
-    const cell = px.mul(16);
-    const bh = lib.h13(vec3(floor(frag.div(cell)), floor(gt.mul(12))));
-    If(st.mosh.greaterThan(0), () => {
-      const blockPx = px.mul(8);
-      const snapped = floor(p.mul(res).div(blockPx)).add(0.5).mul(blockPx).div(res);
-      p.assign(mix(p, snapped, st.mosh.mul(step(0.6, bh))));
-    });
+    const p = vuv.sub(0.5).mul(float(1).sub(st.barrel.mul(r2))).add(0.5).toVar();
+    // the datamosh's block hash (the full composite only)
+    const bh = lean ? null : lib.h13(vec3(floor(frag.div(px.mul(16))), floor(gt.mul(12))));
+    if (!lean) {
+      If(hole.r.greaterThan(0), () => {
+        // the picture at a radius shows the sky the point-mass lens gives (tsl/blackhole.js)
+        p.assign(holeRemap(S, p, hole.c, hole.r, asp)); // 0.43.0 3.6 hook
+      });
+      If(st.haze.greaterThan(0), () => {
+        const hz = vec2(
+          lib.vn(vec3(p.mul(vec2(9, 22)), u.time.mul(1.4))),
+          lib.vn(vec3(p.mul(vec2(9, 22)).add(5), u.time.mul(1.4))),
+        );
+        p.addAssign(hz.sub(0.5).mul(0.012).mul(st.haze));
+      });
+      If(st.vhs.greaterThan(0), () => {
+        const wobble = lib.vn(vec3(p.y.mul(40), gt.mul(3), 1)).sub(0.5).mul(0.006).mul(st.vhs)
+          .add(step(0.985, lib.h11(floor(p.y.mul(res.y).div(3)).add(floor(gt.mul(20)))))
+            .mul(0.01).mul(st.vhs).mul(sin(p.y.mul(3).add(u.time.mul(1.3))).mul(0.5).add(0.5)));
+        p.assign(vec2(p.x.add(wobble), p.y));
+      });
+      If(u.tear.greaterThan(0), () => {
+        const band = float(1).sub(step(
+          lib.h11(floor(gt.mul(9)).add(2)).mul(0.03).add(0.035),
+          abs(p.y.sub(u.tearY.mul(0.5).add(0.5))),
+        ));
+        const shift = band.mul(u.tear).mul(lib.h11(floor(gt.mul(14))).sub(0.35)).mul(0.11);
+        p.assign(vec2(p.x.add(shift), p.y));
+      });
+      If(st.mosh.greaterThan(0), () => {
+        const blockPx = px.mul(8);
+        const snapped = floor(p.mul(res).div(blockPx)).add(0.5).mul(blockPx).div(res);
+        p.assign(mix(p, snapped, st.mosh.mul(step(0.6, bh))));
+      });
+    }
     const uvw = p;
     // the chromatic split
     const dir = cc0.div(r2.sqrt().add(1e-4)).div(asp);
@@ -388,32 +540,37 @@ export function createPost({
       at(sceneTex, uvw).g,
       at(sceneTex, uvw.sub(dir.mul(ca))).b,
     ).toVar();
-    // the pixel sort: bright pixels smear along a column
-    If(st.sort.greaterThan(0.005), () => {
-      const cx = floor(frag.x.div(px.mul(3)));
-      const gx = floor(frag.x.div(px.mul(27)));
-      const sd = floor(barSeed.mul(7));
-      const y0 = lib.h11(gx.mul(1.37).add(sd).add(3));
-      const act = step(float(1).sub(st.sort.mul(0.6)), lib.h11(gx.mul(0.731).add(sd)))
-        .mul(step(0.25, lib.h11(cx.mul(0.37).add(sd).add(0.5))))
-        .mul(step(y0, screenUV.y))
-        .mul(step(screenUV.y, y0.add(0.25).add(lib.h11(gx.mul(2.1).add(sd)).mul(0.5))));
-      If(act.greaterThan(0), () => {
-        const best = c.toVar();
-        const bestL = lum(c).toVar();
-        const reach = st.sort.mul(0.22).mul(lib.h11(cx.add(sd)).mul(0.6).add(0.4));
-        Loop(19, ({ i }) => {
-          const f = float(i).add(1).div(19);
-          const s = at(sceneTex, vec2(uvw.x, uvw.y.add(f.mul(reach)))).rgb;
-          const sl = lum(s).mul(float(1).sub(f.mul(0.5)));
-          If(sl.greaterThan(bestL), () => {
-            bestL.assign(sl);
-            best.assign(s.mul(float(1).sub(f.mul(0.4))));
+    if (!lean) {
+      // the drift: the scene's colour through the motion image drift
+      const drifted = drift.color(c, uvw);
+      if (drifted !== c) c.assign(drifted);
+      // the pixel sort: bright pixels smear along a column
+      If(st.sort.greaterThan(0.005), () => {
+        const cx = floor(frag.x.div(px.mul(3)));
+        const gx = floor(frag.x.div(px.mul(27)));
+        const sd = floor(barSeed.mul(7));
+        const y0 = lib.h11(gx.mul(1.37).add(sd).add(3));
+        const act = step(float(1).sub(st.sort.mul(0.6)), lib.h11(gx.mul(0.731).add(sd)))
+          .mul(step(0.25, lib.h11(cx.mul(0.37).add(sd).add(0.5))))
+          .mul(step(y0, vuv.y))
+          .mul(step(vuv.y, y0.add(0.25).add(lib.h11(gx.mul(2.1).add(sd)).mul(0.5))));
+        If(act.greaterThan(0), () => {
+          const best = c.toVar();
+          const bestL = lum(c).toVar();
+          const reach = st.sort.mul(0.22).mul(lib.h11(cx.add(sd)).mul(0.6).add(0.4));
+          Loop(19, ({ i }) => {
+            const f = float(i).add(1).div(19);
+            const s = at(sceneTex, vec2(uvw.x, uvw.y.add(f.mul(reach)))).rgb;
+            const sl = lum(s).mul(float(1).sub(f.mul(0.5)));
+            If(sl.greaterThan(bestL), () => {
+              bestL.assign(sl);
+              best.assign(s.mul(float(1).sub(f.mul(0.4))));
+            });
           });
+          c.assign(mix(c, best, smoothstep(0.05, 0.25, bestL)));
         });
-        c.assign(mix(c, best, smoothstep(0.05, 0.25, bestL)));
       });
-    });
+    }
     // the light: bloom, halation tinted toward warm, the anamorphic streak in the palette's light
     const anaC = mix(u.colA, vec3(1, 1, 1), 0.55);
     c.addAssign(at(b1, uvw).rgb.mul(st.bloom));
@@ -426,46 +583,69 @@ export function createPost({
     // encoded values, one 8-bit step being what they are sized in
     const toned = encode(tone(c)).toVar();
     toned.assign(mix(toned, toned.mul(toned).mul(float(3).sub(toned.mul(2))), 0.3));
-    // VHS: the colour bleeds sideways and the scanlines darken
-    If(st.vhs.greaterThan(0), () => {
-      const bleed = encode(tone(at(sceneTex, uvw.sub(vec2(st.vhs.mul(0.006), 0))).rgb));
-      toned.assign(mix(
-        toned, vec3(lum(toned)).add(bleed.sub(lum(bleed))), st.vhs.mul(0.7),
-      ));
-      toned.mulAssign(float(1).sub(st.vhs.mul(0.2).mul(step(0.5, fract(frag.y.div(px.mul(2)))))));
+    // the colour drained toward grey (the build's tension: long spells, one mix, so the lean one has it too)
+    If(drain.greaterThan(0), () => {
+      toned.assign(mix(toned, vec3(lum(toned)), drain));
     });
-    // the datamosh: blocks hold the previous picture, shifted
-    If(st.mosh.greaterThan(0), () => {
-      const mv = vec2(lib.h11(bh.mul(7.1)), lib.h11(bh.mul(13.3))).sub(0.5).mul(0.05);
-      const held = encode(tone(at(prevTex, screenUV.add(mv)).rgb));
-      toned.assign(mix(toned, held, st.mosh.mul(step(0.55, bh)).mul(0.85)));
-      toned.assign(mix(
-        toned,
-        floor(toned.mul(5).add(0.5)).div(5),
-        st.mosh.mul(step(0.6, bh)).mul(0.5),
-      ));
-    });
-    // the 1-bit grade of a muted scene: ink and paper through a Bayer matrix
-    If(st.dither.greaterThan(0), () => {
-      const ink = u.colB.mul(0.06);
-      const paper = mix(u.colA, vec3(1, 1, 1), 0.7);
-      toned.assign(mix(
-        toned,
-        mix(ink, paper, step(bayer4(frag.div(px)), lum(toned).mul(1.1).add(0.02))),
-        st.dither,
-      ));
-    });
-    // the lens: a style in a shape
-    If(st.lens.greaterThan(0.002), () => {
-      lens.apply(toned, st.lens);
-    });
-    // the barcode accent: the Ikeda field in the side strips, beside any lens
-    If(st.barcode.greaterThan(0.002), () => {
-      lens.strips(toned, st.barcode);
-    });
-    // the vignette, the film grain and the anti-banding dither of about one 8-bit step
+    if (!lean) {
+      // VHS: the colour bleeds sideways and the scanlines darken
+      If(st.vhs.greaterThan(0), () => {
+        const bleed = encode(tone(at(sceneTex, uvw.sub(vec2(st.vhs.mul(0.006), 0))).rgb));
+        toned.assign(mix(
+          toned, vec3(lum(toned)).add(bleed.sub(lum(bleed))), st.vhs.mul(0.7),
+        ));
+        toned.mulAssign(float(1).sub(st.vhs.mul(0.2).mul(step(0.5, fract(frag.y.div(px.mul(2)))))));
+      });
+      // the datamosh: blocks hold the previous picture, shifted
+      If(st.mosh.greaterThan(0), () => {
+        const mv = vec2(lib.h11(bh.mul(7.1)), lib.h11(bh.mul(13.3))).sub(0.5).mul(0.05);
+        const held = encode(tone(at(prevTex, vuv.add(mv)).rgb));
+        toned.assign(mix(toned, held, st.mosh.mul(step(0.55, bh)).mul(0.85)));
+        toned.assign(mix(
+          toned,
+          floor(toned.mul(5).add(0.5)).div(5),
+          st.mosh.mul(step(0.6, bh)).mul(0.5),
+        ));
+      });
+      // the 1-bit grade of a muted scene: ink and paper through a Bayer matrix
+      If(st.dither.greaterThan(0), () => {
+        const ink = u.colB.mul(0.06);
+        const paper = mix(u.colA, vec3(1, 1, 1), 0.7);
+        toned.assign(mix(
+          toned,
+          mix(ink, paper, step(bayer4(frag.div(px)), lum(toned).mul(1.1).add(0.02))),
+          st.dither,
+        ));
+      });
+      // the lenses: a style in a shape each, up to LENS_SLOTS at once (slot 1 is the director's lens; the others
+      // draw only while their strength is above 0, so nothing but the first slot's test costs at rest)
+      If(st.lens.greaterThan(0.002).or(lensU.more.greaterThan(0.002)), () => {
+        Loop({ start: 0, end: LENS_SLOTS, name: 'slot' }, ({ slot }) => {
+          const amount = select(slot.equal(0), st.lens, lensU.slots.amt.element(slot));
+          If(amount.greaterThan(0.002), () => {
+            lens.apply(toned, amount, vuv, slot);
+          });
+        });
+      });
+      // the barcode accent: the Ikeda field in the side strips, beside any lens
+      If(st.barcode.greaterThan(0.002), () => {
+        lens.strips(toned, st.barcode, vuv);
+      });
+      // the VJ's frame moments on the finished picture, then the vignette, then its hits (a white flash
+      // is white to the corners), then the film grain and the anti-banding dither of about one 8-bit step
+      const momentC = moments.color(toned, vuv);
+      if (momentC !== toned) toned.assign(momentC);
+    }
     const q2 = screenUV.sub(0.5);
     toned.mulAssign(float(1).sub(dot(q2, q2).mul(0.5)));
+    if (!lean) {
+      const hitC = hits.color(toned, vuv);
+      if (hitC !== toned) toned.assign(hitC);
+    }
+    // the cover of a journey's switch (the world changes under it; one mix, the lean one has it too) // 0.43.0 2.1 hook
+    If(cover.greaterThan(0), () => {
+      toned.assign(mix(toned, coverC, cover));
+    });
     const grain = lib.h13(vec3(frag, fract(gt).mul(61))).sub(0.5)
       .mul(mix(float(0.026), float(0.018), u.grain)).mul(u.flat.mul(0.8).add(0.6)).mul(st.grain);
     const dq = frag.add(fract(gt.mul(7.31)).mul(vec2(47, 17)));
@@ -475,11 +655,36 @@ export function createPost({
     return vec4(sclamp(toned.add(grain).add(band8), 0, 1), 1);
   });
 
-  const pipeline = new T.RenderPipeline(renderer, composite());
-  // the chain encodes its own output (see the tone), so the pipeline adds no transform
+  const compositeNode = compositeOf(false)();
+  const leanNode = compositeOf(true)();
+  const pipeline = new T.RenderPipeline(renderer, compositeNode);
+  const leanPipeline = new T.RenderPipeline(renderer, leanNode);
+  // the chain encodes its own output (see the tone), so the pipelines add no transform
   pipeline.outputColorTransform = false;
+  leanPipeline.outputColorTransform = false;
+  // what the lean composite leaves out, read each render: a strength over REST_EPS of any of them is an
+  // effect in force (the stages' strengths are uniforms of their own)
+  const watched = [
+    st.haze, st.vhs, st.mosh, st.sort, st.barcode, st.dither, st.lens, lensU.more, hole.r, u.tear,
+    ...[drift, hits, moments].flatMap((stage) => Object.values(stage.strengths)),
+  ];
+  const latch = createRestLatch();
+  let compiled = false;
+  let forcedVariant = null;
+  let variant = 'lean';
+  /** Whether no effect the lean composite leaves out has a strength now. */
+  const resting = () => {
+    if (worldHook) return false;
+    for (let i = 0; i < watched.length; i++) if (watched[i].value > REST_EPS) return false;
+    return true;
+  };
+  // the world's post hook in force and the pass drawn for it (none at rest)
+  let worldHook = null;
+  let worldPass = null;
   const size = new T.Vector2();
   let history = true;
+  // the lenses the last update gave a strength (slot 1 and the extra slots)
+  let drawnLenses = 0;
 
   /** The sizes the chain reads (the drawing buffer's), and the previous scene's target. */
   function resize() {
@@ -495,12 +700,29 @@ export function createPost({
     const pw = Math.ceil(w / 2);
     const ph = Math.ceil(h / 2);
     if (prev.width !== pw || prev.height !== ph) prev.setSize(pw, ph);
+    for (const stage of stages) stage.resize(w, h);
   }
 
   return {
     pipeline,
     strengths,
-    uniforms: { exposure, barSeed, px, res, lens: lensU, hole },
+    uniforms: {
+      exposure, barSeed, px, res, lens: lensU, hole, drain, prevViewProj, viewProjInv,
+    },
+    held,
+    camera, // 0.43.0 1.3 hook (the checks move it)
+    stages: { drift, hits, moments },
+    /** The lenses the last update gave a strength, slot 1 included (the budget's lens rungs read it). */
+    get lensesDrawn() { return drawnLenses; },
+    /** The composite the last render drew: 'lean' (at rest) or 'full'. */
+    get variant() { return variant; },
+    /** For the measure: the two composites' pipelines (`render()` of one after a chain render draws that
+     * composite alone: the passes it reads ran in the chain's render). */
+    get pipelines() { return { full: pipeline, lean: leanPipeline }; },
+    /** For the checks and the measure: 'lean' or 'full' drawn whatever the latch says (null: the latch). */
+    forceVariant(name) {
+      forcedVariant = name === 'lean' || name === 'full' ? name : null;
+    },
     /** Move the uniforms to a frame's: `levels` from `levelsOf`, the barcode's seed. */
     update(levels, seed) {
       resize();
@@ -517,12 +739,79 @@ export function createPost({
         lensU.pulse.value = l.pulse;
         lensU.seed.value = l.sd ?? (seed * 7.31) % 1;
       }
+      // slots 2 and 3 (a slot not handed in is off)
+      const A = lensU.slots;
+      let more = 0;
+      for (let i = 1; i < LENS_SLOTS; i++) {
+        const o = levels.lenses?.[i - 1];
+        A.amt.array[i] = o ? o.amt : 0;
+        if (!o) continue;
+        more = Math.max(more, o.amt);
+        A.style.array[i] = o.style;
+        A.shape.array[i] = o.shape;
+        A.r.array[i] = o.r;
+        A.c.array[i].set(o.cx, o.cy);
+        A.rot.array[i] = o.rot;
+        A.ph.array[i] = o.ph;
+        A.pulse.array[i] = o.pulse;
+        A.seed.array[i] = o.sd ?? (seed * 7.31 + i * 0.37) % 1;
+      }
+      lensU.more.value = more;
+      drawnLenses = (levels.strengths.lens > 0 ? 1 : 0);
+      for (let i = 1; i < LENS_SLOTS; i++) if (A.amt.array[i] > 0) drawnLenses++;
       exposure.value = levels.exposure;
       barSeed.value = seed;
+    },
+    /** The VJ's state for the next render: the stages' strengths, the drain. `V` is the feed's (null
+     * or neutral: everything at rest); `frame` is the layers' frame; `world` is `{ members }`, the
+     * beacons placed (the blackout keeps their region lit). */
+    setVj(V, frame, world) {
+      const v = V ?? NEUTRAL_V;
+      drain.value = v.drain;
+      coverOf(v.journey, coverNow, 'post'); // 0.43.0 2.1 hook; 0.43.0 L2.3 hook (an own cover draws in layers/journey-cover.js)
+      cover.value = coverNow.strength;
+      if (coverNow.strength > 0) coverC.value.set(coverNow.r, coverNow.g, coverNow.b);
+      for (const stage of stages) stage.update(v, frame, world);
+    },
+    /** The world's post hook (worlds/index.js `ctx.world.post`: `(texture) => node`): with a function other than
+     * the identity (or none: `null`) the composite is drawn into a target and the hook's node is the output; the
+     * pass is freed and the plain composite put back when the hook is the identity again. Wired only when the
+     * hook changed. */
+    setWorld(hook) { // 0.43.0 2.1 hook
+      const next = hook === IDENTITY ? null : hook ?? null;
+      if (next === worldHook) return;
+      worldHook = next;
+      worldPass?.dispose?.();
+      worldPass = null;
+      if (next) {
+        worldPass = rtt(compositeNode, 1);
+        pipeline.outputNode = worldOutput(S, next, worldPass, hits.uniforms.full);
+      } else {
+        pipeline.outputNode = compositeNode;
+      }
+      pipeline.needsUpdate = true;
+    },
+    /** The drift level of the budget (1, 0.5, 0): the size the held targets take. At 0 (the drift is
+     * shed) the targets keep the last non-zero share, 0.5 if there was none, never a bigger one. */
+    setDrift(level) {
+      held.share = level > 0 ? level : Math.min(held.share, 0.5);
+      drift.setLevel(level); // 0.43.0 1.3 hook
     },
     /** Draw the chain to the canvas and keep the scene for the datamosh when it is on. */
     render() {
       ran.clear();
+      // the camera's matrices: this render's and the last one's
+      camera.updateMatrixWorld();
+      prevViewProj.value.copy(lastViewProj);
+      viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      viewProjInv.value.copy(viewProj).invert();
+      lastViewProj.copy(viewProj);
+      // the stages read the scene as the last draw left it: a pass of theirs does not draw this frame's
+      // early (it draws once, in the chain; `ran` lets a pass through once)
+      ran.add(scenePass); // 0.43.0 1.3 hook
+      for (const stage of stages) stage.render(renderer);
+      if (held.want) { held.want = false; held.got = held.capture(); } // 0.43.0 3.5 hook (the objects' TV sets ask for a copy)
+      ran.delete(scenePass); // 0.43.0 1.3 hook
       if (split) {
         // the backdrop at its share of the drawing buffer, into the target the quad reads
         const bw = Math.max(1, Math.floor(size.x * backShare));
@@ -535,7 +824,16 @@ export function createPost({
         renderer.setRenderTarget(null);
         camera.layers.mask = mask;
       }
-      pipeline.render();
+      const lean = latch.step(resting());
+      variant = forcedVariant ?? (lean ? 'lean' : 'full');
+      if (!compiled) {
+        // both composites are compiled at the first render (the one not drawn first, then the one
+        // drawn over it), so neither swap hitches
+        compiled = true;
+        (variant === 'lean' ? pipeline : leanPipeline).render();
+      }
+      (variant === 'lean' ? leanPipeline : pipeline).render();
+      drawn = true;
       if (history) {
         renderer.setRenderTarget(prev);
         copyQuad.render(renderer);
@@ -568,7 +866,12 @@ export function createPost({
       for (const node of second) node.autoUpdate = on;
     },
     dispose() {
+      worldPass?.dispose?.();
       pipeline.dispose?.();
+      leanPipeline.dispose?.();
+      for (const stage of stages) stage.dispose();
+      for (const target of held) target.dispose();
+      heldMaterial.dispose();
       prev.dispose();
       copyMaterial.dispose();
       for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an]) node.dispose?.();

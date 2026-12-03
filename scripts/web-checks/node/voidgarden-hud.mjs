@@ -347,6 +347,12 @@ await ok('a_moment_brings_its_module_in_for_a_few_seconds_the_same_at_any_step_r
   assert.equal(track.alpha('dac'), 1, 'a new track shows the DAC');
 });
 
+await ok('a_warps_jump_is_not_a_new_track_and_opens_no_dac_moment', () => {
+  const jump = run(3, 60, { event: { type: 'reseed', seed: 5, jump: true }, at: 1 });
+  assert.equal(jump.alpha('dac'), 0, 'a jump reseeds the world, not the track');
+  assert.deepEqual(Object.keys(jump.live), []);
+});
+
 await ok('one_module_to_a_slot_and_on_a_narrow_screen_one_at_a_time', () => {
   const m = new Moments();
   m.on('host', 4, true);
@@ -1026,7 +1032,7 @@ await ok('the_drift_keeps_bass_and_high_apart_on_every_palette_of_the_scene', ()
   const base = { hair: 'H', dim: 'D', mid: 'M', ink: '#e6f1f7' };
   const hue = (c) => hslOf(c)[0];
   const arc = (a, b) => Math.abs(((b - a + 540) % 360) - 180);
-  assert.equal(PALETTES.length, 8);
+  assert.equal(PALETTES.length, 16);
   for (const pair of PALETTES) {
     const plain = panelInk(pair, base, 0);
     const sep0 = arc(hue(plain.c0), hue(plain.c2));
@@ -1035,7 +1041,7 @@ await ok('the_drift_keeps_bass_and_high_apart_on_every_palette_of_the_scene', ()
       const k = panelInk(pair, base, t);
       least = Math.min(least, arc(hue(k.c0), hue(k.c2)));
     }
-    // measured at reach 0.3 over the 8 pairs: at least 0.41 of the plain separation and 28 degrees
+    // measured at reach 0.3 over the 16 pairs: at least 0.41 of the plain separation and 28 degrees
     assert.ok(least >= 0.4 * sep0 - 1 && least >= 27, `${pair}: bass and high stay ${least} deg apart (plain ${sep0})`);
   }
   assert.equal(DRIFT.reach, 0.3);

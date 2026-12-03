@@ -27,6 +27,10 @@
 //                                       budget's levels now (scene part)
 //                                       (scene part; the checks and the measure); false: refused
 //   heroAt() -> [x, y, front] | null   the hero's centre on the canvas, clip units (scene part)
+//   post() -> object | null             the post chain (tsl/post.js `createPost`: its `held` targets and
+//                                       `stages`), for a check's expression (scene part)
+//   textures() -> number | null         the renderer's texture count (`info.memory`, scene part)
+//   layerCtx() -> object | null         the layers' context (its `world` hooks and `chain`), for a check
 
 /** The driver objects of the mounted parts, in the order they were bound; empty while unmounted. */
 let bound = [];
@@ -71,4 +75,7 @@ export const driver = {
   freeze: () => first('freeze', [], false, false),
   still: (seed, t) => first('still', [seed, t], null, null),
   heroAt: () => first('heroAt', [], null, null),
+  post: () => first('post', [], null, null), // 0.43.0 1.1 hook
+  textures: () => first('textures', [], null, null), // 0.43.0 1.1 hook
+  layerCtx: () => first('layerCtx', [], null, null), // 0.43.0 2.1 hook
 };

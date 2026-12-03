@@ -20,6 +20,8 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   a_neighbour_read_follows_the_uploads       a compute-written buffer follows two uploads; a CPU-written one is refused
   the_frame_is_reproducible_and_seeded       `driver.frame(7, 2)` twice the same statistics, another seed differs
   the_pixels_show_the_scene                  `driver.pixels()` has lit pixels of the live scene
+  the_frame_ignores_the_live_vj              `driver.frame(7, 2)` the same before and after 30 s of the live scene with a
+                                             moment, a hit and a warp forced (the live VJ never enters a frame of a seed)
   the_budget_steps_down_in_order_and_back    forced 28 ms: the backdrop's steps in order; forced 2 ms: the last step returns
   the_hero_stays_whole_over_the_scaled_backdrop  the frame at (7, 20) on the canvas at the top step and at the
                                              backdrop's last step (share 0.5): the hero's box (`driver.heroAt`) as bright,
@@ -175,6 +177,7 @@ def the_probe(b, d, cell):
         got = scene_tier(b, 120.0)
         pick = b.page(f'{DRIVER}.perf().pick') or {}
         fps = pick.get('fps') or {}
+        print(f'probe fps [{cell}] slow-{slow}: {fps}')
         check(f'[{cell}] a slowed {slow} loses the probe: the scene is on {want}', got == want, (got, fps))
         check(f'[{cell}]   it drew fewer frames a second', (fps.get(slow) or 0) < (fps.get(want) or 0), fps)
         kept = ((json.loads(b.page(f'localStorage.getItem("{PICK}")') or 'null') or {}).get('picks') or [{}])[-1]
@@ -231,6 +234,30 @@ def the_frame(b, cell):
     check(f'[{cell}] the pixels of the live scene have lit pixels', live and live['lit'] > 0, live)
 
 
+LIVE_VJ = '?theme=voidgarden&vg-debug=moment:shatter,hit:white,warp:drift'
+
+
+def the_frame_ignores_the_live_vj(b, d, cell):
+    """The live VJ (forced moment, hit and warp) plays for 30 s of the page's clock; a frame of a seed
+    read before and after is the same, the live scene's own state is not the frame's."""
+    load(b, d, LIVE_VJ)
+    scene_tier(b)
+    b.page(HIDE)
+    time.sleep(1.5)
+    before = stats_of(b, 7, 2)
+    b.page(SHOW)
+    time.sleep(30.0)
+    drawn = b.page(f'{DRIVER}.perf().draws')
+    b.page(HIDE)
+    time.sleep(1.5)
+    after = stats_of(b, 7, 2)
+    b.page(SHOW)
+    check(f'[{cell}] a frame of a seed is the same after 30 s of the live VJ forced on', before == after and before['lit'] > 0
+          and drawn > 10, [before, after, drawn])
+    load(b, d)
+    scene_tier(b)
+
+
 # the ladder as the page sees it, recorded in the page itself (a poll over the browser's channel can
 # miss a step of one second on a loaded machine): every change of the budget's levels, until `steps`
 RECORD = """new Promise(async (resolve) => { const seen = []; const end = performance.now() + 60000;
@@ -240,7 +267,7 @@ RECORD = """new Promise(async (resolve) => { const seen = []; const end = perfor
   __core.prefs.set('detail', 'high'); await wait(900); __core.prefs.set('detail', 'auto'); await wait(700);
   const tick = () => { const p = __core.theme.driver.perf();
     const r3 = (v) => Math.round(v * 1000) / 1000;
-    const row = [[p.sky, p.water, p.det, p.rings, p.flora, p.back, p.q, p.post, p.grit, p.bloom2, p.hero, p.scale].map((v) => (typeof v === 'number' ? r3(v) : v)), p.capped, p.step];
+    const row = [[p.sky, p.water, p.det, p.rings, p.flora, p.back, p.q, p.post, p.grit, p.bloom2, p.hero, p.scale, p.drift, p.vjfx, p.wfx, p.lenses].map((v) => (typeof v === 'number' ? r3(v) : v)), p.capped, p.step];
     if (!seen.length || seen[seen.length - 1].join() !== row.join()) seen.push(row);
     if (p.step >= STEPS || performance.now() > end) resolve(seen); else setTimeout(tick, 40); };
   tick(); })"""
@@ -253,38 +280,40 @@ BACK = """new Promise((resolve) => { const end = performance.now() + 30000;
 
 def ladder(step, base=1.0):
     """The budget's levels at `step` (a 1280x800 window at density 1: base scale 1.0): sky, water,
-    land detail, rings, trees, backdrop share, particles, post, grit, bloom2, hero, frame scale, as
-    the page reads them. The ladder's first round is the backdrop's: the sky's, the water's and the
+    land detail, rings, trees, backdrop share, particles, post, grit, bloom2, hero, frame scale, the
+    drift, vjfx, wfx, lenses, as the page reads them. The ladder opens with the live VJ's six rungs (the drift at
+    0.5, the drift off, the heavy frame moments off, the abstract worlds' effects off, the lenses 3 -> 2 -> 1); its first backdrop round: the sky's, the water's and the
     land's detail to 0.5, the rings to .75, the trees to .7, then the backdrop's share .9 .82 .75;
     the second round takes the details to 0, the rings to .55, the trees to .5, the share to .5."""
-    rungs = [('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
+    rungs = [('drift', 0.5), ('drift', 0), ('vjfx', False), ('wfx', False), ('lenses', 2), ('lenses', 1), ('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
              ('back', 0.9), ('back', 0.82), ('back', 0.75), ('sky', 0), ('water', 0), ('det', 0),
              ('rings', 0.55), ('flora', 0.5), ('back', 0.67), ('back', 0.6), ('back', 0.55),
              ('back', 0.5), ('rings', 0.4)]
     names = ['sky', 'water', 'det', 'rings', 'flora', 'back', 'q', 'post', 'grit', 'bloom2', 'hero',
-             'scale']
+             'scale', 'drift', 'vjfx', 'wfx', 'lenses']
     out = dict(sky=1, water=1, det=1, rings=1, flora=1, back=1, q=1, post=1, grit=True, bloom2=True,
-               hero=1, scale=base)
+               hero=1, scale=base, drift=1, vjfx=True, wfx=True, lenses=3)
     for what, value in rungs[:step]:
-        out[what] = min(out[what], value)
+        out[what] = value if isinstance(value, bool) else min(out[what], value)
     return [round(out[k], 3) if not isinstance(out[k], bool) else out[k] for k in names]
 
 
 def the_budget(b, cell):
     b.page(f"localStorage.removeItem('{STATE}')")
-    seen = b.page(RECORD.replace('STEPS', '8'))
+    seen = b.page(RECORD.replace('STEPS', str(VJ_STEPS + 8)))
     steps = [r[2] for r in seen]
-    check(f'[{cell}] forced 28 ms (neither 60 nor 30 is held) steps down to step 8 or beyond (a slow draw may take two)',
-          all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= 8, seen)
-    check(f'[{cell}] every step is the ladder\'s: the backdrop first (the sky, the water, the land, the trees, its share), in order',
+    check(f'[{cell}] forced 28 ms (neither 60 nor 30 is held) steps down to 8 backdrop steps or beyond (a slow draw may take two)',
+          all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= VJ_STEPS + 8, seen)
+    check(f'[{cell}] every step is the ladder\'s: the live VJ\'s six first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
           all(r[0] == ladder(r[2]) for r in seen), seen)
     check(f'[{cell}] the particles, the post, the effects, the hero and the frame are untouched while the backdrop\'s steps are spent (the target stays 60)',
-          all(r[0][6:] == [1, 1, True, True, 1, 1] and r[1] is False for r in seen if r[2] <= 8), seen)
+          all(r[0][6:12] == [1, 1, True, True, 1, 1] and r[1] is False for r in seen if r[2] <= VJ_STEPS + 8), seen)
     top = steps[-1]
     after = b.page(BACK.replace('FROM', str(top)))
     check(f'[{cell}] forced 2 ms steps back, the last step first',
           after['step'] < top and [round(after[k], 3) if not isinstance(after[k], bool) else after[k] for k in (
-              'sky', 'water', 'det', 'rings', 'flora', 'back', 'q', 'post', 'grit', 'bloom2', 'hero', 'scale')]
+              'sky', 'water', 'det', 'rings', 'flora', 'back', 'q', 'post', 'grit', 'bloom2', 'hero', 'scale',
+              'drift', 'vjfx', 'wfx', 'lenses')]
           == ladder(after['step']), after)
     b.page(f'{DRIVER}.forceDrawMs(null)')
 
@@ -345,8 +374,10 @@ def the_composite(b, d, cell, resize=False):
           all(a > 4 and 0.75 <= c / a <= 1.33 for a, c in lit), [[round(a, 1), round(c, 1)] for a, c in lit])
 
 
-# the backdrop's steps of the ladder (the python mirror's `ladder` rungs): its last one, share 0.5
-BACKDROP_STEPS = 18
+# the live VJ's rungs at the head of the ladder, and the step of the backdrop's last (share 0.5), the
+# python mirror's `ladder` rungs
+VJ_STEPS = 6
+BACKDROP_STEPS = VJ_STEPS + 18
 
 
 def the_analysis(b, cell):
@@ -556,6 +587,7 @@ def one_cell(cell):
                 the_probe(b, d, cell)
             the_palette(b, cell)
             the_frame(b, cell)
+            the_frame_ignores_the_live_vj(b, d, cell)
             the_analysis(b, cell)
             the_budget(b, cell)
             gpu_cases(b, d, cell)

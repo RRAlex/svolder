@@ -215,7 +215,8 @@ async function measure({
           t = s;
           layers.update(frameOf(t, dt, aspect, layers.ctx.terrain ?? undefined));
           layers.draw();
-          if (from !== null) drawn++;
+          // a slowed tier (the checks') counts each draw as the 1/every of a display frame it stands for
+          if (from !== null) drawn += 1 / every;
         }
         if (from === null && s >= PROBE.warmS) from = ms;
         if (from !== null && ms - from >= PROBE.countS * 1000) {

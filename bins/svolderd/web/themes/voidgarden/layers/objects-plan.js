@@ -26,13 +26,22 @@
 // numbers are a function of the seed, the time, the camera, the world's shape and the events
 // handed to `step`; no clock and no randomness but the seeded hashes, nothing allocates in a step.
 //
-//   createObjectPlan()   `{ out, reset(seed), step(input), force(name, near), moments(), cats(), anchorOf(name),
-//                          state }`
+//   createObjectPlan()   `{ out, draw, reset(seed), step(input), force(name, near), moments(), cats(),
+//                          anchorOf(name), state }` (`draw`: the writers and readers a group module's update uses)
 //   OBJECTS              the numbers
-//   CATEGORIES, NAMES    the categories and their kinds, every kind's name
+//   CATEGORIES, NAMES    the six groups and their kinds, every kind's name (the new kinds drawn by
+//                        objects/<group>.js too)
+//   READY                the new kinds the music may pick (a name parses and forces as soon as it is in NAMES)
+//   WORLD_PREFERS        per world kind (the worlds' names as strings): the groups and kinds it favours
+//   KIND_WORLDS          the worlds a kind may appear in (grounded kinds: none without land; fireworks: not underwater)
+//   kindFitsWorld(kind, worldKind)   whether a kind may show in a world (candidatesOf and the conductor's swap use it)
+//   candidatesOf(input)  the kinds a pick may take and their weights (pure: the planner's, for the checks)
+//   rankObjects(input)   the kinds in the seeded order of a pick, today's first
 //
-// `step` input: `{ t, dt, cam, events, director, live, world, q, calm, moonUp }` as the marks plan's
-// (`moonUp`: the sky's own moon is up, so the moon kind is not started).
+// `step` input: `{ t, dt, cam, events, director, live, world, q, calm, moonUp, worldKind, vj }` as the marks
+// plan's (`moonUp`: the sky's own moon or blood moon is up, so the moon kind is not started; `eclUp`: the eclipse mood's disc is up, so the eclipse kinds are not; `worldKind`: the world on
+// show (its kind's name) for the groups it prefers; `vj`: the live VJ's
+// state: its fresh-first choice picks the kind and a `vj-swap` of `object` starts one at once).
 //
 // `out`: `lights` (additive sprites: pos xyz + hue, size, lit; a hue of 4 to 5 is a warm fire
 // colour whatever the cover), `puffs` (grey normal-blended sprites that cover), `bodies` (shaded
@@ -43,11 +52,18 @@
 import {
   hx, FLAT_WORLD, ATLAS, CHARS,
 } from './marks-plan.js';
+import { RARE } from '../vj/state.js'; // 0.43.0 3.6 hook
+import * as SPACE from './objects/space.js';
+import * as FIRE from './objects/fire.js';
+import * as FLYERS from './objects/flyers.js';
+import * as ART from './objects/art.js';
+import * as FILM from './objects/film.js';
+import * as LIGHTSHOW from './objects/lightshow.js';
 
 /** The plan's numbers. */
 export const OBJECTS = Object.freeze({
   /** The lights table's capacity, and the most objects alive at once. */
-  lights: 640,
+  lights: 768,
   puffs: 64,
   bodies: 8,
   glyphs: 80,
@@ -62,25 +78,108 @@ export const OBJECTS = Object.freeze({
   sectionChance: 0.6,
 });
 
-/** The categories and the kinds each holds. */
+/** The groups and the kinds each holds: the first kinds are the old ones (drawn here), then each
+ * group module's own (objects/<group>.js). The light show is a group of its own that plays on drops. */
 export const CATEGORIES = Object.freeze({
-  space: ['moon', 'planet', 'stars', 'blackhole', 'comet'],
-  fire: ['fire', 'smoke', 'embers'],
-  flyers: ['lanterns', 'flock', 'kites', 'jellyfish'],
-  art: ['lissajous', 'mobile', 'sculpture'],
-  film: ['bike', 'tower'],
+  space: Object.freeze(['moon', 'planet', 'stars', 'blackhole', 'comet', ...SPACE.KINDS]),
+  fire: Object.freeze(['fire', 'smoke', 'embers', ...FIRE.KINDS]),
+  flyers: Object.freeze(['lanterns', 'flock', 'kites', 'jellyfish', ...FLYERS.KINDS]),
+  art: Object.freeze(['lissajous', 'mobile', 'sculpture', ...ART.KINDS]),
+  film: Object.freeze(['bike', 'tower', ...FILM.KINDS]),
+  lightshow: Object.freeze([...LIGHTSHOW.KINDS]),
 });
 const CAT_NAMES = Object.keys(CATEGORIES);
-export const NAMES = Object.freeze(CAT_NAMES.flatMap((c) => CATEGORIES[c]));
+// the old kinds first, in their old order (a kind's seeds hash its place here), then each group's new ones
+const MODULE_KINDS = [SPACE, FIRE, FLYERS, ART, FILM, LIGHTSHOW].flatMap((m) => m.KINDS);
+export const NAMES = Object.freeze([
+  ...CAT_NAMES.flatMap((c) => CATEGORIES[c].filter((k) => !MODULE_KINDS.includes(k))), ...MODULE_KINDS,
+]);
+
+/** The groups a seed chooses two or three of for its song (the light show is not one: it joins on drops). */
+const PICK_CATS = Object.freeze(['space', 'fire', 'flyers', 'art', 'film']);
+
+const MODULES = [SPACE, FIRE, FLYERS, ART, FILM, LIGHTSHOW];
+/** The new kinds the music may pick: those a group module has filled in. */
+export const READY = Object.freeze(MODULES.flatMap((m) => m.READY));
+const NEW_KINDS = new Set(MODULES.flatMap((m) => m.KINDS));
+/** The old kinds a group module draws itself: the plan writes nothing for them. */
+const TAKEN = Object.freeze(MODULES.flatMap((m) => m.TAKES));
+const traitOf = (name) => Object.assign({}, ...MODULES.map((m) => m.TRAITS[name]));
+
+/** How much more a world's own kinds weigh in a pick, and which they are (keys: the worlds' kind names,
+ * worlds/index.js WORLD_KINDS): `groups` whole groups, `kinds` single kinds of any group. */
+export const WORLD_PREFERS = Object.freeze({
+  space: Object.freeze({ groups: ['space'], kinds: [] }),
+  underwater: Object.freeze({ groups: [], kinds: ['mantas', 'jellyfish'] }),
+  grid: Object.freeze({ groups: [], kinds: ['bike', 'car'] }),
+  data: Object.freeze({ groups: [], kinds: ['tower'] }),
+  sky: Object.freeze({ groups: [], kinds: ['balloons', 'paperplanes', 'flock', 'kites'] }),
+});
+const PREFER = 3;
+
+/** The worlds without ground to stand on: no land (space), a cloud sea (sky), a water body (underwater). */
+const WORLD_KINDS_ALL = Object.freeze(['ground', 'sky', 'space', 'underwater', 'tunnel', 'grid', 'mirror', 'data']);
+const LANDLESS = Object.freeze(['space', 'sky', 'underwater']);
+/** The kinds that stand on the ground or burn on it (fires, torches, speaker stacks, the LED wall, the bike,
+ * the car...): never picked in a landless world. A kind not listed may show in every world. */
+const GROUNDED = Object.freeze([
+  'fire', 'smoke', 'embers', 'fountains', 'geysers', 'torches', 'bike', 'tower', 'car', 'tvs', 'dancers',
+  'speakers', 'monolith', 'mirrorball', 'ledwall', 'lasers', 'searchlights',
+]);
+/** The worlds a kind may appear in (one table; a kind not in it shows in all): fireworks go off in the air, so
+ * only the water shuts them out. */
+export const KIND_WORLDS = Object.freeze({
+  ...Object.fromEntries(GROUNDED.map((k) => [k, WORLD_KINDS_ALL.filter((w) => !LANDLESS.includes(w))])),
+  fireworks: WORLD_KINDS_ALL.filter((w) => w !== 'underwater'),
+});
+/** Whether `kind` may show in the world of kind `worldKind` (null, an unknown world or no list: yes). */
+export const kindFitsWorld = (kind, worldKind) => {
+  const only = KIND_WORLDS[kind];
+  return !only || !worldKind || only.includes(worldKind) || !WORLD_KINDS_ALL.includes(worldKind);
+};
 
 /** How much a section wants each category (a weight): a calm section the sky, a drop the fire,
  * the bike and the dance. */
 const WANT = Object.freeze({
-  intro: { space: 1.4, fire: 0.8, flyers: 1.2, art: 0.8, film: 0.5 },
-  build: { space: 0.8, fire: 1, flyers: 1.2, art: 1.3, film: 1 },
-  drop: { space: 0.6, fire: 1.4, flyers: 0.8, art: 1.4, film: 1.5 },
-  break: { space: 1.5, fire: 0.9, flyers: 1.3, art: 0.8, film: 0.4 },
+  intro: { space: 1.4, fire: 0.8, flyers: 1.2, art: 0.8, film: 0.5, lightshow: 0 },
+  build: { space: 0.8, fire: 1, flyers: 1.2, art: 1.3, film: 1, lightshow: 0 },
+  drop: { space: 0.6, fire: 1.4, flyers: 0.8, art: 1.4, film: 1.5, lightshow: 1.6 },
+  break: { space: 1.5, fire: 0.9, flyers: 1.3, art: 0.8, film: 0.4, lightshow: 0 },
 });
+const catOfName = (kind) => CAT_NAMES.find((c) => CATEGORIES[c].includes(kind));
+
+/**
+ * The kinds a pick may take, with their weights: `pool` (the seed's groups' kinds), and on a world that
+ * prefers kinds (`worldKind`, a name of WORLD_PREFERS) those kinds and groups too, at PREFER times their
+ * section's wish; on a drop the light show's kinds join whatever the world. A new kind that is not in `ready`
+ * is never offered, `can(kind)` tells a kind that may not start now. Without a world kind and with no new
+ * kind ready this is the pool in its order at the section's wish, as the plan always chose.
+ */
+export function candidatesOf({
+  pool, section, worldKind = null, ready = READY, can = () => true,
+}) {
+  const want = WANT[section] ?? WANT.intro;
+  const pref = worldKind && Object.hasOwn(WORLD_PREFERS, worldKind) ? WORLD_PREFERS[worldKind] : null;
+  const list = new Set(pool);
+  if (pref) {
+    for (const g of pref.groups) for (const k of CATEGORIES[g]) list.add(k);
+    for (const k of pref.kinds) list.add(k);
+  }
+  if (section === 'drop') for (const k of CATEGORIES.lightshow) list.add(k);
+  const kinds = [];
+  const weights = [];
+  for (const k of list) {
+    if (NEW_KINDS.has(k) && !ready.includes(k)) continue;
+    if (RARE.object.includes(k)) continue; // 0.43.0 3.6 hook (a rare special starts only on the conductor's swap)
+    if (!kindFitsWorld(k, worldKind)) continue;
+    if (!can(k)) continue;
+    const cat = catOfName(k);
+    const liked = pref && (pref.groups.includes(cat) || pref.kinds.includes(k));
+    kinds.push(k);
+    weights.push(want[cat] * (liked ? PREFER : 1));
+  }
+  return { kinds, weights };
+}
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 const smooth = (a, b, x) => {
@@ -89,6 +188,31 @@ const smooth = (a, b, x) => {
 };
 const fract = (x) => x - Math.floor(x);
 
+/**
+ * The kinds in the seeded order of a pick, for the fresh-first choice: `kinds` with their `weights`
+ * (the section's wish), `u` (0 to 1) the roll of the pick and `rnd` a stream for the order after the
+ * first. The first is the kind the roll `u` takes (today's pick); the rest are drawn by the weights.
+ */
+export function rankObjects({
+  kinds, weights, u, rnd,
+}) {
+  const rest = kinds.slice();
+  const w = weights.slice();
+  const ranked = [];
+  let x = u * w.reduce((a, b) => a + b, 0);
+  while (rest.length) {
+    let i = 0;
+    for (; i < rest.length - 1; i++) {
+      x -= w[i];
+      if (x <= 0) break;
+    }
+    ranked.push(rest.splice(i, 1)[0]);
+    w.splice(i, 1);
+    x = rnd() * w.reduce((a, b) => a + b, 0);
+  }
+  return ranked;
+}
+
 /** An object: its start, its life, its anchor and its numbers. */
 const piece = () => ({
   on: false, born: 0, life: 1, x: 0, y: 0, z: 0, size: 1, side: 1, k: 0, ph: 0,
@@ -96,11 +220,13 @@ const piece = () => ({
 });
 
 /** The kinds in the sky: their depth follows the camera. */
-const SKY = new Set(['moon', 'planet', 'stars', 'blackhole', 'comet']);
+const SKY = new Set(['moon', 'planet', 'stars', 'blackhole', 'comet', ...Object.keys(traitOf('sky'))]);
 const TAU = Math.PI * 2;
 
-/** The plan. */
-export function createObjectPlan() {
+/** The plan. `takes` (the old kinds a module draws itself) is the modules' TAKES and `ready` the new kinds the music
+ * and the VJ may start (READY); a check may pass its own. */
+export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.43.0 3.3 hook
+  const taken = new Set(takes);
   const lights = {
     pos: new Float32Array(OBJECTS.lights * 4),
     size: new Float32Array(OBJECTS.lights),
@@ -135,15 +261,25 @@ export function createObjectPlan() {
   const lastStart = Object.fromEntries(NAMES.map((k) => [k, -1e9]));
   const state = {
     seed: 0, sk: 0, section: 'intro', first: -1, bar: 0, now: 0, lastBeat: 0, forced: null,
-    cats: [], pool: [], qs: 1, camV: 12, prevZ: null, forcedNear: false,
+    cats: [], pool: [], qs: 1, camV: 12, prevZ: null, forcedNear: false, beatAt: -1e9, beatBpm: 120,
   };
   const react = { pulse: 0, loud: 0.4, t: 0 };
+  // the fade and reach of each live kind this step (what a group module's `update` reads)
+  const visOf = Object.fromEntries(NAMES.map((k) => [k, 0]));
   // the ground the bike's trail reads, a few samples to interpolate (made once)
   const bankY = new Float32Array(16);
   let cam = { x: 0, y: 0, z: 0 };
   let world = FLAT_WORLD;
   let calm = false;
   let moonUp = false;
+  let eclUp = false;
+  /** A kind the sky's own body already stands for: the moon over a moon or a blood moon, an eclipse kind over
+   * the eclipse mood's disc (one eclipse in a sky). */
+  const skyHas = (kind) => (kind === 'moon' && moonUp) || (eclUp && (kind === 'eclipse' || kind === 'eclipsehole'));
+  let worldKind = null;
+  let vj = null;
+  // the kind a swap into a full sky waits to start
+  let pending = null;
   // the size factor of the kind being written: an object 150 or more units off is drawn larger
   let sc = 1;
 
@@ -156,14 +292,16 @@ export function createObjectPlan() {
     state.now = 0;
     state.lastBeat = 0;
     state.prevZ = null;
+    state.beatAt = -1e9;
     // two or three of the five categories, by seeded order
-    const order = CAT_NAMES.map((c, i) => [hx(state.sk, i, 500), c]).sort((a, b) => a[0] - b[0]);
+    const order = PICK_CATS.map((c, i) => [hx(state.sk, i, 500), c]).sort((a, b) => a[0] - b[0]);
     state.cats = order.slice(0, hx(state.sk, 0, 501) < 0.4 ? 3 : 2).map((e) => e[1]);
     state.pool = state.cats.flatMap((c) => CATEGORIES[c]);
     for (const k of NAMES) {
       moment[k].on = false;
       lastStart[k] = -1e9;
     }
+    pending = null;
     clear();
   }
 
@@ -179,6 +317,7 @@ export function createObjectPlan() {
    * and brings it back to a plan that still knows where the song is. */
   function quiet() {
     for (const k of NAMES) moment[k].on = false;
+    pending = null;
     clear();
   }
   reset(0);
@@ -189,28 +328,27 @@ export function createObjectPlan() {
     for (const k of NAMES) if (moment[k].on) n++;
     return n;
   };
-  const catOf = (kind) => CAT_NAMES.find((c) => CATEGORIES[c].includes(kind));
 
   /** How long a kind rests between two of its own, and how long it lives, seconds. */
   const GAP = 26;
   const LIFE = Object.freeze({
     moon: 26, planet: 26, stars: 22, blackhole: 26, comet: 10, fire: 24, smoke: 24, embers: 22,
     lanterns: 26, flock: 24, kites: 24, jellyfish: 24, lissajous: 22, mobile: 22, sculpture: 22,
-    bike: 20, tower: 26,
+    bike: 20, tower: 26, ...traitOf('life'),
   });
   /** The kinds that move across the world on their own (a forced one starts again when it is
    * gone instead of living longer). */
-  const MOVING = new Set(['comet', 'bike']);
+  const MOVING = new Set(['comet', 'bike', ...MODULES.flatMap((m) => m.TRAITS.moving)]);
   /** A kite's four corners. */
   const KITE_X = [0, 0.9, 0, -0.9];
   const KITE_Y = [1.3, 0, -1.3, 0];
   /** The depth of a sky kind, and the size factor of the kinds seen from far. */
   const SKY_D = Object.freeze({
-    moon: 230, planet: 210, stars: 180, blackhole: 200, comet: 160,
+    moon: 230, planet: 210, stars: 180, blackhole: 200, comet: 160, ...traitOf('sky'),
   });
   const SIZE = Object.freeze({
     fire: 2, embers: 2, lanterns: 2, flock: 1.9, kites: 1.8, jellyfish: 1.8, lissajous: 1.8,
-    mobile: 1.8, sculpture: 1.8, bike: 2, tower: 1.6, comet: 1.4, stars: 1.2,
+    mobile: 1.8, sculpture: 1.8, bike: 2, tower: 1.6, comet: 1.4, stars: 1.2, ...traitOf('size'),
   });
 
   const light = (x, y, z, hue, size, lit) => {
@@ -275,6 +413,8 @@ export function createObjectPlan() {
     return smooth(OBJECTS.near, OBJECTS.near + 30, d)
       * (1 - smooth(OBJECTS.far - 60, OBJECTS.far, d));
   };
+  /** How long an object takes to fade out at the end of its life. */
+  const FADE_OUT = 2.5;
   const envelope = (a, life, fin, fout) => smooth(0, fin, a) * (1 - smooth(life - fout, life, a));
 
   /** Put the anchor on the bank `dist` ahead, `off` beyond the water. */
@@ -755,6 +895,17 @@ export function createObjectPlan() {
       },
     },
   };
+  // the new kinds: placed on a bank (a sky kind follows the camera: its `sky` trait), written by their group
+  // module's `update` through `draw`, so the plan's own write has nothing to add
+  for (const k of NEW_KINDS) {
+    KIND[k] = {
+      place(m) {
+        bank(m, ahead(m, 170 + hx(state.sk, m.k, 5) * 25), 9 + hx(state.sk, m.k, 1) * 8, m.side);
+        phase(m);
+      },
+      write() {},
+    };
+  }
 
   function begin(kind, forced = false) {
     const m = moment[kind];
@@ -772,24 +923,56 @@ export function createObjectPlan() {
   }
 
   const canStart = (kind) => !moment[kind].on && alive() < OBJECTS.maxLive
-    && state.now - lastStart[kind] >= GAP && !(kind === 'moon' && moonUp);
+    && state.now - lastStart[kind] >= GAP && !skyHas(kind);
 
   /** Start one object of the seed's categories, by the section's wish and a seeded roll. */
   function startOne() {
     if (state.forced) return;
-    const want = WANT[state.section] ?? WANT.intro;
+    pending = null;
     let total = 0;
-    for (const kind of state.pool) if (canStart(kind)) total += want[catOf(kind)];
+    const { kinds: cand, weights: wts } = candidatesOf({
+      pool: state.pool, section: state.section, worldKind, ready, can: canStart, // 0.43.0 3.3 hook
+    });
+    for (const w of wts) total += w;
     if (total <= 0) return;
+    if (vj) {
+      const kinds = cand;
+      let order = 0;
+      const kind = vj.fresh('object', rankObjects({
+        kinds,
+        weights: wts,
+        u: hx(state.sk, state.bar, 203),
+        rnd: () => hx(state.sk, state.bar, 210 + order++),
+      }));
+      vj.seen('object', kind);
+      begin(kind);
+      return;
+    }
     let r = hx(state.sk, state.bar, 203) * total;
-    for (const kind of state.pool) {
-      if (!canStart(kind)) continue;
-      r -= want[catOf(kind)];
+    for (let i = 0; i < cand.length; i++) {
+      r -= wts[i];
       if (r <= 0) {
-        begin(kind);
+        begin(cand[i]);
         return;
       }
     }
+  }
+
+  /** The VJ's swap: the kind it names starts at once. When the sky is full the oldest object's life is
+   * cut to its fade-out and the kind starts when that slot frees (`pending`, dropped at the module's
+   * next own pick); a kind already showing or the moon over the sky's own moon is left alone. */
+  function swapIn(kind) {
+    if (state.forced || !NAMES.includes(kind) || moment[kind].on || skyHas(kind)) return;
+    if (NEW_KINDS.has(kind) && !ready.includes(kind)) return; // 0.43.0 3.3 hook
+    if (alive() < OBJECTS.maxLive) {
+      begin(kind);
+      return;
+    }
+    let oldest = null;
+    for (const k of NAMES) if (moment[k].on && (oldest === null || moment[k].born < moment[oldest].born)) oldest = k;
+    const m = moment[oldest];
+    m.life = Math.min(m.life, state.now - m.born + FADE_OUT);
+    pending = kind;
   }
 
   function onBeat(count) {
@@ -812,6 +995,7 @@ export function createObjectPlan() {
   function force(name, near = false) {
     state.forced = NAMES.includes(name) ? name : null;
     state.forcedNear = near;
+    pending = null;
     if (state.forced) {
       for (const k of NAMES) if (k !== state.forced) moment[k].on = false;
     }
@@ -825,6 +1009,9 @@ export function createObjectPlan() {
     world = input.world ?? FLAT_WORLD;
     calm = Boolean(input.calm);
     moonUp = Boolean(input.moonUp);
+    eclUp = Boolean(input.eclUp);
+    worldKind = input.worldKind ?? null;
+    vj = input.vj ?? null;
     state.now = t;
     state.qs = 0.4 + 0.6 * clamp(q);
     // the flight's speed, for the bike that overtakes it
@@ -835,18 +1022,29 @@ export function createObjectPlan() {
     clear();
     if (events) {
       for (const e of events) {
-        if (e.type === 'beat') onBeat(e.beat);
+        if (e.type === 'beat') { onBeat(e.beat); state.beatAt = t; state.beatBpm = e.bpm > 0 ? e.bpm : 120; }
         else if (e.type === 'section') onSection(e.section);
+        else if (e.type === 'vj-swap' && vj && e.cat === 'object') swapIn(e.item);
       }
+    }
+    if (pending !== null) {
+      if (alive() < OBJECTS.maxLive && !moment[pending].on && !skyHas(pending)) begin(pending);
+      if (alive() < OBJECTS.maxLive || moment[pending].on) pending = null;
     }
     if (state.forced && !moment[state.forced].on) begin(state.forced, true);
     const frac = director ? director.beat - Math.floor(director.beat) : 0.5;
-    react.pulse = Math.exp(-frac * 6);
+    // the pulse follows the beat events: a beat starts it and a beat later it is gone (nothing in silence, pause or
+    // mute, at light 0 (Still, reduced motion), or once a rewind of the clock puts the beat in the future)
+    react.pulse = (input.light ?? 1) > 0 && t >= state.beatAt && (t - state.beatAt) * state.beatBpm < 60
+      ? Math.exp(-frac * 6) : 0;
     react.loud = clamp(live?.features?.loud ?? 0.4);
     react.t = t;
     for (const k of NAMES) {
       const m = moment[k];
-      if (!m.on) continue;
+      if (!m.on) {
+        visOf[k] = 0;
+        continue;
+      }
       const a = t - m.born;
       const sky = SKY.has(k);
       // the sky's depth follows the camera
@@ -854,19 +1052,38 @@ export function createObjectPlan() {
       // a still object goes before the camera reaches it; the bike is judged by its own fade
       if (a > m.life || (k !== 'bike' && cam.z - m.z < OBJECTS.near)) {
         m.on = false;
+        visOf[k] = 0;
         continue;
       }
-      const env = envelope(a, m.life, 1.5, 2.5);
+      const env = envelope(a, m.life, 1.5, FADE_OUT);
       const vis = env * (sky || k === 'bike' ? 1 : reach(m.z));
       sc = SIZE[k] ?? 1;
-      KIND[k].write(m, a, vis, react);
+      visOf[k] = vis;
+      if (!taken.has(k)) KIND[k].write(m, a, vis, react);
     }
     sc = 1;
     return out;
   }
 
+  // what a group module's `update` writes with and reads (objects/<group>.js): stable, nothing made per step
+  const draw = {
+    put: { light, puff, body, glyph },
+    moment: (k) => moment[k],
+    vis: (k) => visOf[k],
+    /** Scale what is put by a kind's size trait (SIZE), as the plan does for its own kinds; null: back to 1. */
+    size: (k) => { sc = k === null ? 1 : SIZE[k] ?? 1; },
+    react,
+    get t() { return state.now; },
+    get cam() { return cam; },
+    get qs() { return state.qs; },
+    cnt,
+    hole, // 0.43.0 3.6 hook (a module that draws the black hole writes the lens's place here)
+    help: { bank, ahead, reach },
+  };
+
   return {
     out,
+    draw,
     reset,
     quiet,
     step,

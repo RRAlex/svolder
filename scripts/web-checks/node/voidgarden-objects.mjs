@@ -10,7 +10,7 @@
 // particles' rung; `obj:<name>` forces one in view. Run: node voidgarden-objects.mjs
 import assert from 'node:assert/strict';
 import {
-  CATEGORIES, NAMES, OBJECTS, createObjectPlan,
+  CATEGORIES, NAMES, OBJECTS, createObjectPlan as makePlan,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/objects-plan.js';
 import { createLayers, ORDER } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
@@ -19,6 +19,19 @@ import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.j
 const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
+
+import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
+import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { rankObjects } from '../../../bins/svolderd/web/themes/voidgarden/layers/objects-plan.js';
+
+/** This harness steps the plan alone: no module takes an old kind and no new kind is ready (the old-path proof). */
+const READY = [];
+const createObjectPlan = (opts = {}) => makePlan({ takes: [], ready: [], ...opts }); // 0.43.0 3.3 hook
+/** The kinds that draw today: the new kinds of the group modules are stubs until their lane fills them in. */
+const STUBS = new Set(Object.values(CATEGORIES).flat().filter((k) => !READY.includes(k)
+  && !['moon', 'planet', 'stars', 'blackhole', 'comet', 'fire', 'smoke', 'embers', 'lanterns', 'flock', 'kites', 'jellyfish',
+    'lissajous', 'mobile', 'sculpture', 'bike', 'tower'].includes(k)));
+const DRAWN = NAMES.filter((k) => !STUBS.has(k));
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -71,8 +84,8 @@ const copy = (out) => JSON.stringify([
 ]);
 const SECTIONS = [[10, 'build'], [30, 'drop'], [60, 'break'], [80, 'build'], [100, 'drop']];
 
-ok('the kinds are the five categories, every name once', () => {
-  assert.deepEqual(Object.keys(CATEGORIES), ['space', 'fire', 'flyers', 'art', 'film']);
+ok('the kinds are the six groups (the light show joins the five), every name once', () => {
+  assert.deepEqual(Object.keys(CATEGORIES), ['space', 'fire', 'flyers', 'art', 'film', 'lightshow']);
   assert.equal(new Set(NAMES).size, NAMES.length);
   for (const want of ['moon', 'planet', 'stars', 'blackhole', 'comet', 'fire', 'smoke', 'embers', 'lanterns',
     'flock', 'kites', 'jellyfish', 'lissajous', 'mobile', 'sculpture', 'bike', 'tower']) {
@@ -165,7 +178,7 @@ const SKY = ['moon', 'planet', 'stars', 'blackhole', 'comet'];
 const total = (out) => out.lights.n + out.puffs.n + out.bodies.n + out.glyphs.n;
 
 ok('every kind draws inside its tables, finite, in the world, on a bending river', () => {
-  for (const name of NAMES) {
+  for (const name of DRAWN) {
     const plan = createObjectPlan();
     plan.reset(3);
     plan.force(name);
@@ -195,7 +208,7 @@ ok('every kind draws inside its tables, finite, in the world, on a bending river
 });
 
 ok('an object is where it was placed (a sky kind at a sky distance): the flight changes its screen place, not its world place', () => {
-  for (const name of NAMES) {
+  for (const name of DRAWN) {
     // the bike's speed is the flight's (measured), so it has its own case
     if (name === 'bike') continue;
     const run = (dz) => {
@@ -219,7 +232,7 @@ ok('an object is where it was placed (a sky kind at a sky distance): the flight 
 });
 
 ok('a sky kind is at a fixed distance whatever the flight does; the others come from far ahead', () => {
-  for (const name of NAMES) {
+  for (const name of DRAWN) {
     const plan = createObjectPlan();
     plan.reset(3);
     plan.force(name);
@@ -268,7 +281,7 @@ ok('the bike races the same way as the flight, a little faster, and overtakes it
 ok('each kind stays on the screen for seconds: over half of its peak brightness for 4 s or more at 16 u/s', () => {
   const W0 = { riverX: () => 0, half: () => 6, ground: () => 0 };
   for (const v of [8, 16]) {
-    for (const name of NAMES) {
+    for (const name of DRAWN) {
       const plan = createObjectPlan();
       plan.reset(3);
       plan.force(name);
@@ -302,7 +315,7 @@ ok('each kind stays on the screen for seconds: over half of its peak brightness 
 });
 
 ok('an object fades in out of the haze and goes before the camera reaches it', () => {
-  for (const name of NAMES) {
+  for (const name of DRAWN) {
     if (name === 'bike' || SKY.includes(name)) continue;
     const plan = createObjectPlan();
     plan.reset(3);
@@ -321,14 +334,14 @@ ok('an object fades in out of the haze and goes before the camera reaches it', (
 });
 
 ok('it moves to the music: the beat\'s pulse and the loudness change what is drawn', () => {
-  for (const name of NAMES) {
+  for (const name of DRAWN) {
     const sum = (beat, loud) => {
       const plan = createObjectPlan();
       plan.reset(3);
       plan.force(name);
       const base = { events: [], live: live(loud), world: WORLD, q: 1 };
       plan.step({ ...base, t: 1, dt: 1 / 30, cam: { x: 0, y: 7, z: 0 }, director: { beat } });
-      plan.step({ ...base, t: 2.5, dt: 1 / 30, cam: { x: 0, y: 7, z: -1 }, director: { beat } });
+      plan.step({ ...base, events: [{ type: 'beat', beat: 10, bpm: 120 }], t: 2.5, dt: 1 / 30, cam: { x: 0, y: 7, z: -1 }, director: { beat } });
       return copy(plan.out);
     };
     assert.ok(sum(10.0, 0.5) !== sum(10.9, 0.5), `${name} on the beat`);
@@ -336,6 +349,42 @@ ok('it moves to the music: the beat\'s pulse and the loudness change what is dra
       assert.ok(sum(10.5, 0.1) !== sum(10.5, 0.9), `${name} on the loudness`);
     }
   }
+});
+
+ok('the pulse is the beat events\': with no event (silence, pause, mute) the free-running director clock moves nothing', () => {
+  for (const name of DRAWN) {
+    const sum = (phase) => {
+      const plan = createObjectPlan();
+      plan.reset(3);
+      plan.force(name);
+      const base = { events: [], live: live(0.5), world: WORLD, q: 1 };
+      // a beat, then a stretch of free-running clock and no event
+      plan.step({ ...base, events: [{ type: 'beat', beat: 1, bpm: 120 }], t: 1, dt: 1 / 30, cam: { x: 0, y: 7, z: 0 }, director: { beat: 1 } });
+      for (let i = 1; i <= 90; i++) {
+        plan.step({ ...base, t: 1 + i / 30, dt: 1 / 30, cam: { x: 0, y: 7, z: -i / 30 }, director: { beat: 1 + (i / 30) * 2 + phase } });
+      }
+      assert.equal(plan.draw.react.pulse, 0, `${name}: the pulse stays 0 without a beat event`);
+      return copy(plan.out);
+    };
+    assert.equal(sum(0), sum(0.45), `${name} does not pump in silence`);
+  }
+});
+
+ok('Still and reduced motion (light 0) start no pulse on a beat event, and a rewind of the clock ends it', () => {
+  const pulseAt = (steps) => {
+    const plan = createObjectPlan();
+    plan.reset(3);
+    plan.force('moon');
+    const base = { events: [], live: live(0.5), world: WORLD, q: 1, dt: 1 / 30, cam: { x: 0, y: 7, z: 0 } };
+    for (const s of steps) plan.step({ ...base, ...s });
+    return plan.draw.react.pulse;
+  };
+  const beat = { events: [{ type: 'beat', beat: 10, bpm: 120 }], director: { beat: 10 } };
+  assert.ok(pulseAt([{ t: 5, ...beat }]) > 0.5, 'a beat event pulses at full light');
+  assert.ok(pulseAt([{ t: 5, ...beat, light: 0.5 }]) > 0.5, 'and in Calm');
+  assert.equal(pulseAt([{ t: 5, ...beat, light: 0 }]), 0, 'no pulse at light 0');
+  // a timewarp moves t back: a beat that is now in the future is no pulse
+  assert.equal(pulseAt([{ t: 5, ...beat }, { t: 4.9, director: { beat: 9.8 } }]), 0, 'no pulse after a rewind');
 });
 
 ok('the plan is pure: the same seed and inputs give the same numbers, no clock and no random', () => {
@@ -374,9 +423,9 @@ ok('it is shed to the particles\' rung: fewer lights at a lower share, the table
     plan.step({ ...base, t: 2.5, dt: 1 / 30, cam: { x: 0, y: 7, z: -1 }, q });
     return plan.out.lights.n;
   };
-  for (const name of NAMES) assert.ok(total(name, 0.3) <= total(name, 1), name);
+  for (const name of DRAWN) assert.ok(total(name, 0.3) <= total(name, 1), name);
   let thinner = 0;
-  for (const name of NAMES) if (total(name, 0.3) < total(name, 1)) thinner++;
+  for (const name of DRAWN) if (total(name, 0.3) < total(name, 1)) thinner++;
   assert.ok(thinner >= 12, `${thinner} kinds thin`);
 });
 
@@ -497,7 +546,8 @@ ok('the tower writes real text going up: about 64 glyphs of the atlas that rise 
   const plan = createObjectPlan();
   plan.reset(3);
   plan.force('tower');
-  const base = { events: [], director: { beat: 1 }, live: live(), world: WORLD, q: 1 };
+  // a beat event at each step keeps the pulse at its peak, so the same glyphs show in both
+  const base = { events: [{ type: 'beat', beat: 1, bpm: 120 }], director: { beat: 1 }, live: live(), world: WORLD, q: 1 };
   plan.step({ ...base, t: 1, dt: 1 / 30, cam: { x: 0, y: 7, z: 0 } });
   const ys = (t) => {
     plan.step({ ...base, t, dt: 1 / 30, cam: { x: 0, y: 7, z: 0 } });
@@ -598,10 +648,14 @@ for (const tier of ['webgl2', 'webgpu']) {
     for (let i = 0; i < 200; i++) layers.update(frame());
     const lh = layers.ctx.lensHole;
     assert.ok(lh.on && lh.r > 0.01 && lh.r < 0.3 && lh.x > 0 && lh.x < 1 && lh.y > 0 && lh.y < 1, JSON.stringify(lh));
-    assert.ok(objects.probe().shown.bodies >= 1);
+    // the space module draws the hole as its own quad (the sprite), not a plan body
+    let holeQuad = 0;
+    objects.object.traverse((c) => { if (c.name === 'blackhole-quad') holeQuad = c.count; });
+    assert.ok(holeQuad >= 1, 'the hole sprite is drawn');
     objects.probe().plan.force('tower');
     for (let i = 0; i < 100; i++) layers.update(frame());
-    assert.ok(objects.probe().shown.glyphs > 20 && layers.ctx.lensHole.on === false);
+    // the film module draws the tower's screens (instanced panels), not the plan's glyphs
+    assert.ok(objects.probe().groups.find((g) => g.kinds.includes('tvs')).probe().towerPanels >= 25 && layers.ctx.lensHole.on === false);
     layers.dispose();
   });
 }
@@ -609,6 +663,146 @@ for (const tier of ['webgl2', 'webgpu']) {
 ok('the layer is off with the bisect switch of its name', () => {
   const layers = createLayers(fakeGpu('webgl2'), { seed: 3, off: new Set(['objects']) });
   assert.equal(layers.list.find((l) => l.name === 'objects').object.visible, false);
+});
+
+
+// the song's parts in the layers
+const PINNED_SIMS = '96ace2a433f83441';
+/** The plan over `seconds` with the VJ's `V` and `swaps(t)` its events of a step; returns the kinds that
+ * were on, in the order they began. */
+function partsSim(plan, { seconds = 120, V = null, swaps = () => [], moonUp = false } = {}) {
+  const began = [];
+  const seen = new Set();
+  const dt = 1 / 30;
+  const cam = { x: 0, y: 7, z: 0 };
+  let beats = 0;
+  let nextBeat = 0;
+  const todo = [...SECTIONS];
+  for (let t = dt; t <= seconds; t += dt) {
+    cam.z -= 10 * dt;
+    const events = [...swaps(t)];
+    if (t >= nextBeat) {
+      events.push({ type: 'beat', beat: ++beats, bpm: 124 });
+      nextBeat += 60 / 124;
+    }
+    while (todo.length && todo[0][0] <= t) events.push({ type: 'section', section: todo.shift()[1] });
+    plan.step({
+      t, dt, cam, events, director: { beat: (t * 124) / 60 }, live: live(0.5), world: WORLD, q: 1, calm: false, moonUp, vj: V,
+    });
+    for (const k of plan.moments()) if (!seen.has(k)) { seen.add(k); began.push([k, t]); }
+    for (const k of [...seen]) if (!plan.moments().includes(k)) seen.delete(k);
+  }
+  return began;
+}
+
+ok('empty_memory_picks_are_unchanged', () => {
+  const sims = [];
+  for (let seed = 1; seed <= 40; seed++) {
+    const a = createObjectPlan();
+    a.reset(seed);
+    const b = createObjectPlan();
+    b.reset(seed);
+    const was = partsSim(a);
+    sims.push(was);
+    assert.deepEqual(was, partsSim(b, { V: createV() }), `seed ${seed}`);
+  }
+  // pinned from the code before the VJ (what began and when, 40 seeds x 120 s)
+  assert.equal(digestOf(sims), PINNED_SIMS, 'the old object path changed');
+  // the order's first is the roll's own pick
+  for (let k = 0; k < 40; k++) {
+    const kinds = ['moon', 'fire', 'kites', 'bike'];
+    const weights = [1, 1.4, 0.8, 1.5];
+    const u = (k + 0.5) / 40;
+    let x = u * 4.7;
+    let want = null;
+    for (let i = 0; i < kinds.length && want === null; i++) {
+      x -= weights[i];
+      if (x <= 0) want = kinds[i];
+    }
+    const ranked = rankObjects({ kinds, weights, u, rnd: () => 0.3 });
+    assert.equal(ranked[0], want ?? 'bike');
+    assert.deepEqual([...ranked].sort(), [...kinds].sort());
+  }
+});
+
+ok('fresh_takes_the_first_unseen', () => {
+  const plan = createObjectPlan();
+  plan.reset(5);
+  const rest = vOf();
+  const first = partsSim(plan, { V: rest, seconds: 40 })[0];
+  const [, ranked] = rest.asked[0];
+  assert.equal(first[0], ranked[0]);
+  const plan2 = createObjectPlan();
+  plan2.reset(5);
+  const V = vOf({ shown: [['object', ranked[0]]] });
+  const got = partsSim(plan2, { V, seconds: 40 })[0];
+  assert.deepEqual(V.asked[0][1], ranked);
+  assert.equal(got[0], ranked[1]);
+  assert.deepEqual(V.log[0], ['object', ranked[1]]);
+});
+
+ok('swap_applies_until_the_next_pick', () => {
+  const plan = createObjectPlan();
+  plan.reset(5);
+  const began = partsSim(plan, {
+    V: createV(), seconds: 6, swaps: (t) => (t > 2 && t < 2.04 ? [swap('object', 'comet')] : []),
+  });
+  assert.ok(began.some(([k, t]) => k === 'comet' && t > 2 && t < 2.1), 'the comet began at the swap');
+  // when the sky is full the oldest gives way; the moon is left to the sky's own moon
+  const full = createObjectPlan();
+  full.reset(5);
+  partsSim(full, {
+    V: createV(),
+    seconds: 4,
+    swaps: (t) => (t > 1 && t < 1.04 ? [swap('object', 'fire')] : t > 2 && t < 2.04 ? [swap('object', 'kites')]
+      : t > 3 && t < 3.04 ? [swap('object', 'embers'), swap('object', 'bike')] : []),
+  });
+  assert.ok(full.moments().length <= OBJECTS.maxLive);
+  const moon = createObjectPlan();
+  moon.reset(5);
+  const b2 = partsSim(moon, { V: createV(), seconds: 4, moonUp: true, swaps: () => [swap('object', 'moon')] });
+  assert.ok(!b2.some(([k]) => k === 'moon'));
+});
+
+ok('a_swap_into_a_full_sky_fades_the_oldest_out_and_starts_the_kind_when_its_slot_frees', () => {
+  const plan = createObjectPlan();
+  plan.reset(5);
+  const V = createV();
+  const dt = 1 / 30;
+  const cam = { x: 0, y: 7, z: 0 };
+  const at = { planet: 1, stars: 2, blackhole: 3, fire: 5 };
+  const ev = (t) => Object.entries(at).filter(([, w]) => t > w && t < w + dt).map(([k]) => swap('object', k));
+  let oldest = null;
+  let offAt = null;
+  let fireAt = null;
+  let shortened = null;
+  for (let t = dt; t <= 40; t += dt) {
+    plan.step({
+      t, dt, cam, events: ev(t), director: { beat: 0 }, live: live(0.5), world: WORLD, q: 1, calm: false, moonUp: false, vj: V,
+    });
+    assert.ok(plan.moments().length <= OBJECTS.maxLive, 'never over maxLive');
+    if (t > 5 && oldest === null) {
+      oldest = 'planet';
+      shortened = plan.anchorOf('planet').life;
+      assert.ok(plan.moments().includes('planet'), 'the oldest is still there on the swap frame');
+      assert.ok(!plan.moments().includes('fire'), 'the kind waits for the slot');
+    }
+    if (oldest && offAt === null && !plan.moments().includes('planet')) offAt = t;
+    if (fireAt === null && plan.moments().includes('fire')) fireAt = t;
+  }
+  const a = plan.anchorOf('planet');
+  assert.ok(shortened <= (5 - a.born) + 2.6 + dt, `life cut to a fade: ${shortened}`);
+  assert.ok(offAt !== null && offAt >= a.born + shortened - 2 * dt, 'the oldest left at the end of its fade, not before');
+  assert.ok(fireAt !== null && fireAt >= offAt, 'the swapped kind starts when the slot is free');
+  assert.ok(fireAt - offAt < 0.2, 'and without a wait after it');
+});
+
+ok('no_vj_input_is_todays_behaviour', () => {
+  const a = createObjectPlan();
+  a.reset(8);
+  const b = createObjectPlan();
+  b.reset(8);
+  assert.deepEqual(partsSim(a), partsSim(b, { V: null, swaps: () => [swap('object', 'comet')] }));
 });
 
 console.log(`voidgarden-objects: ${n} cases`);

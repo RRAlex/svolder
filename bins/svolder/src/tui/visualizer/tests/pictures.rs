@@ -20,8 +20,10 @@ fn picker(protocol: ProtocolType) -> Picker {
     picker
 }
 
+/// On a kitty terminal outside tmux: `Picker::from_fontsize` reads `TMUX` from the real
+/// environment, so the flag is set here, not taken from it.
 fn kitty() -> Pictures {
-    Pictures::new(Some(&picker(ProtocolType::Kitty)), VisualizerPictures::Auto)
+    Pictures::new(Some(&picker(ProtocolType::Kitty)), VisualizerPictures::Auto).in_tmux(false)
 }
 
 fn canvas() -> Canvas {

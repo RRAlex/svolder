@@ -10,17 +10,23 @@
 // colours are in range. Run: node voidgarden-terrain.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createTerrain, latticeHash, hash2, noise2, SEGMENT, WATER_LEVEL } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import {
+  FORMS, createTerrain, formOf, formOfWord, latticeHash, hash2, noise2, SEGMENT, WATER_LEVEL,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import {
   GRIDS, LATHE, SINK, lathe, ribbons, spireShape, treesAround,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora.js';
-import { FALL_CELL, waterfallsOf, waterReach } from '../../../bins/svolderd/web/themes/voidgarden/layers/river.js';
+import { FALL_CELL, lakeIn, waterfallsOf, waterReach } from '../../../bins/svolderd/web/themes/voidgarden/layers/river.js';
 import {
-  ARCHETYPES, FLORA, landLayer, fragmentNormal, fragmentOct, fragmentStep, fragmentSteps,
+  ARCHETYPES, landLayer, fragmentNormal, fragmentOct, fragmentStep, fragmentSteps,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { FLORA } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora-kinds.js';
 import {
   MOODS, MOOD_FOR, PROGRAMS, colourSpec, createMood, paletteProgram, sunDirection,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky.js';
+import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
+import { FORM_WORDS, askedGround } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-morph.js';
+import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import {
   CACHE, FILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
@@ -104,7 +110,8 @@ ok('the lattice hash is 24 integer bits, even, uncorrelated with its neighbours 
 
 ok('the default terrain is the reference land in kind: the same spread of heights', () => {
   for (const c of ref.cases) {
-    const mine = createTerrain(c.seed);
+    // the reference is today's river under the flight line and the ten types' draw: the follow form, the old chain
+    const mine = createTerrain(c.seed, { forceForm: 0, newTypes: false });
     const theirs = createTerrain(c.seed, { hash: hash2, lands: false });
     const stat = (t) => {
       let sum = 0;
@@ -243,7 +250,7 @@ ok('no tree in the water or on its bank, on steep ground or over the snow line',
       const hx = t.height(tree.x + 1.5, tree.z, 3);
       const hz = t.height(tree.x, tree.z + 1.5, 3);
       assert.ok(1.5 / Math.hypot(h - hx, 1.5, h - hz) >= 0.8 - 1e-9, 'a tree on a steep slope');
-      assert.ok(tree.kind >= 0 && tree.kind <= 6 && Number.isInteger(tree.kind));
+      assert.ok(tree.kind >= 0 && tree.kind <= 12 && Number.isInteger(tree.kind));
     }
     for (const tree of found.spires) {
       assert.ok(t.height(tree.x, tree.z, 4) >= 0.3);
@@ -637,7 +644,10 @@ ok('a tile is drawn in the world nearest its centre, which is the mirror\'s worl
           const gz = tz * CACHE.tile + j;
           const zz = (gz + 0.5) * levelTexel(k);
           for (const xx of [t.riverX(zz) + 7, t.riverX(zz) - 23]) {
-            assert.equal(t.heightWith(ref, xx, zz, 6), t.height(xx, zz, 6), `seed ${seed} level ${k} z ${zz}`);
+            // past the flip the mirror lerps to the world ahead at a weight of 1, which can sit an ulp off the
+            // entry the tile reads as it is (another world is units away)
+            const [a, b] = [t.heightWith(ref, xx, zz, 6), t.height(xx, zz, 6)];
+            assert.ok(Math.abs(a - b) <= 1e-12 * Math.max(1, Math.abs(b)), `seed ${seed} level ${k} z ${zz}: ${a} ${b}`);
           }
         }
       }
@@ -818,6 +828,383 @@ ok('a drift step while flying (12 to 21 u/s) never draws a level at once: stale 
     }
     assert.equal(cache.stats().sync, syncs, `speed ${speed}: no seek path for a drift step`);
   }
+});
+
+// ---------------------------------------------------------------- the ground's forms (0.43.0 task 2.2a)
+const waterWidth = (t, z) => {
+  let w = 0;
+  for (let dx = -150; dx <= 150; dx += 5) if (t.height(t.riverX(z) + dx, z, 5) < 0) w += 5;
+  return w;
+};
+const NEW_FORMS = FORMS.filter((f) => f.name !== 'follow').map((f) => f.name);
+const forced = (seed, name) => createTerrain(seed, { forceForm: formOfWord(name) });
+/** The terrain as the camera reads it: the ground's flight line over it. */
+const groundOf = (t) => ({
+  height: t.height, riverX: t.riverX, flightX: t.groundX, flightY: () => 0, groundY: t.groundY,
+});
+
+ok('the forms: six, with words, shares summing to 1, drawn from the seed alone and spread as their shares', () => {
+  assert.equal(FORMS.length, 6);
+  assert.deepEqual(FORMS.map((f) => f.word), [...FORM_WORDS]);
+  near(FORMS.reduce((a, f) => a + f.share, 0), 1, 1e-12, 'shares');
+  assert.deepEqual(formOf(7), formOf(7));
+  const seen = Array(FORMS.length).fill(0);
+  const N = 3000;
+  for (let seed = 1; seed <= N; seed++) seen[formOf(seed).id]++;
+  FORMS.forEach((f, i) => near(seen[i] / N, f.share, 0.035, `share of ${f.name}`));
+  FORMS.forEach((f, i) => assert.equal(formOf(5, i).name, f.name, 'a forced form'));
+  assert.equal(createTerrain(9, { lands: false, forceForm: 3 }).params.form.name, 'follow', 'the reference terrain is the river-follow form');
+});
+
+ok('?vg-debug=ground:<form> is a word of the address, one per form', () => {
+  for (const w of FORM_WORDS) {
+    assert.equal(askedGround(`?vg-debug=ground:${w}`), w);
+    assert.deepEqual(debugOf(`?vg-debug=ground:${w}`).unknown, []);
+  }
+  assert.equal(askedGround('?vg-debug=ground:swamp'), null);
+  assert.deepEqual(debugOf('?vg-debug=ground:swamp').unknown, ['ground:swamp']);
+  assert.equal(askedGround(''), null);
+});
+
+ok('the river-follow form is today\'s frame: forced on all 48 recorded seeds it has the base\'s heights, river x and half-width, and the seeds that draw it by themselves too', () => {
+  const gold = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-ground-base.json', import.meta.url))).cases;
+  let follow = 0;
+  for (const { seed, pts } of gold) {
+    // the base's chain is the ten types and archetypes (`newTypes: false`); the sixteen move the worlds' entries
+    const drawn = createTerrain(seed, { newTypes: false }).params.form.name === 'follow';
+    if (drawn) follow++;
+    const old = (o) => createTerrain(seed, { ...o, newTypes: false });
+    for (const t of drawn ? [old({}), old({ forceForm: 0 })] : [old({ forceForm: 0 })]) {
+      for (const [x, z, h, rx, rs] of pts) {
+        assert.equal(t.height(x, z, 5), h, `seed ${seed} height at ${x}, ${z}`);
+        assert.equal(t.riverX(z), rx, `seed ${seed} riverX ${z}`);
+        assert.equal(t.riverS(z), rs, `seed ${seed} riverS ${z}`);
+        assert.equal(t.groundX(z), rx, `seed ${seed}: the flight line is the river`);
+      }
+    }
+  }
+  assert.equal(gold.length, 48);
+  assert.ok(follow >= 3, `${follow} seeds draw follow`);
+});
+
+ok('a seed\'s other draws are not moved by its form: the archetypes, trees and land types of the chain are the base\'s', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const a = createTerrain(seed);
+    for (const name of FORM_WORDS) {
+      const b = forced(seed, name);
+      for (let m = 0; m < 8; m++) {
+        assert.equal(b.entry(m).arch, a.entry(m).arch);
+        assert.equal(b.entry(m).land, a.entry(m).land);
+        assert.equal(b.entry(m).flora, a.entry(m).flora);
+      }
+      assert.deepEqual(b.params.riv, a.params.riv);
+    }
+  }
+});
+
+ok('every new form over 40 seeds is finite and has its shape: the river off the flight line, none, or in lakes', () => {
+  for (const name of NEW_FORMS) {
+    let sep = 0;
+    let n = 0;
+    let waterOnLine = 0;
+    let widest = 0;
+    let narrow = 0;
+    let swung = 0;
+    let lakeSeeds = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const t = forced(seed, name);
+      const f = t.params.form;
+      const plain = forced(seed, 'follow');
+      let seedWide = 0;
+      for (let z = -40; z > -7000; z -= 41) {
+        const g = t.groundX(z);
+        const h = t.height(g, z, 5);
+        assert.ok(Number.isFinite(h) && Number.isFinite(t.riverX(z)), `${name} seed ${seed} z ${z}`);
+        n++;
+        sep += Math.abs(t.riverX(z) - g);
+        if (h < 0.05) waterOnLine++;
+        if (name === 'away') swung = Math.max(swung, Math.abs(t.riverX(z) - g));
+        if (name === 'lake') {
+          const w = waterWidth(t, z);
+          widest = Math.max(widest, w);
+          seedWide = Math.max(seedWide, w);
+          if (w > waterWidth(plain, z) + 40) narrow++;
+        }
+        if (f.none) assert.equal(t.riverS(z), 0, 'no fork where there is no river');
+      }
+      if (seedWide > 100) lakeSeeds++;
+    }
+    const share = waterOnLine / n;
+    if (name === 'offset') assert.ok(sep / n >= 44 && sep / n <= 105, `offset ${sep / n}`);
+    if (name === 'away') assert.ok(swung >= 140 && sep / n > 40, `away swings to ${swung}, mean ${sep / n}`);
+    if (name === 'plains' || name === 'open') assert.ok(share < 0.03 && sep === 0, `${name} water under the line ${share}`);
+    if (name === 'offset' || name === 'away') assert.ok(share < 0.15, `${name} water under the line ${share}`);
+    if (name === 'lake') {
+      assert.equal(sep, 0, 'a lake is under the flight line');
+      assert.ok(widest >= 110, `the widest lake is ${widest}`);
+      assert.ok(narrow / n > 0.1 && narrow / n < 0.6 && lakeSeeds >= 30, `lakes come and go: ${narrow / n} of the line in a lake, ${lakeSeeds} seeds with one`);
+    }
+  }
+});
+
+ok('on plain land the dry valley holds no water and the ridge stands over its country, under the flight line', () => {
+  let valleys = 0;
+  let ridges = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const t = createTerrain(seed, { forceForm: formOfWord('open'), forceLand: 0 });
+    const { gl } = t.params.form;
+    let high = -1e9;
+    for (let z = -60; z > -5000; z -= 53) {
+      const on = t.height(t.groundX(z), z, 5);
+      const beside = t.height(t.groundX(z) + 70, z, 5);
+      if (gl < 0) assert.ok(on > 0.2, `seed ${seed}: water in the dry valley at ${z}`);
+      if (gl > 0) high = Math.max(high, on - beside);
+    }
+    if (gl < 0) valleys++;
+    if (gl > 0) { ridges++; assert.ok(high > 4, `seed ${seed}: a ridge ${high} over the country`); }
+  }
+  assert.ok(valleys >= 15 && ridges >= 15, `${valleys} valleys, ${ridges} ridges`);
+});
+
+ok('the flight keeps its clearance on every new form over 40 seeds: never inside a hill, no ground over the camera', () => {
+  const worst = { under: 99, wall: -99, line: 99 };
+  let flown = 0;
+  for (const name of NEW_FORMS) {
+    for (let seed = 1; seed <= 40; seed++) {
+      const t = forced(seed, name);
+      const ter = groundOf(t);
+      const rig = createRig({ seed });
+      for (let i = 0; i < 30 * 18; i++) {
+        rig.step(1 / 30, { motion: 'full', aspect: 1.6, terrain: ter, features: { loud: 0.6 }, cues: { volume: 0.5 } });
+        const c = rig.cam;
+        assert.ok(Number.isFinite(c.x + c.y + c.z), `finite, ${name} seed ${seed}`);
+        worst.under = Math.min(worst.under, c.y - Math.max(t.height(c.x, c.z), 0));
+        worst.line = Math.min(worst.line, c.y - Math.max(t.height(t.groundX(c.z), c.z), 0));
+        for (const [ox, oz] of [[3, 0], [-3, 0], [0, 3], [0, -3]]) {
+          worst.wall = Math.max(worst.wall, Math.max(t.height(c.x + ox, c.z + oz), 0) - c.y);
+        }
+        flown++;
+      }
+    }
+  }
+  if (process.env.VG_NUMBERS) console.log(JSON.stringify(worst), flown);
+  assert.ok(worst.under >= 1.3 - 1e-6, `never under the ground: ${worst.under}`);
+  assert.ok(worst.line >= 1.0, `the flight line is never inside a hill: ${worst.line}`);
+  assert.ok(worst.wall <= 0.5, `no ground above the camera within 3 units: ${worst.wall}`);
+});
+
+ok('the flight follows the line, not the river: on offset and away the camera is off the channel, on river-follow it is over it', () => {
+  const side = {};
+  for (const name of ['follow', 'offset', 'away']) {
+    let sum = 0;
+    let n = 0;
+    for (let seed = 1; seed <= 12; seed++) {
+      const t = forced(seed, name);
+      const rig = createRig({ seed });
+      for (let i = 0; i < 30 * 30; i++) {
+        rig.step(1 / 30, { motion: 'full', aspect: 1.6, terrain: groundOf(t), features: { loud: 0.5 }, cues: { volume: 0.5 } });
+        if (i % 30 === 0) { sum += Math.abs(rig.cam.x - t.riverX(rig.cam.z)); n++; }
+      }
+    }
+    side[name] = sum / n;
+  }
+  assert.ok(side.follow < 8, `follow: ${side.follow}`);
+  assert.ok(side.offset > 40 && side.away > 30, JSON.stringify(side));
+});
+
+ok('the frame statistics differ from the river-follow base: where the flight line sits, over water or land', () => {
+  const stat = (name) => {
+    let water = 0;
+    let n = 0;
+    let sum = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const t = forced(seed, name);
+      for (let z = -50; z > -6000; z -= 47) {
+        const h = t.height(t.groundX(z), z, 5);
+        sum += h;
+        n++;
+        if (h < 0.05) water++;
+      }
+    }
+    return { water: water / n, mean: sum / n };
+  };
+  const base = stat('follow');
+  assert.ok(base.water > 0.6, `the river-follow line is over water ${base.water}`);
+  for (const name of ['offset', 'away', 'plains', 'open']) {
+    const s = stat(name);
+    assert.ok(s.water < base.water - 0.5 && s.mean > base.mean + 4, `${name}: ${JSON.stringify(s)} against ${JSON.stringify(base)}`);
+  }
+});
+
+ok('the forms\' shares: follow 0.15, offset 0.15, away 0.2, plains 0.15, open 0.2, lake 0.15', () => {
+  assert.deepEqual(FORMS.map((f) => [f.name, f.share]), [
+    ['follow', 0.15], ['offset', 0.15], ['away', 0.2], ['plains', 0.15], ['open', 0.2], ['lake', 0.15],
+  ]);
+});
+
+ok('lakes are water: the terrain exposes lakeAt(z), the water reaches over a lake, and no lake ground below the water lies outside the ribbon', () => {
+  const outside = (name) => {
+    let dry = 0;
+    let all = 0;
+    for (let seed = 1; seed <= 40; seed++) {
+      const t = forced(seed, name);
+      for (let z = -50; z > -6000; z -= 61) {
+        const rx = t.riverX(z);
+        const { left, right } = waterReach(t, z, lakeIn(t, z, z));
+        for (let dx = -400; dx <= 400; dx += 5) {
+          if (t.height(rx + dx, z, 5) >= 0) continue;
+          all++;
+          if (dx < -left || dx > right) dry++;
+        }
+      }
+    }
+    return dry / all;
+  };
+  const t = forced(3, 'lake');
+  assert.equal(typeof t.lakeAt, 'function');
+  let widest = 0;
+  for (let z = -50; z > -6000; z -= 61) {
+    const l = t.lakeAt(z);
+    assert.ok(l >= 0 && l <= 14.01, `lakeAt ${l}`);
+    widest = Math.max(widest, l);
+    assert.ok(lakeIn(t, z, z - 300) >= l, 'a window holds its widest lake');
+  }
+  assert.ok(widest > 1, `a lake stretch ${widest}`);
+  assert.equal(forced(3, 'follow').lakeAt(-300), 0, 'no lake on the other forms');
+  const lake = outside('lake');
+  const follow = outside('follow');
+  assert.ok(lake <= follow + 0.02, `the lake's water outside the ribbon ${lake} against the river-follow's ${follow}`);
+});
+
+ok('the flora keeps clear of the flight line on every form: trees and spires the camera passes through stay near the river-follow count', () => {
+  const hits = (name) => {
+    let h = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const t = forced(seed, name);
+      const rig = createRig({ seed });
+      const path = [];
+      for (let i = 0; i < 30 * 40; i++) {
+        rig.step(1 / 30, { motion: 'full', aspect: 1.6, terrain: groundOf(t), features: { loud: 0.5 }, cues: { volume: 0.5 } });
+        path.push([rig.cam.x, rig.cam.y, rig.cam.z]);
+      }
+      const seen = new Set();
+      for (let i = 0; i < path.length; i += 60) {
+        const tr = treesAround(t, seed, { x: path[i][0], z: path[i][2] }, { x: 0, z: -1 });
+        for (const [list, sp] of [[tr.near, 0], [tr.spires, 1]]) {
+          for (const k of list) {
+            const key = `${k.x.toFixed(2)},${k.z.toFixed(2)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            let best = null;
+            for (const p of path) if (!best || Math.abs(p[2] - k.z) < Math.abs(best[2] - k.z)) best = p;
+            if (Math.abs(best[2] - k.z) > 2) continue;
+            const r = sp ? k.size * 0.25 : k.size * 0.5;
+            if (Math.abs(best[0] - k.x) < r + 1 && best[1] < k.y + k.size) h++;
+          }
+        }
+      }
+    }
+    return h;
+  };
+  const base = hits('follow');
+  for (const name of ['offset', 'away']) {
+    const h = hits(name);
+    assert.ok(h <= base * 2 + 20, `${name}: ${h} crowns on the flight line against the river-follow's ${base}`);
+  }
+});
+
+ok('groundY: the ground level under the flight line, 0 where the river is under it, and the camera\'s look is measured from it', () => {
+  for (let seed = 1; seed <= 6; seed++) {
+    assert.equal(forced(seed, 'follow').groundY(-500), 0);
+    assert.equal(forced(seed, 'lake').groundY(-500), 0);
+  }
+  let lifted = 0;
+  for (const name of ['offset', 'away', 'plains', 'open']) {
+    for (let seed = 1; seed <= 20; seed++) {
+      const t = forced(seed, name);
+      for (let z = -41; z > -3000; z -= 1) {
+        const y = t.groundY(z);
+        assert.ok(y >= 0 && Number.isFinite(y), `groundY ${y}`);
+        if (y > 1) lifted++;
+      }
+    }
+  }
+  assert.ok(lifted > 1000, `the ground lifts the line on the dry forms ${lifted}`);
+  const share = (name) => {
+    let under = 0;
+    let n2 = 0;
+    for (let seed = 1; seed <= 20; seed++) {
+      const t = forced(seed, name);
+      const rig = createRig({ seed });
+      for (let i = 0; i < 30 * 40; i++) {
+        rig.step(1 / 30, { motion: 'full', aspect: 1.6, terrain: groundOf(t), features: { loud: 0.5 }, cues: { volume: 0.5 } });
+        if (i % 3) continue;
+        n2++;
+        if (rig.cam.lookY < Math.max(t.height(rig.cam.lookX, rig.cam.lookZ, 5), 0)) under++;
+      }
+    }
+    return under / n2;
+  };
+  const base = share('follow');
+  for (const name of ['offset', 'away', 'plains', 'open']) {
+    const s = share(name);
+    assert.ok(s <= Math.max(0.08, base * 2), `${name}: the look point is under the ground in ${s} of frames (river-follow ${base})`);
+  }
+});
+
+ok('the seam, marks, objects and beacons place by the flight line where the ground has one', () => {
+  const root = new URL('../../../bins/svolderd/web/themes/voidgarden/layers/', import.meta.url);
+  for (const f of ['marks.js', 'objects.js']) {
+    const src = readFileSync(new URL(f, root), 'utf8');
+    assert.ok(/riverX: \(z\) => \(terrain \? \(terrain\.flightX \?\? terrain\.riverX\)\(z\) : 0\), \/\/ 0\.43\.0 2\.2a hook/.test(src), `${f} reads the flight line`);
+  }
+});
+
+ok('the kick ripple spawns on the flight line, not the channel, and the zTerms builds the line once', () => {
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/land.js', import.meta.url), 'utf8');
+  assert.ok(/rip\.value\.set\(terrain\.groundX\(z\)/.test(src), 'the ripple is on the flight line');
+  const zt = src.slice(src.indexOf('const zTerms = '), src.indexOf('const heightFrom = '));
+  assert.equal((zt.match(/groundX\(z\)/g) ?? []).length, 1, 'groundX built once in zTerms');
+  assert.ok(!/const c = riverX\(z\)/.test(zt), 'the channel is the line plus its offset');
+});
+
+// the cache's planning while flying allocates (almost) nothing a frame: its tile records, ranks and
+// queue are made once. Measured with the sampling heap profiler (the collected objects counted too)
+// over 600 frames of a flight on a renderer that records nothing; the planning made ~170 KiB a frame
+// of tile records and string keys before
+const { Session } = await import('node:inspector/promises');
+const planBytes = await (async () => {
+  let target = null;
+  const renderer = {
+    autoClear: true, backend: {}, getRenderTarget: () => target, setRenderTarget: (rt) => { target = rt; }, render: () => {},
+  };
+  const ctx = { T, S, gpu: { renderer }, caps: { tier: 'webgpu', floatTargets: true } };
+  ctx.lib = { uniformBlock: () => ({}) };
+  ctx.u = {};
+  const cache = createLandCache(ctx, terrainNodes(ctx), shading(ctx));
+  const t = createTerrain(7);
+  const cams = Array.from({ length: 1200 }, (_, f) => flight(t, -100 - f * (16 / 30), 0.3 * Math.sin(f / 50)));
+  for (let f = 0; f < 600; f++) cache.update(cams[f], t);
+  const session = new Session();
+  session.connect();
+  await session.post('HeapProfiler.enable');
+  await session.post('HeapProfiler.startSampling', {
+    samplingInterval: 256, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true,
+  });
+  const tiles = cache.stats().tiles;
+  for (let f = 600; f < 1200; f++) cache.update(cams[f], t);
+  const { profile } = await session.post('HeapProfiler.stopSampling');
+  session.disconnect();
+  let bytes = 0;
+  const walk = (node) => { bytes += node.selfSize; node.children.forEach(walk); };
+  walk(profile.head);
+  return { perFrame: bytes / 600, tiles: (cache.stats().tiles - tiles) / 600 };
+})();
+
+ok('the cache\'s planning while flying allocates under 16 KiB a frame (its records are made once)', () => {
+  console.log(`  flight: ${Math.round(planBytes.perFrame)} B a frame, ${planBytes.tiles.toFixed(2)} tiles a frame`);
+  assert.ok(planBytes.tiles > 1, 'the flight draws tiles: the planning runs');
+  assert.ok(planBytes.perFrame < 16 * 1024, `${Math.round(planBytes.perFrame)} B a frame`);
 });
 
 console.log(`voidgarden-terrain.mjs: ${n} passed`);

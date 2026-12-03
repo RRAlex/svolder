@@ -9,6 +9,13 @@ says so until the gate is run (over half an hour); this finds it in a second.
 `HELPERS` are the `node/*.mjs` files that are no harness: other harnesses import them and they
 run no test of their own, so the gate does not list them. Each carries its reason.
 
+It also reads the two `browser_checks=(...)` lists (quick and full): a word after a list's closing
+`)` is a command that bash runs with the array as its environment, which leaves the list empty (the
+0.43.0 gate passed on node harnesses alone that way), so it fails; so does a listed name with no
+`NAME.py`, and a Void Garden check script (`voidgarden_*.py`, bar `VG_HELPERS`) missing from a list.
+`--browser-list quick|full` prints how many names that list holds (exit 1 on any problem); run-all.sh
+compares it with the length bash built.
+
 Prints `node-list: N harnesses listed, M problems`, then one line per problem; exits 1 when M is
 not 0.
 Usage: python3 scripts/web-checks/node-list.py [--self-test]"""
@@ -26,6 +33,10 @@ HELPERS = {
     'paper-rig': "the fixture page and the core's computer, for Paper's harnesses",
     'voidgarden-rig': "the recorded and hand-made frames, for Void Garden's feed harnesses",
 }
+# voidgarden_*.py files that are no check: the shared helpers and the stills/shots tools.
+VG_HELPERS = {'voidgarden_base', 'voidgarden_measure', 'voidgarden_shots', 'voidgarden_land_stills'}
+# The words of a `browser_checks=( ... )` list, and what follows its closing `)` on that line.
+BROWSER = re.compile(r'^\s*browser_checks=\((.*?)\)([^\n]*)', re.S | re.M)
 # The list is the words between `for name in` and `; do` of the loop that fills `node_entries`.
 LIST = re.compile(r'^node_entries=\(\)\nfor name in (.*?); do\n\s*node_entries\+=', re.S | re.M)
 
@@ -61,6 +72,32 @@ def problems(names, on_disk):
     return out
 
 
+def browser_problems(text, scripts):
+    """(lists, problems): the names of the quick and the full browser list, and one line per fault.
+    `scripts` is the set of check script names on disk (no .py)."""
+    found = BROWSER.findall(text)
+    if len(found) != 2:
+        return [], [f'run-all.sh: expected 2 browser_checks=(...) lists, found {len(found)}']
+    lists, out = [], []
+    for which, (body, tail) in zip(('quick', 'full'), found):
+        names = body.replace('\\\n', ' ').split()
+        lists.append(names)
+        tail = tail.split('#')[0].strip()
+        if tail:
+            out.append(f'{which} list: `{tail}` follows the closing `)`: bash runs it as a command '
+                       'with the array as its environment, and the list comes out empty')
+        for name in sorted(set(names)):
+            if names.count(name) > 1:
+                out.append(f'{which} list: {name} listed {names.count(name)} times')
+            if name not in scripts:
+                out.append(f'{which} list: {name}.py does not exist')
+        for name in sorted(scripts):
+            if name.startswith('voidgarden_') and name not in VG_HELPERS and name not in names:
+                out.append(f'{which} list: {name}.py is not listed, so the gate never runs it '
+                           '(a helper is named in VG_HELPERS of node-list.py)')
+    return lists, out
+
+
 def self_test():
     loop = 'node_entries=()\nfor name in a b \\\n    c; do\n    node_entries+=("x")\ndone\n'
     disk = {'a', 'b', 'c'} | set(HELPERS)
@@ -74,6 +111,18 @@ def self_test():
         ('a helper that is gone fails', len(problems(['a', 'b', 'c'], disk - {'dom'})) == 1),
         ('a run-all.sh without the loop fails', len(problems(listed('nothing'), disk)) == 1),
     ]
+    good = 'x\nif q; then\n    browser_checks=(a \\\n    voidgarden_b)\nelse\n    browser_checks=(a voidgarden_b)  # c\nfi\n'
+    disk = {'a', 'voidgarden_b', 'voidgarden_base'}
+    misplaced = good.replace('voidgarden_b)\nelse', 'voidgarden_b) voidgarden_b\nelse')
+    cases += [
+        ('two browser lists that match pass', browser_problems(good, disk)[1] == []),
+        ('a word after the closing paren fails', len(browser_problems(misplaced, disk)[1]) == 1),
+        ('a listed name with no script fails', len(browser_problems(good + good, disk)[1]) == 1),
+        ('a voidgarden script left out fails',
+         len(browser_problems(good, disk | {'voidgarden_c'})[1]) == 2),
+        ('a missing list fails', len(browser_problems('nothing', disk)[1]) == 1),
+        ('the counts are the names', [len(x) for x in browser_problems(good, disk)[0]] == [2, 2]),
+    ]
     bad = [name for name, ok in cases if not ok]
     for name in bad:
         print(f'node-list self-test FAILED: {name}')
@@ -84,10 +133,22 @@ def self_test():
 def main():
     if '--self-test' in sys.argv[1:]:
         return self_test()
-    names = listed(open(os.path.join(HERE, 'run-all.sh')).read())
+    text = open(os.path.join(HERE, 'run-all.sh')).read()
+    scripts = {os.path.basename(p)[:-3] for p in glob.glob(os.path.join(HERE, '*.py'))}
+    lists, bfound = browser_problems(text, scripts)
+    if '--browser-list' in sys.argv[1:]:
+        which = sys.argv[sys.argv.index('--browser-list') + 1]
+        for line in bfound:
+            print(line)
+        if bfound or len(lists) != 2:
+            return 1
+        print(len(lists[0 if which == 'quick' else 1]))
+        return 0
+    names = listed(text)
     on_disk = {os.path.basename(p)[:-4] for p in glob.glob(os.path.join(HERE, 'node', '*.mjs'))}
-    found = problems(names, on_disk)
-    print(f'node-list: {len(names or [])} harnesses listed, {len(found)} problems')
+    found = problems(names, on_disk) + bfound
+    print(f'node-list: {len(names or [])} harnesses and {len(lists[1]) if lists else 0} browser '
+          f'checks listed, {len(found)} problems')
     for line in found:
         print(f'  {line}')
     return 1 if found else 0

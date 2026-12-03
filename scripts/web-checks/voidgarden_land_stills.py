@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Void Garden's land types, one still each (`?vg-debug=land:<type>`), in Chromium (stock WebGL2, Full
-motion) on the fake device. Ten pictures in /tmp/svolder/3.1/stills (or the directory given), their
+motion) on the fake device. Eighteen pictures in /tmp/svolder/3.1/stills (or the directory given), their
 paths printed. No check: the pictures are for looking.
 Usage: python3 voidgarden_land_stills.py [outdir]"""
 import os
@@ -12,7 +12,8 @@ import common
 import voidgarden_base as vb
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/svolder/3.1/stills'
-WORDS = ('plain', 'dunes', 'terraces', 'canyon', 'ice', 'islands', 'wire', 'contour', 'blocks', 'glyph')
+WORDS = ('plain', 'dunes', 'terraces', 'canyon', 'ice', 'islands', 'wire', 'contour', 'blocks', 'glyph',
+         'crater', 'crystal', 'coral', 'lava', 'salt', 'city', 'voxel', 'ribbon')
 KEEP = ("try { localStorage.setItem('svolder.theme.voidgarden.fade-after', '600');"
         " localStorage.setItem('svolder.theme.voidgarden.motion', '\"full\"'); } catch (e) {}")
 

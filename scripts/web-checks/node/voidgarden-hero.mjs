@@ -90,6 +90,27 @@ await ok('the_forms_follow_the_same_schedule_for_the_same_seed_and_differ_for_an
   assert.notDeepEqual(trace(3), trace(4));
 });
 
+await ok('the_form_bag_keeps_the_sculpture_share_and_the_eq_shapes_the_majority', () => {
+  const count = new Array(14).fill(0);
+  let total = 0;
+  for (let seed = 1; seed <= 300; seed++) {
+    const plan = hero.createHeroPlan(seed);
+    let prev = plan.state.form;
+    for (let i = 0; i < 70; i++) {
+      plan.onSection('build');
+      const f = plan.state.form;
+      assert.notEqual(f, prev, `seed ${seed}: the same form twice in a row`);
+      prev = f;
+      count[f]++;
+      total++;
+    }
+  }
+  const eq = [2, 3, 4, 5, 6, 9, 10, 11, 12, 13].reduce((a, f) => a + count[f], 0);
+  assert.ok(count[8] / total >= 0.11, `sculpture share ${(count[8] / total).toFixed(3)}`);
+  assert.ok(eq / total > 0.5, `EQ shapes share ${(eq / total).toFixed(3)}`);
+  for (let f = 0; f < 14; f++) assert.ok(count[f] / total > 0.04, `form ${f} is rare`);
+});
+
 await ok('a_morph_trigger_read_off_the_eased_number_fires_once_per_toggle_at_any_rate', () => {
   for (const rate of RATES) {
     const d = createDirector();
@@ -156,9 +177,80 @@ await ok('every_sculpture_form_comes_round_in_a_bag_with_no_repeat_in_a_row', ()
     plan.state.scM = -1;
     if (plan.state.form !== 8) plan.to(8);
   }
-  assert.ok(seen.size >= 8, `the bag gives ${seen.size} of ten forms in ten picks`);
-  assert.equal(hero.SCULPTS.length, 10);
-  assert.equal(hero.FORMS.length, 9);
+  assert.ok(seen.size >= 8, `the bag gives ${seen.size} of the forms in nine picks`);
+  assert.equal(hero.SCULPTS.length, 15);
+  assert.equal(hero.FORMS.length, 14);
+});
+
+await ok('every_sphere_form_and_every_sculpture_can_be_forced_and_the_bags_hold_them_all', () => {
+  for (let f = 0; f < 14; f++) {
+    const plan = hero.createHeroPlan(4);
+    plan.to(f);
+    plan.settle();
+    const w = plan.state.w;
+    const drawing = f === 0 ? 0 : f === 1 ? 1 : f === 8 ? 3 : 2;
+    w.forEach((v, i) => assert.equal(v, i === drawing ? 1 : 0, `form ${f}: weights ${w}`));
+    assert.equal(plan.state.form, f);
+    if (f >= 9) assert.equal(plan.state.pqB, f - 4, `form ${f} is EQ shape ${f - 4}`);
+    if (f >= 2 && f <= 6) assert.equal(plan.state.pqB, f - 2);
+  }
+  // the form bag (the fourteen, the sculpture twice) shows every form within a few rounds
+  const plan = hero.createHeroPlan(6);
+  const seen = new Set();
+  for (let i = 0; i < 45; i++) {
+    plan.onMorph();
+    seen.add(plan.state.form);
+  }
+  assert.equal(seen.size, 14, `${seen.size} of 14 forms in 45 morphs`);
+  assert.ok(Math.max(...seen) >= 9, 'the new forms come up');
+  // each sculpture is forceable and has its own parameters
+  for (let k = 0; k < 15; k++) {
+    const p2 = hero.createHeroPlan(2);
+    p2.to(8);
+    p2.sculpt(k);
+    assert.equal(p2.state.shA, k);
+    assert.equal(p2.state.kA.length, 4);
+    assert.ok(p2.state.kA.every(Number.isFinite));
+    if (k >= 10) assert.ok(p2.state.kA[0] > 0, `sculpture ${k} has a first parameter`);
+  }
+  // entering the sculpture takes the next of the shuffled bag: fifteen entries give all fifteen
+  const bag = [];
+  const p3 = hero.createHeroPlan(8);
+  for (let i = 0; i < 15; i++) {
+    p3.to(0);
+    p3.to(8);
+    bag.push(p3.state.shA);
+  }
+  assert.equal(new Set(bag).size, 15, `sculptures ${bag}`);
+});
+
+await ok('the_new_eq_shapes_are_on_their_formulas', () => {
+  const N = 3000;
+  const { q } = hero.eqTables(N, 11);
+  for (let i = 0; i < N; i += 7) {
+    const k = [q[i * 4], q[i * 4 + 1], q[i * 4 + 2], q[i * 4 + 3]];
+    const o = hero.eqShape(5, k);
+    near(Math.abs(o[0]) + Math.abs(o[1]) + Math.abs(o[2]), 1.5, 1e-3, 'the octahedron');
+    const r = hero.eqShape(6, k);
+    const rho = Math.hypot(...r);
+    assert.ok(Math.abs(rho - 0.5) < 1e-3 || (Math.hypot(r[0], r[2]) >= 1 - 1e-6
+      && Math.hypot(r[0], r[2]) <= 1.75 + 1e-6 && Math.abs(r[1]) <= 0.025 + 1e-6), 'the ringed ball');
+    const c = hero.eqShape(7, k);
+    near(Math.hypot(c[0], c[2]), 0.1 + 0.95 * Math.abs(c[1] / 1.4), 1e-3, 'the hourglass');
+    const w = hero.eqShape(8, k);
+    assert.ok(Math.abs(w[0]) <= 1.6 + 1e-6 && Math.abs(w[2]) <= 1.6 + 1e-6, 'the wave sheet is within its square');
+    near(w[1], 0.3 * Math.sin(w[0] * 2.6) * Math.cos(w[2] * 2.6), 1e-3, 'the sheet rides the wave');
+    const t = hero.eqShape(9, k);
+    assert.ok(Math.hypot(...t) < 1.6 && Number.isFinite(t[0] + t[1] + t[2]), 'the trefoil is bounded');
+  }
+  // the five are different shapes: the mean radius differs
+  const mean = (kk) => {
+    let m = 0;
+    for (let i = 0; i < N; i += 5) m += Math.hypot(...hero.eqShape(kk, [q[i * 4], q[i * 4 + 1], q[i * 4 + 2], q[i * 4 + 3]]));
+    return m / (N / 5);
+  };
+  const ms = [5, 6, 7, 8, 9].map(mean);
+  assert.equal(new Set(ms.map((v) => v.toFixed(2))).size, 5, `${ms}`);
 });
 
 await ok('the_particle_counts_follow_the_budgets_steps_and_never_pass_the_cap', () => {
@@ -423,7 +515,7 @@ function stack(tier, { seed = 5, drawingHeight = 800 } = {}) {
       api.t += dt;
       rig.step(dt, { motion: over.motion ?? 'full', features: {}, cues: {},
         director: director.state,
-        events: [], aspect: 1.6 });
+        events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined });
       layers.update({ t: api.t, dt, cam: rig.cam, u: { ...rig.u, ...(over.u ?? {}) },
         budget: { q: over.q ?? 1 }, palette: null, seed, director: director.state,
         events: over.events ?? [], viewH: over.viewH, flash: over.flash, looping: over.live });
@@ -756,6 +848,175 @@ await ok('the_hero_files_keep_to_100_columns', () => {
       assert.ok(line.length <= 100, `${file}:${i + 1} is ${line.length} columns`);
     }
   }
+});
+
+// 0.43.0 L2.4: the sphere's presence, its composition and the frame's edge
+const SECT = ['intro', 'build', 'drop', 'break'];
+const camAt = (yaw, pitch, x, y, z, fov, aspect) => {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const forward = [-sy * cp, sp, -cy * cp];
+  const right = [cy, 0, -sy];
+  const up = [sy * sp, cp, cy * sp];
+  return { x, y, z, fov, aspect, right, up, forward };
+};
+const dirOf = (section, sections, beat) => ({
+  section, sections, beat, groove: { energy: 0.4, kick: 0, snare: 0, hat: 0, bar: (beat / 4) % 1 }, hits: [0, 0, 0],
+});
+/** The sphere over `count` sections of 40 s each at 30 steps a second: per-step samples from `look(out, state)`. */
+const sectionsRun = (seed, count, { light = 1, calm = 0, cam = CAM, look }) => {
+  const state = hero.createHeroState(seed);
+  const u = { ...LOUD, light, calm };
+  for (let s = 0; s < count; s++) {
+    for (let i = 0; i < 40 * 30; i++) {
+      const beat = (s * 1200 + i) / 15;
+      const out = state.step({
+        dt: 1 / 30, sdt: 1 / 30, u, cam: typeof cam === 'function' ? cam(s, i) : cam, director: dirOf(SECT[s % 4], s + 1, beat), events: [], snap: false,
+      });
+      look(out, state, s, i);
+    }
+  }
+  return state;
+};
+
+await ok('the_sphere_is_away_for_about_half_of_the_sections_fades_in_and_out_and_never_pops', () => {
+  let present = 0;
+  let total = 0;
+  let step = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    let last = null;
+    sectionsRun(seed, 20, {
+      look: (out, st, s, i) => {
+        total++;
+        if (out.pres > 0.5) present++;
+        if (last !== null) step = Math.max(step, Math.abs(out.pres - last));
+        last = out.pres;
+        assert.ok(out.hs > 0 && Number.isFinite(out.hs), 'the size stays a positive number');
+      },
+    });
+  }
+  const share = present / total;
+  assert.ok(share > 0.4 && share < 0.6, `present for about half of the time (${share.toFixed(3)})`);
+  assert.ok(step < 0.03, `a fade never pops (the most a step moves the presence: ${step.toFixed(4)})`);
+  // the sections draw it by the seed: other seeds, other sections
+  const away = (seed) => {
+    const row = [];
+    sectionsRun(seed, 12, { look: (out, st, s, i) => { if (i === 1199) row.push(out.pres < 0.5 ? 0 : 1); } });
+    return row.join('');
+  };
+  assert.notEqual(away(1), away(2));
+  assert.equal(away(5), away(5));
+  // a still, a probe, Still and reduced motion (the light 0) are the whole sphere; Calm is away half as often
+  const still = hero.createHeroState(4);
+  let seen = 0;
+  sectionsRun(4, 8, { light: 0, look: (out) => { seen += out.pres < 1 || out.fit < 1 ? 1 : 0; } });
+  assert.equal(seen, 0, 'Still shows the sphere whole');
+  const probe = hero.createHeroState(4).step({ dt: 0, sdt: 0, u: { ...LOUD, light: 1 }, cam: CAM, director: dirOf('drop', 3, 0), events: [], snap: true });
+  assert.equal(probe.pres, 1);
+  const calmShare = (calm) => {
+    let p = 0;
+    let t = 0;
+    for (let seed = 1; seed <= 10; seed++) sectionsRun(seed, 16, { calm, look: (out, st, s, i) => { if (i === 1199) { t++; if (out.pres > 0.5) p++; } } });
+    return p / t;
+  };
+  assert.ok(calmShare(1) > calmShare(0) + 0.15, `Calm: ${calmShare(1)} against ${calmShare(0)}`);
+});
+
+await ok('the_sphere_stands_off_centre_in_some_sections_and_sometimes_small_and_far', () => {
+  let off = 0;
+  let far = 0;
+  let total = 0;
+  for (let seed = 1; seed <= 30; seed++) {
+    sectionsRun(seed, 10, {
+      look: (out, st, s, i) => {
+        if (i !== 1199) return;
+        total++;
+        if (Math.abs(st.own.ox) > 0.1 || Math.abs(st.own.oy) > 0.08) off++;
+        if (st.own.of > 1.3) far++;
+      },
+    });
+  }
+  assert.ok(off / total > 0.3 && off / total < 0.8, `off to a side or up and down in ${off} of ${total}`);
+  assert.ok(far / total > 0.1 && far / total < 0.5, `small and far in ${far} of ${total}`);
+});
+
+await ok('the_sphere_is_never_cut_by_the_frames_edge_whatever_the_camera_and_the_screen', () => {
+  const rnd = (() => { let a = 12345; return () => { a = (a * 1664525 + 1013904223) % 4294967296; return a / 4294967296; }; })();
+  let cut = 0;
+  let checked = 0;
+  let shrunk = 0;
+  let gone = 0;
+  const out = { x: 0, y: 0, on: 0, r: 0 };
+  const basis = { right: null, up: null, forward: null, fov: 0, aspect: 0, size: 0 };
+  const state = hero.createHeroState(6);
+  const u = { ...LOUD, light: 1, calm: 0 };
+  for (let i = 0; i < 40000; i++) {
+    const fov = 25 + rnd() * 95;
+    const aspect = 0.45 + rnd() * 1.9;
+    const cam = camAt((rnd() - 0.5) * 3.4, (rnd() - 0.5) * 2.2, (rnd() - 0.5) * 30, 2 + rnd() * 50, -(rnd() - 0.2) * 40, fov, aspect);
+    const o = state.step({ dt: 1 / 30, sdt: 1 / 30, u, cam, director: dirOf(SECT[Math.floor(i / 300) % 4], 1 + Math.floor(i / 300), i / 15), events: [], snap: i % 7 === 0 });
+    const d = [o.pos[0] - cam.x, o.pos[1] - cam.y, o.pos[2] - cam.z];
+    Object.assign(basis, { right: cam.right, up: cam.up, forward: cam.forward, fov, aspect, size: o.hs * hero.HERO.discK });
+    hero.heroScreen(d, basis, out);
+    if (o.show < 0.999) shrunk++;
+    if (o.show <= 0.02) { gone++; continue; }
+    checked++;
+    if (!out.on || Math.abs(out.x) + out.r / aspect > 1 + 1e-6 || Math.abs(out.y) + out.r > 1 + 1e-6) cut++;
+  }
+  assert.equal(cut, 0, `${cut} of ${checked} drawn frames had the disc over an edge`);
+  assert.ok(shrunk > 2000 && gone > 100 && checked > 5000, `the cases cover it: ${shrunk} shrunk, ${gone} gone, ${checked} drawn`);
+});
+
+await ok('the_sphere_is_whole_or_gone_through_a_rigs_cuts_and_a_drag_on_every_screen', () => {
+  const { debugOf: _ } = { debugOf: null };
+  const basis = { right: null, up: null, forward: null, fov: 0, aspect: 0, size: 0 };
+  const out = { x: 0, y: 0, on: 0, r: 0 };
+  let cut = 0;
+  let drawn = 0;
+  for (const aspect of [0.5, 1.6, 2.4]) {
+    for (const cutKind of ['whip', 'topdown', 'reverse', 'punch', 'zoom']) {
+      const rig = createRig({ seed: 9, force: { shot: 'aerial', cut: cutKind } });
+      const state = hero.createHeroState(9);
+      const u0 = rig.u;
+      for (let i = 0; i < 30 * 40; i++) {
+        const section = i % 300 < 150 ? 'build' : 'drop';
+        rig.step(1 / 30, {
+          motion: 'full', aspect, swing: { x: Math.sin(i / 40), y: Math.cos(i / 55) }, features: { loud: 0.5 },
+          director: dirOf(section, 1 + Math.floor(i / 150), i / 15), events: i % 200 === 0 ? [{ type: 'peak' }] : [],
+        });
+        const c = rig.cam;
+        // the camera's basis from its look-at point
+        const f = [c.lookX - c.x, c.lookY - c.y, c.lookZ - c.z];
+        const fl = Math.hypot(...f);
+        const fw = f.map((v) => v / fl);
+        const rt = [-fw[2], 0, fw[0]];
+        const rl = Math.hypot(...rt) || 1;
+        const right = rt.map((v) => v / rl);
+        const up = [right[1] * fw[2] - right[2] * fw[1], right[2] * fw[0] - right[0] * fw[2], right[0] * fw[1] - right[1] * fw[0]];
+        const cam = { x: c.x, y: c.y, z: c.z, fov: c.fov, aspect, right, up, forward: fw };
+        const o = state.step({ dt: 1 / 30, sdt: 1 / 30, u: { ...u0, light: 1 }, cam, director: dirOf(section, 1 + Math.floor(i / 150), i / 15), events: [], snap: false });
+        if (o.show <= 0.02) continue;
+        drawn++;
+        const d = [o.pos[0] - cam.x, o.pos[1] - cam.y, o.pos[2] - cam.z];
+        Object.assign(basis, { ...cam, size: o.hs * hero.HERO.discK });
+        hero.heroScreen(d, basis, out);
+        if (!out.on || Math.abs(out.x) + out.r / aspect > 1 + 1e-6 || Math.abs(out.y) + out.r > 1 + 1e-6) cut++;
+      }
+    }
+  }
+  assert.equal(cut, 0, `${cut} of ${drawn} frames had the disc over an edge`);
+  assert.ok(drawn > 1000);
+});
+
+await ok('a_step_of_the_hero_state_keeps_its_scratch_and_the_files_stay_pure', () => {
+  const src = readFileSync(new URL(`${WEB}layers/hero.js`, import.meta.url), 'utf8');
+  const body = src.slice(src.indexOf('// the presence and the composition: a section'), src.indexOf('const bar = Math.floor(beat / 4);'));
+  const code = body.replace(/\/\/.*$/gm, '');
+  assert.ok(code.includes('heroScreen(dv, basis, view)') && !/Math\.random|Date\.now|performance\.now/.test(code));
+  assert.ok(!code.includes('`'), 'no template literal (a string per step) in the placement step');
+  assert.ok(!/=> |\bnew\s|\[[^\]]*\]\s*;/.test(code.replace(/pos\[[0-9]\]/g, '').replace(/dv\[[0-9]\]/g, '')), 'no array, closure or new in the placement step');
 });
 
 console.log(`voidgarden-hero: ${n} passed`);

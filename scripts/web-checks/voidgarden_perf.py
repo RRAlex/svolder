@@ -75,7 +75,8 @@ CASES = """(async () => {
   // an update first: the land's terrain cache makes its textures there, and the shaders read them
   layers.update(frame());
   await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
-  // the first draw of the chain runs every pass: the later draws must run as many
+  // the first draw of the chain runs every pass, and compiles the second composite (the full and the lean one are both
+  // drawn once at the first render): one render more than a later draw, which must run every other pass again
   layers.update(frame()); const f0 = renders(); layers.draw(); out.firstRenders = renders() - f0; await rest();
   // one draw of the chain
   zero(d); layers.update(frame()); const r0 = renders(); layers.draw(); out.chainRenders = renders() - r0; out.once = { ...d }; out.oncePeak = peak();
@@ -88,7 +89,8 @@ CASES = """(async () => {
   // the layers' switches, by the address's own words: two sets that between them name every layer
   // (built from the switches' own table, so a dead or new switch fails here)
   const named = Object.entries(LAYER_SWITCHES).filter(([word]) => word !== 'nopost').map(([, layer]) => layer);
-  out.switchLayers = named; out.order = ORDER.filter((n) => n !== 'post');
+  out.switchLayers = named; // the cover layer has no switch: its quad exists only while a journey with its own cover runs
+  out.order = ORDER.filter((n) => n !== 'post' && n !== 'cover');
   const sets = [named.slice(0, Math.ceil(named.length / 2)), named.slice(Math.ceil(named.length / 2))];
   const words = (set) => Object.entries(LAYER_SWITCHES).filter(([word, layer]) => set.includes(layer) && word !== 'nopost').map(([word]) => word);
   out.switches = [];
@@ -157,8 +159,8 @@ def cases(b, cell):
     check(f'[{cell}] every frame of a live loop draws each object once, and runs every pass of the chain',
           len(live) == 5 and all(f['peak'] == 1 and f['renders'] == got['chainRenders'] for f in live),
           {'live': live, 'chainRenders': got['chainRenders']})
-    check(f'[{cell}] a later draw runs as many passes as the first (no pass is skipped for good)',
-          got['chainRenders'] == got['firstRenders'] and got['chainRenders'] > 8, [got['firstRenders'], got['chainRenders']])
+    check(f'[{cell}] a later draw runs as many passes as the first less the one composite it compiled (no pass is skipped for good)',
+          got['chainRenders'] == got['firstRenders'] - 1 and got['chainRenders'] > 8, [got['firstRenders'], got['chainRenders']])
     check(f'[{cell}] two draws in one task each draw the scene again and run the whole chain again',
           got['twicePeak'] == 2 and all(twice[k] == 2 * once[k] for k in once)
           and got['twiceRenders'] == [got['chainRenders']] * 2,

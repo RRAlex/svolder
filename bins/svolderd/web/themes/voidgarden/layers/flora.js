@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The scene's flora layer: seven kinds of tree (pine, cypress, broadleaf, bare, palm, crystal,
-// willow), rock spires, and the far trees as sprites. A world names two kinds (a share of one and
+// willow), five other plants (mushroom, kelp, cable, lightpost, cactus: flora-kinds.js's `KINDS`),
+// rock spires, and the far trees as sprites. A world names two kinds (a share of one and
 // the shore kind that takes over near the water) and a size; the cells around the camera are
 // walked on the CPU, each cell's tree is kept or dropped by the forest's density, the distance to
 // the water, the slope and the height, and stands on the terrain's mirror (so a base is where the
@@ -9,16 +10,19 @@
 // big and which colour); the shapes are turned profiles and ribbons made once. The placement is a
 // pure function of the seed and the camera's cell, so the same frame is the same trees.
 //
-//   treesAround(terrain, seed, cam, forward, share, only)
+//   treesAround(terrain, seed, cam, forward, share, only, row)
 //                          -> `{ near, far, spires }`: the trees of the grids (all three, or the
-//                          named ones), each `{ x, y, z, kind, size, turn, tint, snow }`
+//                          named ones), each `{ x, y, z, kind, size, turn, tint, snow }`; a `row` of
+//                          the flora table plants that row everywhere (the `flora:` word)
 //   GRIDS                  the three grids: cells, spacing, how far ahead, reach, inner reach
 //   SINK                   how far a trunk is sunk into the ground
 //   lathe(kind), ribbons(kind), spireShape()   the shapes' vertex data
 //   floraLayer(ctx)        the layer factory
 
 import { hashStr, mulberry } from '../rng.js';
-import { FLORA, WATER_LEVEL, hash2, noise2 } from './land.js';
+import { ASKED } from '../debug.js';
+import { FLORA, floraRowOf } from './flora-kinds.js';
+import { WATER_LEVEL, hash2, noise2 } from './land.js';
 import { shading } from './sky.js';
 
 const TAU = Math.PI * 2;
@@ -65,7 +69,10 @@ function cellOrder(name) {
 const cellHash = (cx, cy, dx, dy = dx) => hash2(cx + dx, cy + dy);
 
 /** A kind's size factor. */
-const sizeOf = (kind) => (kind === 4 ? 1.3 : kind === 5 ? 0.85 : kind === 3 ? 1.15 : 1);
+const SIZES = Object.freeze({
+  3: 1.15, 4: 1.3, 5: 0.85, 8: 0.85, 9: 1.1, 10: 0.9, 11: 0.8, 12: 0.8,
+});
+const sizeOf = (kind) => SIZES[kind] ?? 1;
 
 /**
  * The trees of the three grids around the camera at `cam` (x, z) looking along `forward` (unit x,
@@ -73,10 +80,11 @@ const sizeOf = (kind) => (kind === 4 ? 1.3 : kind === 5 ? 0.85 : kind === 3 ? 1.
  * thinning), the tree the cell holds if any. Near trees stand to 84 units, far ones from 70 to
  * 250, spires out to 330. A tree is dropped in the water or on its bank (within 1.45 river widths
  * of a channel), on steep ground (slope under 0.8) or above the snow line, and by the forest's
- * density at the cell.
+ * density at the cell. `row` (a row of the flora table, or null) plants that row's pair in every
+ * world.
  */
 export function treesAround(terrain, seed, cam, forward, share = 1, only = ['near', 'far',
-  'spire']) {
+  'spire'], row = null) {
   const { ter, ter2 } = terrain.params;
   const result = { near: [], far: [], spires: [] };
   for (const name of only) {
@@ -106,8 +114,10 @@ export function treesAround(terrain, seed, cam, forward, share = 1, only = ['nea
       const c0 = terrain.riverX(qz);
       const s0 = terrain.riverS(qz);
       const dw = Math.min(Math.abs(qx - c0 - s0), Math.abs(qx - c0 + s0));
+      const g0 = terrain.groundX ? terrain.groundX(qz) : c0; // 0.43.0 2.2a hook: the flight line, where the river is off it
+      const dg = g0 === c0 ? 1e9 : Math.abs(qx - g0); // 0.43.0 2.2a hook
       if (name === 'spire') {
-        if (hh > spires * 0.3 || dw < ter[3] * 2.6) continue;
+        if (hh > spires * 0.3 || dw < ter[3] * 2.6 || dg < ter[3] * 2.6) continue; // 0.43.0 2.2a hook
         const h = terrain.height(qx, qz, HEIGHT_OCT);
         if (h < WATER_LEVEL + 0.3) continue;
         const size = (9 + cellHash(cx, cy, 5) * 20) * (0.6 + 0.6 * spires);
@@ -120,8 +130,8 @@ export function treesAround(terrain, seed, cam, forward, share = 1, only = ['nea
         qz * 0.017 + ter2[2] + 3)
         + (forest - 0.5) * 0.4);
       if (hh > dens) continue;
-      if (dw < ter[3] * 1.45) continue;
-      const pair = FLORA[cellHash(cx, cy, 13) < blend.w ? blend.B.flora : blend.A.flora].f;
+      if (dw < ter[3] * 1.45 || dg < ter[3] * 1.45) continue; // 0.43.0 2.2a hook
+      const pair = FLORA[row ?? (cellHash(cx, cy, 13) < blend.w ? blend.B.flora : blend.A.flora)].f;
       const kind = cellHash(cx, cy, 11) < pair[0] - 0.5 * sst(ter[3] * 5, ter[3] * 1.8, dw)
         ? pair[1] : pair[2];
       const h = terrain.height(qx, qz, HEIGHT_OCT);
@@ -152,15 +162,26 @@ const PROFILES = {
   5: [[0, 0], [0.03, 0.2], [0.14, 0.3], [0.45, 0.27], [0.72, 0.14], [1, 0], [1, 0], [1, 0]],
   6: [[0, 0.08], [0.42, 0.07], [0.4, 0.24], [0.6, 0.4], [0.82, 0.42], [0.96, 0.32], [1.04, 0.15],
     [1.08, 0]],
+  // a mushroom: a stem (rings 0 to 3) under a wide cap
+  8: [[0, 0], [0.12, 0], [0.1, 0.35], [0.14, 0.5], [0.95, 0.46], [0.8, 0.72], [0.4, 0.92], [0, 1]],
+  // a lightpost: a thin pole (rings 0 to 4) under a lamp head
+  11: [[0, 0], [0.06, 0], [0.045, 0.3], [0.04, 0.8], [0.05, 0.86], [0.22, 0.88], [0.2, 0.99],
+    [0, 1]],
+  // a cactus: a fat column with a rounded top
+  12: [[0, 0], [0.2, 0], [0.22, 0.12], [0.2, 0.45], [0.2, 0.75], [0.17, 0.9], [0.1, 0.98], [0, 1]],
 };
+
+/** How many of a turned kind's rings from the foot are its stem (`bark` 1); two where not named. */
+const STEMS = Object.freeze({ 8: 4, 11: 5, 12: 0 });
 
 /** The rings, around, and the foot count of a turned shape. */
 export const LATHE = Object.freeze({ rings: 8, around: 6 });
 
 /**
- * The turned shape of tree `kind` (0 pine, 1 cypress, 2 broadleaf, 5 crystal, 6 willow's crown):
- * `{ position, bark }` as flat arrays, 8 rings of 6 corners, each ring's corners at 60 degree
- * steps, with a little roughness on the round crowns; `bark` is 1 on the trunk's two rings.
+ * The turned shape of tree `kind` (0 pine, 1 cypress, 2 broadleaf, 5 crystal, 6 willow's crown, 8
+ * mushroom, 11 lightpost, 12 cactus): `{ position, bark }` as flat arrays, 8 rings of 6 corners,
+ * each ring's corners at 60 degree steps, with a little roughness on the round crowns; `bark` is 1
+ * on the trunk's two rings (a mushroom's stem, a lightpost's pole).
  */
 export function lathe(kind) {
   const profile = PROFILES[kind] ?? PROFILES[0];
@@ -174,7 +195,7 @@ export function lathe(kind) {
       const lumpy = rough ? 0.8 + 0.45 * rng() : 1;
       const angle = (a * TAU) / LATHE.around;
       position.push(Math.cos(angle) * radius * lumpy, y, Math.sin(angle) * radius * lumpy);
-      bark.push(r < 2 ? 1 : 0);
+      bark.push(r < (STEMS[kind] ?? 2) ? 1 : 0);
     }
   }
   return { position, bark };
@@ -185,10 +206,42 @@ export function lathe(kind) {
 function ribbonPoint(kind, b, t, hh) {
   const a = b * 2.39996 + hh * TAU;
   const d = [Math.cos(a), Math.sin(a)];
+  const fr = (v) => v - Math.floor(v);
+  if (kind === 9) {
+    // kelp: a strand from a ring round the foot, rising with a slow S
+    const r0 = 0.12 + 0.22 * fr(b * 0.618);
+    const len = 0.7 + 0.3 * fr(b * 0.37 + 0.2);
+    const bend = 0.16 * Math.sin(t * 4.2 + b * 1.7);
+    return {
+      p: [d[0] * (r0 + 0.1 * t) + d[1] * bend, t * len, d[1] * (r0 + 0.1 * t) - d[0] * bend],
+      w: 0.05 * (1 - 0.75 * t) + 0.004,
+    };
+  }
+  if (kind === 10) {
+    // a cable: an arc from near the foot up and over to the ground again
+    const reach = 0.5 + 0.45 * fr(b * 0.618);
+    const rise = 0.45 + 0.5 * fr(b * 0.37 + 0.4);
+    return {
+      p: [d[0] * reach * t + 0.04 * d[0], rise * Math.sin(Math.PI * t) ** 0.8,
+        d[1] * reach * t + 0.04 * d[1]],
+      w: 0.03,
+    };
+  }
+  if (kind === 12) {
+    // a cactus arm (two of the branches): out from the column, then up
+    if (b > 1.5) return { p: [0, 0, 0], w: 0 };
+    const side = b < 0.5 ? -1 : 1;
+    const y0 = b < 0.5 ? 0.38 : 0.28;
+    const out = Math.min(t * 2.2, 1);
+    const up = Math.max(t - 0.45, 0) / 0.55;
+    return {
+      p: [side * (0.15 + 0.42 * out), y0 + 0.4 * up * (b < 0.5 ? 1 : 0.85), 0.02 * side * t],
+      w: 0.085 * (1 - 0.35 * up),
+    };
+  }
   if (kind < 3.5) {
     if (b < 0.5) return { p: [d[0] * 0.05 * t * t, t * 0.66, d[1] * 0.05 * t * t],
       w: 0.065 * (1 - 0.5 * t) };
-    const fr = (v) => v - Math.floor(v);
     const y0 = 0.24 + 0.46 * fr(b * 0.618 + hh);
     const el = 0.45 + 0.5 * fr(b * 0.37 + hh * 3);
     const len = 0.34 + 0.26 * fr(b * 0.71 + hh * 7);
@@ -224,9 +277,10 @@ function ribbonPoint(kind, b, t, hh) {
 const RIBBONS = Object.freeze({ branches: 8, steps: 6 });
 
 /**
- * The ribbons of kind 3 (bare), 4 (palm) or 6 (willow drapes): `{ position, index, bark }`, each
- * branch two crossed strips along its path, the width across a plane through the branch and the
- * vertical; `bark` is 1 on the trunk.
+ * The ribbons of kind 3 (bare), 4 (palm), 6 (willow drapes), 9 (kelp strands), 10 (cable arcs) or
+ * 12 (a cactus's arms): `{ position, index, bark }`, each branch two crossed strips along its path,
+ * the width across a plane through the branch and the vertical; `bark` is 1 on the trunk (of the
+ * first three).
  */
 export function ribbons(kind) {
   const hh = 0.37;
@@ -251,7 +305,7 @@ export function ribbons(kind) {
         for (const e of [-1, 1]) {
           position.push(p[0] + side[0] * wide * e, p[1] + side[1] * wide * e,
             p[2] + side[2] * wide * e);
-          bark.push(b === 0 ? 1 : 0);
+          bark.push(b === 0 && kind < 8 ? 1 : 0);
         }
       }
       if (!any) continue;
@@ -304,13 +358,15 @@ const SPIRE_MAX = GRIDS.spire.n * GRIDS.spire.n;
 export const floraLayer = (ctx) => {
   const { T, S, lib, u, sprites } = ctx;
   const sh = shading(ctx);
-  const { env, hs2, fog, fogCol } = sh;
+  const { env, hs2, fog, fogCol, sst: tsst } = sh;
   const {
     float, vec2, vec3, vec4, mix, sin, cos, max, abs, normalize, dot, cross, length, pow,
     select, atan, fract, floor, Fn, Discard, uv, positionLocal, instanceIndex, varying,
     dFdx, dFdy, cameraPosition, attribute,
   } = S;
 
+  // the row the address forces (`flora:<word>`), or null
+  const forcedRow = ASKED?.flora ? floraRowOf(ASKED.flora) : null;
   const object = new T.Group();
   const BARK = vec3(0.05, 0.04, 0.033);
   const GREY = vec3(0.5, 0.55, 0.6);
@@ -342,7 +398,8 @@ export const floraLayer = (ctx) => {
       c.mul(local.z).sub(s.mul(local.x)));
     const wind = sin(u.time.mul(1.1).add(a.x.mul(0.06)).add(a.z.mul(0.04)))
       .mul(u.bass.mul(0.1).add(0.05));
-    const sway = vec3(wind.mul(0.8), 0, wind.mul(0.6)).mul(rotated.y).mul(rotated.y).mul(0.05);
+    const swayK = kind === 9 ? 3.5 : kind === 10 ? 0.3 : 1;
+    const sway = vec3(wind.mul(0.8), 0, wind.mul(0.6)).mul(rotated.y).mul(rotated.y).mul(0.05 * swayK);
     const world = vec3(a.x, a.y, a.z).add(rotated).add(sway);
     material.positionNode = world;
     const vW = varying(world, 'tW');
@@ -363,6 +420,18 @@ export const floraLayer = (ctx) => {
         albedo = mix(vec3(0.05, 0.045, 0.04), vec3(0.15, 0.13, 0.115), hv).mul(env.albT);
       } else if (kind === 5) {
         albedo = mix(env.light2C.mul(0.3), BARK.mul(env.albT), vBark);
+      } else if (kind === 8) {
+        // a mushroom: a pale stem, a cap in the lights' colours
+        albedo = mix(mix(env.lightC, env.light2C, hv).mul(0.3), vec3(0.42, 0.4, 0.34).mul(env.albT),
+          vBark);
+      } else if (kind === 9) {
+        albedo = mix(env.wdC.mul(1.5), env.folC.mul(0.8), hv.mul(0.7));
+      } else if (kind === 10) {
+        albedo = BARK.mul(env.albT).mul(1.6);
+      } else if (kind === 11) {
+        albedo = mix(env.lightC.mul(0.55), vec3(0.06, 0.06, 0.07).mul(env.albT), vBark);
+      } else if (kind === 12) {
+        albedo = mix(env.folC.mul(vec3(0.7, 1, 0.8)).mul(hv.mul(0.5).add(0.5)), GREY, snow.mul(0.55));
       } else if (kind === 3) {
         albedo = mix(BARK.mul(env.albT).mul(2.2).mul(hv.mul(0.4).add(0.8)), BARK.mul(env.albT),
           vBark);
@@ -376,16 +445,26 @@ export const floraLayer = (ctx) => {
         .add(env.zenC.mul(0.9).add(env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
       col = col.add(fogCol(vd).mul(pow(float(1).sub(max(dot(n, vd.negate()), 0)), 3)).mul(0.25))
         .add(albedo.mul(lit).mul(pow(max(dot(vd, env.sunDir), 0), 4)).mul(0.8));
-      if (kind === 5) {
+      if (kind === 5 || kind === 8 || kind === 11) {
+        // crystals, caps and lamps glow with the highs (a stem and a pole stay lit by the sun)
         const rim = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 2);
-        const glow = albedo.mul(u.high.mul(1.6).add(u.peak).add(1.1)).mul(rim.mul(0.9).add(0.35));
-        col = mix(col, col.mul(0.4).add(glow), 1);
+        const glow = albedo.mul(u.high.mul(1.6).add(u.peak).add(1.1)).mul(rim.mul(0.9).add(0.35))
+          .mul(kind === 11 ? 2.2 : 1);
+        col = mix(col, col.mul(0.4).add(glow), kind === 5 ? float(1) : float(1).sub(vBark));
+      }
+      if (kind === 10) {
+        // light running along the cable, a pulse a tree, faster with the mids
+        const run = tsst(0.7, 1, fract(vW.x.add(vW.y).add(vW.z).mul(0.35).sub(u.time.mul(0.7))
+          .add(hv.mul(9))));
+        col = col.add(env.light2C.mul(run).mul(u.mid.mul(1.2).add(0.7)));
       }
       return vec4(lib.frost(fog(col, V, dist, vW.y, vMist), u.frost).mul(u.fade), 1);
     })();
     const mesh = new T.Mesh(geometry, material);
     mesh.frustumCulled = false;
     mesh.count = 0;
+    // the plants past the trees draw (and compile) only while a world plants them
+    mesh.visible = kind < 8;
     object.add(mesh);
     return {
       kind, mesh, where, what, geometry, material, max: max2, values: new Float32Array(max2 * 4),
@@ -395,8 +474,8 @@ export const floraLayer = (ctx) => {
 
   // the kinds: turned ones, ribbon ones (a willow has both)
   const meshes = [];
-  for (const kind of [0, 1, 2, 5, 6]) meshes.push(treeMesh(kind, lathe(kind), NEAR_MAX));
-  for (const kind of [3, 4, 6]) {
+  for (const kind of [0, 1, 2, 5, 6, 8, 11, 12]) meshes.push(treeMesh(kind, lathe(kind), NEAR_MAX));
+  for (const kind of [3, 4, 6, 9, 10, 12]) {
     const m = treeMesh(kind, ribbons(kind), NEAR_MAX);
     m.ribbon = true;
     meshes.push(m);
@@ -404,56 +483,88 @@ export const floraLayer = (ctx) => {
   const spires = treeMesh(7, spireShape(), SPIRE_MAX);
   meshes.push(spires);
 
-  // the far trees: sprites with a silhouette per kind
-  const farWhere = lib.cpuBuffer(FAR_MAX, 'vec4');
-  const farSize = lib.cpuBuffer(FAR_MAX, 'float');
-  const farWhat = lib.cpuBuffer(FAR_MAX, 'vec4');
-  const far = sprites.make({
-    count: FAR_MAX, position: farWhere, size: farSize, mode: 'world', additive: false,
-  });
-  far.count = 0;
-  {
-    const kind = farWhere.element(instanceIndex).w;
-    const what = farWhat.element(instanceIndex);
+  // the far trees: sprites with a silhouette per kind. The seven trees' silhouettes are one mesh; the
+  // other plants' (kinds 8 and up) are a mesh of their own, drawn only while a world plants them, so the
+  // trees' sprite shader holds none of their shapes
+  const makeFar = (plants) => {
+    const where = lib.cpuBuffer(FAR_MAX, 'vec4');
+    const size = lib.cpuBuffer(FAR_MAX, 'float');
+    const what = lib.cpuBuffer(FAR_MAX, 'vec4');
+    const sprite = sprites.make({
+      count: FAR_MAX, position: where, size, mode: 'world', additive: false,
+    });
+    sprite.count = 0;
+    sprite.visible = !plants;
+    const kind = where.element(instanceIndex).w;
+    const whatI = what.element(instanceIndex);
     const pc = vec2(uv().x.mul(2).sub(1), float(1).sub(uv().y.mul(2)));
     const k = (v) => abs(kind.sub(v)).lessThan(0.5);
-    far.material.colorNode = Fn(() => {
-      const pine = abs(pc.x).sub(pc.y.add(1).mul(0.42));
-      const cypress = abs(pc.x).sub(pc.y.add(1).mul(0.24)).sub(0.04);
-      const round = length(pc.mul(vec2(1, 1.15))).sub(0.85);
-      const c3 = pc.add(vec2(0, 0.3));
-      const bareBody = length(c3.mul(vec2(1, 1.2))).sub(0.75);
-      const bare = S.min(
-        select(hs2(floor(pc.mul(5))).lessThan(0.5), max(bareBody, 0.01), bareBody),
-        max(abs(pc.x).sub(0.06), pc.y.negate()),
-      );
-      const c4 = pc.add(vec2(0, 0.5));
-      const an = atan(c4.y, c4.x);
-      const palm = S.min(
-        length(c4).sub(pow(abs(cos(an.mul(3.5))), 6).mul(0.55).add(0.12)),
-        max(abs(pc.x.add(pc.y.mul(pc.y).mul(0.1))).sub(0.05), c4.y.negate()),
-      );
-      const crystal = abs(pc.x).mul(1.7).add(abs(pc.y)).sub(0.95);
-      const willowBody = length(pc.add(vec2(0, 0.15)).mul(vec2(1, 1.25))).sub(0.85);
-      const willow = select(
-        pc.y.greaterThan(0.1).and(fract(pc.x.mul(4)).lessThan(0.35)), float(1), willowBody,
-      );
-      let shape = willow;
-      shape = select(k(5), crystal, shape);
-      shape = select(k(4), palm, shape);
-      shape = select(k(3), bare, shape);
-      shape = select(k(2), round, shape);
-      shape = select(k(1), cypress, shape);
-      shape = select(k(0), pine, shape);
+    sprite.material.colorNode = Fn(() => {
+      let shape;
+      if (plants) {
+        // y runs down the sprite: the top of a plant is at -1
+        const box = (cx, cy, hx, hy) => max(abs(pc.x.sub(cx)).sub(hx), abs(pc.y.sub(cy)).sub(hy));
+        const mushroom = S.min(
+          max(length(pc.mul(vec2(1, 1.5))).sub(0.95), pc.y.sub(0.05)), box(0, 0.5, 0.14, 0.5),
+        );
+        const kelp = max(fract(pc.x.mul(2.5).add(sin(pc.y.mul(4)).mul(0.25)).add(0.5)).sub(0.35),
+          length(pc.mul(vec2(0.8, 0.95))).sub(0.95));
+        const cable = max(abs(length(pc.sub(vec2(0, 0.9))).sub(0.8)).sub(0.07), pc.y.sub(0.95));
+        const lamp = S.min(
+          box(0, 0.22, 0.06, 0.78), length(pc.sub(vec2(0, -0.62)).mul(vec2(1, 1.4))).sub(0.3),
+        );
+        const cactus = S.min(
+          S.min(box(0, 0.1, 0.17, 0.9), S.min(box(-0.4, 0.25, 0.25, 0.08), box(-0.57, -0.05, 0.08, 0.3))),
+          S.min(box(0.4, 0, 0.25, 0.08), box(0.57, -0.25, 0.08, 0.3)),
+        );
+        shape = select(k(12), cactus, select(k(11), lamp, select(k(10), cable,
+          select(k(9), kelp, mushroom))));
+      } else {
+        const pine = abs(pc.x).sub(pc.y.add(1).mul(0.42));
+        const cypress = abs(pc.x).sub(pc.y.add(1).mul(0.24)).sub(0.04);
+        const round = length(pc.mul(vec2(1, 1.15))).sub(0.85);
+        const c3 = pc.add(vec2(0, 0.3));
+        const bareBody = length(c3.mul(vec2(1, 1.2))).sub(0.75);
+        const bare = S.min(
+          select(hs2(floor(pc.mul(5))).lessThan(0.5), max(bareBody, 0.01), bareBody),
+          max(abs(pc.x).sub(0.06), pc.y.negate()),
+        );
+        const c4 = pc.add(vec2(0, 0.5));
+        const an = atan(c4.y, c4.x);
+        const palm = S.min(
+          length(c4).sub(pow(abs(cos(an.mul(3.5))), 6).mul(0.55).add(0.12)),
+          max(abs(pc.x.add(pc.y.mul(pc.y).mul(0.1))).sub(0.05), c4.y.negate()),
+        );
+        const crystal = abs(pc.x).mul(1.7).add(abs(pc.y)).sub(0.95);
+        const willowBody = length(pc.add(vec2(0, 0.15)).mul(vec2(1, 1.25))).sub(0.85);
+        const willow = select(
+          pc.y.greaterThan(0.1).and(fract(pc.x.mul(4)).lessThan(0.35)), float(1), willowBody,
+        );
+        shape = willow;
+        shape = select(k(5), crystal, shape);
+        shape = select(k(4), palm, shape);
+        shape = select(k(3), bare, shape);
+        shape = select(k(2), round, shape);
+        shape = select(k(1), cypress, shape);
+        shape = select(k(0), pine, shape);
+      }
       Discard(shape.greaterThan(0));
-      const albedo = select(
-        k(5), env.light2C.mul(0.3),
-        select(
-          k(3), BARK.mul(env.albT).mul(2.2),
-          mix(env.folC.mul(what.y.mul(0.6).add(0.55)), GREY, what.z.mul(0.55)),
-        ),
-      );
-      const at = far.material.positionNode;
+      const albedo = plants
+        ? select(
+          k(8).or(k(11)), env.light2C.mul(0.3),
+          select(
+            k(10), BARK.mul(env.albT).mul(2.2),
+            mix(env.folC.mul(whatI.y.mul(0.6).add(0.55)), GREY, whatI.z.mul(0.55)),
+          ),
+        )
+        : select(
+          k(5), env.light2C.mul(0.3),
+          select(
+            k(3), BARK.mul(env.albT).mul(2.2),
+            mix(env.folC.mul(whatI.y.mul(0.6).add(0.55)), GREY, whatI.z.mul(0.55)),
+          ),
+        );
+      const at = sprite.material.positionNode;
       const V = at.sub(cameraPosition);
       const dist = length(V);
       const lit = env.sunC.mul(env.sunI);
@@ -461,23 +572,25 @@ export const floraLayer = (ctx) => {
         .add(env.zenC.mul(0.9).add(env.horC.mul(0.5)).mul(0.7)));
       return vec4(lib.frost(fog(col, V, dist, at.y), u.frost).mul(u.fade), 1);
     })();
-    far.material.opacityNode = float(1);
-    far.material.transparent = false;
-    far.material.depthWrite = true;
-  }
-  object.add(far);
+    sprite.material.opacityNode = float(1);
+    sprite.material.transparent = false;
+    sprite.material.depthWrite = true;
+    object.add(sprite);
+    return {
+      sprite, where, size, what, values: new Float32Array(FAR_MAX * 4), sizes: new Float32Array(FAR_MAX),
+      params: new Float32Array(FAR_MAX * 4),
+    };
+  };
+  const farSets = [makeFar(false), makeFar(true)];
 
   let terrain = null;
   let seeded = 0;
   const keys = { near: '', far: '', spire: '' };
-  // the far trees' arrays, made once (the uploads read past the count only what the count hides)
-  const farValues = new Float32Array(FAR_MAX * 4);
-  const farSizes = new Float32Array(FAR_MAX);
-  const farParams = new Float32Array(FAR_MAX * 4);
 
   /** Fill an instance buffer pair with `trees` and set the mesh's count. */
   function fill(m, trees) {
     const n = Math.min(trees.length, m.max);
+    if (n === 0 && m.mesh.count === 0) return;
     const { values, params } = m;
     for (let i = 0, k = 0; i < n; i++, k += 4) {
       const t = trees[i];
@@ -493,6 +606,7 @@ export const floraLayer = (ctx) => {
     lib.upload(m.where, m.values);
     lib.upload(m.what, m.params);
     m.mesh.count = n;
+    if (m.kind >= 8) m.mesh.visible = n > 0;
   }
 
   return {
@@ -531,7 +645,7 @@ export const floraLayer = (ctx) => {
         }
       }
       if (!changed.length) return;
-      const found = treesAround(terrain, seeded, cam, forward, share, changed);
+      const found = treesAround(terrain, seeded, cam, forward, share, changed, forcedRow);
       if (changed.includes('near')) {
         const byKind = new Map();
         for (const t of found.near) {
@@ -542,23 +656,31 @@ export const floraLayer = (ctx) => {
       }
       if (changed.includes('spire')) fill(spires, found.spires);
       if (changed.includes('far')) {
-        const nFar = Math.min(found.far.length, FAR_MAX);
-        for (let i = 0, k = 0; i < nFar; i++, k += 4) {
-          const t = found.far[i];
-          farValues[k] = t.x;
-          farValues[k + 1] = t.y + t.size * 0.45;
-          farValues[k + 2] = t.z;
-          farValues[k + 3] = t.kind;
-          farSizes[i] = t.size * 1.7;
-          farParams[k] = 0;
-          farParams[k + 1] = t.tint;
-          farParams[k + 2] = t.snow;
-          farParams[k + 3] = 0;
-        }
-        lib.upload(farWhere, farValues);
-        lib.upload(farSize, farSizes);
-        lib.upload(farWhat, farParams);
-        far.count = nFar;
+        farSets.forEach((set, which) => {
+          // set 0 holds the trees (kinds under 8), set 1 the other plants
+          let n = 0;
+          for (let i = 0; i < found.far.length && n < FAR_MAX; i++) {
+            const t = found.far[i];
+            if ((t.kind >= 8 ? 1 : 0) !== which) continue;
+            const k = n * 4;
+            set.values[k] = t.x;
+            set.values[k + 1] = t.y + t.size * 0.45;
+            set.values[k + 2] = t.z;
+            set.values[k + 3] = t.kind;
+            set.sizes[n] = t.size * 1.7;
+            set.params[k] = 0;
+            set.params[k + 1] = t.tint;
+            set.params[k + 2] = t.snow;
+            set.params[k + 3] = 0;
+            n++;
+          }
+          if (n === 0 && set.sprite.count === 0) return;
+          lib.upload(set.where, set.values);
+          lib.upload(set.size, set.sizes);
+          lib.upload(set.what, set.params);
+          set.sprite.count = n;
+          if (which) set.sprite.visible = n > 0;
+        });
       }
     },
     dispose() {
@@ -566,7 +688,7 @@ export const floraLayer = (ctx) => {
         m.geometry.dispose();
         m.material.dispose();
       }
-      far.material.dispose();
+      farSets.forEach((set) => set.sprite.material.dispose());
     },
   };
 };

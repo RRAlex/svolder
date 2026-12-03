@@ -15,9 +15,13 @@
 // `frame.live`); with no `live` (a still) the pieces that read the music show nothing.
 //
 //   marksLayer(ctx)          the layer factory
+//   frameLevel(frame)   the Motion level of a frame (the VJ's and the rig's, the lower)
 //   sdfOf(alpha, w, h, spread)   the signed-distance bytes of an alpha image (0.5 = the edge)
 
 import { createMarkPlan, ATLAS, CHARS, MARKS } from './marks-plan.js';
+
+/** The Motion level a frame asks of the marks: the lower of the VJ's and the rig's. */
+export const frameLevel = (frame) => Math.min(frame.vj?.level ?? 1, frame.u?.light ?? 1);
 
 /**
  * The signed distance of an alpha image (`alpha`: one byte per pixel, `w` by `h`), as bytes: 128
@@ -119,6 +123,8 @@ export const marksLayer = (ctx) => {
   const { T, S, lib, sprites, u } = ctx;
   const plan = createMarkPlan();
   const { lights, glyphs } = plan.out;
+  // the sky layer's shading (built before this layer; the sky module is not imported here, a cycle through the worlds)
+  const sh = ctx.shading ?? null;
   const object = new T.Group();
   const {
     float, vec2, vec3, vec4, mix, clamp, smoothstep, select, varying, positionGeometry, uv,
@@ -195,9 +201,17 @@ export const marksLayer = (ctx) => {
     const cover = smoothstep(
       float(0.5).sub(soft.mul(0.45)).sub(0.04), float(0.5).add(0.04).add(soft.mul(0.1)), d,
     );
-    material.colorNode = vec4(
-      lib.finish(tint(look.x).mul(cover).mul(look.y).mul(1.6), u), 1,
-    );
+    // `look.z` 1 (the track's title) blends the letters into the world: lit by the sky's light and drawn through its fog
+    const base = tint(look.x).mul(cover).mul(look.y).mul(1.6);
+    const V = S.positionWorld.sub(S.cameraPosition);
+    const dist = S.max(S.length(V), float(1));
+    let shown = base;
+    if (sh) {
+      const sun = S.max(sh.env.sunDir.y, 0).mul(0.6).add(0.35).add(sh.env.sunI.mul(0.3));
+      const lightF = mix(float(0.6), float(1.1), clamp(sun, 0, 1));
+      shown = mix(base, sh.fog(base.mul(lightF), V, dist, S.positionWorld.y), look.z);
+    }
+    material.colorNode = vec4(lib.finish(shown, u), 1);
   }
   const quads = new T.Mesh(new T.PlaneGeometry(1, 1), material);
   quads.frustumCulled = false;
@@ -207,13 +221,13 @@ export const marksLayer = (ctx) => {
   // what the layer reads of the terrain: the plan's functions, over the mirror when there is one
   let terrain = null;
   const world = {
-    riverX: (z) => (terrain ? terrain.riverX(z) : 0),
+    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // 0.43.0 2.2a hook: the flight line
     half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
     ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : 0),
   };
   const input = {
     t: 0, dt: 0, cam: null, events: null, director: null, live: null, track: null, world, q: 1,
-    calm: false,
+    calm: false, level: 1, towerTitle: false,
   };
   const shown = { lights: 0, glyphs: 0, shed: false };
 
@@ -275,6 +289,8 @@ export const marksLayer = (ctx) => {
       input.track = frame.track ?? null;
       input.q = frame.budget?.q ?? 1;
       input.calm = (frame.u?.calm ?? 0) > 0.5;
+      input.level = frameLevel(frame);
+      input.towerTitle = ctx.towerTitle === true; // 0.43.0 3.5 hook (the film tower shows the title)
       plan.step(input);
       if (lights.n > 0 || shown.lights > 0) {
         lib.upload(lightPos, lights.pos);

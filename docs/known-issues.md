@@ -943,8 +943,8 @@ that branch rather than listed here.
   two steps down before the budget aims at 30 from the top step; a compositor-bound page at a steady
   48 fps on a 144 Hz screen, or 24 on a 120 Hz one, reads as the display's own rate and can sit at the
   top step below 60; moving the window from a 144 Hz to a 50 Hz screen can cost one step of render
-  scale for 5 minutes; at 4K on a GPU that cannot hold 60, each of the two trials of 60 shows a
-  dip of about a second; and a stall of the whole page (a suspend, a debugger pause) can cost one
+  scale for 5 minutes; at 4K on a GPU that cannot hold 60, a trial of 60, every 3 to 5 minutes,
+  shows a dip of about a second; and a stall of the whole page (a suspend, a debugger pause) can cost one
   step that the way up gives back after 12 seconds of calm (`budget.js`).
 - [limit] **Without a GPU the page shows a still and one dim line.** The still's line
   `This theme needs WebGPU or WebGL2` reads 2.24:1 against the picture, under the 4.5:1 the page holds
@@ -968,6 +968,28 @@ that branch rather than listed here.
   so an aerial camera can reach about 75 units over the ground (its own cap is 60), and in a portrait
   window a dolly or an orbit under cuts and drags loses the sphere in 0.05 to 0.2 % of frames; the
   bound on a jump between frames holds with a thin margin (`motion.js`).
+- [observed] **A forced reverse or top-down cut can bring the skim and chase shots close to a hillside.**
+  The wall clearance can fall to about 0.9; it is to be retuned after a look run (`motion.js`).
+- [limit] **The tunnel has no cave mouth in the ground.** The approach is a rush, a lens and a dark
+  cover, and the tunnel's walls take only the flat land's sun lighting while the lamps carry the light
+  (`worlds/tunnel.js`).
+- [observed] **The first compile of the tunnel and the first shatter can hitch once on a cold WebGPU
+  start** (`worlds/tunnel.js`, `tsl/moments.js`).
+- [observed] **On a software renderer a few worlds and effects cost a quarter or more of the frame
+  rate, and a jump into another world holds a frame.** Measured on SwiftShader only, on the WebGPU
+  tier: the tunnel lens draws about 70 % fewer frames than the scene at rest, the underwater world's
+  teal look about 50 %, the mirror world and the tunnel's veins about 35 %, the underwater world and
+  the tunnel's rings about 30 %, three lenses at once about 25 %; a journey's jump holds one frame
+  0.6 to 1.5 s longer than the usual step (the dive the longest). A real GPU was not measured
+  (`worlds/underwater.js`, `worlds/mirror.js`, `worlds/tunnel.js`, `layers/lens.js`).
+- [trade-off] **Ground worlds take about two fifths of the time.** The lean may want tuning
+  (`worlds/index.js`, `vj/conductor.js`).
+- [observed] **A pillar beam's base can float up to 50 units off its crystal in loud music**
+  (`layers/beacon-kinds.js`).
+- [trade-off] **The surprise numbers are first values.** How often moments, hits, swaps and rare specials
+  fire is set in `TUNING` and is to be tuned after longer look runs; the drift's blur, the speckle on the
+  wire look and after a freeze jolt, the portal and fold glow, the title's size and forms, the feel of
+  stutter and rewind and the blackout beacons are still to be judged by eye (`vj/surprise.js`).
 
 ### GNOME indicator
 

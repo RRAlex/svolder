@@ -1,0 +1,207 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The theme Void Garden's live VJ seams in a browser (0.43.0 task 1.1): the post chain built with
+its three VJ stages (drift, hits, moments) and the drain, and the held targets, compiles on both
+tiers and draws what the chain drew before (the VJ neutral), and the scene can be left in the middle
+of a drift or a hold. A cell is one engine at one tier (`webgl2`: the stock browser; `webgpu`: the
+engine's WebGPU switches); every cell is the software renderer.
+  stages_compile_and_neutral_equals_base     three stills drawn on the canvas with the stages wired and the VJ off:
+                                             their mean colour is what the chain drew before the stages (recorded
+                                             on the base, per engine and tier, `BASE` below) within 0.5/255; the
+                                             scene has drawn, no console error or page error
+  switch_theme_mid_drift_and_mid_hold        `warp:drift` and `hit:freeze` forced: the scene is left for Night drive
+                                             in the middle of a drift (when one is on within 8 s: the seam's
+                                             stub has none yet) and again in a hold; no page error, Night drive
+                                             draws, the scene's canvas is gone, the held targets (made by a
+                                             capture, so they hold memory) are disposed and the texture count
+                                             falls
+  held_targets_never_grow_when_the_drift_is_shed
+                                             the held targets are half the size at the drift's half rung and a
+                                             shed drift (rung 2) keeps that size, never the full one
+  remount_is_neutral                         the scene left for Night drive and mounted again (a URL without the
+                                             forced words, which fire on a downbeat) is neutral at its first step:
+                                             no moment, hit, warp, drift or hold, the drain just begun
+Usage: python3 voidgarden_vj.py chromium|firefox [webgl2,webgpu] [--record]
+`--record` prints the base's still statistics for `BASE` (run it with SMOKE_WEB at the base's web
+directory) and checks nothing. `BASE` is the mean colour of the stills, so it goes red on any change
+of the stills' look (a new world, a palette, a layer): re-record it then, with
+`make voidgarden-vj-record WEB=<the web directory at the look to record>`, and paste the lines of
+both engines into `BASE`."""
+import json
+import sys
+
+import common
+import voidgarden_base as vb
+from voidgarden_base import DRIVER, check, load, poll
+
+CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
+RECORD = '--record' in sys.argv
+
+# the mean colour (0-255 per channel) of the three stills of GRAB on the chain before the VJ's stages,
+# per engine and tier (recorded with `--record` on the base: SwiftShader, 1280x800, the top step)
+BASE = {
+    ('chromium', 'webgl2'): [
+        [94.553, 63.071, 35.798],
+        [101.404, 54.416, 32.742],
+        [36.502, 66.551, 26.600],
+    ],
+    ('chromium', 'webgpu'): [
+        [94.942, 63.486, 36.188],
+        [101.780, 54.821, 33.164],
+        [36.901, 66.939, 26.985],
+    ],
+    ('firefox', 'webgl2'): [
+        [94.510, 63.039, 35.777],
+        [101.333, 54.372, 32.708],
+        [36.481, 66.519, 26.583],
+    ],
+    ('firefox', 'webgpu'): [
+        [94.510, 63.040, 35.778],
+        [101.333, 54.373, 32.709],
+        [36.482, 66.519, 26.582],
+    ],
+}
+TOLERANCE = 0.5
+
+GRAB = """(async () => { const d = __core.theme.driver; d.freeze(); d.hold(0, 60); const out = [];
+  for (const [seed, t] of [[7, 20], [8, 2], [3, 9]]) { await d.still(seed, t);
+    const c = document.querySelector('#vg-scene'); const o = document.createElement('canvas'); o.width = 160; o.height = 90;
+    const g = o.getContext('2d'); g.drawImage(c, 0, 0, 160, 90); const px = g.getImageData(0, 0, 160, 90).data;
+    let r = 0, gr = 0, b = 0; for (let i = 0; i < px.length; i += 4) { r += px[i]; gr += px[i + 1]; b += px[i + 2]; }
+    const n = px.length / 4; out.push([r / n, gr / n, b / n]); }
+  return out; })()"""
+
+# a capture makes (sizes) the held targets' memory, and each says so when it is disposed
+HELD = """(() => { const post = __core.theme.driver.post(); if (!post) return null;
+  window.__held = { disposed: 0 };
+  const before = __core.theme.driver.textures();
+  const widthBefore = post.held[0].width;
+  post.held.capture();
+  for (const target of post.held) target.addEventListener('dispose', () => { window.__held.disposed++; });
+  window.__held.textures = [before, __core.theme.driver.textures(), post.held[0].width, widthBefore];
+  return window.__held.textures; })()"""
+# the theme picked from the frame's picker (what a person does), then what the held targets and the page say
+PICK = """(() => { __core.frame.openPicker();
+  document.querySelector('#picker .tcard[data-theme=THEME]').click(); return 1; })()"""
+LEFT = """({ id: __core.theme.id, disposed: window.__held ? window.__held.disposed : null,
+  canvas: !!document.querySelector('#vg-scene') })"""
+VJ = f'{DRIVER}.perf().vj'
+WORDS = '?theme=voidgarden&vg-debug=warp:drift,hit:freeze'
+# the VJ off: V is never stepped, so it stays neutral (the stills carry no `vj` either way)
+VJ_OFF = '?theme=voidgarden&vg-debug=vj:off'
+# V as of the first draw after a mount (null before it): the first step's. The scene may start in a build, so
+# the drain is the first step's smoothing (well under 0.05), never an old V's (up to 0.25)
+FIRST_VJ = f'(() => {{ const p = {DRIVER}.perf(); return p && p.draws >= 1 ? p.vj : null; }})()'
+
+
+def cell_of(cell):
+    d = common.Daemon('gungnir2-v2', host='fake')
+    b = vb.make(cell)
+    return d, b
+
+
+def stages_compile_and_neutral_equals_base(b, d, cell):
+    load(b, d, VJ_OFF)
+    tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+    check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
+    check(f'[{cell}] the scene has drawn with the stages wired',
+          poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0), b.page(f'{DRIVER}.perf()'))
+    state = b.page(VJ)
+    check(f'[{cell}] and its VJ is off (`vj:off` leaves no state to read: nothing ran, so no drain)', state is None, state)
+    got = b.page(GRAB)
+    if RECORD:
+        print(json.dumps({'engine': vb.engine, 'cell': cell, 'means': got}))
+        return
+    want = BASE[(vb.engine, cell)]
+    if want is None:
+        check(f'[{cell}] the base\'s statistics are recorded', False, got)
+        return
+    worst = max(abs(a - w) for g, ws in zip(got, want) for a, w in zip(g, ws))
+    check(f'[{cell}] the stills equal the chain before the stages (mean colour within {TOLERANCE}/255)',
+          worst <= TOLERANCE, {'worst': round(worst, 3), 'got': got, 'want': want})
+    found = vb.logs(b)
+    check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
+def switch_theme_mid_drift_and_mid_hold(b, d, cell):
+    for what, ready in (('drift', f'{VJ} && {VJ}.drift'), ('hold', f'{VJ} && {VJ}.hold')):
+        load(b, d, WORDS)
+        poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+        # in the middle of it when the VJ has one on within 8 s (the seam's stub has none)
+        mid = bool(poll(lambda: b.page(ready), 8.0, 0.1))
+        held = b.page(HELD)
+        # the moment stage's held-frame sampler already makes the two targets' 1 x 1 textures; the capture
+        # sizes them (and makes them, where nothing samples them)
+        # (a drift's own capture may have sized them already: then the width holds)
+        check(f'[{cell}] [{what}] the capture makes the held targets (textures {held[:2]}, width {held[3]} before, {held[2]} after)',
+              bool(held) and (held[1] > held[0] or (held[3] == 1 and held[2] > 1) or (held[3] > 1 and held[2] == held[3])), held)
+        b.page(PICK.replace('THEME', 'nightdrive'))
+        poll(lambda: b.page('__core.theme.id') == 'nightdrive', 20.0, 0.1)
+        left = b.page(LEFT)
+        check(f'[{cell}] [{what}] the scene is left{" in the middle of it" if mid else " (none was on)"}: '
+              'Night drive is on show, the scene\'s canvas is gone',
+              left['id'] == 'nightdrive' and left['canvas'] is False, left)
+        check(f'[{cell}] [{what}] both held targets are disposed', left['disposed'] == 2, left)
+        draws = poll(lambda: b.page(f'{DRIVER}.perf().draws'), 10.0)
+        check(f'[{cell}] [{what}] the next theme draws', bool(draws) and poll(
+            lambda: b.page(f'{DRIVER}.perf().draws') > draws + 3, 10.0), draws)
+        found = vb.logs(b)
+        check(f'[{cell}] [{what}] no page error, console error or warning', found == [], found[:4])
+        b.page(PICK.replace('THEME', 'voidgarden'))
+        back = poll(lambda: b.page('__core.theme.id') == 'voidgarden', 20.0, 0.1) and 'voidgarden'
+        check(f'[{cell}] [{what}] the scene is back on show', back == 'voidgarden', back)
+
+
+def remount_is_neutral(b, d, cell):
+    # a URL without the forced words: the VJ's words fire on the next downbeat, so with them a
+    # remount could already have a drift on when its state is first read
+    load(b, d)
+    poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    b.page(PICK.replace('THEME', 'nightdrive'))
+    poll(lambda: b.page('__core.theme.id') == 'nightdrive', 20.0, 0.1)
+    b.page(PICK.replace('THEME', 'voidgarden'))
+    back = poll(lambda: b.page('__core.theme.id') == 'voidgarden', 20.0, 0.1) and 'voidgarden'
+    state = poll(lambda: b.page(FIRST_VJ), 40.0, 0.1)
+    check(f'[{cell}] the scene mounted again starts neutral (its first step: no moment, hit, drift, hold or drain)',
+          back == 'voidgarden' and state and state['moment'] is None and state['hit'] is None
+          and not state['drift'] and not state['hold'] and state['drain'] < 0.05, [back, state])
+
+
+# the held targets' width at each drift rung (0: full, 1: half, 2: shed): a still is drawn at the rung
+# and a capture sizes the targets
+HELD_SIZE = """(async () => { const d = __core.theme.driver; d.freeze(); const out = [];
+  for (const step of [0, 1, 2]) { d.hold(step, 60); await d.still(7, 20);
+    const post = d.post(); post.held.capture(); out.push([post.held[0].width, post.held[1].width]); }
+  return out; })()"""
+
+
+def held_targets_never_grow_when_the_drift_is_shed(b, d, cell):
+    load(b, d)
+    poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
+    full, half, shed = b.page(HELD_SIZE)
+    check(f'[{cell}] the held targets are half the size at the drift\'s half rung', half[0] <= full[0] * 0.55 + 1, [full, half])
+    check(f'[{cell}] and a shed drift keeps that size, never the full one', shed == half, [full, half, shed])
+
+
+def one_cell(cell):
+    d, b = cell_of(cell)
+    try:
+        stages_compile_and_neutral_equals_base(b, d, cell)
+        if not RECORD:
+            switch_theme_mid_drift_and_mid_hold(b, d, cell)
+            remount_is_neutral(b, d, cell)
+            held_targets_never_grow_when_the_drift_is_shed(b, d, cell)
+    finally:
+        try:
+            vb.forget(b, d)
+        finally:
+            b.close()
+            d.stop()
+
+
+for one in CELLS:
+    one_cell(one)
+vb.done('voidgarden_vj.py')

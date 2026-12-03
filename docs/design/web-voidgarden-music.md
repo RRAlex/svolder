@@ -3,10 +3,11 @@ SPDX-FileCopyrightText: 2026 the svolder authors
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Void Garden: the scope, the lenses and the marks
+# Void Garden: the scope and the marks
 
 The parts of [web-voidgarden.md](web-voidgarden.md) that answer the music most directly: the hero's
-oscilloscope, the lenses in the post chain and the track's analysis drawn into the world.
+oscilloscope and the track's analysis drawn into the world. The lenses and the objects are in
+[web-voidgarden-content.md](web-voidgarden-content.md).
 
 **The scope.** It draws the sound itself. The scene holds `core.analysisWave`, the frames feed with
 `?with=wave` (opened only while held, so the other themes' stream is the plain one); each frame's `w`
@@ -34,30 +35,8 @@ feed, or an older daemon whose frames have no `w`, the scope is a flat line that
 level. Stills and `frame(seed, t)` draw it from `scope-fixture.js`, six windows recorded from the
 fake host's synthetic music, so a seed's picture is the same each time.
 
-**Lenses.** A lens is a style drawn inside a shape, one at a time, by the post chain's composite (no
-target of its own: the shapes are signed distance fields in the shader, the style a branch on a
-uniform, so a lens costs nothing at rest and one style's taps while it runs). `layers/lens.js` is the
-pure half and `tsl/lens.js` the shader. The styles are the Ikeda, thermal, 1-bit dither, glyphs,
-kaleidoscope, mirror, chromatic split, CRT, pixel sort, slit-scan, posterize, toon outlines, halftone,
-fisheye and shattered glass; the shapes are the ring (the main Ikeda form, round the sphere, which
-follows it), circle, triangle, hexagon, band, irregular blob, the sphere's own outline, the side strips
-and the full frame (for a bar). The director picks a lens per section from the seed and the music: a
-section's entry starts a run of picks, each lens runs a few bars and rests a few (a drop's are the
-shortest; a full-frame lens one bar), each starting and stopping on a bar's start, and the next pick
-follows; nothing is drawn in Calm, while muted or while paused, and `frame(seed, t)`
-stays pure (the picks are streams of the seed and the pick's number). The Ikeda is weighted by how
-noisy and dense the music reads (the spectral flatness, with the flux's share): about 39 % of the picks of
-a noisy dense track and 0.7 % of a quiet one's, which gets the soft styles (mirror, fisheye,
-kaleidoscope, thermal, posterize, halftone); the harsh ones (pixel sort, shatter, split) follow the
-energy. The Ikeda's inside is columns of data scrolling at their own speeds and rows of bits that
-change 45 times a second, half of each column white and half black, so its mean light stays steady. It
-is tinted to the palette and part transparent with the land through it, and pure black and white only
-on a drop of a noisy track; the pure black and white and the side strips never pass half opaque, whatever the
-amount (the first look run: only the harsh barcodes were too much), while the tinted Ikeda keeps 0.88. The toon
-style stays about half as long as the others (busy for long), per song and seed like the rest. The old barcode accent is the same field in the side strips, drawn on its own after the lens so both
-play together (it keeps its strength, its accent family and its place in the grit step), and the budget sheds a lens with the grit
-step. Void Garden has no flash limit, so nothing gates a lens. `?vg-debug=lens:<style>,
-shape:<shape>` keeps one on (`pure:1` makes the Ikeda the drop's pure black and white), for stills and look runs.
+**Lenses.** The lenses in the post chain (a style inside a shape, up to three at once) are described in
+[web-voidgarden-content.md](web-voidgarden-content.md#lenses).
 
 **Marks.** `layers/marks.js` draws the track's analysis as small pieces of the world, and
 `layers/marks-plan.js` is the pure part that says what and where (`createMarkPlan`: the same seed,
@@ -86,34 +65,5 @@ at the effects rung (`budget.grit`). It reads the conductor's events and the fee
 frame (`frame.live` and `frame.track`, one hook line in `scene-wire.js`); a still passes neither, so it shows only what
 needs no music. `node/voidgarden-marks.mjs` proves each rule.
 
-**Objects.** `layers/objects.js` draws things in the world that come and go at the music's moments, and
-`layers/objects-plan.js` is the pure part (`createObjectPlan`: the same seed, events and inputs give
-the same numbers, no clock and no randomness but the seeded hashes, nothing allocated in a step). A
-seed picks two or three of five categories for its world: space (moon, a ringed planet, a star field, a
-black hole, a comet), fire (a bank fire, a smoke column, rising embers), flyers (lanterns, a flock,
-kites, jellyfish), abstract art (a Lissajous ribbon, a mobile, a sine sculpture) and two nods of its
-own (a neon light-trail bike, a see-through mainframe tower with scrolling text). An object starts at a
-section's change or, with a seeded roll, on a bar's downbeat (the section weights the categories: the
-sky in a break, the fire, the bike and the dance in a drop); at most three live at once and a kind rests
-26 s between two of its own, so the starts of a song are the music's and never a fixed number of bars
-apart. Objects on the ground and in the flight line are placed 150 to 200 units ahead, past the haze,
-and are over half their brightness for four seconds or more at the flight's fastest, fading in out of the
-haze and going before the camera; the space kinds are at a fixed sky distance (their depth follows the
-camera, their place across the world stays) so they read as far away, and the moon is not started
-while the sky's own night moon is up. The bike starts just behind the camera and races the same way as
-the flight, a little faster, overtaking along the bank seen from the side with its trail streaming back.
-Four small instanced draws carry it all: shaded discs (the moon and the planet with a lit face and a
-terminator from the light's direction turned toward the sun, a hard edge, normal-blended and writing
-depth, so a body hides the far half of a ring and the back of a black hole's disc), additive round
-sprites (everything made of light; a hue of 4 to 5 is a warm fire colour whatever the cover), soft grey
-normal-blended puffs of the fog's colour (the smoke covers), and the tower's text (quads over the
-marks layer's glyph atlas, shared: four columns by eight lines on two panes going up a line at a time,
-a fifth of the places blank, inside a faint box of dense edge dots). The black hole is a true black
-shadow disc plus a lens: the layer projects its place and radius to the screen (`ctx.lensHole`) and the
-post chain's composite pulls the picture in around it (a point at radius rho shows what lies r^2 / rho
-nearer the hole, falling away by five radii), apart from the one-lens director. Every object reads the
-beat's pulse and the loudness for its scale, light and motion. The layer sheds as a whole at the effects
-rung (`budget.grit`; the song's place in the plan is kept) and its lights thin with the particles' rung
-(`budget.q`). `?vg-debug=obj:<name>` (a kind's name, for example `obj:blackhole`) keeps one in view and
-starts it again when it ends; `noobjects` turns the layer off. `node/voidgarden-objects.mjs` proves each
-rule.
+**Objects.** The objects layer (things in the world that come and go at the music's moments) is described in
+[web-voidgarden-content.md](web-voidgarden-content.md#objects).

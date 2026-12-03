@@ -17,11 +17,22 @@
 // `state.scope` is the scope's placement (scope.js `placementOf`), picked afresh when the seed or
 // the section changes, from the seed, the section, how many sections there have been
 // (`state.sections`) and the stereo width then.
+//   jump(index, cover, events, kind)   the world `index` of the track's set (as `explore('scene')` hashes it) at
+//                          once (`cover` 'warp', 'drift' or 'journey': no fade; the `reseed` event with `jump:
+//                          true` goes into `events` when given, else the next step carries it; refused during
+//                          a fade) or through the track change's fade (`'fade'`); `worldSeed(index)` is
+//                          the seed such a jump takes; `kind` (the debug word's journey) names the world kind
+//                          shown instead of the set's own
+// `state.world` is the set's world now, `state.worldKind` the kind of the world on show (worlds/index.js; it
+// changes with `state.seed`), `state.worldSeed(index)` the seed world `index` has and `state.worldAt(index)` its
+// `{ kind, seed }` (functions: the VJ reads the worlds it may jump to), `state.trackFade` is true from `track()`
+// to its reseed and `state.still` says the step was paused or muted.
 // Events: `{ type: 'beat' | 'kick' | 'snare' | 'hat' | 'peak' | 'morph' | 'section' | 'reseed', ... }`.
 
 import { BeatClock } from '../../core/viz-model.js';
 import { hashStr } from './rng.js';
 import { placementOf } from './scope.js';
+import { WORLD_SET, worldOf } from './worlds/index.js';
 
 /** The section's loudness thresholds: a candidate is entered past `ENTER` and left past `LEAVE`
  * (the gap is the hysteresis). */
@@ -48,8 +59,9 @@ export const peakGapOf = (bpm) => Math.min(PEAK_GAP_S, (0.8 * 60) / Math.max(bpm
 const MORPH_GAP_S = 3.5;
 const MORPH_FLUX = 0.55;
 
-/** How many worlds `explore('scene')` walks through before the track's own comes round again. */
-export const WORLDS = 6;
+/** How many worlds `explore('scene')` walks through before the track's own comes round again (a set of
+ * worlds, `worldOf`'s). */
+export const WORLDS = WORLD_SET;
 
 /** The track change's fade out and back in, per second. */
 const FADE_OUT = 2.2;
@@ -79,6 +91,15 @@ export function createDirector() {
   let world = 0;
   let effects = 0;
   let asked = null;
+  let queued = [];
+  let pendingKind = 'ground';
+
+  /** World `w` of the track's set: its kind and its seed (the track's own for the first world of the first set). */
+  const worldAt = (w) => {
+    base ??= state.seed;
+    return worldOf(base, w, salt);
+  };
+  const worldSeed = (w) => worldAt(w).seed;
 
   function reset() {
     base = null;
@@ -86,6 +107,8 @@ export function createDirector() {
     world = 0;
     effects = 0;
     asked = null;
+    queued = [];
+    pendingKind = 'ground';
     clock.clear();
     for (const h of hits) Object.assign(h, { since: 9, mean: 0, prev: 0, amp: 0 });
     pendingSeed = null;
@@ -115,6 +138,12 @@ export function createDirector() {
       seed: 0,
       fade: 1,
       fadeDir: 0,
+      world: 0,
+      worldKind: 'ground',
+      trackFade: false,
+      still: false,
+      worldSeed,
+      worldAt,
     };
   }
   reset();
@@ -180,6 +209,8 @@ export function createDirector() {
   }) {
     const events = [];
     const still = pause || mute;
+    state.still = still;
+    if (queued.length) events.push(...queued.splice(0));
     state.time += dt;
     if (frame) {
       frameGap = lastFrameAt === null ? 1 / 30 : Math.max(state.time - lastFrameAt, 1 / 240);
@@ -254,10 +285,12 @@ export function createDirector() {
         state.fadeDir = 1;
         if (pendingSeed !== null) {
           state.seed = pendingSeed;
+          state.worldKind = pendingKind;
           pendingSeed = null;
           state.section = 'intro';
           state.sawDrop = false;
           state.pending = null;
+          state.trackFade = false;
           events.push({ type: 'reseed', seed: state.seed });
         }
       }
@@ -281,7 +314,40 @@ export function createDirector() {
       base = pendingSeed;
       salt = 0;
       world = 0;
+      state.world = 0;
+      pendingKind = 'ground';
+      state.trackFade = true;
       state.fadeDir = -1;
+    },
+    worldSeed,
+    worldAt,
+    /**
+     * The world `index` of the track's set (taken modulo `WORLDS`, as the page's `scene` key walks
+     * them). `cover` 'fade' goes through the track change's fade (the seed is taken at black); 'warp'
+     * and 'drift' take it at once, without a fade: the seed changes now and the next step carries the
+     * `reseed` event (`jump: true`; the section and the fade stay as they are). Not during a fade. `kind`
+     * overrides the world kind shown (the debug word's journey).
+     */
+    jump(index, cover = 'fade', events = null, kind = null) {
+      // a warp or a drift in a track change's fade would drop its seed: the fade owns the change
+      if (cover !== 'fade' && state.fadeDir !== 0) return;
+      world = ((index % WORLDS) + WORLDS) % WORLDS;
+      state.world = world;
+      const at = worldAt(world);
+      const seed = at.seed;
+      const shown = kind ?? at.kind;
+      if (cover === 'fade') {
+        pendingSeed = seed;
+        pendingKind = shown;
+        if (state.fadeDir >= 0) state.fadeDir = -1;
+        return;
+      }
+      pendingSeed = null;
+      state.seed = seed;
+      state.worldKind = shown;
+      const reseed = { type: 'reseed', seed, jump: true };
+      if (events) events.push(reseed);
+      else queued.push(reseed);
     },
     /**
      * An explore key of the page: `seed` a new set of worlds for the track (reseeded through the
@@ -303,8 +369,10 @@ export function createDirector() {
       } else {
         world = (world + 1) % WORLDS;
       }
-      pendingSeed = salt === 0 && world === 0 ? base
-        : (hashStr(`${base}\u0000${salt}\u0000${world}`) % 10000) / 100;
+      state.world = world;
+      const at = worldAt(world);
+      pendingSeed = at.seed;
+      pendingKind = at.kind;
       state.fadeDir = -1;
     },
   };

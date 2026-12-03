@@ -133,6 +133,17 @@ if [ "$refusal_only" -eq 1 ]; then
     exit 0
 fi
 
+# The browser check lists as written must be sound before anything is built: a word after a list's
+# closing paren runs as a command and leaves the array empty, and the gate would pass on the node
+# harnesses alone (node-list.py reads the lists and the scripts on disk).
+wired=quick
+[ "$quick" -eq 0 ] && wired=full
+if ! want=$(python3 -I "$here/node-list.py" --browser-list "$wired" 2>&1); then
+    echo "run-all.sh: the $wired browser check list is mis-wired:" >&2
+    echo "$want" >&2
+    exit 1
+fi
+
 missing=()
 command -v node >/dev/null || missing+=("node")
 # Without jsdom the harnesses that need a page skip (node/dom.mjs), and a skip fails the gate:
@@ -444,7 +455,7 @@ declare -A weight=(
     [effects_cycle]=50 [scroll]=40 [sources]=115 [smoke_page]=95 [smoke_quick]=6
     [smoke_core]=145 [haze]=200 [touch]=35 [tone_touch]=50
     [computer_nightdrive]=515 [ha_cards]=25
-    [voidgarden_theme]=120 [voidgarden_states]=60 [voidgarden_phone]=140 [voidgarden_overlay]=75 [voidgarden_land]=300 [voidgarden_hero]=130 [voidgarden_gpu]=140 [voidgarden_fx]=150 [voidgarden_lens]=300 [voidgarden_perf]=50
+    [voidgarden_theme]=120 [voidgarden_states]=60 [voidgarden_phone]=140 [voidgarden_overlay]=75 [voidgarden_land]=900 [voidgarden_hero]=130 [voidgarden_gpu]=140 [voidgarden_fx]=150 [voidgarden_lens]=300 [voidgarden_perf]=50 [voidgarden_content]=120 [voidgarden_space]=300 [voidgarden_film]=200 [voidgarden_fire_flyers]=150 [voidgarden_vj]=110 [voidgarden_hits]=60 [voidgarden_adapter]=60 [voidgarden_drift]=200 [voidgarden_moments]=150 [voidgarden_vj_live]=600 [voidgarden_worlds]=400 [voidgarden_worlds_tunnel]=200 [voidgarden_worlds_water]=300 [voidgarden_worlds_grid]=200 [voidgarden_worlds_sky]=250 [voidgarden_flora]=250 [voidgarden_looks]=700
 )
 by_weight() {
     local e script
@@ -467,13 +478,13 @@ for name in effects facts model sources notes director keep tone-curve plot tone
     voidgarden-hud \
     core-volume-wires \
     paper-tokens paper-words paper-live paper-ruler paper-draw paper-notes \
-    voidgarden-feed voidgarden-director voidgarden-cues voidgarden-palette voidgarden-scope \
+    voidgarden-feed voidgarden-director voidgarden-cues voidgarden-palette voidgarden-sky voidgarden-scope \
     voidgarden-dash \
     voidgarden-terrain voidgarden-land-types \
     voidgarden-hero voidgarden-life \
-    voidgarden-fx voidgarden-lens \
+    voidgarden-fx voidgarden-lens voidgarden-beacons \
     voidgarden-marks voidgarden-river \
-    voidgarden-camera voidgarden-objects voidgarden-light \
+    voidgarden-camera voidgarden-looks voidgarden-objects voidgarden-space voidgarden-light voidgarden-vj-seams voidgarden-timewarp voidgarden-hits voidgarden-vj voidgarden-drift voidgarden-moments voidgarden-vj-integration voidgarden-content voidgarden-worlds voidgarden-objects-fire-flyers voidgarden-objects-art-light voidgarden-objects-film voidgarden-world-kinds voidgarden-tunnel voidgarden-water voidgarden-world-griddata voidgarden-worlds-skyspace voidgarden-flora voidgarden-journey-floor \
     signal-line signal-draw signal-vu nightdrive-scene nightdrive-sky nightdrive-hud nightdrive-tune nightdrive-draw nightdrive-ridge nightdrive-floor nightdrive-budget nightdrive-debug nightdrive-glow nightdrive-mood nightdrive-states nightdrive-controls nightdrive-eqkey nightdrive-dash-clock nightdrive-keys signal-controls signal-palette; do
     node_entries+=("node-$name|node/$name.mjs|")
 done
@@ -504,12 +515,17 @@ serial_scripts=(nightdrive_timing voidgarden_timing notes)
 if [ "$quick" -eq 1 ]; then
     browser_checks=(effects_menu effects_layout tone_note knob_click tone_drag playing \
         device_presets reduced_motion visualizer arrange contract frame_button keys space_key modal popups devices_popup eq_library loudness_popup setup_popup crossfeed_popup speakers_popup scenes_popup menu_theme_row tone_overlay ember_link core_rows computer_core computer_ember computer_paper computer_signal signal_vu paper signal_theme nightdrive_theme nightdrive_sheet nightdrive_phone nightdrive_states nightdrive_timing smoke_quick \
-        computer_nightdrive ha_cards voidgarden_theme voidgarden_states voidgarden_phone voidgarden_gpu voidgarden_overlay voidgarden_land voidgarden_hero voidgarden_fx voidgarden_lens voidgarden_perf voidgarden_timing)
+        computer_nightdrive ha_cards voidgarden_theme voidgarden_states voidgarden_phone voidgarden_gpu voidgarden_overlay voidgarden_land voidgarden_hero voidgarden_fx voidgarden_lens voidgarden_perf voidgarden_content voidgarden_fire_flyers voidgarden_space voidgarden_film voidgarden_vj voidgarden_hits voidgarden_adapter voidgarden_drift voidgarden_moments voidgarden_vj_live voidgarden_worlds voidgarden_worlds_tunnel voidgarden_worlds_water voidgarden_worlds_grid voidgarden_worlds_sky voidgarden_flora voidgarden_timing voidgarden_looks)
 else
     browser_checks=(smoke_core smoke_page effects_menu effects_layout sources notes sweep haze \
         scroll tone_note knob_click tone_drag playing device_presets reduced_motion visualizer \
         arrange contract frame_button keys space_key modal popups devices_popup eq_library loudness_popup setup_popup crossfeed_popup speakers_popup scenes_popup menu_theme_row tone_overlay contrast phone_sweep ember_link core_rows computer_core computer_ember computer_paper computer_signal signal_vu paper signal_theme nightdrive_theme nightdrive_sheet nightdrive_phone nightdrive_states nightdrive_timing effects_cycle \
-        computer_nightdrive ha_cards voidgarden_theme voidgarden_states voidgarden_phone voidgarden_gpu voidgarden_overlay voidgarden_land voidgarden_hero voidgarden_fx voidgarden_lens voidgarden_perf voidgarden_timing)
+        computer_nightdrive ha_cards voidgarden_theme voidgarden_states voidgarden_phone voidgarden_gpu voidgarden_overlay voidgarden_land voidgarden_hero voidgarden_fx voidgarden_lens voidgarden_perf voidgarden_content voidgarden_fire_flyers voidgarden_space voidgarden_film voidgarden_vj voidgarden_hits voidgarden_adapter voidgarden_drift voidgarden_moments voidgarden_vj_live voidgarden_worlds voidgarden_worlds_tunnel voidgarden_worlds_water voidgarden_worlds_grid voidgarden_worlds_sky voidgarden_flora voidgarden_timing voidgarden_looks)
+fi
+# What bash built must be what is written: a shorter array is a gate that skips checks.
+if [ "${#browser_checks[@]}" -ne "$want" ]; then
+    echo "run-all.sh: the $wired browser check list holds ${#browser_checks[@]} checks, the file names $want" >&2
+    exit 1
 fi
 entries=()
 serial_entries=()

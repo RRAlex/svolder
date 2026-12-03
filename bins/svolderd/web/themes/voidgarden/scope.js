@@ -230,6 +230,8 @@ const REACH = Object.freeze({
   ring: [1.25, 1.25], stereo: [2.2, 2.2], under: [1.9, 0.8], above: [0, 0], sides: [0, 0],
 });
 
+const NO_REACH = Object.freeze([0, 0]);
+
 const VERTS = SCOPE.TRACES * SCOPE.LINES * SCOPE.N * 2;
 
 /** The ribbon mesh's numbers: `aP` the clip position and `aC` (tone, alpha, side) of each vertex,
@@ -284,7 +286,9 @@ export function layout(placement, traces, view, out) {
     cx = 0, cy = 0, aspect = 1.6, height = 800, px = 1, t = 0, level = 0, gain = 1, live = true,
     mix = 1,
   } = view;
-  const [rx, ry] = REACH[placement] ?? [0, 0];
+  const reach = REACH[placement] ?? NO_REACH;
+  const rx = reach[0];
+  const ry = reach[1];
   let r = clamp(view.r ?? 0.3, 0.12, 0.5);
   if (rx) r = Math.min(r, ((LIMIT - Math.abs(cx)) * aspect) / rx);
   if (ry) r = Math.min(r, (LIMIT - Math.abs(cy)) / ry);
@@ -363,7 +367,8 @@ export function layout(placement, traces, view, out) {
         const i1 = Math.min(N - 1, i + 1);
         let dx = (xs[i1] - xs[i0]) * resX;
         let dy = (ys[i1] - ys[i0]) * height;
-        const len = Math.hypot(dx, dy) + 1e-5;
+        // a square root, not Math.hypot: the builtin call boxes its numbers, three for each point
+        const len = Math.sqrt(dx * dx + dy * dy) + 1e-5;
         dx /= len;
         dy /= len;
         const ox = (-dy * hw * 2) / resX;
@@ -381,7 +386,7 @@ export function layout(placement, traces, view, out) {
       }
     }
   }
-  if (!Number.isFinite(stats.minX)) {
+  if (stats.minX === Infinity) {
     stats.minX = 0;
     stats.maxX = 0;
     stats.minY = 0;

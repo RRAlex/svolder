@@ -466,4 +466,81 @@ ok('an_explore_effect_is_one_peak_or_morph_and_flashes_on_full_only_however_ofte
   assert.deepEqual(quiet(u, 1).filter((e) => e.type === 'peak' || e.type === 'reseed'), []);
 });
 
+ok('jump_takes_the_world_without_a_fade', () => {
+  const d = createDirector();
+  d.state.seed = 12.34;
+  quiet(d, 1);
+  const before = d.state.section;
+  d.jump(3, 'warp');
+  assert.equal(d.state.seed, d.worldSeed(3), 'the seed is the explore hash of world 3');
+  assert.equal(d.state.fade, 1);
+  assert.equal(d.state.fadeDir, 0, 'no fade started');
+  assert.equal(d.state.world, 3);
+  const ev = quiet(d, 0.1);
+  const re = ev.filter((e) => e.type === 'reseed');
+  assert.equal(re.length, 1, 'one reseed event');
+  assert.equal(re[0].jump, true);
+  assert.equal(re[0].seed, d.worldSeed(3));
+  assert.equal(d.state.fade, 1, 'the picture never fades');
+  assert.equal(d.state.section, before, 'the section stays');
+  // the same world the `scene` key reaches on the third press
+  const e = createDirector();
+  e.state.seed = 12.34;
+  quiet(e, 1);
+  for (let i = 0; i < 3; i++) { e.explore('scene'); quiet(e, 4); }
+  assert.equal(e.state.seed, d.state.seed, 'jump(3) = three scene keys');
+  d.jump(0, 'drift');
+  assert.equal(d.state.seed, 12.34, 'world 0 of the first set is the track’s own seed');
+  assert.equal(quiet(d, 0.1).filter((x) => x.type === 'reseed' && x.jump).length, 1, 'drift covers the same way');
+});
+
+ok('jump_fade_fades', () => {
+  const d = createDirector();
+  d.state.seed = 12.34;
+  quiet(d, 1);
+  d.jump(2, 'fade');
+  assert.equal(d.state.seed, 12.34, 'the seed is not taken yet');
+  assert.equal(d.state.fadeDir, -1);
+  const ev = quiet(d, 0.5, 144);
+  assert.ok(d.state.fade < 1, 'fading out');
+  const all = ev.concat(quiet(d, 4, 144));
+  const re = all.filter((e) => e.type === 'reseed');
+  assert.equal(re.length, 1);
+  assert.notEqual(re[0].jump, true, 'a fade reseed is a new look, not a jump');
+  assert.equal(d.state.seed, d.worldSeed(2));
+  assert.equal(d.state.fade, 1);
+  // during a track change the fade's jump retargets the seed it lands on
+  const t = createDirector();
+  t.track('Song', 'Artist');
+  assert.equal(t.state.trackFade, true);
+  t.jump(1, 'fade');
+  quiet(t, 4);
+  assert.equal(t.state.seed, t.worldSeed(1), 'the black takes world 1 of the new track');
+  assert.equal(t.state.trackFade, false);
+  assert.notEqual(t.state.seed, seedOf('Song', 'Artist'));
+});
+
+ok('jump_into_the_steps_events_is_not_a_step_late', () => {
+  const d = createDirector();
+  d.state.seed = 12.34;
+  quiet(d, 1);
+  const events = [];
+  d.jump(2, 'warp', events);
+  assert.equal(events.length, 1, 'the reseed is in the given events');
+  assert.equal(events[0].type, 'reseed');
+  assert.equal(events[0].jump, true);
+  assert.equal(events[0].seed, d.worldSeed(2));
+  assert.equal(quiet(d, 0.1).filter((e) => e.type === 'reseed').length, 0, 'and not again at the next step');
+});
+
+ok('a_warp_jump_during_a_track_fade_leaves_the_fade_alone', () => {
+  const t = createDirector();
+  t.track('Song', 'Artist');
+  t.jump(2, 'warp');
+  assert.equal(t.state.trackFade, true, 'the fade still owes its reseed');
+  quiet(t, 4);
+  assert.equal(t.state.trackFade, false);
+  assert.equal(t.state.seed, seedOf('Song', 'Artist'), 'the new track lands on its own seed');
+});
+
 console.log(`${n} ok`);

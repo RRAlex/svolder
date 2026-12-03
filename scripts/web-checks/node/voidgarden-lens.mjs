@@ -10,13 +10,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, noisyOf, pickLens, shapeSdf, stayBars,
+  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, noisyOf, pickLens, shapeSdf, spiralOf, stayBars,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
 import {
   EFFECTS, GRIT, createMix, levelsOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+
+import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
+import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
+import { lensOfStyle, rankLenses } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -482,6 +486,570 @@ ok('the director over several seeds: toon is on for about half as many bars as t
   const mean = others.reduce((a, x) => a + per(x), 0) / others.length;
   assert.ok(picks.toon > 20, `toon runs ${picks.toon}`);
   assert.ok(per('toon') <= 0.65 * mean, `toon ${per('toon')} vs ${mean}`);
+});
+
+
+// the song's parts in the layers
+const PINNED_PICKS = 'cc4666c03d8701df';
+// The traces pin covers slot 1's run: 30 styles, 14 shapes, the re-weighted picks, CHANCE, the shorter BARS rests
+// and the extras' no-repeat. Its run lengths are the base's for the same picks: the motion draws its own stream.
+// (With those reverted on a scratch copy the base's digest b1cb93d121132e35 comes back.)
+const PINNED_TRACES = '377efd76b69fd842';
+/** A director run on bars (a bar event every 2 s at 120 bpm) of `bars` bars; `V` the VJ's state, `events(bar)`
+ * the VJ's events of each bar's step. */
+function partsRun({ seed = 5, bars = 80, section = 'drop', V = null, events = () => [], noisy = true }) {
+  const lens = createLens();
+  lens.reset(seed);
+  const trace = [];
+  const dt = 1 / 30;
+  for (let i = 0; i < bars * 60; i++) {
+    const bar = i % 60 === 0;
+    lens.step(dt, {
+      section, bpm: 120, energy: 0.8, flat: noisy ? 0.8 : 0.1, flux: noisy ? 0.5 : 0.05, entered: i === 0, bar,
+      vj: V, events: bar ? events(i / 60) : [],
+    });
+    trace.push({ name: lens.state.name, shape: lens.state.shapeName, r: lens.state.r, on: lens.state.on, amt: lens.state.amt });
+  }
+  return { lens, trace };
+}
+
+ok('empty_memory_picks_are_unchanged', () => {
+  const picks = [];
+  const traces = [];
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const section of SECTIONS) {
+      for (const [noisy, energy] of [[0.9, 0.9], [0.2, 0.3]]) picks.push(pickLens({ seed, index: 2, section, noisy, energy }));
+    }
+    const a = partsRun({ seed, bars: 24 }).trace;
+    traces.push(a);
+    // the director with a neutral V runs the same lenses, shapes and sizes as one with none
+    assert.deepEqual(a, partsRun({ seed, bars: 24, V: createV() }).trace, `seed ${seed}`);
+  }
+  // pinned: the picks of 40 seeds x sections and the director's traces
+  assert.equal(digestOf(picks), PINNED_PICKS, 'the old pick path changed');
+  assert.equal(digestOf(traces), PINNED_TRACES, 'the old director changed');
+  for (let seed = 1; seed <= 40; seed++) {
+    for (const section of SECTIONS) {
+      for (const [noisy, energy] of [[0.9, 0.9], [0.2, 0.3]]) {
+        const args = { seed, index: 2, section, noisy, energy };
+        const pick = pickLens(args);
+        const ranked = rankLenses(args);
+        if (!pick) assert.deepEqual(ranked, []);
+        else {
+          assert.equal(ranked[0], pick.style);
+          assert.equal(new Set(ranked).size, STYLES.length);
+          assert.deepEqual(lensOfStyle({ ...args, style: ranked[1] }).style, ranked[1]);
+        }
+      }
+    }
+  }
+});
+
+ok('fresh_takes_the_first_unseen', () => {
+  const rest = vOf();
+  const base = partsRun({ seed: 5, bars: 12, V: rest });
+  const [, ranked] = rest.asked[0];
+  assert.equal(ranked.length, STYLES.length);
+  assert.equal(base.trace.find((t) => t.on).name, ranked[0], 'nothing shown: the first of the order');
+  const V = vOf({ shown: [['lens', ranked[0]], ['lens', ranked[1]]] });
+  const { trace } = partsRun({ seed: 5, bars: 12, V });
+  assert.deepEqual(V.asked[0][1], ranked);
+  assert.equal(trace.find((t) => t.on).name, ranked[2], 'the shown are walked past');
+  assert.deepEqual(V.log[0], ['lens', ranked[2]]);
+});
+
+ok('swap_applies_until_the_next_pick', () => {
+  const V = createV();
+  const lens = createLens();
+  lens.reset(7);
+  const input = (extra = {}) => ({
+    section: 'build', bpm: 120, energy: 0.6, flat: 0.5, flux: 0.2, bar: false, vj: V, ...extra,
+  });
+  lens.step(1 / 30, input({ entered: true }));
+  lens.step(1 / 30, input({ events: [swap('lens', 'kaleidoscope')] }));
+  assert.equal(lens.state.name, 'kaleidoscope');
+  assert.ok(lens.state.on);
+  const shape = lens.state.shapeName;
+  for (let i = 0; i < 60; i++) lens.step(1 / 30, input());
+  assert.equal(lens.state.name, 'kaleidoscope', 'it holds through its run');
+  assert.equal(lens.state.shapeName, shape);
+  // it runs out like any lens, and the next pick is the module's own
+  let off = false;
+  for (let bar = 0; bar < 40 && !off; bar++) {
+    lens.step(1 / 30, input({ bar: true }));
+    off = !lens.state.on;
+  }
+  assert.ok(off, 'the swapped lens ends like any other');
+  // a forced lens ignores the swap
+  const forced = createLens();
+  forced.reset(7);
+  forced.force('toon', 'circle');
+  forced.step(1 / 30, input({ events: [swap('lens', 'mirror')] }));
+  assert.equal(forced.state.name, 'toon');
+});
+
+ok('tension_tightens_the_lens', () => {
+  const rOf = (V) => {
+    const lens = createLens();
+    lens.reset(3);
+    lens.force('toon', 'circle');
+    lens.step(1 / 30, { section: 'build', vj: V });
+    return lens.state.r;
+  };
+  const rest = rOf(vOf({ part: 'build', tension: 0 }));
+  const tense = rOf(vOf({ part: 'build', tension: 1 }));
+  assert.ok(Math.abs(tense / rest - 0.7) < 1e-9, `${tense} against ${rest}`);
+  assert.ok(Math.abs(rOf(vOf({ part: 'build', tension: 1, level: 0.5 })) / rest - 0.85) < 1e-9);
+  assert.equal(rOf(vOf({ part: 'drop', tension: 1 })), rest);
+  assert.equal(rOf(null), rest);
+  // the sphere's ring tightens too
+  const ringR = (tension) => {
+    const lens = createLens();
+    lens.reset(3);
+    lens.force('ikeda', 'ring');
+    lens.step(1 / 30, { section: 'build', sphere: { x: 0.5, y: 0.5, r: 0.2 }, vj: vOf({ part: 'build', tension }) });
+    return lens.state.r;
+  };
+  assert.ok(Math.abs(ringR(1) / ringR(0) - 0.7) < 1e-9);
+});
+
+ok('no_vj_input_is_todays_behaviour', () => {
+  const a = partsRun({ seed: 11, bars: 40 }).trace;
+  const b = partsRun({ seed: 11, bars: 40, V: null, events: () => [swap('lens', 'toon')] }).trace;
+  assert.deepEqual(a, b, 'a swap with no V does nothing');
+  const G = createV();
+  G.part = 'groove';
+  G.tension = 1;
+  const c = partsRun({ seed: 11, bars: 40, V: G }).trace;
+  assert.deepEqual(a.map((t) => t.r), c.map((t) => t.r), 'tension is a build\'s alone');
+});
+
+// 0.43.0 task 3.2: more styles and shapes, up to three lenses at once, the lens's motion
+import * as LENS from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
+
+const NEW_STYLES = ['trails', 'liquid', 'melt', 'rain', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo',
+  'mosaic', 'ripple', 'emboss', 'duotone', 'swirl'];
+const NEW_SHAPES = ['spiral', 'star', 'diagonal', 'concentric', 'letterbox'];
+
+ok('thirty_styles_and_fourteen_shapes', () => {
+  assert.equal(STYLES.length, 30);
+  assert.equal(SHAPES.length, 14);
+  for (const s of NEW_STYLES) assert.ok(STYLES.includes(s), s);
+  for (const s of NEW_SHAPES) assert.ok(SHAPES.includes(s), s);
+  // the old numbers stay: the shader's and the seeds' places
+  assert.equal(STYLES.indexOf('shatter'), 14);
+  assert.equal(SHAPES.indexOf('full'), 8);
+  assert.equal(new Set(STYLES).size, 30);
+  assert.equal(new Set(SHAPES).size, 14);
+});
+
+ok('the_new_shapes_have_the_bounds_their_names_say', () => {
+  const p = { cx: 0.5, cy: 0.5, r: 0.2, rot: 0, ph: 0, asp: 1.6 };
+  for (const shape of NEW_SHAPES) {
+    const share = inside(shape, p);
+    assert.ok(share > 0.01 && share < 0.7, `${shape} covers ${share}`);
+  }
+  // the star: a point on the axis reaches out further than the notch between two points
+  const reach = (a) => {
+    let lo = 0;
+    for (let rr = 0; rr < 0.6; rr += 0.002) {
+      if (shapeSdf('star', 0.5 + (rr * Math.cos(a)) / 1.6, 0.5 + rr * Math.sin(a), p) < 0) lo = rr;
+    }
+    return lo;
+  };
+  assert.ok(reach(0) > 1.4 * reach(Math.PI / 5), `${reach(0)} against ${reach(Math.PI / 5)}`);
+  // the spiral and the concentric rings are open between their arms; the centre of the rings is a gap
+  assert.ok(shapeSdf('concentric', 0.5, 0.5, p) > 0, 'a gap at the centre of the rings');
+  assert.ok(shapeSdf('concentric', 0.5 + 0.09 / 1.6, 0.5, p) < 0, 'a ring');
+  assert.ok(shapeSdf('concentric', 0.5 + 1.5 / 1.6, 0.5, p) > 0, 'nothing far out');
+  // diagonal bars: stripes along the diagonal repeat, so a step along the stripe keeps the sign
+  const a0 = shapeSdf('diagonal', 0.5 + 0.1 / 1.6, 0.5 + 0.1, p);
+  const a1 = shapeSdf('diagonal', 0.5 + 0.12 / 1.6, 0.5 + 0.08, p);
+  assert.equal(Math.sign(a0), Math.sign(a1));
+  // the letterbox: the top and bottom edges inside, the middle out, whatever the centre
+  assert.ok(shapeSdf('letterbox', 0.5, 0.02, { ...p, cy: 0.9 }) < 0);
+  assert.ok(shapeSdf('letterbox', 0.5, 0.98, p) < 0);
+  assert.ok(shapeSdf('letterbox', 0.5, 0.5, p) > 0);
+  // the spiral: one arm, wound, open at the centre's far side of the arm
+  const arm = inside('spiral', p);
+  assert.ok(arm < 0.3, `${arm}`);
+});
+
+/** A director run of `minutes` minutes in sections of 8 bars (120 bpm, steps of 0.1 s): the counts of lenses
+ * on at once by section, the share of time with a lens on, and the slot records seen. */
+function sim({ seed = 7, sections, music, minutes = 30, want = 0, V = null, rung = 3 }) {
+  const lens = createLens();
+  lens.reset(seed);
+  lens.want(want);
+  const by = {};
+  let k = 0;
+  let sec = sections[0];
+  let on = 0;
+  let steps = 0;
+  const [flat, energy, flux] = music;
+  for (let i = 0; i < minutes * 600; i++) {
+    const entered = i % 160 === 0;
+    if (entered) sec = sections[k++ % sections.length];
+    lens.step(0.1, {
+      section: sec, bpm: 120, energy, flat, flux, entered, bar: i % 20 === 0, vj: V,
+    });
+    const slots = lens.slots ?? [];
+    const c = (lens.state.on ? 1 : 0) + slots.filter((x) => x.on).length;
+    const hist = (by[sec] ??= [0, 0, 0, 0]);
+    hist[c]++;
+    if (c > 0) on++;
+    steps++;
+    // the rung: levelsOf cuts the slots
+    const lv = levelsOf({
+      u: {}, groove: { energy, kick: 0 }, mix: { bg: 1, exposure: 1, lift: 0 }, accents: { barcode: 0, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 },
+      signal: { vhs: 0, block: 0, sort: 0 }, budget: { grit: true, bloom2: true, lenses: rung }, lens: lens.state, lenses: lens.slots,
+    });
+    assert.ok(lv.lenses.length <= rung - 1, `rung ${rung} gives ${lv.lenses.length} extra`);
+    for (const x of lv.lenses) assert.equal(x.pure, 0);
+  }
+  return { by, share: on / steps, lens };
+}
+
+ok('count_follows_the_music_under_the_rung', () => {
+  const calm = sim({ sections: ['intro', 'break'], music: [0.1, 0.25, 0.05] });
+  for (const sec of ['intro', 'break']) {
+    const h = calm.by[sec];
+    assert.equal(h[2] + h[3], 0, `a calm section never shows two: ${h}`);
+  }
+  const build = sim({ sections: ['build'], music: [0.5, 0.6, 0.3] }).by.build;
+  assert.equal(build[3], 0, `a build never shows three: ${build}`);
+  assert.ok(build[2] > 0, 'a build shows two at times');
+  const dense = sim({ sections: ['drop', 'build'], music: [0.9, 0.9, 0.5] }).by;
+  const t = dense.drop.reduce((a, b) => a + b, 0);
+  assert.ok(dense.drop[3] / t > 0.1, `a dense drop shows three ${dense.drop}`);
+  assert.ok(dense.drop[2] / t > 0.15, `and often two ${dense.drop}`);
+  assert.equal(dense.build[3], 0);
+  // the rung (budget.lenses) cuts the slots; asserted inside sim at every step
+  for (const rung of [2, 1]) sim({ sections: ['drop'], music: [0.9, 0.9, 0.5], rung, minutes: 4 });
+});
+
+ok('lenses_come_more_often_than_before', () => {
+  // the share of time a lens is on, for a dense, a middling and a calm track (the 0.42 director: 0.75, 0.60, 0.38)
+  const dense = sim({ sections: ['drop', 'build', 'drop', 'drop', 'build'], music: [0.9, 0.9, 0.5] }).share;
+  const mid = sim({ sections: ['build', 'drop', 'break', 'build'], music: [0.5, 0.6, 0.3] }).share;
+  const calm = sim({ sections: ['intro', 'break', 'build', 'intro'], music: [0.1, 0.25, 0.05] }).share;
+  assert.ok(dense > 0.88, `dense ${dense}`);
+  assert.ok(mid > 0.72, `mid ${mid}`);
+  assert.ok(calm > 0.45, `calm ${calm}`);
+});
+
+ok('slots_are_one_set_of_records_and_never_pure', () => {
+  const { lens } = sim({ sections: ['drop'], music: [0.9, 0.9, 0.5], minutes: 6 });
+  assert.ok(Array.isArray(lens.slots) && lens.slots.length === 2);
+  assert.strictEqual(lens.slots[0], lens.slots[0]);
+  for (const x of lens.slots) assert.equal(x.pure, 0);
+  // two lenses never draw the same style at once
+  const l = createLens();
+  l.reset(3);
+  for (let i = 0; i < 6000; i++) {
+    l.step(0.1, { section: 'drop', bpm: 120, energy: 0.9, flat: 0.9, flux: 0.5, entered: i === 0, bar: i % 20 === 0 });
+    const names = [l.state, ...l.slots].filter((x) => x.on).map((x) => x.name);
+    assert.equal(new Set(names).size, names.length, names.join());
+    for (const x of l.slots) if (x.on) assert.ok(!['ring', 'sphere', 'full'].includes(x.shapeName), x.shapeName);
+  }
+});
+
+ok('the_black_and_white_ikeda_and_the_barcodes_stay_at_most_half_with_three_slots', () => {
+  // only slot 1 can be pure: the slot records handed to the shader are never pure, and the barcode gives way to slot 1's
+  const pureLens = { ...createLens().state, style: 0, pure: 1, amt: 1 };
+  const extra = { ...pureLens, pure: 1 };
+  const lv = levelsOf({
+    u: {}, groove: { energy: 0.9, kick: 0 }, mix: { bg: 1, exposure: 1, lift: 0 },
+    accents: { barcode: 1, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 }, signal: { vhs: 0, block: 0, sort: 0 },
+    budget: { grit: true, bloom2: true, lenses: 3 }, lens: pureLens, lenses: [extra, extra],
+  });
+  assert.equal(lv.strengths.barcode, 0, 'the barcode yields to the pure Ikeda');
+  assert.equal(lv.lenses.length, 2);
+  for (const x of lv.lenses) assert.equal(x.pure, 0, 'a slot after the first is never pure');
+  assert.ok(IKEDA_PURE_ALPHA <= 0.5 && STRIPS_ALPHA <= 0.5);
+  // the lens picks keep pure to the Ikeda in a drop of a noisy track, and the extra picks never
+  for (let seed = 1; seed < 80; seed++) {
+    for (const slot of [1, 2]) {
+      const p = LENS.pickExtraLens({ seed, slot, index: 2, section: 'drop', noisy: 0.9, energy: 0.9 });
+      assert.equal(p.pure, false);
+    }
+  }
+});
+
+ok('slots_of_allocates_nothing_once_filled', () => {
+  const mk = (n) => ({ ...createLens().state, amt: 0.8, style: n });
+  const args = (a, b) => ({
+    u: {}, groove: { energy: 0.5, kick: 0 }, mix: { bg: 1, exposure: 1, lift: 0 },
+    accents: { barcode: 0, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 }, signal: { vhs: 0, block: 0, sort: 0 },
+    budget: { grit: true, bloom2: true, lenses: 3 }, lens: createLens().state, lenses: [mk(a), mk(b)],
+  });
+  const a = levelsOf(args(3, 4)).lenses;
+  const first = a[0];
+  const b = levelsOf(args(5, 6)).lenses;
+  assert.strictEqual(b[0], first, 'the same record, written in place');
+  assert.strictEqual(b, a, 'the same list');
+  assert.equal(b[0].style, 5);
+});
+
+ok('slots_go_dark_when_the_grit_step_is_off', () => {
+  const mk = (n) => ({ ...createLens().state, amt: 0.8, style: n });
+  const at = (grit) => levelsOf({
+    u: {}, groove: { energy: 0.5, kick: 0 }, mix: { bg: 1, exposure: 1, lift: 0 },
+    accents: { barcode: 0, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 }, signal: { vhs: 0, block: 0, sort: 0 },
+    budget: { grit, bloom2: true, lenses: 3 }, lens: createLens().state, lenses: [mk(3), mk(4)],
+  }).lenses.map((x) => x.amt);
+  assert.ok(at(true).every((a) => a > 0.7));
+  assert.deepEqual(at(false), [0, 0]);
+});
+
+ok('a_rung_given_up_applies_at_the_next_start_never_mid_effect', () => {
+  const lens = createLens();
+  lens.reset(7);
+  const input = (i, rung) => ({
+    section: 'drop', bpm: 120, energy: 0.95, flat: 0.9, flux: 0.5, entered: i === 0, bar: i % 20 === 0, rung,
+  });
+  const drawn = (rung) => levelsOf({
+    u: {}, groove: { energy: 0.9, kick: 0 }, mix: { bg: 1, exposure: 1, lift: 0 }, accents: { barcode: 0, mosh: 0, vhs: 0, sort: 0, flare: 0, ca: 0 },
+    signal: { vhs: 0, block: 0, sort: 0 }, budget: { grit: true, bloom2: true, lenses: rung }, lens: lens.state, lenses: lens.slots,
+    lensRung: lens.drawRung(rung),
+  }).lenses;
+  let i = 0;
+  // until an extra lens runs
+  while (i < 3000 && !lens.slots.some((x) => x.on)) lens.step(0.1, input(i++, 3));
+  assert.ok(lens.slots.some((x) => x.on), 'an extra lens is running');
+  const slot = lens.slots.findIndex((x) => x.on);
+  // the rung goes to 1: the running extra is still drawn, until it has finished and faded
+  assert.ok(drawn(1).length > slot, 'the running extra is still drawn the frame the rung is given up');
+  let was = true;
+  let stillDrawn = 0;
+  let restarts = 0;
+  for (let k = 0; k < 4000; k++) {
+    lens.step(0.1, input(i++, 1));
+    const on = lens.slots.some((x) => x.on);
+    if (on && !was) restarts++;
+    was = on;
+    if (drawn(1).length > 0) stillDrawn++;
+    // nothing hidden: what is on or fading is drawn, and what is not drawn is dark
+    for (let j = 0; j < lens.slots.length; j++) {
+      const x = lens.slots[j];
+      if (x.on || x.amt > 0) assert.ok(drawn(1).length > j, `slot ${j + 2} (on ${x.on}, amt ${x.amt}) is drawn while it runs`);
+    }
+  }
+  assert.ok(stillDrawn > 0, 'it was drawn to its end');
+  assert.equal(restarts, 0, 'no extra starts past the rung');
+  assert.equal(drawn(1).length, 0, 'and once they are gone, the rung cuts as before');
+  assert.equal(lens.drawRung(2), 2);
+});
+
+ok('the_vj_remembers_the_style_shown_and_no_style_shows_twice_while_fading', () => {
+  for (const seed of [3, 4, 5]) {
+    const l = createLens();
+    l.reset(seed);
+    const V = vOf({});
+    for (let i = 0; i < 6000; i++) {
+      const before = V.log.length;
+      l.step(0.1, {
+        section: 'drop', bpm: 120, energy: 0.9, flat: 0.9, flux: 0.5, entered: i === 0, bar: i % 20 === 0, vj: V,
+      });
+      if (V.log.length > before) assert.equal(V.log.at(-1)[1], l.state.name, `seed ${seed} step ${i}`);
+      const names = [l.state, ...l.slots].filter((x) => x.on || x.amt > 0).map((x) => x.name);
+      assert.equal(new Set(names).size, names.length, `seed ${seed} step ${i}: ${names.join()}`);
+    }
+  }
+});
+
+ok('lenses_word_keeps_that_many_on', () => {
+  for (const [want, most] of [[1, 1], [2, 2], [3, 3]]) {
+    const lens = createLens();
+    lens.reset(9);
+    lens.want(want);
+    let seen = 0;
+    let at = 0;
+    for (let i = 0; i < 1500; i++) {
+      lens.step(0.1, { section: 'intro', bpm: 120, energy: 0.2, flat: 0.1, flux: 0, entered: i === 0, bar: i % 20 === 0 });
+      const c = (lens.state.on ? 1 : 0) + lens.slots.filter((x) => x.on).length;
+      seen = Math.max(seen, c);
+      if (i > 400 && c === want) at++;
+    }
+    assert.equal(seen, most, `lenses:${want}`);
+    assert.ok(at > 1000, `lenses:${want} is on ${at} of 1100 steps`);
+  }
+});
+
+/** Steps of the motion for `n` seconds at 30 steps a second; `f(i)` gives the input of step i. */
+function moves(m, n, f) {
+  const out = [];
+  for (let i = 0; i < n * 30; i++) out.push({ ...LENS.stepMotion(m, 1 / 30, f(i)) });
+  return out;
+}
+
+ok('pulse_follows_beats', () => {
+  const m = LENS.seedMotion(LENS.createMotion(), (() => { let x = 0.37; return () => (x = (x * 7.7 + 0.13) % 1); })());
+  // a beat's hit: the kick envelope jumps to 1 and decays; the size follows it
+  const hit = (i) => ({ kick: i % 15 === 0 ? 1 : Math.exp(-(i % 15) * 0.5), energy: 0.5, k: 1 });
+  const run = moves(m, 4, hit);
+  const sizeOn = run.filter((_, i) => i % 15 === 0 && i > 0).map((x) => x.size);
+  const sizeOff = run.filter((_, i) => i % 15 === 12).map((x) => x.size);
+  assert.ok(Math.min(...sizeOn) > Math.max(...sizeOff) + 0.02, `${Math.min(...sizeOn)} against ${Math.max(...sizeOff)}`);
+  assert.ok(Math.min(...sizeOn) >= 1 + 0.09, 'the amplitude is the seeded 10 to 30 percent');
+  // no kick: no bounce
+  const m2 = LENS.seedMotion(LENS.createMotion(), () => 0.5);
+  assert.equal(LENS.stepMotion(m2, 1 / 30, { kick: 0, energy: 0.5, k: 1 }).size, 1);
+});
+
+ok('spin_rises_with_energy', () => {
+  const phaseAfter = (energy, k = 1) => {
+    const m = LENS.seedMotion(LENS.createMotion(), () => 0.5);
+    for (let i = 0; i < 300; i++) LENS.stepMotion(m, 1 / 30, { kick: 0, energy, k });
+    return { sp: m.sp, tp: m.tp };
+  };
+  const lo = phaseAfter(0.1);
+  const hi = phaseAfter(0.95);
+  assert.ok(hi.sp > 1.8 * lo.sp, `turn ${hi.sp} against ${lo.sp}`);
+  assert.ok(hi.tp > 1.8 * lo.tp, `travel ${hi.tp} against ${lo.tp}`);
+  // Still: the energy adds nothing; Calm: half of it
+  const still = phaseAfter(0.95, 0);
+  assert.ok(Math.abs(still.sp - 10) < 1e-6, `${still.sp}`);
+  const calm = phaseAfter(0.95, 0.5);
+  assert.ok(Math.abs((calm.sp - 10) - (hi.sp - 10) / 2) < 1e-6);
+  // and the director's lens turns faster with the energy
+  const rotAfter = (energy) => {
+    const lens = createLens();
+    lens.reset(4);
+    lens.force('toon', 'circle');
+    const r0 = lens.state.rot;
+    for (let i = 0; i < 300; i++) lens.step(1 / 30, { section: 'drop', energy });
+    return Math.abs(lens.state.rot - r0);
+  };
+  assert.ok(rotAfter(0.95) > 1.8 * rotAfter(0.1));
+});
+
+ok('accent_jumps', () => {
+  const still = (k) => {
+    const m = LENS.seedMotion(LENS.createMotion(), () => 0.6);
+    LENS.stepMotion(m, 1 / 30, { kick: 0, energy: 0.5, accent: 0.9, k });
+    return m;
+  };
+  const m = still(1);
+  assert.ok(Math.hypot(m.jx, m.jy) > 0.05, `the hop ${m.jx} ${m.jy}`);
+  assert.ok(Math.abs(m.jr) > 0.3 && m.js > 0.15);
+  // it dies away in about a second
+  for (let i = 0; i < 40; i++) LENS.stepMotion(m, 1 / 30, { kick: 0, energy: 0.5, k: 1 });
+  assert.ok(Math.hypot(m.jx, m.jy) < 0.01);
+  // the next accent goes another way (the golden angle), stronger accents further
+  const a = LENS.seedMotion(LENS.createMotion(), () => 0.6);
+  LENS.stepMotion(a, 1 / 30, { accent: 1, k: 1 });
+  const first = Math.atan2(a.jy, a.jx);
+  for (let i = 0; i < 90; i++) LENS.stepMotion(a, 1 / 30, { k: 1 });
+  LENS.stepMotion(a, 1 / 30, { accent: 1, k: 1 });
+  assert.ok(Math.abs(Math.atan2(a.jy, a.jx) - first) > 1);
+  // Calm halves the hop, Still has none
+  assert.ok(Math.abs(Math.hypot(still(0.5).jx, still(0.5).jy) * 2 - Math.hypot(still(1).jx, still(1).jy)) < 1e-9);
+  assert.equal(still(0).jx, 0);
+  assert.equal(still(0).js, 0);
+  // through the director: a vj-accent event hops the centre, none does not; Still keeps it put
+  const centre = (events, level) => {
+    const lens = createLens();
+    lens.reset(6);
+    lens.force('toon', 'circle');
+    const V = createV();
+    V.level = level;
+    lens.step(1 / 30, { section: 'drop', vj: V });
+    const before = { x: lens.state.cx, y: lens.state.cy };
+    lens.step(1 / 30, { section: 'drop', vj: V, events });
+    return Math.hypot(lens.state.cx - before.x, lens.state.cy - before.y);
+  };
+  const base = centre([], 1);
+  assert.ok(centre([{ type: 'vj-accent', amp: 1 }], 1) > base + 0.04);
+  assert.ok(centre([{ type: 'vj-accent', amp: 1 }], 0) < base + 1e-6);
+});
+
+ok('motion_is_seeded_per_lens_and_song', () => {
+  // the director's motion under the same kick: two songs' lenses move differently
+  const moved = (seed) => {
+    const lens = createLens();
+    lens.reset(seed);
+    const out = [];
+    for (let i = 0; i < 90; i++) {
+      lens.step(1 / 30, { section: 'drop', entered: i === 0, kick: i % 15 === 0 ? 1 : 0.3, energy: 0.6 });
+      out.push(lens.state.r, lens.state.cx, lens.state.cy, lens.state.rot);
+    }
+    return out.map((v) => v.toFixed(5)).join();
+  };
+  assert.notEqual(moved(1), moved(2));
+  assert.equal(moved(1), moved(1));
+  const amps = [];
+  for (let seed = 1; seed <= 20; seed++) {
+    const lens = createLens();
+    lens.reset(seed);
+    for (let i = 0; i < 2000; i++) lens.step(0.1, { section: 'drop', bpm: 120, energy: 0.8, flat: 0.8, flux: 0.5, entered: i === 0, bar: i % 20 === 0 });
+    amps.push(lens.slots.map((x) => x.sd).join());
+  }
+  assert.ok(new Set(amps).size > 10, 'songs differ');
+  const a = LENS.seedMotion(LENS.createMotion(), (() => { let x = 0.1; return () => (x = (x * 13.1 + 0.07) % 1); })());
+  const b = LENS.seedMotion(LENS.createMotion(), (() => { let x = 0.6; return () => (x = (x * 13.1 + 0.07) % 1); })());
+  assert.notEqual(a.pulse, b.pulse);
+  assert.notEqual(a.spin, b.spin);
+  // the same draw gives the same motion
+  const c = LENS.seedMotion(LENS.createMotion(), (() => { let x = 0.1; return () => (x = (x * 13.1 + 0.07) % 1); })());
+  assert.deepEqual(a, c);
+});
+
+ok('the_shape_pulses_on_the_kick_through_the_director', () => {
+  const rOf = (kick) => {
+    const lens = createLens();
+    lens.reset(2);
+    lens.force('toon', 'circle');
+    lens.step(1 / 30, { section: 'drop', kick });
+    return lens.state.r;
+  };
+  assert.ok(rOf(1) > rOf(0) * 1.09);
+  assert.equal(rOf(0), 0.22);
+});
+
+ok('the spiral varies per use: 1 to 6 arms, both directions, twist, width and spin, pure of the use\'s seed', () => {
+  const arms = new Set();
+  const dirs = new Set();
+  const lo = { tw: 9, w: 9, spin: 9 };
+  const hi = { tw: -9, w: -9, spin: -9 };
+  for (let i = 0; i < 1000; i++) {
+    const sd = (i + 0.5) / 1000;
+    const a = spiralOf(sd);
+    assert.deepEqual(a, spiralOf(sd), 'pure');
+    arms.add(a.arms);
+    dirs.add(a.dir);
+    for (const k of ['tw', 'w', 'spin']) { lo[k] = Math.min(lo[k], a[k]); hi[k] = Math.max(hi[k], a[k]); }
+  }
+  assert.deepEqual([...arms].sort(), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual([...dirs].sort(), [-1, 1]);
+  assert.ok(hi.tw - lo.tw > 0.7 && hi.w - lo.w > 0.18 && hi.spin - lo.spin > 1.4, JSON.stringify({ lo, hi }));
+  assert.ok(lo.w > 0.1 && hi.w < 0.36, 'an arm never fills the turn nor vanishes');
+  // the sdf takes the use's seed: two uses of the shape differ in the picture, one at a rest keeps its own
+  const p = { cx: 0.5, cy: 0.5, r: 0.2, rot: 0, ph: 1, asp: 1.6 };
+  const at = (sd, ph = 1) => {
+    const bits = [];
+    for (let i = 0; i < 400; i++) bits.push(shapeSdf('spiral', (i % 20 + 0.5) / 20, (Math.floor(i / 20) + 0.5) / 20, { ...p, sd, ph }) < 0 ? 1 : 0);
+    return bits.join('');
+  };
+  assert.notEqual(at(0.05), at(0.45), 'another use is another spiral');
+  assert.equal(at(0.3), at(0.3), 'a use is itself');
+  assert.notEqual(at(0.3, 1), at(0.3, 4), 'and it spins');
+  // the shader writes the same arithmetic
+  const tsl = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js', import.meta.url), 'utf8');
+  for (const c of ['7.31', '13.7', '29.1', '53.3', '0.14', '0.7']) assert.ok(tsl.includes(c), `the shader has ${c}`);
+});
+
+ok('the lens director seeds each use of a shape: picks over seeds give different spirals', () => {
+  const looks = new Set();
+  for (let seed = 1; seed <= 200; seed++) {
+    const lens = createLens();
+    lens.reset(seed);
+    for (let i = 0; i < 20 * 15; i++) {
+      lens.step(1 / 15, { section: 'drop', bpm: 128, energy: 0.8, flat: 0.8, flux: 0.5, entered: i === 0 });
+      if (lens.state.on && lens.state.shapeName === 'spiral') looks.add(JSON.stringify(spiralOf(lens.state.sd)));
+    }
+  }
+  assert.ok(looks.size >= 5, `${looks.size} spirals seen`);
 });
 
 console.log(`voidgarden-lens: ${n} ok`);

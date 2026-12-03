@@ -10,7 +10,7 @@
 //   createLib(T, S, tier)   `tier` 'webgpu' or 'webgl2' (gpu.js): where the audio lives
 //                     -> { colour, uniformBlock, setUniforms, cpuBuffer, computeBuffer,
 //                          upload, audio,
-//                          neighbours, h11, h13, vn, frost, haze, spr, finish,
+//                          neighbours, h11, h13, vn, frost, haze, spr, finish, dimSky, dimLand,
 //                          psz, coc, BANDS, SPECTRUM }
 
 /** The bands of one side of the analysis and the spectrum's log bins. */
@@ -59,6 +59,8 @@ export function createLib(T, S, tier = 'webgpu') {
     u.baseA = new T.Color('#7fe0ff');
     u.baseB = new T.Color('#ff7a4d');
     u.palShift = 0;
+    // the eclipse's dimming, 0 to 1 (0 at rest): the sky's light goes down and the land's goes cool (`dimSky`, `dimLand`)
+    u.dim = uniform(0);
     return u;
   }
 
@@ -101,11 +103,11 @@ export function createLib(T, S, tier = 'webgpu') {
   /** `n` floats the CPU writes (`write`) and any shader stage reads at any index (`read(i)`, `i` a
    * node): a storage buffer on WebGPU; on WebGL2, which has no storage buffer to read at an index
    * in a render, a float texture of `n` by 1 read with a texel fetch, re-sent whole at each
-   * write. */
+   * write; `dispose()` frees the texture (`texture` is it, on WebGL2 only). */
   function table(n) {
     if (tier === 'webgpu') {
       const buffer = cpuBuffer(n);
-      return { read: (i) => buffer.element(i), write: (values) => upload(buffer, values) };
+      return { read: (i) => buffer.element(i), write: (values) => upload(buffer, values), dispose() {} };
     }
     const data = new Float32Array(n);
     const texture = new T.DataTexture(data, n, 1, T.RedFormat, T.FloatType);
@@ -119,6 +121,8 @@ export function createLib(T, S, tier = 'webgpu') {
         data.set(values);
         texture.needsUpdate = true;
       },
+      dispose: () => texture.dispose(),
+      texture,
     };
   }
 
@@ -212,6 +216,12 @@ export function createLib(T, S, tier = 'webgpu') {
     return frost(c, u.frost).add(edge.mul(u.static).mul(speck).mul(0.18)).mul(u.fade);
   }
 
+  /** The sky's light at the eclipse's dimming `u.dim`: 1 at rest, nearly dark at 1. */
+  const dimSky = (u) => float(1).sub(u.dim.mul(0.92));
+
+  /** The land's light at the eclipse's dimming: unchanged at rest, darker and shifted toward blue at 1. */
+  const dimLand = (u) => mix(vec3(1, 1, 1), vec3(0.16, 0.22, 0.42), u.dim);
+
   /** A sprite's size in pixels at view depth `z`: nearer is bigger, never under 1.6 px. */
   const psz = (base, z, px, grain) => max(
     float(1.6),
@@ -232,6 +242,7 @@ export function createLib(T, S, tier = 'webgpu') {
     cpuBuffer,
     computeBuffer,
     upload,
+    table,
     audio,
     neighbours,
     h11,
@@ -241,6 +252,8 @@ export function createLib(T, S, tier = 'webgpu') {
     haze,
     spr,
     finish,
+    dimSky,
+    dimLand,
     psz,
     coc,
     clamp,

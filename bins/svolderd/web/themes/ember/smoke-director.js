@@ -110,7 +110,7 @@ export class Director {
     this.noted = { stamped: 0, last: null };
     this.lastPlace = null;
     this.pointerSeen = new Map();
-    this.counts = { frames: 0, dt: 0, splats: { pointer: 0, puff: 0, meter: 0, scroll: 0 } };
+    this.counts = { frames: 0, dt: 0, simSecs: 0, splats: { pointer: 0, puff: 0, meter: 0, scroll: 0 } };
   }
 
   /** The time to use for an event: `at` when it is a finite number, else the last time seen. */
@@ -355,6 +355,7 @@ export class Director {
   }
 
   /** The director's part of the handle's `stats()`: the frames simulated, the last step's length,
+   * the sum of the steps (`simSecs`, the model's own time),
    * the splats applied by source and the notes. `now` is the time for the notes still live. */
   stats(now = undefined) {
     const t = Number.isFinite(now) ? now : this.clockAt;
@@ -446,6 +447,7 @@ export class Director {
     this.settled = false;
     this.counts.frames++;
     this.counts.dt = dt;
+    this.counts.simSecs += dt;
   }
 
   /** Start the fade of the dye in the content's place when the haze's bands moved: the old dye

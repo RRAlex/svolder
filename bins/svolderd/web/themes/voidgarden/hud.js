@@ -542,7 +542,7 @@ export class Moments {
       if (e.type === 'section') {
         this.on('host', MOMENT_S.section, narrow);
         if (e.section === 'drop' && has.includes('amp')) this.on('amp', MOMENT_S.section, narrow);
-      } else if (e.type === 'reseed' && has.includes('dac')) this.on('dac', MOMENT_S.track, narrow);
+      } else if (e.type === 'reseed' && !e.jump && has.includes('dac')) this.on('dac', MOMENT_S.track, narrow); // 0.43.0 1.2 hook
     }
     if (this.changed !== null && changed !== this.changed) {
       this.on('host', MOMENT_S.changed, narrow);

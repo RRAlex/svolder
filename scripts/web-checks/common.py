@@ -604,6 +604,19 @@ WD_KEYS = {
 }
 
 
+def software_gpu_env():
+    """The environment that keeps Firefox off the machine's GPU: lavapipe (the mesa snap's Vulkan
+    software driver, found under the snap's current revision, since the snap cannot see the host's
+    /usr/share/vulkan) for WebGPU, and llvmpipe for WebGL2. Raises when no lavapipe ICD is found,
+    rather than letting Firefox fall back on the real GPU."""
+    import glob
+    found = sorted(glob.glob('/snap/mesa-*/current/mesa-*/usr/share/vulkan/icd.d/lvp_icd.json'))
+    if not found:
+        raise RuntimeError('no software Vulkan driver (lavapipe, lvp_icd.json) under /snap/mesa-*/current: '
+                           'the Firefox checks must never run on the real GPU; install the mesa snap')
+    return {'VK_ICD_FILENAMES': found[-1], 'VK_DRIVER_FILES': found[-1], 'LIBGL_ALWAYS_SOFTWARE': '1'}
+
+
 class Firefox:
     """Headless Firefox through geckodriver, plain W3C WebDriver over HTTP. Page errors: a
     collector installed as a BiDi preload script, so it sees errors from the first script on."""
@@ -637,6 +650,7 @@ class Firefox:
             self.gd = subprocess.Popen([GECKODRIVER, '--port', str(self.gport),
                                         '--websocket-port', '0'],
                                        stdout=log, stderr=subprocess.STDOUT,
+                                       env={**os.environ, **software_gpu_env()},
                                        start_new_session=True)
         # From here close() can reap geckodriver and the profile's Firefox, so a failure while the
         # session is made (or the BiDi socket opened) leaves nothing behind.

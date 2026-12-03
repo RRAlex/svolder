@@ -1,0 +1,283 @@
+<!--
+SPDX-FileCopyrightText: 2026 the svolder authors
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+# Void Garden: the lenses and the objects
+
+The content the music brings into the scene: the lenses in the post chain and the objects in the world. The
+theme's page is [web-voidgarden.md](web-voidgarden.md); the scope and the marks are in
+[web-voidgarden-music.md](web-voidgarden-music.md). One heading per part; each lane of 0.43.0's content wave
+adds to its own heading and the seams below are what the lanes build on.
+
+## The seams
+
+- **Six object groups.** `layers/objects-plan.js` `CATEGORIES` has space, fire, flyers, art, film and light show.
+  Every new kind's name is registered there (25 kinds, each group module's `KINDS`), so `?vg-debug=obj:<name>`
+  parses and forces one; the old kinds keep their drawing in the plan and their place in `NAMES` (a kind's seeds
+  hash its index). A seed still picks two or three of the five old groups; the light show joins on a drop.
+- **Group modules.** The drawing of the new kinds is split into `layers/objects/{space,fire,flyers,art,film,
+  lightshow}.js`, each `{ kinds, build(ctx), update(frame, out) }` made once for a mount by `createSpace()`
+  and its siblings. `build` may return a three object for the layer's group; `update` runs after the plan's step
+  and writes into the plan's tables through `plan.draw` (`put.light / puff / body / glyph`, `moment(kind)`,
+  `vis(kind)`, `react`, `t`, `cam`, `qs`, `help`). A module's `TRAITS` give the plan a kind's life, size factor,
+  sky depth and whether it moves across the world. A kind is picked by the music only once it is in the
+  module's `READY` list; a stub draws nothing and is never started on its own, but `obj:<name>` still forces it.
+  A module's `TAKES` lists the old kinds it draws itself (flock, bike, tower, comet, planet, blackhole: empty
+  until a lane takes one); the plan writes nothing for them. `vis(kind)` is 0 for a kind that is not showing,
+  `size(kind)` applies a kind's size trait to what is put until `size(null)`, and a new kind's light phase is set
+  at its start, so a body reads finite light fields.
+- **Worlds prefer groups.** `WORLD_PREFERS` is keyed by the worlds' kind names as strings (the plan's `worldKind`
+  input is `ctx.world.kind`; none: no preference): space objects in space, mantas and jellyfish underwater,
+  the bike and the car on the grid, the tower in data space, balloons, paper planes, birds and kites in the sky.
+  A preferred kind joins the pick and weighs three times its section's wish (`candidatesOf`, pure). The light
+  show joins every pick on a drop, in any world.
+- **Three lens slots.** `tsl/lens.js` holds the lens's uniforms as today's scalars (slot 1, the director's lens)
+  plus arrays of three (`slots`); the composite loops the slots (`Loop` over the slot index, the lens body
+  emitted once) and a slot draws only while its strength is above 0, so slots 2 and 3 cost nothing at rest. The
+  slots' states come from `lens.slots` (the lens director's, see Lenses below) through `levelsOf`, cut
+  to the budget's `lenses` rung (3, 2, 1: the last group of the VJ rungs) and to nothing in Calm. Only slot 1 can
+  be the pure black-and-white Ikeda, so it and the barcodes stay at most half opaque together.
+- **`u.dim`** (0 to 1, 0 at rest) is the eclipse's dimming: the sky's light goes down and the land's goes cool
+  (`lib.dimSky`, `lib.dimLand`, read on one marked line each in the sky and land shaders).
+- **The light cue** is the rig's own running cue `{ kind, amp }`: `lightCueOf(ctx)` (`layers/light-cue.js`) reads
+  `ctx.lightRig?.()?.cue`, a fixed empty cue while there is no rig, so a still after live play sees none.
+- **Debug words.** `lenses:<n>` (1 to 3) parses into `asked.lenses`; the lens director reads it. (`beacon:<kind>` is
+  the beacons lane's.) `node/voidgarden-content.mjs` proves the seams.
+
+## Lenses
+
+**Lenses.** A lens is a style drawn inside a shape, up to three at a time, by the post chain's composite (no
+target of its own: the shapes are signed distance fields in the shader, the style a branch on a
+uniform, so a lens costs nothing at rest and one style's taps while it runs). `layers/lens.js` is the
+pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, 1-bit dither, glyphs,
+kaleidoscope, mirror, chromatic split, CRT, pixel sort, slit-scan, posterize, toon outlines, halftone,
+fisheye and shattered glass (the next fifteen below); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
+follows it), circle, triangle, hexagon, band, irregular blob, the sphere's own outline, the side strips
+and the full frame (for a bar). The director picks a lens per section from the seed and the music: a
+section's entry starts a run of picks, each lens runs a few bars and rests a few (a drop's are the
+shortest; a full-frame lens one bar), each starting and stopping on a bar's start, and the next pick
+follows; nothing is drawn in Calm, while muted or while paused, and `frame(seed, t)`
+stays pure (the picks are streams of the seed and the pick's number). The Ikeda is weighted by how
+noisy and dense the music reads (the spectral flatness, with the flux's share): about 35 % of the picks of
+a noisy dense track and 1.7 % of a quiet one's, which gets the soft styles (mirror, fisheye,
+kaleidoscope, thermal, posterize, halftone); the harsh ones (pixel sort, shatter, split) follow the
+energy. The Ikeda's inside is columns of data scrolling at their own speeds and rows of bits that
+change 45 times a second, half of each column white and half black, so its mean light stays steady. It
+is tinted to the palette and part transparent with the land through it, and pure black and white only
+on a drop of a noisy track; the pure black and white and the side strips never pass half opaque, whatever the
+amount (the first look run: only the harsh barcodes were too much), while the tinted Ikeda keeps 0.88. The toon
+style stays about half as long as the others (busy for long), per song and seed like the rest. The old barcode accent is the same field in the side strips, drawn on its own after the lens so both
+play together (it keeps its strength, its accent family and its place in the grit step), and the budget sheds a lens with the grit
+step. Void Garden has no flash limit, so nothing gates a lens. `?vg-debug=lens:<style>,
+shape:<shape>` keeps one on (`pure:1` makes the Ikeda the drop's pure black and white), for stills and look runs.
+
+### Styles, shapes and motion
+
+- **Fifteen more styles** (30 in all, in `STYLES` after the shatter, so the old numbers stand): feedback trails (the
+  last picture dragged toward the lens's centre), liquid warp, pixel melt (blocks dripping down their columns),
+  rain (columns of marks falling over a dimmed picture), scanline tear, voronoi glass, neon edge, infrared,
+  tunnel zoom, echo copies, mosaic, ripple, emboss, duotone and swirl. All sit in the composite's one slot loop; a
+  style is a branch on a uniform, and every branch is in the composite's graph whether picked or not.
+- **Five more shapes** (14): a spiral (1 to 6 arms, wound and spinning either way, with its own twist, arm width and spin speed, all from the use's seed: `spiralOf`), a five-point star, diagonal bars, concentric rings and a letterbox (the
+  bars of the top and the bottom edge, the thin sizes of the side strips). `shapeSdf` and the shader write each twice.
+- **Up to three at once.** `lensCount` (pure) gives a section's most: a calm section (intro, break) one, a build one
+  or two, a drop two or three (three for a dense loud track), drawn from the seed at the section's entry; slot 1 is
+  the director's lens, slots 2 and 3 (`lens.slots`, two records written in place) start and stop on bars of their
+  own (`pickExtraLens`: a style no other slot shows, never the ring, the sphere or the full frame, never the
+  pure Ikeda), so the black-and-white Ikeda and the barcodes stay at most half opaque together. A count that shrinks
+  lets the extras out within a bar; the budget's `lenses` rung cuts them in `levelsOf` (`slotsOf` fills two
+  preallocated records, no allocation per frame). Lenses come more often than before: the picks' chances rise
+  (a drop always) and the rests shorten (a dense track has a lens on about 95 % of the time, was 75 %).
+  `?vg-debug=lenses:<n>` keeps n on at once (`lens.want`), the first one too.
+- **Lens motion** (`createMotion`, `seedMotion`, `stepMotion`, pure and seeded per pick, so per lens and song): the
+  size bounces on the beat (`kick`, 10 to 30 %), the drift's and the turn's phases run faster with the energy
+  (up to 3 to 7 times at full energy), and a `vj-accent` hops the centre (golden-angle directions), kicks the spin
+  and bursts the size, dying away in a few tenths of a second. The motion level is the VJ's `level`: Calm draws
+  no lens at all, Still and reduced motion add no motion (the slow drift stays). A lens on the sphere keeps its place and
+  takes the size, the turn and the bounce only.
+
+## Objects
+
+**Objects.** `layers/objects.js` draws things in the world that come and go at the music's moments, and
+`layers/objects-plan.js` is the pure part (`createObjectPlan`: the same seed, events and inputs give
+the same numbers, no clock and no randomness but the seeded hashes, nothing allocated in a step). A
+seed picks two or three of five categories for its world: space (moon, a ringed planet, a star field, a
+black hole, a comet), fire (a bank fire, a smoke column, rising embers), flyers (lanterns, a flock,
+kites, jellyfish), abstract art (a Lissajous ribbon, a mobile, a sine sculpture) and two nods of its
+own (a neon light-trail bike, a see-through mainframe tower with scrolling text). An object starts at a
+section's change or, with a seeded roll, on a bar's downbeat (the section weights the categories: the
+sky in a break, the fire, the bike and the dance in a drop); at most three live at once and a kind rests
+26 s between two of its own, so the starts of a song are the music's and never a fixed number of bars
+apart. Objects on the ground and in the flight line are placed 150 to 200 units ahead, past the haze,
+and are over half their brightness for four seconds or more at the flight's fastest, fading in out of the
+haze and going before the camera; the space kinds are at a fixed sky distance (their depth follows the
+camera, their place across the world stays) so they read as far away, and the moon is not started
+while the sky's own night moon is up. The bike starts just behind the camera and races the same way as
+the flight, a little faster, overtaking along the bank seen from the side with its trail streaming back.
+Four small instanced draws carry it all: shaded discs (the moon and the planet with a lit face and a
+terminator from the light's direction turned toward the sun, a hard edge, normal-blended and writing
+depth, so a body hides the far half of a ring and the back of a black hole's disc), additive round
+sprites (everything made of light; a hue of 4 to 5 is a warm fire colour whatever the cover), soft grey
+normal-blended puffs of the fog's colour (the smoke covers), and the tower's text (quads over the
+marks layer's glyph atlas, shared: four columns by eight lines on two panes going up a line at a time,
+a fifth of the places blank, inside a faint box of dense edge dots). The black hole is a true black
+shadow disc plus a lens: the layer projects its place and radius to the screen (`ctx.lensHole`) and the
+post chain's composite pulls the picture in around it (a point at radius rho shows what lies r^2 / rho
+nearer the hole, falling away by five radii), apart from the one-lens director. Every object reads the
+beat's pulse (it starts on a beat event and is gone a beat later: nothing pumps in silence, pause, mute or Still) and the
+loudness for its scale, light and motion. The layer sheds as a whole at the effects
+rung (`budget.grit`; the song's place in the plan is kept) and its lights thin with the particles' rung
+(`budget.q`). `?vg-debug=obj:<name>` (a kind's name, for example `obj:blackhole`) keeps one in view and
+starts it again when it ends; `noobjects` turns the layer off. `node/voidgarden-objects.mjs` proves each
+rule.
+
+### Fire and flyers
+
+`layers/objects/fire.js` and `flyers.js` draw nine new kinds with the plan's light sprites (and a few smoke puffs),
+all `READY`, each a function of its start, its age and the beat's pulse (a step allocates nothing; the counts follow
+the budget's share `qs`). In Calm every one moves at about half speed (the sparks of a burst fly at half speed, the torches' flames and the
+birds at half time) and the rockets launch half as often. Beat-driven things roll on the beat events of the frame
+(`frame.events`), never on the director's free-running phase: nothing launches or changes shape in silence, on a pause
+or when muted. Still and reduced motion (`u.light` 0) start nothing new; a still is not frozen time (it draws once a
+second at half time), it shows the burst a firework starts with.
+
+- **Fire.** `fireworks`: rockets climb and burst in the sky above the bank, on a seeded roll of each beat event,
+  only into a burst slot that is over (five at most, so no burst pops out); one burst is open when the kind starts;
+  each a sphere, a ring facing the camera or a slow golden willow. `fountains`: one or two jets of sparks on ballistic arcs, thrown higher
+  by the loudness and the beat. `geysers`: a vent that glows and erupts for a few seconds on a seeded period, a
+  column of lava with blobs on arcs and a little smoke. `torches`: two or three poles with flames that flicker and
+  flare on the beat.
+- **Flyers.** `flock` is now drawn here (`TAKES`): a V of birds circling, each a body, a head and three lights a wing
+  with a stroke that travels out to the tips (the plan writes the old balls no more). `drones`: a swarm of 44 lights that hangs in the sky (the plan keeps it at a sky depth of 150 u, its centre 0.17 of that
+  over the camera, so its lowest drone is over 8 degrees up, never near the ground), each drone its own blinking light flying in from a
+  scattered band to a shape (two rings, a star, a heart, a wave, a turning sphere, a spiral) and on to the next at a seeded beat
+  event (four to eight beats later, never a fixed bar count); the digit of the beat count in lit pixels is only now and then
+  (`DIGIT_CHANCE` 0.12 of the changes, never first or twice running) and held one bar (`HOLD_DIGIT` 4 beats); it holds one without beats),
+  staggered so they stream. `fireflies`: a swarm blinking each on its own period. `mantas`: one or two rays gliding
+  under a slow turn, wings flapping from the root to the tips (underwater prefers them). `paperplanes`: three planes
+  crossing the world on a bank, a moving kind. `balloons`: one or two hot-air balloons of coloured gores rising
+  slowly, the burner flaring on the beat.
+- **Cost.** At most about 100 lights a kind; the whole kind stays inside the plan's `OBJECTS.lights`. The drawing
+  adds no shader or pass (the existing light sprites), so the probe frame does not change at rest.
+  `node/voidgarden-objects-fire-flyers.mjs` proves each rule.
+
+### Art and the light show
+
+Nine kinds, all additive lights, drawn by `layers/objects/art.js` and `lightshow.js` and all `READY`. Each group
+runs on its own clock that goes at the motion level (`frame.u.light`: Full 1, Calm half, Still and reduced
+motion stopped, so a Still object is a held pose). The beat pump is a module-local kick: a beat EVENT in
+`frame.events` sets it to 1 and it decays by itself (`KICK_RATE`), mixed with the live bass and scaled by the
+motion level, so nothing pumps or flashes in silence, pause or mute (the plan's `react.pulse` is not read). Nothing in a step makes an object, array or closure (the node case reads every helper's source for it), a
+count follows the particles' rung (`out.cnt`), and the peaks at full bins and a beat are the LED wall 176 lights,
+polyhedra 146, speakers 102, gyroscope 79, lasers 151, searchlights 93 (up to about 180 of the table's 768; the
+worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
+- **Art.** Gyroscope: three nested rings turning about different axes, pushed out by the beat. Monolith: a slab
+  (1 : 4 : 9) outlined in light with a band rising its face. Polyhedra: a tetra-, cube, octa- or icosahedron (from
+  the seed) with a second solid turning against it, edges lit and breathing with the beat. Dancers: three
+  ribbons of fading light, each a head tracing a loop. Speakers: two stacks of three cabinets whose woofers
+  (rings) and cabinets pump with the bass. The drawings are `GROW` times their unit size (about 2.2 to 2.4), sized
+  from stills at the default camera 150 to 90 units off.
+- **Light show.** Lasers: five beams fan from one point on the far horizon, 80 u long with 30 sprites each,
+  sweeping and flashing on the beat; a sprite is never smaller than the spacing between sprites (so a thinned beam
+  stays a solid line, like the crowd lasers'); the same fan plays unstarted, from the horizon ahead of the camera,
+  while the light rig's `laser` cue runs (`lightCueOf(ctx)`, its amount the fan's light; its sweep is seeded by the
+  song). Searchlights: three lamps on the bank, each a widening cone of 30 overlapping sprites sweeping the sky.
+  Mirror ball: a faceted ball hung over the bank throwing spots that wheel over the land; each spot hangs one
+  sprite radius over the terrain (`groundOf` plus `SPOT_LIFT`), so the camera-facing disc does not sink into the
+  land. LED wall: 16 columns facing the camera, each lit to the level of its share of the spectrum's 64 bins
+  (`frame.live.bins`; a slow wave without them); the columns ease toward the bins at the motion level (Calm half)
+  and hold at Still and reduced motion.
+- `node/voidgarden-objects-art-light.mjs` proves each rule (no pump without beat events, the beams' spacing, the
+  spots' lift, the wall's hold and ease, the laser cue and its seed, Calm and Still, the budget, no allocation in
+  any helper, each escape shown red).
+
+### Film moods
+
+`layers/objects/film.js` draws the film group; the bike and the tower are kinds of the plan that this module draws
+(its `TAKES`: the plan writes nothing for them), the car and the TV sets are new and `READY`. Original designs; Tron, the
+1995 hacker film's glass and a retro-synth video are mood words only.
+
+- **Bike.** A light silhouette (two wheels, frame, rider, headlight; scale 3.4) and a **light wall**: a strip of 40
+  vertical quads (`wallStrip`, `wallIndex`) 4.5 units high laid along the path it rode, 3.4 s long. Foot and top of a
+  station share x and z and neighbouring quads share their edge vertices, so the wall is continuous, thin and solid,
+  near opaque, its top edge and foot brighter, fading by age to nothing at the far end. The path weaves across the
+  view (7 units each side of a line beside the bank, a wave 64 long) so the camera sees the sheet's face, not its
+  edge. The wall stands: its shape does not follow the beat, the loudness or the Motion level, only its first
+  15 % behind the bike rises with the beat and the level. One mesh whose vertices are rewritten each step.
+- **Tower.** A four-faced glass tower: each face 3 or 4 columns of terminal screens by 5 to 9 lines (`towerLayout`,
+  per seed), under a glass top (a translucent four-sided frustum with lit rim lights and a glint that sweeps round it
+  and swells with the beat). Each screen is a glass panel (faint fill, bright frame, scan lines) with 5 characters by 3 lines of text from the marks
+  layer's atlas (`CHARS`, shared texture); a screen goes up a line at a time at its own speed (`streamSpeed`) and a
+  fifth of the places are blank (`screenCell`, a pure hash of the seed). One instanced quad draw for the panels and
+  one for the characters; the cells are written only when a line moves. A `vj-title` while the tower shows writes the
+  track's title (`titleGlyphs`) across the middle row of the front face through the plan's glyph table for 4 to 6 s (never at Still);
+  while a tower is up the marks layer's own title form stands down (`ctx.towerTitle`), so the title shows once.
+- **Car.** A retro wedge seen from behind (scale 2, a tall cabin; outline of lights, a tail-light bar that pulses
+  with the beat, glow under it) driving along a neon road of two chasing edge lines and a dashed middle, whose heights are sampled once.
+- **TV sets.** Four sets floating over the bank. Each screen shows a small copy of the held frame: the module asks
+  the post chain for a copy (`ctx.held.want`, answered inside the chain's render as `ctx.held.got`) at the start and
+  every 3 s, never while the VJ's drift, moment, hit or warp holds `held[0]`, and once only at Still; a request the
+  chain did not answer in its own frame is withdrawn. Nothing is drawn until a copy exists (`capture()` is false
+  before the chain's first draw) or without held targets. The materials are made at the first update, drawn with
+  count 0. A screen takes nine taps of the copy, which has no mip levels.
+- **Calm and Still.** Calm halves the streams, the bob, the car's speed, the road's chase and the TVs' flicker; Still
+  stops them (the TVs keep their picture).
+  `?vg-debug=obj:bike`, `obj:tower`, `obj:car`, `obj:tvs`. Proofs: `node/voidgarden-objects-film.mjs`,
+  `voidgarden_film.py`.
+
+### Space objects and physics
+
+Six new kinds, all `READY`, drawn by `layers/objects/space.js` (the module), with its pure numbers in
+`space-physics.js` and its faces in `space-draw.js` and `tsl/blackhole.js`; the module also draws the old comet,
+planet and black hole (`TAKES`), so the plan writes nothing for them. The group keeps two lag clocks that run at
+the rig's light level: at Still (level 0, reduced motion) every age stops and every kind keeps its frozen pose
+(bodies drawn, the eclipse's `u.dim` kept, no new meteor streak, the beat's pulse ignored); at Calm the slow
+motions (spins, drift, the disk's swirl) go at half speed without a jump when Calm toggles, the dimming is
+halved and the meteors thinned.
+
+- **Asteroids, station, meteors, comet** are round lights (counts follow the particles' rung). The asteroid belt
+  tumbles, each rock glinting as it turns; the station is a wheel about a hub with windows, solar wings and a
+  strobe on the beat; a meteor shower leaves a radiant, each meteor lighting, shrinking and cooling to red as it
+  burns up (`meteorOf`). The comet's ion tail is straight away from the sun (`tailPoint`, the world's sun
+  direction) and its dust tail is wide, warm and bent against its motion.
+- **Planets** (`planet`, `ringed`) are one quad each with a procedural face: a real terminator, a rim and glow of
+  atmosphere on the lit side, bands, and a ring that shadows the planet and is shadowed by it (`ringShadow` is the
+  maths the face does).
+- **Annular eclipse** (`eclipse`): the moon crosses the sun on a straight path and rests near its centre, a ring
+  of fire round it; `coverage` is the overlap of the two discs and `u.dim` follows it (about half the day at the
+  ring). Baily's beads: the lunar limb is rough only while the sliver is narrower than 0.06 sun radii
+  (`beadsLevel`, the contact window), so the ring breaks into beads at the contacts and nowhere else. The
+  corona's streamers show only at totality, behind the moon.
+- **Black hole** (`blackhole`, and the end of `eclipsehole`): its own camera-facing quad, up to two, drawn only while a
+  hole shows. A pixel's ray depends on its impact parameter only, so nothing integrates per pixel: `buildTable`
+  integrates the rays once on the CPU (u = 1/r over the angle, u'' = -u + 1.5 u^2, 96 steps, the same as
+  `traceRay`) into a 256 x 97 half-float texture (u and du/dpsi by impact parameter and angle) and a 256-texel
+  row (the angle a ray leaves at, captured or not). A pixel reads the row, then the table where its ray crosses
+  the disk's plane (the angles are analytic: psi = pi - atan(sin i, e_y cos i) + n pi, three of them) and shades
+  those crossings. Rays that fall in are the shadow (radius 1.5 sqrt 3 rs), the others cross the disk (the far
+  side arches over and under the shadow, the photon ring's thin images come from the same rays), carry the
+  Doppler and gravity shift (`dopplerGain`, the approaching side brighter and bluer) and leave toward a
+  background of stars that the same bend smears into arcs. The post chain's `hole` uniform keeps the sky:
+  `holeRemap` (the point-mass lens) replaces the old pull in the composite through one marked line, with
+  `deflection` the weak-field series of the exact bend, 2 rs/b + 15 pi/16 (rs/b)^2 + 16/3 (rs/b)^3 (within 5 %
+  of the exact quadrature from 6 rs out; the plain 2 rs/b is 30 % low at 5 rs and only the far limit). It
+  pulls the sky beyond the quad (16 rs, blended to 24), so the disk and the stars are lensed once, by the quad.
+- **Eclipse to black hole** (`eclipsehole`, `?vg-debug=obj:eclipsehole`, 54 s then a fade): `sequenceOf` runs
+  approach, annular, total, hold (the dark disc and its corona), morph (the corona collapses, the disk and the
+  lensing grow) and the hole, the moon's black disc and the hole's shadow being one size. It is a rare special
+  of the `object` swap (`RARE.object`): the plan never starts it on its own (one marked line in
+  `candidatesOf`), the conductor takes it only on a big drop, once the 30 min rare gap and its roll allow
+  (remembered 2 h); started by the swap it plays once at 1.6x so the morph lands in the drop, a forced one
+  keeps its 54 s and repeats. The sky bodies (eclipses, the ringed giant) sit at heights 38 to 52, so the
+  corona and the hole's arches fit the default camera, and while an eclipse shows the sky's own sun disc
+  fades (`env.sunDisc`, one marked sky line): there is never a second sun.
+- **One eclipse in a sky**: the sky's own eclipse mood (dark disc and corona at the sun) and its red
+  blood moon are bodies of their own, so the plan does not start the eclipse kinds while the eclipse mood shows
+  (`input.eclUp`, `env.ecl` over 0.5) nor the moon kind while the blood moon or the moon mood shows (`input.moonUp`):
+  a kind waits, a `vj-swap` of it is left alone, as for the moon.
+- **Worlds and kinds**: `KIND_WORLDS` (objects-plan.js, one table) lists the worlds a kind may show in; the
+  kinds that stand on the ground (the fire group, torches, fountains, geysers, speaker stacks, the LED wall, mirror
+  ball, dancers, monolith, tvs, bike, car, tower) are never picked in space, the sky world or under water, and
+  fireworks not under water, by `candidatesOf` and by the conductor's object swap (`kindFitsWorld`). Proof:
+  `node/voidgarden-world-kinds.mjs`.
+- Numbers and phases are proved by `node/voidgarden-space.mjs`; the browser check voidgarden_space draws every phase on both tiers.

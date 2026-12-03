@@ -19,6 +19,8 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 | `voidgarden.js`, `states.js`, `key-table.js` | the mount, the menu's rows and their kept choices, how the page stands, the keys |
 | `scene-wire.js`, `gpu.js`, `tier-probe.js`, `budget.js` | the scene's loop, the renderer, the choice of tier, the frame budget |
 | `features.js`, `cues.js`, `director.js`, `history.js`, `palette.js` | what the scene reads: the features, the cues, the conductor, the 18 s history, the cover's colours |
+| `vj/*.js` | the live VJ over the scene (its post stages are in `tsl/*.js`) ([web-voidgarden-vj.md](web-voidgarden-vj.md)) |
+| `worlds/*.js` | the worlds the scene shows one at a time: the ground and seven others, their seams ([web-voidgarden-worlds.md](web-voidgarden-worlds.md)) |
 | `hero-life.js` | the hero's life: the stages, the song's appetite for each, the children's orbits |
 | `scope.js`, `scope-fixture.js` | the hero's oscilloscope: the sample window triggered, held and eased, the afterglow, the five placements, the director's pick; the recorded window stills draw |
 | `motion.js`, `layers.js`, `layers/*.js`, `tsl/*.js` | the camera's flight and the rig, the layers in order, the shader nodes |
@@ -66,42 +68,8 @@ draws (Firefox noticed a finished frame only on a 100 ms timer of its own).
 
 ## The feed, the cues and the director
 
-Everything the scene reads is pure and node-tested, and none of it touches the DOM.
-
-- **Features** (`features.js`) are ten numbers from the analysis frames: bass, mids, highs, loud,
-  novelty, centroid, flatness and the left, right and width of the stereo image. Flatness is a map in
-  dB, and the panel's words say it as `0.31 tonal` or `0.62 noisy`; the centroid is on a 30 Hz to
-  14 kHz log axis, in Hz or kHz. `history.js` keeps 18 s of every feature.
-- **Cues** (`cues.js`) are read from the page model: `mute`, `pause`, `changed` (the path changes the
-  sound), `cross`, `weak`, `linkDrop`, `volume` and the rates. A weak link is a fresh reading
-  (under 120 s, as the daemon's `SIGNAL_OLD_SECS`) below -80 dBm; the model carries the signal as
-  words, so `facts.signal_age.head` is parsed. A stream silent for 2 s drifts as if paused; a
-  player's paused or stopped status counts only after half a second of silence, and sound heard
-  outranks the status, so a stale player under a playing sink does not stop the scene. The scene
-  listens to the whole sink: a notification counts as heard.
-- **The conductor** (`director.js`) turns the features into events: the beat (tempo and phase from the
-  core's beat clock), hits of the kick, snare and hats (onsets against a slow mean, with a least gap
-  each), peaks, morphs, the **section** (intro, build, drop, break, with hysteresis and a 3.5 s
-  pending rule) and a reseed at a track change. Its clock is the sum of the `dt` it is handed, so the
-  same input gives the same events at any step rate.
-- **No flash limit.** Void Garden is a party screen: it flashes with the music, and that is the point
-  of a visualizer, so it keeps no limit on flashes (the other themes keep the house rule; this theme
-  is the exception). Every peak, every drop's entry, every eruption, hero pulse and accent the music
-  calls for flashes at the music's rate, up to 200 bpm and beyond. What stays is the Motion level:
-  Calm has no flashes and gentle motion, Still is still, and `prefers-reduced-motion` starts on Calm.
-  Accents are never drawn in Calm or while muted. Spacings that remain are for the look: one accent kind
-  does not restart within 0.1 s of itself (its 0.09 s rise must read; different kinds play together, a
-  hat's barcode beside a peak's mosh), two peaks are at least 0.8 of a beat apart (0.4 s at most, so a
-  clipping master is no strobe off the beat, and a peak on every beat to 200 bpm passes), and two eruptions
-  at least 0.25 s apart, each into its own quarter of the 520-particle pool so the last three fountains
-  fly on while a new one starts.
-- **Explore** (`director.explore(kind, { flash })`). `seed` draws a new set of worlds for the track,
-  `scene` goes to the next world of the set, `effect` fires one of the scene's two effects (with no flash
-  unless Motion is Full). A track change reseeds from the title and the artist;
-  a player that announces the same track again resets the explored world to the track's first.
-- **Determinism.** A seed and a time give the same frame: the noise reads a 32-bit integer lattice
-  hash (the same in JS and in the shader, bit for bit), so every GPU draws the same land. A float hash
-  would give each GPU other last digits, and a CPU mirror could never sit on the drawn land.
+The features, the cues, the conductor, the no-flash rule, explore and determinism are in
+[web-voidgarden-vj.md](web-voidgarden-vj.md#the-feed-the-cues-and-the-director).
 
 ## The rig and the layers
 
@@ -140,14 +108,14 @@ nodes of the terrain), `ctx.env` (the light's uniforms) and `ctx.shading` (the f
 are `new Color(hex)`, never hex divided by 255. Every read of one element's buffer by another goes
 through `lib.neighbours`, and sprites are drawn by `tsl/sprite.js`, never as a Points object.
 
-**Sky.** Six moods (dusk, golden hour, night, storm, dawn, overcast) with a sun that follows the
-river's heading, clouds and stars, coloured from the track's two cover colours through one of six
-palette programs. The cover is the same-origin `api/v1/host/cover?v=<hash>` drawn at 32 by 32; a
-missing, grey or failed cover gives the seeded pair. It is decoded only while a GPU scene runs.
+**Sky.** Twelve moods (dusk, golden hour, night, storm, dawn, overcast, aurora, eclipse, nebula, neon
+haze, double sun, blood moon) with a sun that follows the river's heading, clouds and stars, coloured
+from the track's two cover colours through one of eleven palette programs. The cover is the same-origin
+`api/v1/host/cover?v=<hash>` drawn at 32 by 32; a missing, grey or failed cover gives the seeded pair. It is decoded only while a GPU scene runs.
 
 **The light rig** (`layers/light-rig.js`, read by `sky.js`). On a downbeat the whole world's light
 changes, like a club's rig: the sky jumps to another hue, the sun swings to a new side and height, the fog
-turns another colour, or the palette shifts a step. A cue is a quick move (about 0.3 s) that then holds;
+turns another colour, or the palette shifts a step. Four more cues play and end: a *laser* fan (the sun fans to and fro for 3 s and the water runs thin fast fronts, `ctx.lightRig().cue`), a *blackout* pop (the exposure drops to near dark, holds half a second, pops back 70 % brighter and settles), a colour *chase* (the palette runs one turn in steps on five beats, eight in Calm, and ends on the same colour) and a spotlight *sweep* (the sun swings 1.25 rad wide and back over 3.6 s); the gentle intro takes neither the laser nor the blackout. A cue of the first four is a quick move (about 0.3 s) that then holds;
 the next starts from where the last left off, over the palette's drift and the land's variation. The gap
 is about 8 bars in a build, 2 in a drop, 16 in a long intro, never in a break (the first cue after a
 break waits two bars); the song's pace (seed), a spread per cue and the loudness make each gap a whole
@@ -190,16 +158,18 @@ units to 84, far sprites 96 by 96 of 3.6 from 70 to 250, spires 26 by 26 of 24 t
 shuffled cell order, so a share of them thins evenly; they are rebuilt when the camera's cell, heading
 sector or the share changes. A trunk is sunk 0.25 into the mirror's height at 4 octaves.
 
-**Beacons.** Four of six kinds in each world (pillars, masts, a lighthouse, obelisks, a runway, a ring
-of stones; the first world has the sculpted four), as faceted bodies lit by the sun and sky with beams
+**Beacons.** Four of ten kinds in each world (pillars, masts, a lighthouse, obelisks, a runway, a ring
+of stones, crowd lasers, strobing towers, arcs, spotlights; the first world has the sculpted four), as faceted bodies lit by the sun and sky with beams
 and reflections, drawn from compute. A body the camera is about to pass shrinks inside 7 units.
 
 **Hero.** The lattice planet by default, large and close, wearing an instrument: a ring of 128
 spectrum bars, three band curves, a faint disc and the scope; sections switch the parts on
-and off, eased. Nine forms (lattice planet, noise icosphere, EQ sphere, torus, cube, helix and spiral,
-glyph swarm and the sculpture) and the sculpture's ten shapes (knot, gyroid, galaxy, lotus, lissajous,
-superformula, helix, moebius, nova, swarm). Its size follows the section (intro 1.7, build 2.7, drop 4,
-break 2.1). The kick squashes it, a twist sways it over two bars, each bar bends it the other way, the
+and off, eased. Fourteen forms (lattice planet, noise icosphere, EQ sphere, torus, cube, helix and spiral,
+glyph swarm, the sculpture, and the EQ octahedron, ringed ball, hourglass, wave sheet and trefoil)
+and the sculpture's fifteen shapes (knot, gyroid, galaxy, lotus, lissajous, superformula, helix,
+moebius, nova, swarm, hopf fibration, vortex, orrery, nautilus, ripple pool). The form picks come from a shuffled bag that holds the sculpture twice (never twice
+in a row), so the EQ shapes stay the majority and the sculpture keeps its share. Its size follows
+the section (intro 1.7, build 2.7, drop 4, break 2.1). The kick squashes it, a twist sways it over two bars, each bar bends it the other way, the
 snare folds spikes and the hats shimmer. In Full every section also bursts the sphere into particles
 that reform.
 
@@ -216,7 +186,7 @@ at or above the old white wires' (0.73 on a still of the lattice; the new ones r
 (`hero-life.js`, pure, from the seed and the numbers it is handed). Stages: the seed (a tiny
 sphere), growing, whole, **split** (2 to 5 orbiting children, the body shrunk or gone), fusing back,
 **dissolving** into motes (the wires become the EQ sphere's particles, scattered, and gather again) and
-a shrink to the seed again with a new form. Beside them the nine forms and ten sculptures are the
+a shrink to the seed again with a new form. Beside them the fourteen forms and fifteen sculptures are the
 other things completely. The director's moments (a peak, a jump of the flux, a section) are only
 offered: each song takes a kind with its own appetite (drawn from the seed, one may take none), a
 section's chance for a split, dissolve, rebirth or a new form is weighed by its type and the energy,
@@ -242,11 +212,18 @@ output); a fifth makes the pass write nothing and say nothing, so every pass is 
 **Post.** `tsl/post.js` is a chain: bloom with a second octave, anamorphic streaks, a chromatic split,
 grain, VHS bleed, datamosh, pixel sort, the lens, a 1-bit grade, barrel and heat haze. The
 accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. The chain
-draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it.
+draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it. A big
+graph costs even where its branches are skipped, so the composite is built twice: the full one and a
+lean one with only what a picture at rest draws (barrel, chromatic split, light, tone, the drain and the
+cover (a mix each), vignette, grain, dither; its fragment shader 4 % of the full one's). A latch draws the
+full one from the first render in which any moment, hit, drift, lens, accent, haze, tear, 1-bit grade,
+black hole or world hook has a strength over `REST_EPS`, and the lean one again after `REST_RENDERS` (30)
+renders at rest; both are compiled at the first render, and at rest they are the same arithmetic, so a
+swap shows nothing.
 
-**Lenses and marks.** One lens at a time (a style inside a shape) in the post composite, and the
-track's analysis as small pieces of the world (the `marks` layer):
-[web-voidgarden-music.md](web-voidgarden-music.md).
+**Lenses, objects and marks.** The lenses (a style inside a shape, up to three at once) in the post composite and
+the objects in the world: [web-voidgarden-content.md](web-voidgarden-content.md); the track's analysis as small
+pieces of the world (the `marks` layer): [web-voidgarden-music.md](web-voidgarden-music.md).
 
 ## The draw order: backdrop and front
 
@@ -288,13 +265,23 @@ and are divided by the renders since the last read (one frame's time, not an eig
 draws a second are the evidence. The limits follow the display's own refresh rate, read from the offered
 frames (24, 25, 48, 50 where steady, else 60 or more), at 0.92 of it, so a 50 Hz screen is not walked down
 for pacing the 30 cap at 25. A step down is quick (a second a step, two when far over); a step up waits for
-a calm spell (12 s) and is on trial (5 s), and the way up shuts for 60 s, doubling to 480 s, after a trial
+a calm spell (12 s; 2 s on a desktop while the GPU's own time is under `idle` (0.4) of the limit and the draws
+hold their floor, so a clearly idle GPU is back at full detail from the end of the quiet steps in about
+1.4 min, not 5.2) and is on trial (5 s), and the way up shuts for 60 s, doubling to 480 s, after a trial
 that was too much. While chasing 60 only the backdrop's steps are spent; after `chaseSteps` (5) of them
 it judges whether the rate rose by `chaseGain` (4 a second), and if not it settles on 30 at the least step
 that holds it, found from the costs read on the way down. So a GPU that can do 30 at full detail gets full
-detail at 30. 60 is tried again on trial whenever its wait is over (`retry60Tries`: after two failed
-trials in a row not until a reload; 60 held for 30 s resets the count), and goes back to 30 at once when the
-GPU cannot hold it; it is not tried while the bottom step read over twice the 60 limit lately.
+detail at 30. A chase (at 60 or at 30) keeps its steps until the rate has held its floor for `chaseKeepS`
+(3 s), so a rate that hovers at the floor (a page starved by other work) never walks the ladder down; the
+steps of a chase that raised nothing, and a VJ rung given up on the rate alone, are open again at once
+(not shut for `retryStepS`). A chase of 30 that raised nothing rests the rate rule 300 s, doubling to
+1200 s (`rateOffMaxS`); the rate is still read while it rests. 60 is tried again on trial whenever its wait
+is over and the draws hold 30, for as long as the page holds 30: the wait is 60 s doubling to 240 s, each moved
+by up to a quarter (`retry60Jitter`, seeded), so a load that ends gives 60 back within 3 to 5 minutes without
+a reload, and a slow GPU that fails every trial spends about a second at 60 every 3 to 5 minutes (60 held for
+30 s starts the wait at 60 s again); at the end of the backdrop's steps, or at the step it stands on
+where the GPU's own time there is under 0.6 of 60's limit; it goes back to 30 at once when the GPU cannot hold it, and is not tried while the
+bottom step read over twice the 60 limit lately.
 
 **Kept.** The budget keeps where it settled per browser as `{ v: 4, key, step, fps }` (`key` is the
 tier, the GPU and a class of the screen's size), so another GPU or a window of another size starts at the
@@ -387,11 +374,12 @@ and gives the core's back at unmount).
 nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel` also turns the named layer or part off from
 the first frame, to find on a phone what costs the most. The query rides through the core's routing; a
 fragment does not. `lens:<style>` and `shape:<shape>` (for example `?vg-debug=lens:halftone,shape:hexagon`)
-keep one lens on in any section, in Full motion. `shot:<skim|aerial|orbit|dolly|roll|track>` keeps one
-camera shot on (`shot:plain` is the old flight with none) and `cut:1` cuts on every shot change and every
-peak, in the live scene and the stills; `river:<pattern>` keeps one pattern of the river's pulses on; `obj:<name>` keeps one object
-of the objects layer in view (the music design note); `land:<type>` and `morph:1` keep one land type
-and run its drift; `light:<sky|sun|fog|palette|off>` keeps one light cue firing, or none.
+keep one lens on in any section, in Full motion. `shot:<skim|aerial|orbit|dolly|roll|track|crane|spiral|handheld|chase|dutch|race|slalom>` keeps one
+camera shot on (`shot:plain` is the old flight with none), `cut:1` cuts on every shot change and every
+peak and `cut:<whip|topdown|punch|barrel|zoom|reverse>` cuts of that kind only, in the live scene and the stills; `river:<pattern>` keeps one pattern of the river's pulses on; `obj:<name>` keeps one object
+of the objects layer in view (the content design note); `land:<type>` and `morph:1` keep one land type
+and run its drift, `arch:<name>` one archetype (the flight note); `light:<sky|sun|fog|palette|laser|blackout|chase|sweep|off>` keeps one light cue firing, or none; `sky:<mood>`
+(`sky:golden-hour`) and `program:<name>` hold one sky mood and one palette program.
 `?vg-gpu=webgpu|webgl2` is above.
 
 [Back to the web themes](web-themes.md).

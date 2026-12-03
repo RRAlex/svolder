@@ -6,9 +6,10 @@
 // `scene`, `camera` and `terrain`) and returns `{ name, group, object, build(seed), update(frame),
 // dispose() }`.
 //
-// Nine forms: a lattice planet and a noise icosphere (wireframes with a halo), five forms made of
-// particles that follow the spectrum (sphere, torus, cube, helix, spiral), a glyph swarm, and the
-// sculpture, ten parametric and implicit forms of 50000 points that morph into each other. All
+// Fourteen forms: a lattice planet and a noise icosphere (wireframes with a halo), ten forms made
+// of particles that follow the spectrum (sphere, torus, cube, helix, spiral, octahedron, ringed
+// ball, hourglass, wave sheet, trefoil), a glyph swarm, and the sculpture, fifteen parametric
+// and implicit forms of 50000 points that morph into each other. All
 // of them deform with the music: the kick squashes and pumps, a twist sways over two bars, each
 // bar bends the other way, the snare folds spikes, the hats shimmer, and a burst scatters the
 // particles and lets them reform. The particle forms are stateful: each particle's offset from
@@ -25,7 +26,7 @@
 // always taken. The wires are drawn in the palette's hues over a darker body (see `wireColour`).
 //
 //   heroLayer(ctx)                the layer
-//   FORMS, SCULPTS                the nine hero forms and the sculpture's ten
+//   FORMS, SCULPTS                the fourteen hero forms and the sculpture's fifteen
 //   createHeroPlan(seed)          the form schedule: `state`, `onMorph()`, `onSection()`, `to(f)`,
 //                                 `sculpt(k)`, `step(sdt)`, `settle()`
 //   createHeroState(seed)         the placement and the deformation: `step(input)` -> `{ ... }`
@@ -49,10 +50,11 @@ import { KID_MAX, createLife } from './hero-life.js';
 export const FORMS = Object.freeze([
   'lattice planet', 'noise icosphere', 'EQ sphere', 'EQ torus', 'EQ cube', 'EQ helix',
   'EQ spiral', 'glyph swarm', 'sculpture',
+  'EQ octahedron', 'EQ ringed ball', 'EQ hourglass', 'EQ wave sheet', 'EQ trefoil',
 ]);
 export const SCULPTS = Object.freeze([
   'knot', 'gyroid', 'galaxy', 'lotus', 'lissajous', 'superformula', 'helix', 'moebius', 'nova',
-  'swarm',
+  'swarm', 'hopf', 'vortex', 'orrery', 'nautilus', 'ripple pool',
 ]);
 
 /** The hero's numbers: particle counts, the size by section, the springs (per second), how long
@@ -80,6 +82,11 @@ export const HERO = Object.freeze({
   // the dark body behind the wires: how much of what is behind the sphere it hides
   bodyDark: 0.55,
   kidDetail: 2,
+  // the presence: the share of sections the sphere is away for, the fade's time constant
+  // (s) and the disc's radius kept inside the frame, in `hs` units
+  absent: 0.5,
+  fadeRate: 0.5,
+  discK: 1.5,
 });
 
 const TAU = Math.PI * 2;
@@ -90,6 +97,17 @@ const smooth = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 const fr = (x) => x - Math.floor(x);
+
+/** The draws of a section's presence and composition, once when `own.sec` or `own.cnt` changes. */
+function drawComposition(own, seed, section, sections) {
+  own.sec = section;
+  own.cnt = sections;
+  const q = mulberry(hashStr(`hero-comp:${seed}:${section}:${sections}`));
+  own.pu = sections > 1 ? q() : 1;
+  own.tx = q() < 0.45 ? 0 : (0.12 + 0.18 * q()) * (q() < 0.5 ? -1 : 1);
+  own.ty = q() < 0.55 ? 0 : (q() - 0.45) * 0.4;
+  own.tf = q() < 0.3 ? 1.45 + 0.6 * q() : 1;
+}
 
 /** The particle counts under the budget's factor `q` and the cap: the EQ forms and the sculpture
  * (`n` drawn, `max` held). */
@@ -130,25 +148,41 @@ export function kFor(k, rng) {
       [8, 0.6, 1, 8], [3, 0.5, 1, 1]]);
     case 6: return [2.2 + rng() * 1.4, 0, 0, 0];
     case 7: return [rng() < 0.6 ? 1 : 3, 0, 0, 0];
+    case 10: return [0.85 + rng() * 0.5, 0, 0, 0];
+    case 11: return [1.5 + rng() * 2, 0, 0, 0];
+    case 12: return [0.4 + rng() * 0.5, 0, 0, 0];
+    case 13: return [3.2 + rng() * 1.4, 0, 0, 0];
+    case 14: return [1.2 + rng() * 1.2, 2 + Math.floor(rng() * 4), 0, 0];
     default: return [0, 0, 0, 0];
   }
 }
 
-/** The next of `list` from a shuffled bag (refilled when empty), not `avoid` first. */
+/** The EQ shape a form number draws (0..9: sphere, torus, cube, helix, spiral, then octahedron,
+ * ringed ball, hourglass, wave sheet, trefoil); the swarm reads the spiral, the wires the
+ * sphere. */
+export function eqIndex(f) {
+  if (f >= 9) return f - 4;
+  return Math.max(0, Math.min(4, f - 2));
+}
+const isEqForm = (f) => (f >= 2 && f <= 6) || f >= 9;
+
+/** The next of `list` from a shuffled bag, refilled when it is empty or holds only `avoid`; an
+ * entry that `list` repeats is never picked twice in a row. */
 export function bagNext(bag, list, rng, avoid) {
-  if (!bag.length) {
+  if (!bag.some((v) => v !== avoid)) {
     const a = list.slice();
     for (let i = a.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       [a[i], a[j]] = [a[j], a[i]];
     }
-    if (a[0] === avoid && a.length > 1) a.push(a.shift());
     bag.push(...a);
   }
-  return bag.shift();
+  return bag.splice(bag.findIndex((v) => v !== avoid), 1)[0];
 }
 
-const FORM_IDS = FORMS.map((_, i) => i);
+// every form once, the sculpture twice: its fifteen shapes keep about the share of picks it had
+// with ten, while the EQ shapes stay the majority
+const FORM_IDS = [...FORMS.map((_, i) => i), 8];
 const SCULPT_IDS = SCULPTS.map((_, i) => i);
 
 /**
@@ -172,22 +206,22 @@ export function createHeroPlan(seed) {
   };
   const parts = mulberry(hashStr(`hero-parts:${seed}`));
   const targets = () => (s.mote && s.form <= 1 ? [0, 0, 1, 0] : [
-    s.form === 0 ? 1 : 0, s.form === 1 ? 1 : 0, s.form >= 2 && s.form <= 7 ? 1 : 0,
+    s.form === 0 ? 1 : 0, s.form === 1 ? 1 : 0, s.form >= 2 && s.form <= 7 || s.form >= 9 ? 1 : 0,
     s.form === 8 ? 1 : 0,
   ]);
   function pickSculpt(avoid) {
     return bagNext(bags.sculpt, SCULPT_IDS, rng, avoid);
   }
   function heroTo(f) {
-    if (f >= 2 && f <= 6) {
+    if (isEqForm(f)) {
       const cur = s.pqT >= 1 ? s.pqB : s.pqA;
       if (s.w[2] > 0.3) {
         s.pqA = cur;
-        s.pqB = f - 2;
+        s.pqB = eqIndex(f);
         s.pqT = 0;
       } else {
-        s.pqA = f - 2;
-        s.pqB = f - 2;
+        s.pqA = eqIndex(f);
+        s.pqB = eqIndex(f);
         s.pqT = 1;
       }
     }
@@ -208,7 +242,7 @@ export function createHeroPlan(seed) {
   heroTo(0);
   s.w = targets();
   s.gly = s.form === 7 ? 1 : 0;
-  s.pqA = s.pqB = Math.max(0, Math.min(4, s.form - 2));
+  s.pqA = s.pqB = eqIndex(s.form);
   s.pqT = 1;
   return {
     state: s,
@@ -366,12 +400,18 @@ export function createHeroState(seed) {
   const own = {
     bal: 0, hs: 2, hy: null, rotY: rng() * TAU, rotX: 0, rOff: 0, rTgt: 0, bdS: 1, bdA: 0,
     bar: -1, exB: -9, burst: 0, bursts: 0, beat: 0, lastTime: null, peakSeen: 0, pulse: 0,
+    // the section's presence and composition: its name and count, the draws (a share for
+    // the presence, an offset across and up in half frames, the distance factor), eased
+    sec: '', cnt: -1, pu: 0, tx: 0, ty: 0, tf: 1, pres: 1, ox: 0, oy: 0, of: 1,
   };
+  const dv = [0, 0, 0];
+  const basis = { right: null, up: null, forward: null, fov: 55, aspect: 1.6, size: 0 };
+  const view = { x: 0, y: 0, on: 1, r: 0 };
   const moments = [];
   const out = {
     pos: [0, 5, -20], hs: 2, rotX: 0, rotY: 0, tw: 0, bd: 0, ex: 0, kk: 0, sn: 0, ht: 0, hsd: 0,
     burst: 0, bursts: 0, swarmKick: 0, pulse: 0, lift: 0, section: 'build', energy: 0.3,
-    life: life.s,
+    life: life.s, show: 1, fit: 1, pres: 1,
   };
 
   return {
@@ -495,6 +535,23 @@ export function createHeroState(seed) {
       }
 
       // the size, the balance and the height
+      // the presence and the composition: a section draws whether the sphere is there (about
+      // half of them it is not: it fades out and in, never pops), where it stands (centred,
+      // off to a side or up and down) and how far; a still, a probe and Still show it whole
+      // and centred, Calm half as much
+      const sections = director?.sections ?? 0;
+      const still = (u.light ?? 1) <= 0.01;
+      const live = !rest && !snap && !still && director !== null;
+      if (section !== own.sec || sections !== own.cnt) {
+        drawComposition(own, seed, section, sections);
+      }
+      const away = live && own.pu < HERO.absent * (calm ? 0.5 : 1);
+      const cmp = live ? (calm ? 0.5 : 1) : 0;
+      const fadeK = live ? ease(dt, HERO.fadeRate) : 1;
+      own.pres += ((away ? 0 : 1) - own.pres) * fadeK;
+      own.ox += (own.tx * cmp - own.ox) * fadeK;
+      own.oy += (own.ty * cmp - own.oy) * fadeK;
+      own.of += (1 + (own.tf - 1) * cmp - own.of) * fadeK;
       const sizeBase = HERO.size[section] ?? HERO.size.build;
       const sizeT = calm ? clamp(sizeBase, 1.2, 2.4) : sizeBase;
       own.hs = snap || own.hy === null ? sizeT : own.hs + (sizeT - own.hs) * ease(sdt, 0.5);
@@ -505,9 +562,12 @@ export function createHeroState(seed) {
       const cz = cam.anchorZ ?? cam.z;
       const cy = cam.anchorY ?? cam.y;
       const az = cz - (15 + 4 * own.hs);
-      const hx = terrain.riverX(az);
+      // 0.43.0 2.1 hook: the hero keeps to the flight line
+      const hx = (terrain.flightX ?? terrain.riverX)(az);
       const gy = Math.max(terrain.height(hx, az), 0);
-      const hyT = Math.max(gy + 1.6 + hs * 1.25, cy * 0.35 + hs * 1.1 + 1.5)
+      // in a tube the anchor is the axis' height: the sphere floats on it, not on the tube's floor
+      const floor = Math.max(gy + 1.6 + hs * 1.25, cy * 0.35 + hs * 1.1 + 1.5);
+      const hyT = (terrain.tube ? cy - 1 : floor)
         + ((u.cent ?? 0.4) - 0.45) * hs * 1.8 + hs * 0.3;
       own.hy = own.hy === null || snap ? hyT : own.hy + (hyT - own.hy) * ease(dt, 1.2);
       const lean = own.bal * hs * 0.6;
@@ -542,6 +602,35 @@ export function createHeroState(seed) {
       pos[1] += cam.right[1] * side + cam.up[1] * rise - fwd[1] * pull;
       pos[2] += cam.right[2] * side + cam.up[2] * rise - fwd[2] * pull;
 
+      // the composition: off to a side, up or down, further along the view
+      if (own.ox !== 0 || own.oy !== 0 || own.of !== 1) {
+        const lx = own.ox * hw;
+        const ly = own.oy * hv;
+        const lf = dist * (own.of - 1);
+        pos[0] += cam.right[0] * lx + cam.up[0] * ly + fwd[0] * lf;
+        pos[1] += cam.right[1] * lx + cam.up[1] * ly + fwd[1] * lf;
+        pos[2] += cam.right[2] * lx + cam.up[2] * ly + fwd[2] * lf;
+      }
+      // the frame's edge: the disc is kept whole inside the frame (the body shrinks as it
+      // nears an edge and is gone by the time its centre leaves it), so it is never cut;
+      // clip y is up, as `heroScreen` reads it
+      dv[0] = pos[0] - cam.x;
+      dv[1] = pos[1] - cam.y;
+      dv[2] = pos[2] - cam.z;
+      basis.right = cam.right;
+      basis.up = cam.up;
+      basis.forward = cam.forward;
+      basis.fov = cam.fov;
+      basis.aspect = cam.aspect;
+      basis.size = hs * HERO.discK;
+      heroScreen(dv, basis, view);
+      let fit = 0;
+      if (view.on) {
+        const fx = view.r > 1e-6 ? ((1 - Math.abs(view.x)) * cam.aspect) / view.r : 1;
+        const fy = view.r > 1e-6 ? (1 - Math.abs(view.y)) / view.r : 1;
+        fit = clamp(Math.min(fx, fy), 0, 1);
+      }
+
       const bar = Math.floor(beat / 4);
       if (bar !== own.bar) {
         if (own.bar >= 0 && !calm && !snap) {
@@ -556,7 +645,10 @@ export function createHeroState(seed) {
       own.rotY += sdt * 0.2 * (1 + loud);
 
       out.pos = pos;
-      out.hs = hs;
+      out.fit = fit;
+      out.pres = own.pres;
+      out.show = own.pres * fit;
+      out.hs = Math.max(hs * out.show, 1e-4);
       out.rotY = own.rotY + own.rOff;
       out.rotX = 0.25 * Math.sin((u.time ?? 0) * 0.1);
       out.tw = (1.15 * E * Math.sin((TAU * beat) / 8)) * (calm ? 0.25 : 1);
@@ -600,7 +692,8 @@ export function eqTables(n, seed) {
 }
 
 /** The place of an EQ particle with keys `q` (`[u, random, parity, angle]`) on shape `k` (0
- * sphere, 1 torus, 2 cube, 3 helix, 4 spiral): the CPU mirror of the compute pass's shapes. */
+ * sphere, 1 torus, 2 cube, 3 helix, 4 spiral, 5 octahedron, 6 ringed ball, 7 hourglass, 8 wave
+ * sheet, 9 trefoil): the CPU mirror of the compute pass's shapes. */
 export function eqShape(k, q) {
   const [u, rn, parity, a] = q;
   const y = -1 + 2 * u;
@@ -625,10 +718,43 @@ export function eqShape(k, q) {
       const hr = 0.6 + (rn - 0.5) * 0.1;
       return [Math.cos(ha) * hr, y * 1.7, Math.sin(ha) * hr];
     }
-    default: {
+    case 4: {
       const sr = Math.sqrt(u) * 1.8;
       const sa = u * TAU * 7 + (Math.floor(rn * 3) * TAU) / 3 + sr * 0.6;
       return [Math.cos(sa) * sr, (rn - 0.5) * 0.1 * (1.9 - sr), Math.sin(sa) * sr];
+    }
+    case 5: {
+      const rr = Math.sqrt(Math.max(0, 1 - y * y));
+      const d = [Math.cos(a) * rr, y, Math.sin(a) * rr];
+      const k1 = 1.5 / (Math.abs(d[0]) + Math.abs(d[1]) + Math.abs(d[2]));
+      return [d[0] * k1, d[1] * k1, d[2] * k1];
+    }
+    case 6: {
+      if (parity < 0.5) {
+        const rr = Math.sqrt(Math.max(0, 1 - y * y));
+        return [Math.cos(a) * rr * 0.5, y * 0.5, Math.sin(a) * rr * 0.5];
+      }
+      const R = 1 + rn * 0.75;
+      return [Math.cos(a) * R, (fr(u * 37) - 0.5) * 0.05, Math.sin(a) * R];
+    }
+    case 7: {
+      const r = 0.1 + 0.95 * Math.abs(y);
+      return [Math.cos(a) * r, y * 1.4, Math.sin(a) * r];
+    }
+    case 8: {
+      const x = (rn * 2 - 1) * 1.6;
+      const z = (fr(u * 97) * 2 - 1) * 1.6;
+      return [x, 0.3 * Math.sin(x * 2.6) * Math.cos(z * 2.6), z];
+    }
+    default: {
+      const b = u * TAU;
+      const c = [
+        Math.sin(b) + 2 * Math.sin(2 * b), Math.cos(b) - 2 * Math.cos(2 * b), -Math.sin(3 * b),
+      ];
+      return [
+        c[0] * 0.36 + Math.cos(a) * 0.12, c[1] * 0.36 + Math.sin(a) * 0.12,
+        c[2] * 0.36 + (rn * 2 - 1) * 0.12,
+      ];
     }
   }
 }
@@ -866,7 +992,7 @@ export const heroLayer = (ctx) => {
   };
   const fog = (z) => S.exp(z.mul(h.fogD).mul(-0.4));
 
-  // ---- the sculpture's ten forms: each `(P, t, K) => vec4(place, colour parameter)`
+  // ---- the sculpture's fifteen forms: each `(P, t, K) => vec4(place, colour parameter)`
   const sph = (a, b) => {
     const th = a.mul(TAU);
     const c = float(1).sub(b.mul(2));
@@ -1020,21 +1146,75 @@ export const heroLayer = (ctx) => {
     o = o.add(hd.mul(S.dot(o, hd)).mul(1.8));
     return vec4(c.add(o.mul(0.55)), g.div(7).add(P.z.mul(0.1)));
   };
+  // a point on the Hopf fibration: the fibre through a quantised point of the sphere, projected
+  const hopf = (P, t, K) => {
+    const c = float(1).sub(S.floor(P.y.mul(14)).add(0.5).div(14).mul(2));
+    const phi = S.floor(P.x.mul(28)).add(0.5).div(28).mul(TAU);
+    const psi = P.z.mul(TAU).add(t.mul(0.2));
+    const ca = S.sqrt(S.max(float(0), c.add(1).mul(0.5)));
+    const sa = S.sqrt(S.max(float(0), float(1).sub(c).mul(0.5)));
+    const x4 = sa.mul(sin(psi.add(phi)));
+    const p = vec3(ca.mul(cos(psi)), ca.mul(sin(psi)), sa.mul(cos(psi.add(phi))))
+      .div(S.max(float(1).sub(x4), 0.18)).mul(K.x);
+    const fit = S.min(float(1), float(1.9).div(S.max(length(p), 0.01)));
+    return vec4(p.mul(fit), float(1).sub(c).mul(0.35).add(P.w.mul(0.1)));
+  };
+  const vortex = (P, t, K) => {
+    const hgt = P.x;
+    const r = hgt.mul(hgt).mul(1.55).add(0.12).mul(P.z.mul(0.4).add(0.8));
+    const a = P.y.mul(TAU).add(hgt.mul(K.x).mul(3)).add(t.mul(float(1.1).sub(hgt).mul(0.7)));
+    return vec4(
+      cos(a).mul(r), hgt.sub(0.5).mul(3.2), sin(a).mul(r), hgt.mul(0.8).add(P.w.mul(0.1)),
+    );
+  };
+  const orrery = (P, t, K) => {
+    const k = S.floor(P.w.mul(7));
+    const R = k.mul(0.23).add(0.45);
+    const tilt = k.mul(K.x).add(0.3);
+    const spin = t.mul(0.25).div(k.mul(0.4).add(0.5));
+    const onRing = (a, y0) => {
+      const x = cos(a).mul(R);
+      const z = sin(a).mul(R);
+      return vec3(
+        x, y0.mul(cos(tilt)).sub(z.mul(sin(tilt))), y0.mul(sin(tilt)).add(z.mul(cos(tilt))),
+      );
+    };
+    const ring = onRing(P.x.mul(TAU).add(spin), P.y.sub(0.5).mul(0.05));
+    const bead = onRing(k.mul(1.3).add(spin.mul(1.7)), float(0)).add(sph(P.x, P.y).mul(0.11));
+    return vec4(select(P.z.greaterThan(0.93), bead, ring), k.div(7).mul(0.8).add(0.1));
+  };
+  const nautilus = (P, t, K) => {
+    const a = P.x.mul(TAU).mul(K.x).add(t.mul(0.1));
+    const r = S.exp(P.x.sub(1).mul(2.64)).mul(1.7);
+    const psi = P.y.mul(TAU);
+    const c = r.mul(0.5).mul(P.z.mul(0.4).add(0.6));
+    const rad = vec3(cos(a), 0, sin(a));
+    const lift = sin(psi).mul(c).add(P.x.sub(0.5).mul(0.5));
+    const p = rad.mul(r.add(cos(psi).mul(c))).add(vec3(0, lift, 0));
+    return vec4(p, P.x.mul(0.8).add(P.z.mul(0.1)));
+  };
+  const ripples = (P, t, K) => {
+    const r = S.sqrt(P.x).mul(1.9);
+    const a = P.y.mul(TAU);
+    const y = sin(r.mul(K.x).mul(2.2).sub(t.mul(1.1))).mul(S.exp(r.mul(-0.4))).mul(0.3)
+      .add(sin(a.mul(K.y).add(t.mul(0.5))).mul(r).mul(0.05));
+    return vec4(cos(a).mul(r), y, sin(a).mul(r), r.mul(0.3).add(P.z.mul(0.1)));
+  };
   const forms = [knot, gyroid, galaxy, lotus, lissajous, superformula, helix, moebius, nova,
-    swarmForm];
-  /** The form numbered `k` (a node): an `If` chain over the ten. */
+    swarmForm, hopf, vortex, orrery, nautilus, ripples];
+  /** The form numbered `k` (a node): an `If` chain over the fifteen. */
   const shape = (k, P, t, K) => {
     const out = vec4(0).toVar();
     let chain = S.If(k.lessThan(0.5), () => {
       out.assign(forms[0](P, t, K));
     });
-    for (let n = 1; n < 9; n++) {
+    for (let n = 1; n < forms.length - 1; n++) {
       chain = chain.ElseIf(k.lessThan(n + 0.5), () => {
         out.assign(forms[n](P, t, K));
       });
     }
     chain.Else(() => {
-      out.assign(forms[9](P, t, K));
+      out.assign(forms[forms.length - 1](P, t, K));
     });
     return out;
   };
@@ -1060,7 +1240,7 @@ export const heroLayer = (ctx) => {
     return vec4(p.mul(swell), res.w);
   };
 
-  // ---- the EQ forms' place: five shapes morphing, the spectrum pushing, the deform
+  // ---- the EQ forms' place: ten shapes morphing, the spectrum pushing, the deform
   // a pass names at most four buffers: on WebGL2 every storage buffer a pass touches is a
   // transform feedback output, and four is the most a context gives
   const eqBufs = {
@@ -1109,8 +1289,38 @@ export const heroLayer = (ctx) => {
       const spiral = vec3(
         cos(sa).mul(sr), rn.sub(0.5).mul(0.1).mul(float(1.9).sub(sr)), sin(sa).mul(sr),
       );
-      return select(k.lessThan(0.5), sphere, select(k.lessThan(1.5), torus,
-        select(k.lessThan(2.5), cube, select(k.lessThan(3.5), helixPos, spiral))));
+      const out = vec3(0).toVar();
+      let chain = S.If(k.lessThan(4.5), () => {
+        out.assign(select(k.lessThan(0.5), sphere, select(k.lessThan(1.5), torus,
+          select(k.lessThan(2.5), cube, select(k.lessThan(3.5), helixPos, spiral)))));
+      });
+      // the five later shapes, each in its own branch of the chain (the passes run only
+      // while a form shows; a skipped branch still costs per particle)
+      chain = chain.ElseIf(k.lessThan(5.5), () => {
+        const d = vec3(cos(ang).mul(rr), y, sin(ang).mul(rr));
+        out.assign(d.mul(float(1.5).div(S.abs(d.x).add(S.abs(d.y)).add(S.abs(d.z)))));
+      }).ElseIf(k.lessThan(6.5), () => {
+        const ring = vec3(
+          cos(ang).mul(rn.mul(0.75).add(1)), S.fract(u0.mul(37)).sub(0.5).mul(0.05),
+          sin(ang).mul(rn.mul(0.75).add(1)),
+        );
+        out.assign(select(par.lessThan(0.5), sphere.mul(0.4), ring));
+      }).ElseIf(k.lessThan(7.5), () => {
+        const r = S.abs(y).mul(0.95).add(0.1);
+        out.assign(vec3(cos(ang).mul(r), y.mul(1.4), sin(ang).mul(r)));
+      }).ElseIf(k.lessThan(8.5), () => {
+        const x = rn.mul(2).sub(1).mul(1.6);
+        const z = S.fract(u0.mul(97)).mul(2).sub(1).mul(1.6);
+        out.assign(vec3(x, sin(x.mul(2.6)).mul(cos(z.mul(2.6))).mul(0.3), z));
+      }).Else(() => {
+        const b = u0.mul(TAU);
+        const c = vec3(
+          sin(b).add(sin(b.mul(2)).mul(2)), cos(b).sub(cos(b.mul(2)).mul(2)),
+          sin(b.mul(3)).negate(),
+        ).mul(0.36);
+        out.assign(c.add(vec3(cos(ang).mul(0.12), sin(ang).mul(0.12), rn.mul(2).sub(1).mul(0.12))));
+      });
+      return out;
     };
     const pick = shapeOf;
     const t0 = sclamp(h.pqT.mul(1.7).sub(q.y.mul(0.7)), 0, 1);
@@ -1528,7 +1738,9 @@ export const heroLayer = (ctx) => {
       // the budget's hero rung sheds the children (the last ones first), not the split
       const shown = q >= 0.99 ? KID_MAX : q >= 0.5 ? 3 : 2;
       kids.geometry.setDrawRange(0, kids.geometry.userData.per * Math.min(lf.n, shown));
-      kids.visible = lf.kidMix > 0.01 && lf.n > 0;
+      // the presence and the frame's edge: a sphere that is away (or out of frame) draws nothing
+      const seen = live.show > 0.02;
+      kids.visible = seen && lf.kidMix > 0.01 && lf.n > 0;
       h.lev.value = clamp((uu.loud ?? 0) * 0.8 + (uu.bass ?? 0) * 0.5);
       h.gly.value = plan.gly;
       h.pqA.value = plan.pqA;
@@ -1594,8 +1806,8 @@ export const heroLayer = (ctx) => {
       h.rw.value = plan.rw;
       h.rcw.value = plan.rcw;
       h.sw.value = plan.sw;
-      ring.visible = plan.rw + plan.rcw > 0.01;
-      scope.visible = plan.sw > 0.01;
+      ring.visible = seen && plan.rw + plan.rcw > 0.01;
+      scope.visible = seen && plan.sw > 0.01;
       h.res.value.set(height * cam.aspect, height);
       {
         const want = frame.placement ?? frame.director?.scope ?? 'above';
@@ -1621,11 +1833,11 @@ export const heroLayer = (ctx) => {
           ribbonC.needsUpdate = true;
         }
       }
-      lattice.visible = w[0] > 0.01;
-      halo.visible = w[0] + w[1] > 0.01;
-      ico.visible = w[1] > 0.01;
-      eqSprite.visible = w[2] > 0.01;
-      scSprite.visible = w[3] > 0.01;
+      lattice.visible = seen && w[0] > 0.01;
+      halo.visible = seen && w[0] + w[1] > 0.01;
+      ico.visible = seen && w[1] > 0.01;
+      eqSprite.visible = seen && w[2] > 0.01;
+      scSprite.visible = seen && w[3] > 0.01;
       eqSprite.count = drawn.eq;
       scSprite.count = drawn.sculpt;
       const r = ctx.gpu?.renderer;

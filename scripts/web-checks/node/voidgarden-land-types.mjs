@@ -8,12 +8,17 @@
 // crossfeed cue reaches the land; `?vg-debug=land:<type>` and `morph:1`. Run: node voidgarden-land-types.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
-import { LANDS, createTerrain, landOfWord } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import {
-  FORCED_S, LAND_WORDS, MORPH_AMOUNT, MORPH_GAP_S, MORPH_Q, MORPH_STEP_QUANTA, askedLand, createMorph, createWall, leanOf,
+  ARCHETYPES, LANDS, archOfWord, createTerrain, formOfWord, landOfWord,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { CELL_CLEAR } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-types.js';
+import {
+  ARCH_WORDS, FORCED_S, LAND_WORDS, MORPH_AMOUNT, MORPH_GAP_S, MORPH_Q, MORPH_STEP_QUANTA, askedArch, askedLand, createMorph, createWall, leanOf,
   targetOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-morph.js';
+import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 
 let n = 0;
@@ -35,7 +40,7 @@ const sample = (t, oct = 5) => {
 const meanDiff = (a, b) => a.reduce((s, v, i) => s + Math.abs(v - b[i]), 0) / a.length;
 
 ok('the land table and the debug words agree, one per type', () => {
-  assert.equal(LANDS.length, 10);
+  assert.equal(LANDS.length, 18);
   assert.deepEqual(LANDS.map((l) => l.word), [...LAND_WORDS]);
   LAND_WORDS.forEach((w, i) => assert.equal(landOfWord(w), i));
   assert.equal(landOfWord('nope'), -1);
@@ -57,12 +62,12 @@ ok('a land type is a function of the seed and the world: the same seed draws the
   const distinct = new Set();
   for (let seed = 0; seed < 40; seed++) distinct.add(chain(seed).join(','));
   assert.ok(distinct.size >= 38, `${distinct.size} different chains over 40 seeds`);
-  // the archetypes a seed draws are untouched by the land stream
+  // the archetypes the bag draws are untouched by the land stream
   const a = createTerrain(9);
   const b = createTerrain(9, { lands: false });
   for (let m = 0; m < 12; m++) {
-    assert.equal(a.entry(m).arch, b.entry(m).arch);
-    assert.equal(a.entry(m).flora, b.entry(m).flora);
+    assert.equal(a.entry(m).archBase, b.entry(m).arch);
+    assert.equal(a.entry(m).floraBase, b.entry(m).floraBase);
   }
   // no non-plain type twice in a row
   for (let seed = 0; seed < 60; seed++) {
@@ -127,6 +132,271 @@ ok('blocks step in squares and islands rise from the water as plateaus', () => {
   const hs = sample(isle);
   assert.ok(Math.max(...hs) > 14, `an island stands high: ${Math.max(...hs)}`);
   assert.ok(hs.filter((v) => v < 0.3).length > hs.length * 0.2, 'and water lies round them');
+});
+
+const NEW_WORDS = ['crater', 'crystal', 'coral', 'lava', 'salt', 'city', 'voxel', 'ribbon'];
+const OLD_COUNT = 10;
+
+ok('old seeds keep their old picks: the old stream is untouched, new types only substitute', () => {
+  const chain = (seed, opt) => {
+    const t = createTerrain(seed, opt);
+    return Array.from({ length: 40 }, (_, m) => t.entry(m).land);
+  };
+  const old = [];
+  for (let s = 0; s < 40; s++) old.push(chain(s, { newTypes: false }).join(','));
+  // the digest of the picks of seeds 0..39 as the ten-type table drew them
+  assert.equal(createHash('sha256').update(old.join('|')).digest('hex').slice(0, 16), 'fc37b9e69f7581b6');
+  let kept = 0;
+  let swapped = 0;
+  for (let s = 0; s < 40; s++) {
+    const now = chain(s, {});
+    const was = chain(s, { newTypes: false });
+    now.forEach((id, m) => {
+      if (id < OLD_COUNT) { assert.equal(id, was[m], `seed ${s} world ${m} keeps its pick`); kept++; } else swapped++;
+    });
+  }
+  assert.ok(kept > 600 && swapped > 400, `${kept} kept, ${swapped} new`);
+});
+
+ok('the archetypes 10 -> 16: the ten are drawn as before, a world takes a later one from a stream of its own', () => {
+  assert.equal(ARCHETYPES.length, 16);
+  const rows = (seed, opt) => {
+    const t = createTerrain(seed, opt);
+    return Array.from({ length: 40 }, (_, m) => t.entry(m));
+  };
+  // the digest of seeds 0..39's archetypes, coast sides and flora as the ten archetypes drew them
+  const old = [];
+  for (let s = 0; s < 40; s++) {
+    old.push(rows(s, { newTypes: false }).map((e) => `${e.arch}${e.b[1]}${e.flora}`).join(','));
+  }
+  assert.equal(createHash('sha256').update(old.join('|')).digest('hex').slice(0, 16), 'd6f99049f0f8e58a');
+  const seen = new Array(ARCHETYPES.length).fill(0);
+  for (let s = 0; s < 120; s++) {
+    const now = rows(s, {});
+    const was = rows(s, { newTypes: false });
+    now.forEach((e, m) => {
+      seen[e.arch]++;
+      assert.equal(e.archBase, was[m].arch, `seed ${s} world ${m}: the bag's pick`);
+      assert.equal(e.flora, was[m].flora, `seed ${s} world ${m}: the flora`);
+      if (e.arch < 10) assert.deepEqual([e.arch, e.b[1]], [was[m].arch, was[m].b[1]], `seed ${s} world ${m} kept`);
+      else assert.ok(['a', 'b', 'c'].every((k) => e[k].every(Number.isFinite)), 'a later row');
+      if (m >= 2) assert.notEqual(e.arch, now[m - 1].arch, `seed ${s} world ${m}: one archetype twice`);
+    });
+    assert.equal(now[0].arch, now[1].arch, 'the first two entries are one world');
+  }
+  seen.forEach((c, id) => assert.ok(c > 150, `archetype ${ARCHETYPES[id].name}: ${c}`));
+  const names = new Set();
+  for (let s = 0; s < 400; s++) names.add(kindsOf(s).archetype);
+  for (const A of ARCHETYPES.slice(10)) assert.ok(names.has(A.name), `kindsOf sees ${A.name}`);
+  // each later row is a row of the terms there are: the same four numbers in a, b and c, in the ranges the
+  // ten span (no new term, no new cost)
+  for (const A of ARCHETYPES.slice(10)) {
+    for (const k of ['a', 'b', 'c']) {
+      assert.equal(A[k].length, 4);
+      A[k].forEach((v, i) => {
+        const span = ARCHETYPES.slice(0, 10).map((o) => o[k][i]);
+        assert.ok(v >= Math.min(...span) && v <= Math.max(...span), `${A.name} ${k}${i} ${v}`);
+      });
+    }
+  }
+});
+
+ok('the new land words exist in order after the old ten, and kindsOf names them', () => {
+  assert.deepEqual([...LAND_WORDS].slice(OLD_COUNT), NEW_WORDS);
+  const names = new Set();
+  for (let s = 0; s < 400; s++) names.add(kindsOf(s).land);
+  for (const w of NEW_WORDS) assert.ok(names.has(LANDS[landOfWord(w)].name), `kindsOf sees ${w}`);
+});
+
+ok('each new type shapes the ground in its own way', () => {
+  // on the river-follow form (the valley's walls): on plains the cell types fade at the plains' wall height (a
+  // look-run item), so their shapes are measured where they stand in full
+  const stats = (word, seed = 3) => {
+    const t = createTerrain(seed, { forceForm: 0, forceLand: landOfWord(word) });
+    const hs = [];
+    for (let m = 1; m < 4; m++) for (let k = -400; k <= 400; k += 4) {
+      const z = -m * 1800 + k;
+      for (let dx = 60; dx <= 260; dx += 5) hs.push(t.height(t.riverX(z) + dx, z, 5));
+    }
+    return hs;
+  };
+  const plain = stats('plain');
+  const lo = (a) => Math.min(...a);
+  const hi = (a) => Math.max(...a);
+  const sd = (a) => {
+    const m = a.reduce((x, y) => x + y, 0) / a.length;
+    return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / a.length);
+  };
+  for (const w of NEW_WORDS) {
+    const hs = stats(w);
+    assert.ok(hs.every(Number.isFinite), `${w} finite`);
+    assert.ok(lo(hs) > -20 && hi(hs) < 120, `${w} in range ${lo(hs)} ${hi(hs)}`);
+    assert.ok(meanDiff(hs, plain) > 0.4, `${w} reshapes the height: ${meanDiff(hs, plain)}`);
+  }
+  assert.ok(Math.min(...stats('crater').map((v, i) => v - plain[i])) < -5, 'craters cut bowls');
+  assert.ok(Math.max(...stats('crystal').map((v, i) => v - plain[i])) > 8, 'crystals spike above the ground');
+  assert.ok(Math.max(...stats('coral').map((v, i) => v - plain[i])) > 3, 'coral domes rise above the ground');
+  assert.ok(sd(stats('salt')) < sd(plain) * 0.6, 'salt flats are flat');
+  assert.ok(sd(stats('lava')) < sd(plain) * 0.8, 'lava fields are flat plates');
+  assert.ok(sd(stats('ribbon')) > 1, 'ribbons ripple');
+  // a city block is flat on top: two points of one cell away from the streets read the same height
+  const city = createTerrain(5, { forceLand: landOfWord('city') });
+  let flat = 0;
+  for (let i = 0; i < 80; i++) {
+    const z = -3 * 1800 + 400 + i * 3.7;
+    const x = city.riverX(z) + 90 + (i % 7) * 11.3;
+    const sz = city.params.ter2[2];
+    const cx = (Math.floor(x / 7.7 + sz * 0.37) + 0.5 - sz * 0.37) * 7.7;
+    const cz = (Math.floor(z / 7.7 + sz * 0.53) + 0.5 - sz * 0.53) * 7.7;
+    if (Math.abs(city.height(cx - 1, cz - 1, 5) - city.height(cx + 1, cz + 1, 5)) < 1e-6) flat++;
+  }
+  assert.ok(flat > 50, `city blocks are flat on top: ${flat} of 80`);
+});
+
+ok('each new type reads as its own land: over half the look\'s view moves by over a unit from plain', () => {
+  // on the river-follow form, as the case above (seeds 7 and 3 draw plains, where the cell types fade)
+  for (const seed of [7, 3]) {
+    const plain = createTerrain(seed, { forceForm: 0, forceLand: 0 });
+    for (const w of NEW_WORDS) {
+      const t = createTerrain(seed, { forceForm: 0, forceLand: landOfWord(w) });
+      let n = 0;
+      let moved = 0;
+      // the view of the look's camera: a world's middle, 120 units either side of the river
+      for (let z = -1500; z <= -1230; z += 3) {
+        for (let dx = -120; dx <= 120; dx += 3) {
+          const x = t.riverX(z) + dx;
+          n++;
+          if (Math.abs(t.height(x, z, 5) - plain.height(x, z, 5)) > 1) moved++;
+        }
+      }
+      assert.ok(moved / n > 0.5, `seed ${seed} ${w}: ${((moved / n) * 100).toFixed(0)} % moved`);
+    }
+  }
+});
+
+ok('no cell stands by the flight line, where the camera passes; they stand in full away from it', () => {
+  // the flight line leaves the river on the offset and away forms: the cells clear the line, not the channel
+  for (const form of ['follow', 'offset', 'away']) {
+    for (const w of NEW_WORDS) {
+      const forceForm = formOfWord(form);
+      const t = createTerrain(4, { forceForm, forceLand: landOfWord(w) });
+      const plain = createTerrain(4, { forceForm, forceLand: 0 });
+      let near = 0;
+      let far = 0;
+      for (let z = -3000; z <= -1000; z += 2.5) {
+        for (const dx of [-CELL_CLEAR[0], -CELL_CLEAR[0] / 2, 0, CELL_CLEAR[0] / 2, CELL_CLEAR[0]]) {
+          const x = t.flightX(z) + dx;
+          near = Math.max(near, Math.abs(t.height(x, z, 5) - plain.height(x, z, 5)));
+        }
+        const x = t.flightX(z) + 80;
+        far = Math.max(far, Math.abs(t.height(x, z, 5) - plain.height(x, z, 5)));
+      }
+      assert.ok(near < 1e-9, `${form} ${w}: nothing within ${CELL_CLEAR[0]} units of the line: ${near}`);
+      assert.ok(far > 2, `${form} ${w}: the cells stand away from it: ${far}`);
+    }
+  }
+});
+
+// ---------------------------------------------------------------- the cost
+// real three nodes on a renderer that records each pass: the cache's drawing and its target
+const T = await import('../../../bins/svolderd/web/themes/voidgarden/vendor/three.webgpu.js');
+const S = await import('../../../bins/svolderd/web/themes/voidgarden/vendor/three.tsl.js');
+const { terrainNodes } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/land.js');
+const { createLandCache } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/land-cache.js');
+const { shading } = await import('../../../bins/svolderd/web/themes/voidgarden/layers/sky.js');
+
+const recorded = () => {
+  const passes = [];
+  let target = null;
+  const renderer = {
+    autoClear: true,
+    backend: {},
+    getRenderTarget: () => target,
+    setRenderTarget: (rt) => { target = rt; },
+    render: (mesh) => passes.push({ mesh, target, size: target.viewport.z * target.viewport.w }),
+  };
+  const ctx = { T, S, gpu: { renderer }, caps: { tier: 'webgpu', floatTargets: true }, u: {} };
+  ctx.lib = { uniformBlock: () => ({}) };
+  const nodes = terrainNodes(ctx);
+  return { cache: createLandCache(ctx, nodes, shading(ctx)), passes, nodes };
+};
+/** Whether level `L`'s four worlds hold a cell type (what its drawing must then take). */
+const cellsIn = (L) => L.worlds.some((w) => ['e', 'f'].some((k) => {
+  const v = w[k].value;
+  return v.x + v.y + v.z + v.w > 0;
+}));
+
+ok('the cache draws a level with the cell block only while one of its four worlds has a cell type', () => {
+  const fly = (terrain, z0, frames) => {
+    const { cache, passes } = recorded();
+    const variants = { cells: 0, plain: 0 };
+    for (let f = 0; f <= frames; f++) {
+      const z = z0 - f * 9;
+      passes.length = 0;
+      cache.update({ cam: { x: terrain.riverX(z), y: 9, z, lookX: terrain.riverX(z), lookY: 4, lookZ: z - 34 } },
+        terrain);
+      for (const p of passes) {
+        const L = cache.levels.find((l) => l.rts.includes(p.target));
+        const i = L.rts.indexOf(p.target);
+        if (i === 2 || p.size === 1) continue;
+        assert.equal(p.mesh.userData.cells, cellsIn(L), `level ${L.k} drawing ${i} at z ${z}`);
+        variants[p.mesh.userData.cells ? 'cells' : 'plain']++;
+      }
+    }
+    return variants;
+  };
+  const plain = fly(createTerrain(7, { newTypes: false }), -100, 120);
+  assert.ok(plain.plain > 0 && plain.cells === 0, `no cell world, no cell block: ${JSON.stringify(plain)}`);
+  const crystal = fly(createTerrain(7, { forceLand: landOfWord('crystal') }), -100, 60);
+  assert.ok(crystal.cells > 0 && crystal.plain === 0, `crystal: ${JSON.stringify(crystal)}`);
+  // a seed of both: across its flips both drawings serve
+  const mixed = fly(createTerrain(7), -100, 900);
+  assert.ok(mixed.cells > 0 && mixed.plain > 0, `seed 7: ${JSON.stringify(mixed)}`);
+});
+
+ok('the cache is keyed on the chain of worlds: another chain of a seed is drawn anew, a rebuild kept', () => {
+  const { cache } = recorded();
+  const at = (t) => ({ cam: { x: t.riverX(-1200), y: 9, z: -1200, lookX: t.riverX(-1234), lookY: 4, lookZ: -1234 } });
+  const plain = createTerrain(7, { forceLand: 0 });
+  cache.update(at(plain), plain);
+  const s0 = cache.stats().sync;
+  cache.update(at(plain), createTerrain(7, { forceLand: 0 }));
+  assert.equal(cache.stats().sync, s0, 'a rebuilt terrain of the same chain keeps its tiles');
+  const crystal = createTerrain(7, { forceLand: landOfWord('crystal') });
+  cache.update(at(crystal), crystal);
+  assert.equal(cache.stats().sync, s0 + 5, 'another chain of the seed: every level drawn anew');
+  // another ground form of the seed moves the channel and the dry valley: its tiles are its own
+  const away = createTerrain(7, { forceForm: formOfWord('away'), forceLand: landOfWord('crystal') });
+  assert.notEqual(away.key, crystal.key);
+  cache.update(at(away), away);
+  assert.equal(cache.stats().sync, s0 + 10, 'another form of the seed: every level drawn anew');
+});
+
+ok('both drawings of a level are drawn once when the land is built (their shaders compile then, not at a flip)', () => {
+  const { cache, passes } = recorded();
+  const t = createTerrain(7, { newTypes: false });
+  cache.update({ cam: { x: t.riverX(-100), y: 9, z: -100, lookX: t.riverX(-100), lookY: 4, lookZ: -134 } }, t);
+  for (const L of cache.levels) {
+    for (const i of [0, 1]) {
+      const warm = passes.filter((p) => p.target === L.rts[i] && p.size === 1).map((p) => p.mesh.userData.cells);
+      assert.deepEqual(warm.sort(), [false, true], `level ${L.k} drawing ${i}`);
+    }
+  }
+});
+
+ok('the ring vertices\' low height and the cloud sea read the terrain without the cell block', () => {
+  const { nodes } = recorded();
+  assert.notEqual(nodes.height(3, { cells: false }), nodes.height(3), 'two functions');
+  assert.equal(nodes.height(3, { cells: false }), nodes.height(3, { cells: false }), 'each built once');
+  assert.equal(nodes.height(3), nodes.height(3));
+  const strip = (rel) => here(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const land = strip('../../../bins/svolderd/web/themes/voidgarden/layers/land.js');
+  assert.match(land, /const hLow = nodes\.height\(3, \{ cells: false \}\)/);
+  assert.match(strip('../../../bins/svolderd/web/themes/voidgarden/worlds/sky.js'),
+    /const hLow = ctx\.land\.nodes\.height\(3, \{ cells: false \}\)/);
+  // the mirror's shapes make no function per call
+  const shaped = land.slice(land.indexOf('function shaped('), land.indexOf('function blendAt('));
+  assert.ok(shaped.length > 100 && !/=>/.test(shaped), 'no closure in the mirror\'s shaped()');
 });
 
 // ---------------------------------------------------------------- the drift
@@ -373,6 +643,30 @@ ok('?vg-debug=land:<type> and morph:1 are words of the address', () => {
   assert.deepEqual(askedLand('?vg-debug=nosky'), { land: null, morph: false });
   assert.deepEqual(askedLand(''), { land: null, morph: false });
   assert.equal(debugOf(''), null);
+});
+
+ok('?vg-debug=arch:<name> keeps one of the sixteen archetypes in every world, the seed\'s other draws kept', () => {
+  assert.equal(ARCH_WORDS.length, ARCHETYPES.length);
+  assert.equal(new Set(ARCH_WORDS).size, ARCH_WORDS.length);
+  for (const [id, w] of ARCH_WORDS.entries()) {
+    assert.deepEqual(debugOf(`?vg-debug=arch:${w}`).unknown, [], w);
+    assert.equal(askedArch(`?vg-debug=arch:${w},land:dunes`), w);
+    assert.equal(archOfWord(w), id);
+    for (const seed of [7, 3]) {
+      const t = createTerrain(seed, { forceArch: id });
+      const free = createTerrain(seed);
+      for (let m = 0; m < 24; m++) {
+        assert.equal(t.entry(m).arch, id, `${w} seed ${seed} world ${m}`);
+        assert.equal(t.entry(m).name, ARCHETYPES[id].name);
+        assert.equal(t.entry(m).land, free.entry(m).land, `${w}: the land types are the seed's`);
+        assert.equal(t.entry(m).flora, free.entry(m).flora, `${w}: the trees are the seed's`);
+      }
+      assert.notEqual(t.key, free.key, 'the forced archetype has tiles of its own');
+    }
+  }
+  assert.deepEqual(debugOf('?vg-debug=arch:swamp').unknown, ['arch:swamp']);
+  assert.equal(askedArch('?vg-debug=arch:swamp'), null);
+  assert.equal(askedArch(''), null);
 });
 
 console.log(`voidgarden-land-types.mjs: ${n} passed`);

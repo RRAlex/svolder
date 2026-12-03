@@ -16,7 +16,7 @@
 //                                 one on, as `?vg-debug=lens:ikeda,shape:ring` does),
 //                                 `setEffectsOff(names)` and `post` for the checks. The frame it is
 //                                 handed carries the director's `events`, `director`, `section`,
-//                                 `cues`.
+//                                 `cues`, and the live VJ's `V` as `vj` (none: neutral).
 
 import { ASKED } from '../debug.js';
 import {
@@ -140,6 +140,7 @@ export const postLayer = (ctx) => {
   const post = createPost({
     T, S, lib, u, scene, camera, renderer: gpu.renderer,
   });
+  ctx.held = post.held; // 0.43.0 3.5 hook (the objects layer's TV sets read the held frame)
   const accents = createAccents();
   const lens = createLens();
   const mix = createMix();
@@ -148,7 +149,7 @@ export const postLayer = (ctx) => {
   // the lens director's input, one object for every frame (nothing per frame allocates)
   const lensIn = {
     section: 'build', bpm: 120, energy: 0.5, flat: 0.2, flux: 0, entered: false, bar: false,
-    calm: false, mute: false, kick: 0, sphere: null,
+    calm: false, mute: false, kick: 0, sphere: null, vj: null, events: null, rung: 3,
   };
   const seen = { peak: 0 };
   const signal = { vhs: 0, block: 0, sort: 0 };
@@ -158,6 +159,12 @@ export const postLayer = (ctx) => {
   ctx.render = () => {
     if (object.visible) post.render();
     else gpu.render(scene, camera);
+  };
+  // the world's post hook (worlds/index.js `ctx.world.post`): the runtime tells the chain after a world's build
+  ctx.chain = { // 0.43.0 2.1 hook
+    applyWorld: () => post.setWorld(ctx.world?.post ?? null),
+    /** The lenses the last frame drew at once (slot 1 and the extra slots with a strength). */
+    get lenses() { return post.lensesDrawn; },
   };
 
   return {
@@ -176,6 +183,7 @@ export const postLayer = (ctx) => {
       accents.reset();
       lens.reset(seed);
       if (ASKED?.force) lens.force(ASKED.force.style, ASKED.force.shape, ASKED.force.pure);
+      lens.want(ASKED?.lenses ?? 0); // 0.43.0 3.2 hook
       mix.reset();
       seen.peak = 0;
       Object.assign(signal, { vhs: 0, block: 0, sort: 0 });
@@ -239,6 +247,9 @@ export const postLayer = (ctx) => {
       lensIn.mute = (frame.cues?.mute ?? rig.frost > 0.5) || Boolean(frame.cues?.pause);
       lensIn.kick = groove.kick;
       lensIn.sphere = placed;
+      lensIn.vj = frame.vj ?? null; // 0.43.0 1.7 hook
+      lensIn.events = events; // 0.43.0 1.7 hook
+      lensIn.rung = budget?.lenses ?? 3;
       lens.step(dt, lensIn);
       levels = levelsOf({
         u: rig,
@@ -247,6 +258,8 @@ export const postLayer = (ctx) => {
         accents: accents.levels(),
         signal,
         lens: lens.state,
+        lenses: lens.slots ?? null, // 0.43.0 3.1 hook (slots 2 and 3, filled by the lens director)
+        lensRung: lens.drawRung(budget?.lenses ?? 3),
         budget: budget ?? { grit: true, bloom2: true },
         calm,
         off,
@@ -258,6 +271,9 @@ export const postLayer = (ctx) => {
       const bh = ctx.lensHole;
       post.uniforms.hole.r.value = bh?.on ? bh.r : 0;
       if (bh?.on) post.uniforms.hole.c.value.set(bh.x, bh.y);
+      // the live VJ's state (a still, or a frame of a seed, carries none: neutral) and the drift level
+      post.setDrift(budget?.drift ?? 1);
+      post.setVj(frame.vj ?? null, frame, ctx.beacons); // 0.43.0 1.4 hook
       post.update(levels, accents.seed);
       post.setHistory(Boolean(budget?.grit ?? true) && !off.has('mosh'));
       post.setBloom2(Boolean(budget?.bloom2 ?? true) && !off.has('halation'));
@@ -270,6 +286,7 @@ export const postLayer = (ctx) => {
     },
     dispose() {
       ctx.render = null;
+      ctx.chain = null; // 0.43.0 2.1 hook
       post.dispose();
     },
   };

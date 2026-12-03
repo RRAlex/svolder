@@ -1175,25 +1175,40 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   loudness and fades. They go with the effects when the scene has to give up detail.
 - **Genre.** When the player gives the track's genre, it shows as a faint mist that drifts apart once
   a track, and the TUI's Now playing row names it after the title and artist.
-- **Lenses.** For a few bars at a time, then a rest, the picture is seen through one of fifteen styles
+- **Lenses.** For a few bars at a time, then a rest, the picture is seen through one to three of thirty styles
   (Ikeda, thermal, dither, glyphs, kaleidoscope, mirror, split, CRT, sort, slit-scan, posterize, toon,
-  halftone, fisheye, shatter) cut to one of nine shapes (a ring or a sphere round the sphere, a circle,
-  triangle, hexagon, band, blob, the side strips or the whole frame). A full-frame lens lasts one bar. A
+  halftone, fisheye, shatter, trails, liquid, melt, rain, tear, voronoi, neon, infrared, tunnel, echo, mosaic,
+  ripple, emboss, duotone, swirl) cut to one of fourteen shapes (a ring or a sphere round the sphere, a circle,
+  triangle, hexagon, band, blob, the side strips, the whole frame, a spiral, a star, a diagonal, concentric
+  rings or a letterbox). A full-frame lens lasts one bar. A
   noisy, dense track calls up Ikeda often and a drop may make it the harsh black-and-white kind, half
   see-through; a quiet track gets the soft styles. None on Calm, when muted or paused.
 - **The land.** Each world takes one of ten land types (plain, dunes, terraces, canyon, ice shelves,
   floating islands, blocks, wireframe, contour lines, a field of glyphs), and the song's sections slowly
   morph it (ridges, flooding, steps, a shift); the cliffs take a new colour of the palette each section.
-- **Camera shots.** Skim, aerial (up to 60 units), orbit, dolly, roll and track, each chosen from the
-  song, the section and the loudness, never on a clock; a peak shakes the frame. Cuts (a whip, a
-  top-down view, a punch-in) and the shake are for Full only; a drag swings the camera over a shot.
+- **Camera shots.** Skim, aerial (up to 60 units), orbit, dolly, roll, track, crane, spiral, handheld,
+  chase, dutch, race (low and fast along the line, speeding up on a drop) and slalom (weaving from side
+  to side), each chosen from the song, the section and the loudness, never on a clock; a peak shakes the
+  frame. The lens follows the part: wide (90 to 110 degrees) on a drop, a telephoto (25 to 35) on a
+  break, a small breathe on a strong beat and now and then a dolly zoom (the background stretches while
+  the sphere holds). Cuts (a whip, a top-down view, a punch-in) and the shake are for Full only; a drag
+  swings the camera over a shot. Inside a tunnel the camera roams the tube and looks down it. The
+  sphere is away for about half of the sections, off centre in some and small and far in others, and
+  always whole in the frame or out of it.
 - **The river's light.** One of four patterns for each section (chase, strobe, spread, ripples), the
   colour following the kick, the snare or the hats. No strobe on Calm and half strength.
-- **Objects.** At the music's moments one to three at a time appear from a set of seventeen: moon,
-  planet, stars, a black hole that pulls the picture round it, a comet; fire, smoke, embers; lanterns, a
-  flock, kites, jellyfish; a Lissajous figure, a mobile, a sculpture; a bike that overtakes you and a
-  tower of scrolling code. Each song favours two or three kinds, and a kind rests 26 s
-  before it returns. They are the first to go when the scene has to give up detail.
+- **Objects.** At the music's moments one to three at a time appear from a set of forty-three kinds in six groups:
+  sky (moon, planet, stars, black hole, comet, asteroids, ringed giant, station, meteors, eclipse, eclipse to black
+  hole), fire (fire, smoke, embers, fireworks, fountains, geysers, torches), flyers (lanterns, flock, kites,
+  jellyfish, drones, fireflies, mantas, paper planes, balloons), art (Lissajous, mobile, sculpture, gyroscope,
+  monolith, polyhedra, dancers, speakers), light show (lasers, searchlights, mirror ball, LED wall) and film
+  (a bike that overtakes you, a tower of scrolling code, a retro car, floating TV sets). Each song favours two or
+  three kinds, each world favours its own groups, and a kind rests 26 s before it returns. The names `obj:` takes are
+  the kinds' ids: `moon`, `planet`, `stars`, `blackhole`, `comet`, `fire`, `smoke`, `embers`, `lanterns`, `flock`,
+  `kites`, `jellyfish`, `lissajous`, `mobile`, `sculpture`, `bike`, `tower`, `asteroids`, `ringed`, `station`,
+  `meteors`, `eclipse`, `eclipsehole`, `fireworks`, `fountains`, `geysers`, `torches`, `drones`, `fireflies`,
+  `mantas`, `paperplanes`, `balloons`, `gyroscope`, `monolith`, `polyhedra`, `dancers`, `speakers`, `car`, `tvs`,
+  `lasers`, `searchlights`, `mirrorball`, `ledwall`. The objects go after the backdrop when the scene has to give up detail.
 - **The light rig.** On a downbeat, every few bars (more often in a drop, never in a break), one cue
   turns the sky's hue, swings the sun, turns the fog or steps the palette of the whole scene, quickly
   and then it holds. Calm gives half the swing; Still and reduced motion hold the light at rest.
@@ -1243,10 +1258,29 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   not a name is listed as unknown. More words keep one thing on for looking: `scope-ring` (also
   `scope-above`, `scope-stereo`, `scope-under`, `scope-sides`) the scope's place; `lens:<style>`,
   `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda;
-  `shot:<name>` (`shot:plain` for none) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an
+  `shot:<name>` (`shot:plain` for none; `shot:race`, `shot:slalom`) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an
   object, drawn nearer than usual; `land:<type>` (`plain`, `dunes`, `terraces`, `canyon`, `ice`,
-  `islands`, `wire`, `contour`, `blocks`, `glyph`) and `morph:1` the land; `light:sky`, `light:sun`,
-  `light:fog`, `light:palette` or `light:off` the light rig.
+  `islands`, `wire`, `contour`, `blocks`, `glyph`, `crater`, `crystal`, `coral`, `lava`, `salt`, `city`,
+  `voxel`, `ribbon`), `ground:<form>` (`follow`, `offset`, `away`, `plains`, `open`, `lake`) and `morph:1`
+  the land; `light:sky`, `light:sun`,
+  `light:fog`, `light:palette` or `light:off` the light rig; `light:laser`, `light:blackout`, `light:chase` and
+  `light:sweep` the newer cues. The words added with the live VJ: `vj:off` (the VJ rests), `part:<part>` (`build`,
+  `drop`, `groove`, `break`, `newtrack`), `moment:<name>` (`bullet`, `stutter`, `rewind`, `planet`, `shatter`,
+  `screens`, `inverse`, `blackout`, `wire`, `drift`), `hit:<name>` (`white`, `black`, `plug`, `negative`, `strobe`,
+  `tear`, `freeze`), `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`), `journey:<kind>` (`climb`,
+  `climb-further`, `dive`, `approach`, `dissolve`, `flip`, `glyph-rise`), `world:<kind>` (`ground`, `sky`, `space`,
+  `underwater`, `tunnel`, `grid`, `mirror`, `data`), `title` (the track's name in the world, once) and `memory:off`
+  (nothing remembered or saved). A forced moment, hit, warp or journey fires on the next downbeat and again two
+  bars after it ends, and Still holds it. Words for the content: `sky:<mood>` (`dusk`, `golden-hour`, `night`,
+  `storm`, `dawn`, `overcast`, `aurora`, `eclipse`, `nebula`, `neon-haze`, `double-sun`, `blood-moon`),
+  `program:<name>` (a palette program, dashes for spaces), `flora:<plant>`, `water:<kind>`, `grid:<style>`
+  (`square`, `diamond`, `triangle`, `nodes`), `grid:<scheme>` (`synthwave`, `green`, `amber`, `ice`, `ultraviolet`,
+  `palette`), `horizon:<name>` (`sun`, `planet`, `mountains`, `none`), `underwater:<mood>` (`teal`, `violet`, `amber`,
+  `midnight`, `kelp`, `red`), `tunnel:<style>` (`rings`, `hex`, `veins`, `data`), `data:<style>` (`rain`, `ledger`,
+  `static`), `lenses:<1 to 3>`,
+  `beacon:<kind>`, `cut:<kind>` (`whip`, `topdown`, `punch`, `barrel`, `zoom`, `reverse`) and `arch:<name>` (a land
+  shape: `valley`, `canyon`, `delta`, `archipelago`, `mesas`, `coast`, `gorge`, `spires`, `highlands`, `fjord`,
+  `twins`, `tablelands`, `lakes`, `badlands`, `cliffs`, `needles`).
 
 More on how it is built is in [Void Garden's design page](../design/web-voidgarden.md).
 

@@ -20,11 +20,22 @@
 // follows the particles' rung (`budget.q`). It takes the conductor's events and the feed's step
 // through the frame. `?vg-debug=obj:<name>` keeps one object in view (a name of objects-plan.js).
 //
+// The six groups' own kinds are drawn by modules (objects/<group>.js: `{ kinds, build(ctx), update(frame,
+// out) }`): `build` runs with the layer's context and may return a three object for the layer's group;
+// `update` runs after the plan's step and writes into the plan's tables through `plan.draw`, so the four
+// instanced draws below show them with the old kinds. `lightCueOf(ctx)` (light-cue.js) is the light rig's running cue.
+//
 //   objectsLayer(ctx)   the layer factory
 
 import { createObjectPlan, OBJECTS } from './objects-plan.js';
 import { ATLAS } from './marks-plan.js';
 import { ASKED } from '../debug.js';
+import { createSpace } from './objects/space.js';
+import { createFire } from './objects/fire.js';
+import { createFlyers } from './objects/flyers.js';
+import { createArt } from './objects/art.js';
+import { createFilm } from './objects/film.js';
+import { createLightshow } from './objects/lightshow.js';
 
 /** The factory of the layer. */
 export const objectsLayer = (ctx) => {
@@ -32,6 +43,7 @@ export const objectsLayer = (ctx) => {
     T, lib, sprites, u, S,
   } = ctx;
   const plan = createObjectPlan();
+  const groups = [createSpace(), createFire(), createFlyers(), createArt(), createFilm(), createLightshow()];
   const {
     lights, puffs, bodies, glyphs, hole,
   } = plan.out;
@@ -159,15 +171,20 @@ export const objectsLayer = (ctx) => {
   quads.renderOrder = 2;
   object.add(quads);
 
+  for (const g of groups) {
+    const extra = g.build(ctx);
+    if (extra) object.add(extra);
+  }
+
   let terrain = null;
   const world = {
-    riverX: (z) => (terrain ? terrain.riverX(z) : 0),
+    riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // 0.43.0 2.2a hook: the flight line
     half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
     ground: (x, z) => (terrain ? Math.max(0, terrain.height(x, z, 5)) : 0),
   };
   const input = {
     t: 0, dt: 0, cam: null, events: null, director: null, live: null, world, q: 1, calm: false,
-    moonUp: false,
+    moonUp: false, eclUp: false, worldKind: null, vj: null, light: 1,
   };
   const shown = {
     lights: 0, puffs: 0, bodies: 0, glyphs: 0, shed: false,
@@ -177,6 +194,7 @@ export const objectsLayer = (ctx) => {
     on: false, x: 0.5, y: 0.5, r: 0,
   };
   ctx.lensHole = lensHole; // 0.41.0 3.4 fix 1 hook (read by layers/post.js)
+  ctx.objectLights = lights; // 0.43.0 L2.1 hook (the bullet's subjects)
   const spot = new T.Vector3();
   const sun = new T.Vector3();
 
@@ -221,7 +239,11 @@ export const objectsLayer = (ctx) => {
     name: 'objects',
     group: 'effects',
     object,
-    probe: () => ({ plan, shown, lensHole }),
+    /** The layer is switched off: the groups let go of what they published to other layers. */
+    hide() {
+      for (const g of groups) g.shed?.();
+    },
+    probe: () => ({ plan, shown, lensHole, groups }), // 0.43.0 3.5 hook (the checks read the film group's probe)
     build(seed) {
       plan.reset(seed);
       plan.force(ASKED?.obj ?? null, true);
@@ -240,6 +262,7 @@ export const objectsLayer = (ctx) => {
         });
         lensHole.on = false;
         for (const d of [bodiesDraw, dots, smoke, quads]) d.count = 0;
+        for (const g of groups) g.shed?.(); // 0.43.0 3.6 hook (the eclipse's dimming goes with the layer)
         return;
       }
       terrain = ctx.land?.mirror ?? terrain;
@@ -249,10 +272,18 @@ export const objectsLayer = (ctx) => {
       input.events = frame.events ?? null;
       input.director = frame.director ?? null;
       input.live = frame.live ?? null;
+      input.vj = frame.vj ?? null; // 0.43.0 1.1 hook
       input.q = frame.budget?.q ?? 1;
       input.calm = (frame.u?.calm ?? 0) > 0.5;
-      input.moonUp = (ctx.env?.moonOn?.value ?? 0) > 0.5;
+      input.light = frame.u?.light ?? 1; // 0.43.0 3.11 hook
+      // the sky's own moon (and the blood moon's red disc) and its eclipse disc are up: the moon and the eclipse kinds wait
+      // (a world that hides the sky still runs the sky's light update: its eclipse and blood values count only where the sky shows)
+      const skyShown = !(ctx.world?.off ?? []).includes('sky');
+      input.moonUp = (ctx.env?.moonOn?.value ?? 0) > 0.5 || (skyShown && (ctx.env?.blood?.value ?? 0) > 0.5);
+      input.eclUp = skyShown && (ctx.env?.ecl?.value ?? 0) > 0.5;
+      input.worldKind = ctx.world?.kind ?? null;
       plan.step(input);
+      for (const g of groups) g.update(frame, plan.draw);
       aimLight(frame.camera);
       aimHole(frame.camera);
       if (lights.n > 0 || shown.lights > 0) {
@@ -291,6 +322,7 @@ export const objectsLayer = (ctx) => {
       bMat.dispose();
       gMat.dispose();
       quads.geometry.dispose();
+      for (const g of groups) g.dispose?.();
     },
   };
 };
