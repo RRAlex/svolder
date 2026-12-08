@@ -19,7 +19,7 @@ const hits = await load('tsl/hits.js');
 const state = await load('vj/state.js');
 const { createHoldGuard } = await load('scene-wire.js');
 const {
-  HIT_SPEC, HIT_STRENGTHS, FREEZE, PATTERN_SIZE, MASK_W, MASK_H, hitEnvelope, freezePattern, holdAt, jolted, joltOf,
+  HIT_SPEC, HIT_STRENGTHS, FLASH_HITS, CAMERA_HITS, FRAME_KINDS, FREEZE, PATTERN_SIZE, MASK_W, MASK_H, hitEnvelope, freezePattern, holdAt, jolted, joltOf,
   holdOf, plugBox, beaconMask, createHitStage,
 } = hits;
 const fakeParts = () => ({ S: { uniform: (value) => ({ value }) } });
@@ -47,8 +47,24 @@ await ok('envelopes_start_and_end_at_zero', async () => {
       assert.ok(k >= 0 && k <= 1, `${kind}: ${k} within 0..1`);
       peak = Math.max(peak, k);
     }
-    assert.ok(peak > 0.85, `${kind} reaches about full strength (${peak})`);
+    if (FLASH_HITS.includes(kind) || CAMERA_HITS.includes(kind)) assert.equal(peak, 0, `${kind} is drawn elsewhere (its own pass or the camera): no envelope here`);
+    else assert.ok(peak > 0.85, `${kind} reaches about full strength (${peak})`);
   }
+});
+
+await ok('the_flash_and_camera_hits_give_the_stage_no_strength_and_the_frame_kinds_take_the_whole_frame_flashes', async () => {
+  const stage = createHitStage(fakeParts());
+  for (const kind of [...FLASH_HITS, ...CAMERA_HITS]) {
+    const V = state.createV();
+    V.hit.kind = kind;
+    V.hit.age = 0.4;
+    V.hit.dur = 1;
+    V.hit.k = 1;
+    stage.update(V, {}, null);
+    assert.equal(stage.uniforms.on.value, 0, `${kind}: the composite's hit branches do not run`);
+    assert.equal(stage.strengths[kind].value, 0, `${kind}: no strength`);
+  }
+  assert.ok(!FRAME_KINDS.includes('strobe-run') && !FRAME_KINDS.includes('camflash'), 'their frames are the flash pass\'s, not the stage\'s');
 });
 
 await ok('plug_ends_on_the_downbeat', async () => {
@@ -358,13 +374,11 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
     return Object.values(node.args ?? node).some((x) => refs(x, target, seen));
   };
   const R = recorder();
-  const parts = { h: R.n(), roll: R.n(), aspect: R.n(), time: R.n(), tint: R.n() };
+  const parts = { h: R.n(), roll: R.n(), aspect: R.n(), time: R.n(), tint: R.n(), rich: R.n() };
   const full = { full: true };
   const tex = { sample: () => R.vec3() };
   assert.equal(refs(createHazeHook(R, { time: R.n(), colA: R.n(), colB: R.n(), light: R.n() })(tex, full), full), true, 'the haze depends on full');
-  for (const rich of [false, true]) {
-    assert.equal(refs(createMirrorHook(R, parts, rich)(tex, full), full), false, `the mirror (rich ${rich}) ignores full`);
-  }
+  assert.equal(refs(createMirrorHook(R, parts)(tex, full), full), false, 'the mirror ignores full');
   // and the chain wires it so
   const src = (await import('node:fs')).readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
   assert.ok(/pipeline\.outputNode = worldOutput\(S, next, worldPass, hits\.uniforms\.full\)/.test(src), 'setWorld uses worldOutput');

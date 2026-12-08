@@ -156,6 +156,9 @@ import time
 import common
 import modal
 from modal import AT, BODY, ENTRY, HOOK, INERT, POSTS, STATE, THEMES, check, load, poll
+# Chromium keeps 250 resource entries: a theme that loads more fills them before a popup's own files are asked for, and
+# the count of requests under the popup's folder would read 0 for ever
+HOOK = 'performance.setResourceTimingBufferSize(5000); ' + HOOK
 
 if not common.LIVE_ASSETS:
     sys.exit('popups.py needs the tree\'s files (the sample popup is not in the binary): '

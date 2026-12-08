@@ -11,7 +11,7 @@ stock browser; `webgpu`: the engine's WebGPU switches); every cell is the softwa
                                the picture is lit (the tube fills the view: no sky above the floor line), differs from
                                the ground's and has no console error; a second still reuses the same hook functions
   the_tunnel_is_dark_with_its_own_lights
-                               the picture is dark (mean brightness under 90 of 255, its foot under 70): the walls
+                               the picture (the tunnel without its fill, `fill:off`) is dark (mean brightness under 90 of 255, its foot under 70): the walls
                                carry the lamps' light, not the land's sun
 Stills for looking: /tmp/svolder/2.7/stills.
 Usage: python3 voidgarden_worlds_tunnel.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
@@ -19,6 +19,7 @@ import io
 import json
 import os
 import sys
+import time
 
 from PIL import Image, ImageStat
 
@@ -99,6 +100,27 @@ def regions(png):
             'floor': area(0.15, 0.85, 0.85, 1.0), 'whole': area(0, 0, 1, 1)}
 
 
+def settled_look(b, cap=10.0):
+    """Read LOOK and a shot until two reads agree within 1 on every region, so the judged picture is not a transient
+    WebGPU frame. The cap (seconds) counts from the first read, so there are always at least two. Returns the last read,
+    its png, the reads taken and whether two agreed."""
+    end = None
+    prev, reads = None, []
+    while True:
+        r = b.page(LOOK)
+        png = b.shot()
+        r.update(regions(png))
+        reads.append([round(r[k], 2) for k in ('roof', 'centre', 'floor', 'whole')])
+        if prev is not None and all(abs(r[k] - prev[k]) <= 1 for k in ('roof', 'centre', 'floor', 'whole')):
+            return r, png, reads, True
+        if end is None:
+            end = time.monotonic() + cap
+        elif time.monotonic() > end:
+            return r, png, reads, False
+        prev = dict(r)
+        b.sleep(0.5)
+
+
 def start(b, d, words, cell):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
@@ -122,9 +144,9 @@ def the_tunnel_draws_and_the_hooks_are_stable(b, d, cell):
     check(f'[{cell}] the driver says the tunnel hides the river, flora, beacons, marks and objects',
           bool(world) and world['kind'] == 'tunnel' and world['off'] == ['river', 'flora', 'beacons', 'marks', 'objects'], world)
     tube = b.page(ONE_FRAME)
-    r = b.page(LOOK)
-    png = b.shot()
-    r.update(regions(png))
+    r, png, reads, settled = settled_look(b)
+    print(f'[{cell}] settled reads (roof, centre, floor, whole): {reads}')
+    check(f'[{cell}] the tunnel\'s picture settles (two reads agree within 1)', settled, reads)
     with open(f'{OUT}/tunnel-{vb.engine}-{cell}.png', 'wb') as f:
         f.write(png)
     check(f'[{cell}] the picture is lit (the tube fills the view)', tube['lit'] > 2000 and r['whole'] > 6, [tube, r])
@@ -141,11 +163,15 @@ def the_tunnel_draws_and_the_hooks_are_stable(b, d, cell):
 
 
 def the_tunnel_is_dark_with_its_own_lights(b, d, cell):
-    check(f'[{cell}] world:tunnel: the scene is on the {cell} tier and drew', start(b, d, 'world:tunnel', cell))
-    r = b.page(LOOK)
-    r.update(regions(b.shot()))
+    # the atmosphere pinned off: the blacklight (0.44.0 2.3), one of the two the tunnel takes, lights the tube violet on
+    # about two visits in three and is the blacklight's look, not the tube's own dark
+    check(f'[{cell}] world:tunnel,fill:off,atmo:none: the scene is on the {cell} tier and drew',
+          start(b, d, 'world:tunnel,fill:off,atmo:none', cell))
+    r, _png, reads, settled = settled_look(b)
+    print(f'[{cell}] settled reads (roof, centre, floor, whole): {reads}')
+    check(f'[{cell}] the dark tube\'s picture settles (two reads agree within 1): no settled read otherwise', settled, reads)
     check(f'[{cell}] the tube is dark with its own lights (mean brightness under 90 of 255, the walls at the foot of the view under 70)',
-          r['whole'] < 90 and r['floor'] < 70, r)
+          r['whole'] < 90 and r['floor'] < 70, [r, reads])
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 

@@ -72,9 +72,9 @@ export function journeyCoverLayer(ctx) {
     name: 'cover',
     group: 'post',
     object: group,
+    // a world change builds the layers under a running cover: the quad and its compiled material stay, only the seed moves
     build(next) {
-      seed = next;
-      stop();
+      seed = next; // 0.44.0 1.4 hook
     },
     update(frame) {
       const J = forced ?? frame.vj?.journey ?? null;

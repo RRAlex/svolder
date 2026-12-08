@@ -27,7 +27,7 @@
  * Worlds (the conductor's choice of the next world): `kindFresh` how much more an abstract world's kind counts,
  * among the abstract kinds, when it was not shown lately; `othersFresh` how much of its score the world's other
  * categories (land, sky, flora...) may add when they were not; `groundLean` how much the ground leans against the
- * best abstract world (1: the weights alone; over it more ground: about two worlds in five over a song).
+ * best abstract world (1: the weights alone; over it more ground: about a quarter of the time over a song, with `GROUND_SHARE` in worlds/index.js).
  * A look run edits this object (tests do too). */
 export const TUNING = {
   cap: 3,
@@ -57,7 +57,7 @@ export const TUNING = {
   keepMs: 60 * 60 * 1000,
   kindFresh: 1.6,
   othersFresh: 0.15,
-  groundLean: 1.25,
+  groundLean: 1.08,
 };
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);

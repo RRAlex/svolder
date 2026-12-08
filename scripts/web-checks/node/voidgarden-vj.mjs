@@ -594,18 +594,21 @@ ok('a_title_is_a_chance_a_track_once_and_never_at_still', () => {
 ok('a_drift_world_change_snaps_on_a_downbeat', () => {
   tuned({ ...BOLD, dropSnap: 1, momentMeanS: 1e6 }, () => {
     let ended = 0;
-    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]) {
       let prev = null;
       let bar = null;
       let isDrift = false;
       walk([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 24 }], {
         seed: seed * 5.1,
-        onStep: ({ feed }, V) => {
+        onStep: ({ feed }, V, evs) => {
           const b = Math.floor(feed.director.state.beat / 4);
           if (V.warp.kind === 'drift') isDrift = true;
           if (prev === 'drift' && !V.warp.kind && isDrift) {
-            assert.ok(b !== bar, 'a snapping drift ends on a downbeat step');
-            ended++;
+            // a new track (the reseed) ends a drift where it stands: only the world change snaps on a downbeat
+            if (!evs.some((e) => e.type === 'reseed')) {
+              assert.ok(b !== bar, 'a snapping drift ends on a downbeat step');
+              ended++;
+            }
             isDrift = false;
           }
           prev = V.warp.kind;
@@ -1167,6 +1170,171 @@ ok('the_conductors_steps_allocate_nothing', () => {
   assert.deepEqual(found, []);
   // and the scan sees an escaping literal
   assert.deepEqual(allocations("  chain = [];\n  run.step(1, { from: 1 });"), ['an array literal', 'an object literal']);
+});
+
+// ---- the world made ahead of a world change --------------------------------------------------------
+
+/** Plays `songs` through the feed and returns every world change that is no track change's fade, each with the
+ * `vj-prepare` events before it: `{ at, cover, world: { kind, seed }, prepares: [{ at, kind, seed }], barS }`. */
+function changesOf(songs, { force = null, seed = 5.1 } = {}) {
+  const feed = createFeed({ force });
+  const level = levelOf('full', false);
+  const changes = [];
+  const prepares = [];
+  let now = 0;
+  let bpm = 128;
+  let startedAt = null;
+  const jump = (index, cover, kind) => {
+    const world = feed.director.worldAt(index);
+    if (cover !== 'fade') {
+      changes.push({
+        at: now, cover, world: { kind: kind ?? world.kind, seed: world.seed }, prepares: prepares.slice(), barS: 240 / bpm, startedAt,
+      });
+    }
+    feed.director.jump(index, cover, null, kind);
+    prepares.length = 0;
+    startedAt = null;
+  };
+  let T = 0;
+  feed.director.state.seed = seed;
+  songs.forEach((spec, i) => {
+    const song = songOf(spec.kind, { seed: spec.seed ?? 1, bars: spec.bars ?? null });
+    if (i > 0) feed.director.track(`track ${i}`, `artist ${spec.seed ?? i}`);
+    for (const step of song.steps(30)) {
+      now = T + step.t;
+      const evs = feed.director.step(step.dt, {
+        frame: step.frame, raw: step.raw, values: step.values, now: now * 1000, offsetMs: 0,
+      });
+      bpm = feed.director.state.bpm || bpm;
+      feed.vj.step(step.dt, {
+        director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: now * 1000, jump,
+      });
+      for (const e of evs) {
+        if (e.type === 'vj-prepare' && e.kind !== null) prepares.push({ at: now, kind: e.kind, seed: e.seed });
+        if (e.type === 'vj-journey') startedAt = now;
+      }
+    }
+    T += song.seconds;
+  });
+  return changes;
+}
+
+/** The first `vj-prepare` of the world a change goes to since the change before it, or null. */
+const preparedFor = (c) => c.prepares.find((p) => p.kind === c.world.kind && p.seed === c.world.seed) ?? null;
+
+ok('prepare_comes_before_every_world_change_by_a_bar', () => {
+  tuned({ ...BOLD, momentMeanS: 1e6, dropSnap: 1 }, () => {
+    let cuts = 0;
+    let journeys = 0;
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+      for (const c of changesOf([{ kind: 'edm', seed, bars: 64 }, { kind: 'dense', seed, bars: 24 }], { seed: seed * 5.1 })) {
+        const p = preparedFor(c);
+        assert.ok(p, `seed ${seed}: the ${c.cover} to ${c.world.kind} at ${c.at.toFixed(2)} s was prepared`);
+        if (c.cover === 'journey') journeys++;
+        else cuts++;
+        assert.ok(c.at - p.at >= c.barS - 1e-6, `a ${c.cover} to ${c.world.kind} prepared ${(c.at - p.at).toFixed(2)} s ahead, a bar is ${c.barS.toFixed(2)}`);
+      }
+    }
+    assert.ok(cuts >= 3 && journeys >= 3, `${cuts} cuts and ${journeys} journeys seen`);
+  });
+});
+
+ok('a_forced_journey_prepares_its_world_a_bar_before_it_starts', () => {
+  tuned({ ...BOLD, momentMeanS: 1e6 }, () => {
+    for (const word of ['approach', 'dive', 'flip']) {
+      const changes = changesOf([{ kind: 'edm', seed: 3, bars: 48 }], { force: { journey: word } });
+      assert.ok(changes.length >= 2, `${changes.length} forced ${word}s`);
+      for (const c of changes) {
+        const p = preparedFor(c);
+        assert.ok(p && c.startedAt !== null, `the ${word} to ${c.world.kind} at ${c.at.toFixed(2)} s was prepared`);
+        assert.ok(c.startedAt - p.at >= c.barS - 0.05, `the ${word} started ${(c.startedAt - p.at).toFixed(2)} s after its world was prepared, a bar is ${c.barS.toFixed(2)}`);
+      }
+    }
+  });
+});
+
+ok('a_forced_warp_waits_a_bar_for_its_world', () => {
+  tuned({ ...BOLD, momentMeanS: 1e6 }, () => {
+    const changes = changesOf([{ kind: 'edm', seed: 3, bars: 48 }], { force: { warp: 'streaks' } });
+    assert.ok(changes.length >= 2, `${changes.length} forced warps`);
+    for (const c of changes) {
+      const p = preparedFor(c);
+      assert.ok(p && c.at - p.at >= c.barS - 1e-6, `a forced warp to ${c.world.kind} at ${c.at.toFixed(2)} s was prepared a bar ahead`);
+    }
+  });
+});
+
+ok('the_world_prepared_is_let_go_when_a_new_track_resets_the_conductor', () => {
+  tuned({ ...BOLD, momentMeanS: 1e6, dropSnap: 1 }, () => {
+    const feed = createFeed({});
+    const level = levelOf('full', false);
+    const song = songOf('edm', { seed: 2, bars: 64 });
+    feed.director.state.seed = 5.1;
+    let now = 0;
+    let prepared = 0;
+    let released = 0;
+    let reseeded = -1;
+    let k = 0;
+    for (const step of song.steps(30)) {
+      now = step.t;
+      const evs = feed.director.step(step.dt, {
+        frame: step.frame, raw: step.raw, values: step.values, now: now * 1000, offsetMs: 0,
+      });
+      feed.vj.step(step.dt, {
+        director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: now * 1000, jump: (i, c, w) => feed.director.jump(i, c, evs, w),
+      });
+      for (const e of evs) {
+        if (e.type !== 'vj-prepare') continue;
+        if (e.kind === null) {
+          if (reseeded >= 0) released++;
+        } else {
+          prepared++;
+        }
+      }
+      k++;
+      // a world stands prepared (nothing owed); a new seed reaches the conductor, and the next step lets the world go
+      if (reseeded < 0 && prepared > 0) {
+        feed.vj.reseed(99.5);
+        reseeded = k;
+      } else if (reseeded >= 0 && k > reseeded + 3) {
+        break;
+      }
+    }
+    const pending = reseeded >= 0;
+    assert.ok(pending && released >= 1, `a prepared world was let go at the new seed (${prepared} prepared, ${released} released)`);
+  });
+});
+
+ok('a_journey_and_its_cover_wait_while_the_change_waits_for_its_world', () => {
+  tuned({ ...BOLD, momentMeanS: 1e6 }, () => {
+    const feed = createFeed({ force: { journey: 'approach' } });
+    const level = levelOf('full', false);
+    const song = songOf('edm', { seed: 3, bars: 48 });
+    feed.director.state.seed = 5.1;
+    const V = feed.vj.V;
+    let held = 0;
+    let at = null;
+    let now = 0;
+    for (const step of song.steps(30)) {
+      now = step.t;
+      const evs = feed.director.step(step.dt, {
+        frame: step.frame, raw: step.raw, values: step.values, now: now * 1000, offsetMs: 0,
+      });
+      // the change has been made (the journey is past its switch) and its world is not ready: 40 steps of waiting
+      const waiting = V.journey.kind !== null && V.journey.switched && held < 40;
+      feed.vj.step(step.dt, {
+        director: feed.director.state, values: step.values, events: evs, level, afford: ALL, wallMs: now * 1000, holdBuild: waiting, jump: (i, c, w) => feed.director.jump(i, c, evs, w),
+      });
+      if (waiting) {
+        held++;
+        if (at === null) at = { k: V.journey.k, age: V.journey.age };
+        assert.equal(V.journey.k, at.k, 'the journey does not move while its world is waited for');
+        assert.equal(V.journey.age, at.age, 'nor does its clock');
+      }
+      if (held >= 40) break;
+    }
+    assert.ok(held >= 40, `waited ${held} steps`);
+  });
 });
 
 console.log(`${n} ok`);

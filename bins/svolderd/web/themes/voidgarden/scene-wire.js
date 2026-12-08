@@ -41,7 +41,7 @@ import { createMemory } from './vj/memory.js';
 import { createTimewarp } from './vj/timewarp.js';
 import { holdOf } from './tsl/hits.js';
 import { createRig, keepFrame, motionOf, paceOf } from './motion.js';
-import { PALETTES, palette as paletteOf } from './palette.js';
+import { PALETTES, fromCover, palette as paletteOf } from './palette.js';
 import { createPointer, listen } from './pointer.js';
 import { preview } from './preview.js';
 import { pickTier } from './tier-probe.js';
@@ -49,8 +49,36 @@ import { ASKED, forcedRungs } from './debug.js';
 import { fixtureView } from './scope-fixture.js';
 import { Scope, placementOf } from './scope.js';
 
+/** The longest a world's change waits for the world made ahead to finish compiling, seconds (a bar). */
+const HOLD_CAP_S = 2; // 0.44.0 1.4 hook
+
+/** The wait of a world's change for the world made ahead: `wait(compiling, seconds)` is true while `compiling` and the wait is
+ * under `capS` seconds old; past the cap it is false once (the change goes) and the next wait starts over. */
+export function createBuildHold(capS = HOLD_CAP_S) { // 0.44.0 1.4 hook
+  let since = null;
+  return {
+    /** Whether a change is waiting now. */
+    get active() { return since !== null; },
+    wait(compiling, seconds) {
+      if (!compiling) {
+        since = null;
+        return false;
+      }
+      since ??= seconds;
+      if (seconds - since >= capS) {
+        since = null;
+        return false;
+      }
+      return true;
+    },
+  };
+}
+
 /** The side of the square a cover is drawn into for its palette. */
 const COVER_SIZE = 32;
+
+/** The longest side, px, of the cover's copy for the cover lens. */
+const COVER_KEEP = 512;
 
 /** The spectrum's log bins (the audio buffers' second block). */
 const BINS = 64;
@@ -147,7 +175,7 @@ export function createHoldGuard() {
  * (`layers.lensesDrawn`). A step back up into one of those rungs counts only such frames. */
 export function drewOf(V, layers, out) {
   out.drift = V?.drift?.on === true;
-  out.vjfx = HEAVY.includes(V?.moment?.kind) || FRAME_WARPS.includes(V?.warp?.kind);
+  out.vjfx = HEAVY.includes(V?.moment?.kind) || FRAME_WARPS.includes(V?.warp?.kind) || (V?.hit?.kind === 'camflash' && V.hit.hold === true); // 0.44.0 5.1 hook (camflash's frozen frame)
   out.wfx = layers?.worldEffects === true;
   out.lenses = layers?.lensesDrawn ?? 0;
   return out;
@@ -166,6 +194,8 @@ export function createFeed({
   // the VJ's step input, rewritten in place each step (with the one `jump` closure)
   const vjIn = {
     director: null, values: null, events: null, level: 1, afford: null, wallMs: 0, gapS: 0, // 0.43.0 1.6 hook
+    cover: false, // 0.44.0 1.5 hook (a drawable cover is in hand)
+    centre: ASKED?.centre ?? null, // 0.44.0 3.1 hook (the debug word's centre kind: the VJ cues no swap)
     jump: (index, cover, kind) => director.jump?.(index, cover, vjIn.events, kind), // 0.43.0 1.2 hook, 2.1 kind
   };
   const tracker = new CueTracker();
@@ -209,8 +239,10 @@ export function createFeed({
 
     /** The cover of the track on show, as 32x32 RGBA bytes: the palette's pair from it, or the
      * track's seeded pair for none (no cover, one that is gone, or a grey one). */
-    cover(pixels) {
+    cover(pixels, copy = null) {
       pair = paletteOf(pixels, text);
+      // the cover lens is offered only for a cover with colour in it and a copy to draw
+      vjIn.cover = Boolean(copy) && fromCover(pixels) !== null;
     },
 
     /** Back to nothing: the stream is let go. */
@@ -229,7 +261,7 @@ export function createFeed({
      * read.
      */
     step(dt, pageMs, {
-      page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0,
+      page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0, holdBuild = false, // 0.44.0 1.4 hook
     }) {
       const running = capture?.state === 'running';
       const { frame } = model.step(pageMs);
@@ -280,6 +312,7 @@ export function createFeed({
         vjIn.afford = afford;
         vjIn.wallMs = wallMs;
         vjIn.gapS = gapS; // 0.43.0 1.6 hook
+        vjIn.holdBuild = holdBuild; // 0.44.0 1.4 hook
         vj.step(dt, vjIn);
       }
       history.push(features.values, dt);
@@ -321,9 +354,18 @@ function storageOf(win) {
   }
 }
 
-/** The bytes (RGBA) of the cover at `url` drawn into a 32x32 canvas, or null when it does not load
- * or the canvas cannot be read. */
-function decodeImage(win, doc, url) {
+/** The size `[w, h]` a cover of `w` by `h` px is kept at for the cover lens: its long side at most `COVER_KEEP`,
+ * the shape unchanged, never larger than the picture. */
+export function coverSize(w, h) {
+  const long = Math.max(w, h);
+  if (!(long > 0)) return [0, 0];
+  const k = Math.min(1, COVER_KEEP / long);
+  return [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))];
+}
+
+/** The cover at `url` as `{ pixels, copy }`: `pixels` the bytes (RGBA) of a 32x32 canvas it is drawn into, `copy` a canvas of
+ * it at `coverSize` (a 4000 px picture is drawn down once, not kept); null when it does not load or the canvas cannot be read. */
+export function decodeImage(win, doc, url) {
   return new Promise((resolve) => {
     const image = new win.Image();
     image.onload = () => {
@@ -333,7 +375,23 @@ function decodeImage(win, doc, url) {
         canvas.height = COVER_SIZE;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(image, 0, 0, COVER_SIZE, COVER_SIZE);
-        resolve(ctx.getImageData(0, 0, COVER_SIZE, COVER_SIZE).data);
+        const pixels = ctx.getImageData(0, 0, COVER_SIZE, COVER_SIZE).data;
+        // the copy has a try of its own: a copy that cannot be made leaves the palette alone
+        let copy = null;
+        try {
+          const [w, h] = coverSize(image.naturalWidth, image.naturalHeight);
+          if (w > 0) {
+            copy = doc.createElement('canvas');
+            copy.width = w;
+            copy.height = h;
+            const kept = copy.getContext('2d');
+            kept.imageSmoothingQuality = 'medium';
+            kept.drawImage(image, 0, 0, w, h);
+          }
+        } catch {
+          copy = null;
+        }
+        resolve({ pixels, copy });
       } catch {
         resolve(null);
       }
@@ -458,8 +516,9 @@ export function wireScene(vg, {
     keptFps: 0,
     // the scene's last drawn seed (a draw on which it changes is not sampled by the budget), the
     // memory's last save, and what the layers are handed (the timewarp's camera, uniforms, time)
-    paintedSeed: null, savedAt: null, warped: null,
+    paintedSeed: null, savedAt: null, warped: null, hold: createBuildHold(), // 0.44.0 1.4 hook
     gpuAt: 0, gpuReadAt: -Infinity, gpuEpoch: 0, gpuPending: false, rigSeed: 0, last: null, coverKey: null,
+    coverCanvas: null, coverFor: null, coverBound: null, // 0.44.0 1.5 hook (the cover lens's copy and where it is bound)
     // the load's stamps (ms of the page's clock): the wire's start, the vendored files in, the
     // renderer up, the layers built, the first update's time (the land cache's first fill), the
     // materials compiled, and the first two draws' update and draw times
@@ -584,7 +643,7 @@ export function wireScene(vg, {
         return;
       }
       budget.device(`${gpu.caps?.tier ?? gpu.tier}|${gpu.caps?.device ?? ''}`);
-      run.layers = makeLayers(gpu, { seed: feed.director.state.seed, kind: feed.director.state.worldKind }); // 0.43.0 2.1 hook
+      run.layers = makeLayers(gpu, { seed: feed.director.state.seed, kind: feed.director.state.worldKind, wfx: budget.wfx }); // 0.43.0 2.1 hook; 0.44.0 F2 hook (wfx)
       run.load.layers = clock();
       run.gpu = gpu;
       run.target = gpu.target(READ.w, READ.h);
@@ -635,10 +694,45 @@ export function wireScene(vg, {
     if (key === run.coverKey) return;
     run.coverKey = key;
     feed.cover(null);
+    keepCover(null);
     if (hash === null || run.tier === 'none') return;
-    decode(`api/v1/host/cover?v=${encodeURIComponent(hash)}`).then((pixels) => {
-      if (!signal.aborted && run.coverKey === key) feed.cover(pixels);
+    decode(`api/v1/host/cover?v=${encodeURIComponent(hash)}`).then((got) => {
+      if (signal.aborted || run.coverKey !== key) return;
+      // a decode gives `{ pixels, copy }` (a seam may give the bytes alone)
+      const pixels = got?.pixels ?? got ?? null;
+      const copy = got?.copy ?? null;
+      feed.cover(pixels, copy);
+      keepCover(copy !== null && fromCover(pixels) !== null ? copy : null);
     }, () => {});
+  }
+
+  /** The cover's copy (a canvas, or null for none: no cover, a grey one, one that failed to load) kept for the cover lens. */
+  function keepCover(canvas) {
+    run.coverCanvas = canvas;
+    syncCover();
+  }
+
+  /** The cover's texture on the layers' context (`ctx.coverTexture`, null for none): made again when the copy or the
+   * layers change, the old one let go. */
+  function syncCover() {
+    const ctx = run.layers?.ctx;
+    if (!ctx || (run.coverFor === ctx && run.coverBound === run.coverCanvas)) return;
+    ctx.coverTexture?.dispose?.();
+    ctx.coverTexture = null;
+    const { T } = ctx;
+    if (run.coverCanvas && T?.CanvasTexture) {
+      const tex = new T.CanvasTexture(run.coverCanvas);
+      // kept as the picture's own display values; mirrored past its edge; no mip levels for a 512 px picture
+      tex.colorSpace = T.NoColorSpace;
+      tex.wrapS = T.MirroredRepeatWrapping;
+      tex.wrapT = T.MirroredRepeatWrapping;
+      tex.generateMipmaps = false;
+      tex.minFilter = T.LinearFilter;
+      tex.needsUpdate = true;
+      ctx.coverTexture = tex;
+    }
+    run.coverFor = ctx;
+    run.coverBound = run.coverCanvas;
   }
 
   /** One step of the feed and the rig at page time `seconds`; sends the `step`. */
@@ -657,6 +751,7 @@ export function wireScene(vg, {
       afford: forcedDrift ? budgetView(budget, affordInto, forcedDrift) : budget.levels,
       wallMs: wall(),
       gapS: run.gapS, // 0.43.0 1.6 hook
+      holdBuild: run.hold.active, // 0.44.0 1.4 hook (the change waits for its world: the journey and its cover wait too)
     });
     const live = pointer.step(dt);
     rig.step(dt, {
@@ -683,10 +778,15 @@ export function wireScene(vg, {
     warpIn.director = state.director; // 0.43.0 1.6 hook
     warpIn.terrain = run.layers?.ctx.terrain ?? undefined; // 0.43.0 1.6 hook
     warpIn.gapS = run.gapS; // 0.43.0 1.6 hook
-    if (state.vj.moment.kind === 'bullet') { // 0.43.0 L2.1 hook
+    if (state.vj.moment.kind === 'bullet' || state.vj.hit.kind === 'crash') { // 0.43.0 L2.1 hook; 0.44.0 5.1 hook (crash)
       const lc = run.layers?.ctx;
       subjects.hero.hs = lc?.hero ? lc.hero.hs : 0;
-      if (lc?.hero) [subjects.hero.x, subjects.hero.y, subjects.hero.z] = lc.hero.pos;
+      const at = state.vj.hit.kind === 'crash' ? lc?.hero?.at : null; // 0.44.0 5.1 hook (the centre record's place)
+      if (at) {
+        subjects.hero.x = at.x;
+        subjects.hero.y = at.y;
+        subjects.hero.z = at.z;
+      } else if (lc?.hero) [subjects.hero.x, subjects.hero.y, subjects.hero.z] = lc.hero.pos;
       subjects.lights = lc?.objectLights ?? null;
       subjects.beacons = lc?.beacons?.members ?? null;
       warpIn.subjects = subjects;
@@ -706,10 +806,21 @@ export function wireScene(vg, {
       rig.reseed(state.seed);
     }
     if (run.layers && needsBuild(run.layers, state.seed, state.director.worldKind)) {
-      run.layers.build(state.seed, state.director.worldKind); // 0.43.0 2.1 hook
-      run.built = true;
+      // a world made ahead and still compiling is waited for, up to a bar: the build would block on its link
+      if (!run.hold.wait(run.layers.waiting?.(state.seed, state.director.worldKind) === true, seconds)) { // 0.44.0 1.4 hook
+        run.layers.build(state.seed, state.director.worldKind); // 0.43.0 2.1 hook
+        run.built = true;
+      }
+    } else {
+      run.hold.wait(false, seconds); // 0.44.0 1.4 hook
+    }
+    // the VJ's world made ahead of its change (conductor.js `vj-prepare`)
+    for (let i = 0; run.layers && i < state.events.length; i++) { // 0.44.0 1.4 hook
+      const e = state.events[i];
+      if (e.type === 'vj-prepare') run.layers.prepare?.(e.kind, e.seed);
     }
     coverOf(model.host?.track);
+    syncCover(); // 0.44.0 1.5 hook (layers built after the cover came)
     run.sent++;
     vg.steps.dispatchEvent(new globalThis.CustomEvent('step', { detail: state }));
     return state;
@@ -732,6 +843,16 @@ export function wireScene(vg, {
   const sendAudio = (layers, state) => layers.ctx.audio.set({
     left: state.bands.left, right: state.bands.right, bins: state.bins,
   });
+
+  /** After the first draw: one more compile with the plants shown (count 0 draws nothing), so the first world that
+   * plants a kind past the trees builds none of it at its take; hidden again once it is done. */
+  function warmPlants(layers, gpu) { // 0.44.0 H6 hook
+    const plants = layers.ctx.plantsWarm;
+    if (!plants || !gpu.compile) return;
+    const done = () => plants(false);
+    plants(true);
+    Promise.resolve(gpu.compile(layers.ctx.scene, layers.ctx.camera)).then(done, done);
+  }
 
   /** Draw one frame of the layers for `state`; the budget is sampled with the draw's own time: from
    * the audio upload to the render's return, not the feed's step nor its listeners'. */
@@ -782,6 +903,7 @@ export function wireScene(vg, {
       run.load[run.draws ? 'second' : 'first'] = { at: began, update: updated - began, draw: clock() - updated };
     }
     run.draws++;
+    if (run.draws === 1) warmPlants(layers, gpu); // 0.44.0 H6 hook
     const took = clock() - began;
     run.lastMs = took;
     const timed = gpu.timer?.read();
@@ -902,6 +1024,7 @@ export function wireScene(vg, {
     loop.stop();
     close();
     saveMemory();
+    if (run.layers?.ctx) run.layers.ctx.coverTexture?.dispose?.(); // 0.44.0 1.5 hook
     run.layers?.dispose();
     // not at once: a device destroyed right after a draw hung the next theme's frames on Firefox
     disposeAfterFrames(run.gpu, win);
@@ -927,6 +1050,10 @@ export function wireScene(vg, {
     const steps = Math.max(1, Math.round(t * FRAME_STEPS_PER_S));
     const was = layers.seed;
     const wasWorld = layers.asked ?? layers.world;
+    // the still's own colour pair is the eased pair before the layers are built: a world's pick reads it, and no earlier frame may set it
+    const stillPalette = paletteOf(null, { title: `seed ${seed}`, artist: '' });
+    layers.ctx.u.baseA.set(stillPalette[0]);
+    layers.ctx.u.baseB.set(stillPalette[1]);
     // built first: the land layer sets the seed's terrain then, and the probe's camera flies
     // over it
     layers.build(Number(seed));
@@ -946,7 +1073,7 @@ export function wireScene(vg, {
     });
     layers.update({
       t, dt: 0, cam: probe.cam, u: { ...probe.u, colRate: 1 }, budget: budgetView(onCanvas ? budget : createBudget()),
-      palette: paletteOf(null, { title: `seed ${seed}`, artist: '' }), seed: Number(seed),
+      palette: stillPalette, seed: Number(seed),
       events: [], director: director.state, section: director.state.section, cues: {},
       // the scope draws a fixed recorded window, so a seed's frame is the same each time
       scope: fixtureView(),
@@ -985,6 +1112,9 @@ export function wireScene(vg, {
       textures: () => run.gpu?.renderer?.info?.memory?.textures ?? null,
       // for the checks (0.43.0 2.1 hook): the layers' context, whose `world` holds the hooks and `chain` takes them
       layerCtx: () => run.layers?.ctx ?? null,
+      // for the checks (0.44.0 1.4 hook): make a world ahead as the VJ's `vj-prepare` does, and whether it is still compiling
+      prepare: (kind, seed) => { run.layers?.prepare?.(kind, seed); return run.layers !== null; }, // 0.44.0 1.4 hook
+      waiting: (kind, seed) => run.layers?.waiting?.(seed, kind) === true, // 0.44.0 1.4 hook
       perf: () => ({
         tier: run.tier,
         words: tierWords(run.gpu?.caps),
@@ -1007,6 +1137,8 @@ export function wireScene(vg, {
         pick: run.pick,
         pointer: pointer.state(),
         river: run.layers?.ctx?.river?.pattern() ?? null, // 0.41.0 3.3 hook
+        bloomIds: run.layers?.ctx?.chain?.bloomIds ?? [], // 0.44.0 G1c hook
+        coldTakes: run.layers?.ctx?.chain?.coldTakes ?? 0, // 0.44.0 G1c hook (world hooks the chain took with no pipeline made ahead)
         world: run.layers ? { kind: run.layers.world ?? 'ground', off: [...(run.layers.hiddenByWorld ?? [])], builds: run.layers.builds ?? null } : null, // 0.43.0 2.1 hook
         light: run.layers?.ctx?.lightRig?.()?.state.cues ?? null, // 0.41.0 4.2 hook
         vj: vjAsked?.off ? null : vjView(run.last?.vj ?? null, memory), // 0.43.0 1.1 hook

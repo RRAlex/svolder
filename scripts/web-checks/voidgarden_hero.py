@@ -8,7 +8,7 @@ and the cap, the swarm's neighbour pass on WebGPU gives a known flock step's acc
 reference) and is absent on WebGL2 with no error. A cell is one engine at one tier (as
 voidgarden_gpu.py). Pixel checks are statistics of a small readback, never golden images and never
 a frame rate.
-  every_material_compiles_and_draws       compileAsync of the scene, the layers draw, no console error or warning
+  every_material_compiles_and_draws       gpu.compile of the scene, the layers draw, no console error or warning
   the_bisect_switches_remove_the_pixels   hero and particles off: the region's statistics change
   the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; the flat line with none
   each_form_draws_its_own_picture         the fourteen forms (the sculpture's fifteen) differ from each other
@@ -91,7 +91,7 @@ SETUP = """(async () => {
   const solo = (...names) => layers.setOff(ALL.filter((n) => !names.includes(n)));
   // the programs of what is on show are compiled before it is read (a first frame may skip them)
   const read = async () => {
-    await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+    await gpu.compile(layers.ctx.scene, layers.ctx.camera);
     return layers.readStats(target);
   };
   const logs = () => window.__vg.logs.slice();
@@ -137,13 +137,13 @@ def compiles_and_draws(b, cell, tier):
     got = js(b, """
       // a step first: the land's terrain cache makes its textures in an update, and the shader reads them
       h.step();
-      await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+      await h.gpu.compile(h.layers.ctx.scene, h.layers.ctx.camera);
       for (let i = 0; i < 3; i++) h.step();
       h.solo('hero');
       const s = await h.read();
       return { lit: s.lit, luma: s.luma, state: h.layers.list.find((l) => l.name === 'hero').state() };""")
     logs = page_logs(b)
-    check(f'[{cell}] the hero draws lit pixels after compileAsync', got['lit'] > 20, got)
+    check(f'[{cell}] the hero draws lit pixels after gpu.compile', got['lit'] > 20, got)
     check(f'[{cell}] and no console error or warning', logs == [], logs[:4])
     return got
 
@@ -251,7 +251,7 @@ def the_wires_are_coloured_and_crisp(b, cell):
       const measure = async (over, events) => {
         h.step({ dt: 0, u: over });
         if (events) h.step({ dt: 1 / 60, events, u: over });
-        await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+        await h.gpu.compile(h.layers.ctx.scene, h.layers.ctx.camera);
         const px = await h.gpu.read(h.layers.ctx.scene, h.layers.ctx.camera, big);
         const W = 960, H = 600;
         let x0 = W, x1 = 0, y0 = H, y1 = 0, lit = 0;
@@ -424,7 +424,7 @@ def the_cues_move_the_hero(b, cell):
       const big = h.gpu.target(480, 300);
       const one = async (over) => {
         h.step({ dt: 0, u: over });
-        await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+        await h.gpu.compile(h.layers.ctx.scene, h.layers.ctx.camera);
         const px = await h.gpu.read(h.layers.ctx.scene, h.layers.ctx.camera, big);
         let lit = 0; let sat = 0; let tint = 0; let places = 0;
         for (let i = 0; i < px.length; i += 4) {
@@ -513,7 +513,7 @@ def stills(b, cell, folder):
               const plan = h.heroLayer().probe().state.plan;
               {"plan.to(8); plan.sculpt(%d);" % int(form.split('-')[1]) if form else ""}
               h.step({{ dt: 0 }});
-              await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+              await h.gpu.compile(h.layers.ctx.scene, h.layers.ctx.camera);
               h.layers.draw(); h.layers.draw();
               return 1;""")
             name = f'hero-{seed}-{t}-{cell}.png' if not form else f'hero-{form}-{cell}.png'
@@ -528,7 +528,7 @@ def stills(b, cell, folder):
           if ('{stage}' === 'gather') {{ life.to('motes'); for (let i = 0; i < 120; i++) h.step({{ dt: 1 / 60 }}); }}
           life.to('{stage}');
           for (let i = 0; i < 40; i++) h.step({{ dt: 1 / 60 }});
-          await h.gpu.renderer.compileAsync(h.layers.ctx.scene, h.layers.ctx.camera);
+          await h.gpu.compile(h.layers.ctx.scene, h.layers.ctx.camera);
           h.layers.draw(); h.layers.draw();
           return 1;""")
         with open(os.path.join(folder, f'hero-stage-{stage}-{cell}.png'), 'wb') as f:

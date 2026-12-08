@@ -736,6 +736,33 @@ voidgarden-measure: deps-build ## Void Garden's frame cost and budget on the rea
 	@$(CARGO) build -q -p svolderd
 	@python3 scripts/web-checks/voidgarden_measure.py $(ARGS)
 
+.PHONY: vg-probe vg-jump-probe vg-phone-probe
+#: Draws a second per tier for each word, in one SwiftShader Chromium (both tiers), the median of READS loads.
+#: A measuring tool: it asserts nothing. Compare a branch's words with the wave's base file by the 25 % rule.
+#: WORDS=<words>   vg-debug words, space separated, `rest` is none (default: rest).
+#: READS=<n>   loads per word (default: 3).
+#: OUT=<file.json>   where the numbers go (default: not written; the lines are printed).
+#: WEB=<dir>   another tree's web dir (default: this one's); SVOLDERD is that tree's daemon.
+#: SETTLE=1   each tier alone, each word let settle (the composite it ends on, capped at 40 s, said when hit), then frames counted for 8 s.
+vg-probe: deps-build ## Frame rate per vg-debug word on SwiftShader (WORDS, OUT)
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/vg_probe.py --words $(or $(WORDS),rest) --reads $(or $(READS),3) $(if $(OUT),--out $(OUT)) $(if $(WEB),--web $(WEB)) $(if $(SETTLE),--settle)
+
+#: The longest frame around each journey's jump, per tier on SwiftShader (640x360). A measuring tool.
+#: JOURNEYS=<kinds>   journey kinds, space separated (default: approach dissolve glyph-rise dive climb flip).
+#: OUT=<file.json>   where the numbers go (default: not written).
+vg-jump-probe: deps-build ## Longest frame around each journey jump (JOURNEYS, OUT)
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/vg_jump_probe.py $(if $(JOURNEYS),--journeys $(JOURNEYS)) $(if $(OUT),--out $(OUT)) $(if $(WEB),--web $(WEB))
+
+#: The first compile and first draw on the phone tier (390x844, DPR 3, touch) on SwiftShader. A measuring tool.
+#: READS=<n>   fresh loads (default: 3).
+#: OUT=<file.json>   where the numbers go (default: not written).
+#: WORDS=<w,w>   vg-debug words forced on every load, comma-joined (default: none).
+vg-phone-probe: deps-build ## Phone-tier first compile and draw, SwiftShader (READS, OUT)
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/vg_phone_probe.py --reads $(or $(READS),3) $(if $(OUT),--out $(OUT)) $(if $(WEB),--web $(WEB)) $(if $(WORDS),--words $(WORDS))
+
 .PHONY: voidgarden-vj-record
 #: Prints the recorded still statistics of scripts/web-checks/voidgarden_vj.py (its `BASE`) for both engines
 #: and both tiers, from the web directory `WEB` (a worktree's bins/svolderd/web at the look to record): re-record

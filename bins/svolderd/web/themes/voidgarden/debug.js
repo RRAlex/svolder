@@ -9,6 +9,11 @@
 import { PLACEMENTS } from './scope.js';
 
 import { SHAPES, STYLES } from './layers/lens.js';
+import { coverEffectOf } from './layers/cover-effects.js'; // 0.44.0 1.5 hook
+import { ATMOS } from './layers/atmosphere-kinds.js'; // 0.44.0 2.1 hook
+import { centreWord } from './layers/centre.js'; // 0.44.0 3.1 hook
+import { pieceWord, surfaceWord } from './worlds/fill.js'; // 0.44.0 4.1 hook
+import { VEILS } from './layers/veil-kinds.js'; // 0.44.0 5.1 hook
 import { CUTS, SHOTS } from './motion.js'; // 0.43.0 3.9 hook
 import { PATTERNS as RIVER_PATTERNS } from './layers/river-pulse.js';
 import { ACTIONS as LIGHT_ACTIONS } from './layers/light-rig.js'; // 0.41.0 4.2 hook
@@ -93,6 +98,18 @@ const lightWord = (w) => w === 'light:off'
  * and the look runs; `?vg-debug=world:tunnel`. */
 const worldWord = (w) => w.startsWith('world:') && WORLD_KINDS.includes(w.slice(6));
 
+/** The atmosphere word: `atmo:<name>` (layers/atmosphere-kinds.js `ATMOS`) shows that atmosphere over every world, `atmo:none`
+ * none, for the stills and the look runs; `?vg-debug=atmo:storm`. */
+const atmoWord = (w) => w === 'atmo:none' || (w.startsWith('atmo:') && ATMOS.includes(w.slice(5))); // 0.44.0 2.1 hook
+
+/** The fill words: `<world>:<surface>` (a surface a world's fill registers, worlds/fill.js) shows that surface, `piece:<name>`
+ * places that one set piece, `fill:off` builds no fill (the kit's neutrality check); an unknown name forces nothing:
+ * `?vg-debug=world:tunnel,tunnel:carved`, `?vg-debug=world:tunnel,piece:fan`. */
+const fillOffWord = (w) => w === 'fill:off'; // 0.44.0 4.1 hook
+/** The veil word: `veil:<name>` (layers/veil-kinds.js `VEILS`) shows that veil for every section, `veil:none` none, for the
+ * stills and the look runs; `?vg-debug=veil:grain`. */
+const veilWord = (w) => w === 'veil:none' || (w.startsWith('veil:') && VEILS.includes(w.slice(5))); // 0.44.0 5.1 hook
+
 /** The beacon word: `beacon:<kind>` (layers/beacon-kinds.js names) keeps one kind of beacon on;
  * `?vg-debug=beacon:lasers`. */
 const beaconWord = (w) => w.startsWith('beacon:') && KIND_WORDS.includes(w.slice(7)); // 0.43.0 3.7 hook
@@ -163,8 +180,8 @@ function vjOf(words) {
  * Set of layer names, parts: Set of the page's parts (`dash`, `hud`, `panel`), switches: [the
  * switches in force], camera: `{ shot, cut }` or null, obj: a kept object's name or null, force:
  * `{ style, shape, pure }` of a lens kept on or null, river: a kept river pattern or null,
- * light: a kept light cue or `off` or null, lenses: the lenses kept at once (1 to 3) or null, vj: the VJ's words (`vjOf`) or null, world: the world
- * kind shown for every seed or null, flora, water: the forced plant and water words or null, unknown: [words] }`. */
+ * light: a kept light cue or `off` or null, surface: `{ world, surface }` of a fill surface kept or null, piece: a fill piece kept or null, fillOff: whether `fill:off` is asked, lenses: the lenses kept at once (1 to 3) or null, vj: the VJ's words (`vjOf`) or null, world: the world
+ * kind shown for every seed or null, atmo: the atmosphere shown over every world (`none` for none) or null, veil: the veil shown in every section (`none` for none) or null, flora, water: the forced plant and water words or null, unknown: [words] }`. */
 export function debugOf(search) {
   const params = new URLSearchParams(search ?? '');
   if (!params.has('vg-debug')) return null;
@@ -196,8 +213,15 @@ export function debugOf(search) {
     light: words.find(lightWord)?.slice(6) ?? null, // 0.41.0 4.2 hook
     vj: vjOf(words), // 0.43.0 1.1 hook
     world: words.find(worldWord)?.slice(6) ?? null,
+    atmo: words.find(atmoWord)?.slice(5) ?? null, // 0.44.0 2.1 hook
+    veil: words.find(veilWord)?.slice(5) ?? null, // 0.44.0 5.1 hook
     beacon: words.find(beaconWord)?.slice(7) ?? null, // 0.43.0 3.7 hook
     lenses: Number(words.find(lensesWord)?.slice(7)) || null, // 0.43.0 3.1 hook
+    coverLens: words.map(coverEffectOf).find(Boolean) ?? null, // 0.44.0 1.5 hook
+    centre: words.map(centreWord).find(Boolean) ?? null, // 0.44.0 3.1 hook
+    surface: words.map(surfaceWord).find(Boolean) ?? null, // 0.44.0 4.1 hook
+    piece: words.map(pieceWord).find(Boolean) ?? null, // 0.44.0 4.1 hook
+    fillOff: words.some(fillOffWord), // 0.44.0 4.1 hook
     sky: skyAsked(words), // 0.43.0 2.3 hook
     program: programAsked(words), // 0.43.0 2.3 hook
     flora: words.find(floraWord)?.slice(6) ?? null, // 0.43.0 2.4 hook
@@ -213,10 +237,15 @@ export function debugOf(search) {
       && !lightWord(w) // 0.41.0 4.2 hook
       && !vjWord(w) // 0.43.0 1.1 hook
       && !worldWord(w)
+      && !atmoWord(w) // 0.44.0 2.1 hook
+      && !veilWord(w) // 0.44.0 5.1 hook
       && !isGridWord(w) && !isDataWord(w) // 0.43.0 2.8 hook
       && !isWord(w, 'underwater:', WATER_MOODS.map((m) => m.name)) && !isWord(w, 'tunnel:', TUNNEL_STYLES) // 0.43.0 L2.3 hook
       && !beaconWord(w) // 0.43.0 3.7 hook
       && !lensesWord(w) // 0.43.0 3.1 hook
+      && !coverEffectOf(w) // 0.44.0 1.5 hook
+      && !centreWord(w) // 0.44.0 3.1 hook
+      && !surfaceWord(w) && !pieceWord(w) && !fillOffWord(w) // 0.44.0 4.1 hook
       && !isSkyWord(w) // 0.43.0 2.3 hook
       && !floraWord(w) && !waterWord(w) // 0.43.0 2.4 hook
       && !(w.startsWith('obj:') && OBJECT_NAMES.includes(w.slice(4)))
@@ -230,9 +259,7 @@ export const ASKED = debugOf(globalThis.location?.search);
 
 /** `create` (layers.js `createLayers`) with the layers the address's `asked` switched off left
  * out and the world it forced: the maker the scene's wire is handed. */
-export const withSwitches = (create, asked) => (gpu, options) => create(
-  gpu, { ...options, off: asked?.off ?? new Set(), world: asked?.world ?? null },
-);
+export const withSwitches = (create, asked) => (gpu, options) => create(gpu, { ...options, off: asked?.off ?? new Set(), world: asked?.world ?? null, centre: asked?.centre ?? null }); // 0.44.0 3.1 hook
 
 /** `on` or `off` for a switch that is only `off` when it is false. */
 const onOff = (value) => (value === false ? 'off' : 'on');

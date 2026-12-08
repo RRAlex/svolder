@@ -15,10 +15,17 @@
 //                             the camera's move of the journey `climb-further` (vj/journey.js
 //                             `MOVES['climb-further']`): a longer lift, the gaze up, the view widening
 //   createSpace()             the module (worlds/index.js); `look()` says the numbers of this seed's sky
+//
+// The fill (worlds/fill/space.js): the nebula has four moods (the fill's surfaces: veil, ember, glacier, viridian). The
+// dome mixes them by four weights (one uniform), so a change of mood is a change of numbers, never of the shader: the
+// weights are the schedule's pair (`ctx.fill.surface`) eased over `MOOD_EASE` seconds. A world made ahead reads only the
+// visit's first pair (the live kit's run is another world's), and `?vg-debug=fill:off` keeps the veil alone.
 
 import { hashStr, mulberry } from '../rng.js';
 import { bump } from './sky.js';
 import { addBody, createField, removeBody } from './field.js';
+import fill from './fill/space.js'; // 0.44.0 4.7 hook
+import { askedWord } from './looks.js'; // 0.44.0 4.7 hook
 
 export const STARS = Object.freeze([
   Object.freeze({ box: 56, count: 600, size: 5 }),
@@ -41,6 +48,11 @@ export function climbFurtherMove(pose, k, reverse) {
   pose.fov += CLIMB_FURTHER.fov * b;
 }
 
+/** The seconds a change of mood takes (the time constant of the weights' ease). */
+export const MOOD_EASE = 1.2;
+/** A weight this close to its target lands on it, so a left mood's branch stops running. */
+export const MOOD_EPS = 0.002;
+
 /** The dome and the far depth of the sky layer's own (sky.js): the dome is drawn at the far plane. */
 const DOME = Object.freeze({ radius: 300, width: 40, height: 20 });
 const SKY_DEPTH = 0.9999999;
@@ -53,6 +65,36 @@ export const createSpace = () => {
   let look = null;
   let domes = [];
   let nebulaOf = null;
+  // the moods' weights: the uniform the dome reads, the weights now and wanted, the visit's first pair, whether the first update has run
+  let weights = null;
+  const have = [1, 0, 0, 0];
+  const want = [1, 0, 0, 0];
+  const first = { a: 0, b: 0, snap: true, off: false };
+  /** Ease the weights to the schedule's pair (the live fill's run), or hold the visit's first pair. */
+  const easeMoods = (ctx, f) => {
+    if (!weights) return;
+    let a = first.a;
+    let b = first.b;
+    let m = 0;
+    if (!first.off && ctx.live !== true && ctx.fill?.live) {
+      a = ctx.fill.surface.a;
+      b = ctx.fill.surface.b;
+      m = ctx.fill.surface.mix;
+    }
+    want[0] = 0; want[1] = 0; want[2] = 0; want[3] = 0;
+    want[a] += 1 - m;
+    want[b] += m;
+    const k = first.snap ? 1 : 1 - Math.exp(-(f.dt || 0) / MOOD_EASE);
+    first.snap = false;
+    for (let i = 0; i < 4; i++) {
+      const d = want[i] - have[i];
+      // the exponential ease ends: within a small epsilon of its target a weight lands on it
+      have[i] = Math.abs(d) < MOOD_EPS ? want[i] : have[i] + d * k;
+    }
+    const sum = have[0] + have[1] + have[2] + have[3];
+    for (let i = 0; i < 4; i++) have[i] /= sum;
+    weights.value.set(have[0], have[1], have[2], have[3]);
+  };
   /** The second nebula layer and the dust (once, at the world's first frame, with `wfx` on). */
   const makeExtras = (ctx, c) => {
     const { S, u } = ctx;
@@ -71,6 +113,7 @@ export const createSpace = () => {
     name: 'space',
     off: Object.freeze(['sky', 'land', 'river', 'flora']),
     journey: Object.freeze({ from: 'sky', kind: 'climb-further' }),
+    fill, // 0.44.0 4.7 hook
     // a slow wander of its own, seeded by the terrain it is handed (the phases come from the river's places)
     flight: (terrain) => {
       const a = terrain.riverX(-137.3) * 0.31 + 1.7;
@@ -84,6 +127,9 @@ export const createSpace = () => {
     /** The numbers of the seed's sky (for the checks and the readout). */
     look: () => look,
 
+    /** The nebula moods' weights now (veil, ember, glacier, viridian; for the checks and the readout). */
+    mood: () => have,
+
     build(ctx, seed) {
       const { T, S, lib, u } = ctx;
       const { env } = ctx.shading;
@@ -95,11 +141,22 @@ export const createSpace = () => {
         axis: axis.map((v) => v / norm), off: [rng() * 40, rng() * 40, rng() * 40],
       };
       const {
-        Fn, float, vec3, vec4, normalize, dot, mix, exp, uniform, positionLocal, cameraProjectionMatrix, modelViewMatrix,
+        Fn, float, vec3, vec4, normalize, dot, exp, uniform, positionLocal, cameraProjectionMatrix, modelViewMatrix,
         cameraPosition,
       } = S;
       const uAxis = uniform(new T.Vector3(...look.axis));
       const sst = (a, b, x) => ctx.shading.sst(a, b, x);
+      // the moods: the visit's first pair, the weights' uniform
+      first.off = askedWord(globalThis.location?.search, 'fill:', ['off']) !== null;
+      const start = first.off || !ctx.fill?.initialPair ? first : ctx.fill.initialPair('space', seed);
+      first.a = first.off ? 0 : start.a;
+      first.b = first.off ? 0 : start.b;
+      first.snap = true;
+      have.fill(0);
+      weights = uniform(new T.Vector4());
+      const wU = weights;
+      const surfaceFns = Object.values(fill.surfaces);
+      const wAt = ['x', 'y', 'z', 'w'];
       const fbm = (p, octaves) => {
         let sum = float(0);
         let q = p;
@@ -129,17 +186,23 @@ export const createSpace = () => {
           const d = normalize(positionLocal).toVar();
           const drift = vec3(0, 0, u.time.mul(0.004));
           const q = d.mul(scale * look.scale).add(vec3(...look.off).mul(shift)).add(cameraPosition.mul(par)).add(drift);
-          const n = fbm(q, octaves);
-          const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(look.off[1], look.off[2], look.off[0]).mul(shift))));
-          const dens = sst(0.46, 0.9, n).mul(patch.mul(0.7).add(0.3));
-          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(look.off[2], look.off[0], 3).mul(shift))));
-          const tint = mix(u.colA, u.colB, hue.mul(0.8).add(look.hue * 0.2));
-          const band = exp(dot(d, uAxis).pow(2).negate().div(0.02));
-          const bandN = lib.vn(d.mul(5).add(vec3(...look.off).mul(shift)));
+          const n = fbm(q, octaves).toVar();
+          const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(look.off[1], look.off[2], look.off[0]).mul(shift)))).toVar();
+          const dens = sst(0.46, 0.9, n).mul(patch.mul(0.7).add(0.3)).toVar();
+          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(look.off[2], look.off[0], 3).mul(shift)))).toVar();
+          const band = exp(dot(d, uAxis).pow(2).negate().div(0.02)).toVar();
+          const bandN = lib.vn(d.mul(5).add(vec3(...look.off).mul(shift))).toVar();
           const music = u.loud.mul(0.4).add(u.bass.mul(0.6)).add(1);
-          const core = tint.mul(dens).mul(0.6).add(vec3(0.85, 0.9, 1).mul(dens.pow(3)).mul(0.3));
-          const arm = mix(u.colB, u.colA, bandN).mul(band).mul(bandN.mul(0.75).add(0.25)).mul(0.5);
-          let col = core.add(arm).mul(look.glow * strength).mul(music);
+          // the moods the weights ask for (each is evaluated only where its weight is above zero)
+          const uvw = {
+            d, n, dens, patch, hue, band, bandN, hueBias: look.hue * 0.2,
+          };
+          const mood = vec3(0).toVar();
+          surfaceFns.forEach((surface, m) => {
+            const wm = wU[wAt[m]];
+            S.If(wm.greaterThan(0.001), () => { mood.addAssign(surface(ctx, uvw).mul(wm)); });
+          });
+          let col = mood.mul(look.glow * strength).mul(music);
           if (!additive) col = col.add(env.zenC.mul(0.16)).add(vec3(0.004, 0.005, 0.011));
           return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
         })();
@@ -166,6 +229,7 @@ export const createSpace = () => {
       ctx.shading.sync(f);
       const c = f.cam;
       for (let i = 0; i < domes.length; i++) domes[i].position.set(c.x, c.y, c.z);
+      easeMoods(ctx, f); // 0.44.0 4.7 hook
       if (read) return;
       read = true;
       if (f.wfx) makeExtras(ctx, c);
@@ -177,6 +241,7 @@ export const createSpace = () => {
       fields = [];
       extras = [];
       domes = [];
+      weights = null;
     },
   });
 };

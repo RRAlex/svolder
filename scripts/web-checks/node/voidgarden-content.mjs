@@ -298,7 +298,7 @@ ok('only_slot_1_can_be_the_pure_black_and_white_ikeda_so_it_and_the_barcodes_sta
   assert.ok(LENSLAYER.IKEDA_PURE_ALPHA <= 0.5 && LENSLAYER.STRIPS_ALPHA <= 0.5);
   // the shader reads the pure flag only in slot 1
   const src = readFileSync(new URL(`${WEB}tsl/lens.js`, import.meta.url), 'utf8');
-  assert.match(src, /pure: slot === null \? L\.pure : select\(slot\.equal\(0\), L\.pure, float\(0\)\)/);
+  assert.match(src, /pure: slot === null \|\| slot === 0 \? L\.pure : fixedSlot \? float\(0\) : select\(slot\.equal\(0\), L\.pure, float\(0\)\)/);
 });
 
 ok('lens_uniforms_keep_slot_1_scalar_and_add_arrays_for_three_slots', () => {

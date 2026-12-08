@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, noisyOf, pickLens, shapeSdf, spiralOf, stayBars,
+  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, prepareAhead, noisyOf, pickLens, shapeSdf, spiralOf, stayBars,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
@@ -18,6 +18,13 @@ import {
   EFFECTS, GRIT, createMix, levelsOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 
+import { createLens as createTslLens, createLensUniforms } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js';
+import { lensPlanKey } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
+import {
+  LENS_ON, createLensPlans, planOfLevels,
+} from '../../../bins/svolderd/web/themes/voidgarden/tsl/lens-plans.js';
+
+import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import { vOf, swap, digestOf } from './fixtures/vj-parts.mjs';
 import { createV } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { lensOfStyle, rankLenses } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
@@ -490,11 +497,12 @@ ok('the director over several seeds: toon is on for about half as many bars as t
 
 
 // the song's parts in the layers
-const PINNED_PICKS = 'cc4666c03d8701df';
-// The traces pin covers slot 1's run: 30 styles, 14 shapes, the re-weighted picks, CHANCE, the shorter BARS rests
+const PINNED_PICKS = 'bc42ab8d279f60f2';
+// The traces pin covers slot 1's run: 34 styles, 14 shapes, the re-weighted picks, CHANCE, the shorter BARS rests
 // and the extras' no-repeat. Its run lengths are the base's for the same picks: the motion draws its own stream.
-// (With those reverted on a scratch copy the base's digest b1cb93d121132e35 comes back.)
-const PINNED_TRACES = '377efd76b69fd842';
+// (With those reverted on a scratch copy the base's digest b1cb93d121132e35 comes back.) The four look lenses join the
+// picks with their own weights: with those weights 0 the picks are the 30-style base's (checked on a scratch copy).
+const PINNED_TRACES = '50fc086c4963c9a4';
 /** A director run on bars (a bar event every 2 s at 120 bpm) of `bars` bars; `V` the VJ's state, `events(bar)`
  * the VJ's events of each bar's step. */
 function partsRun({ seed = 5, bars = 80, section = 'drop', V = null, events = () => [], noisy = true }) {
@@ -631,15 +639,15 @@ const NEW_STYLES = ['trails', 'liquid', 'melt', 'rain', 'tear', 'voronoi', 'neon
   'mosaic', 'ripple', 'emboss', 'duotone', 'swirl'];
 const NEW_SHAPES = ['spiral', 'star', 'diagonal', 'concentric', 'letterbox'];
 
-ok('thirty_styles_and_fourteen_shapes', () => {
-  assert.equal(STYLES.length, 30);
+ok('thirty_four_styles_and_fourteen_shapes', () => {
+  assert.equal(STYLES.length, 34);
   assert.equal(SHAPES.length, 14);
   for (const s of NEW_STYLES) assert.ok(STYLES.includes(s), s);
   for (const s of NEW_SHAPES) assert.ok(SHAPES.includes(s), s);
   // the old numbers stay: the shader's and the seeds' places
   assert.equal(STYLES.indexOf('shatter'), 14);
   assert.equal(SHAPES.indexOf('full'), 8);
-  assert.equal(new Set(STYLES).size, 30);
+  assert.equal(new Set(STYLES).size, 34);
   assert.equal(new Set(SHAPES).size, 14);
 });
 
@@ -1050,6 +1058,546 @@ ok('the lens director seeds each use of a shape: picks over seeds give different
     }
   }
   assert.ok(looks.size >= 5, `${looks.size} spirals seen`);
+});
+
+// ---- the lens chain's cost: a style fixed at build writes one style's code, not the chain over every style
+
+/** A stand-in for the shader nodes: every property is a node, every call a node, `If` runs its body; the counts
+ * are what the graph is made of. */
+function nodeCounter() {
+  const count = { nodes: 0, ifs: 0 };
+  const make = () => new Proxy(function node() {}, {
+    get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : make()),
+    apply: () => { count.nodes++; return make(); },
+  });
+  const S = new Proxy({}, {
+    get(_, key) {
+      if (key === 'If') {
+        return (cond, body) => { count.ifs++; body(); return make(); };
+      }
+      if (key === 'Loop') return (end, body) => { body({ i: make() }); return make(); };
+      return make();
+    },
+  });
+  return { count, S, make };
+}
+
+const tslLensOf = (counter) => {
+  const { S, make } = counter;
+  return createTslLens({
+    S, lib: make(), u: make(), L: make(), st: make(), sceneTex: make(), prevTex: make(), bloomTex: make(),
+    res: make(), px: make(), tone: make(), encode: make(), lum: make(), bayer4: make(), at: make(), barSeed: make(),
+  });
+};
+
+ok('the lens: a style fixed at build writes that style alone, a slot a plain number draws no loop', () => {
+  const generic = nodeCounter();
+  tslLensOf(generic).apply(generic.make(), generic.make(), generic.make(), generic.make());
+  assert.ok(generic.count.ifs >= STYLES.length + SHAPES.length - 2, `the chain: ${generic.count.ifs} branches`);
+  for (let style = 0; style < STYLES.length; style++) {
+    const fixed = nodeCounter();
+    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), 0, style);
+    assert.ok(fixed.count.ifs <= generic.count.ifs - STYLES.length + 6 + 12,
+      `style ${STYLES[style]} fixed: ${fixed.count.ifs} branches against the chain's ${generic.count.ifs}`);
+    assert.ok(fixed.count.nodes < generic.count.nodes * 0.7,
+      `style ${STYLES[style]} fixed: ${fixed.count.nodes} nodes against the chain's ${generic.count.nodes}`);
+  }
+  for (const slot of [1, 2]) {
+    const fixed = nodeCounter();
+    tslLensOf(fixed).apply(fixed.make(), fixed.make(), fixed.make(), slot, 23);
+    assert.ok(fixed.count.nodes > 0, `slot ${slot} writes its lens`);
+  }
+  console.log(`  chain ${generic.count.nodes} nodes, ${generic.count.ifs} branches`);
+  // the unrolled form takes only the numbers of the styles
+  assert.equal(STYLES.length < 64, true);
+});
+
+ok('the lens composites are keyed by the styles in force: equal sets one key, no two sets share one', () => {
+  const seen = new Map();
+  const MOST = 41; // styles 0 to 40: the key holds up to 63
+  for (let a = -1; a < MOST; a++) {
+    for (let b = -1; b < MOST; b++) {
+      for (let c = -1; c < MOST; c++) {
+        const key = lensPlanKey([a, b, c]);
+        assert.ok(!seen.has(key), `${[a, b, c]} and ${seen.get(key)} share the key ${key}`);
+        seen.set(key, [a, b, c]);
+      }
+    }
+  }
+  assert.equal(lensPlanKey([-1, -1, -1]), 0, 'no lens in force is key 0');
+  assert.equal(lensPlanKey(new Int8Array([23, -1, -1])), lensPlanKey([23, -1, -1]));
+});
+
+ok('the lens plan is the lenses the draw draws: a slot counts only over the drawn strength threshold', () => {
+  const lensState = { style: 23 };
+  const of = (lens, extras) => planOfLevels({ strengths: { lens }, lens: lensState, lenses: extras }, new Int8Array(3));
+  assert.deepEqual([...of(1, [{ style: 4, amt: 0.5 }, { style: 9, amt: 1 }])], [23, 4, 9]);
+  assert.deepEqual([...of(0, null)], [-1, -1, -1], 'Calm, muted, paused, grit off, the lens switch: strength 0, nothing built');
+  assert.deepEqual([...of(LENS_ON, [{ style: 4, amt: LENS_ON }])], [-1, -1, -1], 'the draw\'s own threshold');
+  assert.deepEqual([...of(0, [{ style: 4, amt: 0.3 }])], [-1, 4, -1]);
+});
+
+/** The cache with fake pipelines: `compiled` finishes a compile by hand. */
+function fakePlans({ max = 3, webgpu = true } = {}) {
+  const amts = [0, 0, 0];
+  const styles = [0, 0, 0];
+  const pending = [];
+  const disposed = [];
+  const plans = createLensPlans({
+    slots: 3, max,
+    amt: (i) => amts[i], style: (i) => styles[i],
+    on: () => webgpu,
+    build: (s, hook) => ({ pipe: { s, hook }, dispose() { disposed.push(s.join()); } }),
+    compile: (entry, done) => { pending.push(done); },
+  });
+  const set = (a, s) => { for (let i = 0; i < 3; i++) { amts[i] = a[i]; styles[i] = s[i]; } };
+  return { plans, set, pending, disposed };
+}
+
+ok('the lens cache evicts the least recently used, never one compiling or drawn last frame', () => {
+  const { plans, pending, disposed } = fakePlans();
+  plans.prepare([1, -1, -1]); plans.prepare([2, -1, -1]); plans.prepare([3, -1, -1]);
+  assert.equal(plans.size, 3);
+  plans.prepare([4, -1, -1]);
+  assert.equal(plans.size, 3, 'full of entries still compiling: nothing is evicted, the fourth is not built');
+  assert.equal(plans.ready([4, -1, -1]), false);
+  pending.forEach((done) => done());
+  plans.prepare([1, -1, -1]); // 1 is the most recently used now
+  plans.prepare([4, -1, -1]);
+  assert.deepEqual(disposed, ['2,-1,-1'], 'the least recently used (2) goes, not 1');
+  assert.equal(plans.ready([1, -1, -1]), true);
+  assert.equal(plans.ready([3, -1, -1]), true);
+});
+
+ok('the lens cache keeps the plan that drew last frame', () => {
+  const { plans, set, pending, disposed } = fakePlans({ max: 2 });
+  set([1, 0, 0], [5, 0, 0]);
+  plans.choose(null, true); // builds [5]
+  pending.forEach((done) => done());
+  assert.ok(plans.choose(null, true), 'drawn once ready');
+  plans.prepare([6, -1, -1]);
+  pending.forEach((done) => done());
+  plans.prepare([7, -1, -1]); // [5] drew this frame: [6] goes
+  assert.deepEqual(disposed, ['6,-1,-1']);
+  assert.equal(plans.ready([5, -1, -1]), true);
+});
+
+ok('what draws: the lens composite once ready, the lean one the moment no lens is, the full one otherwise', () => {
+  const { plans, set, pending } = fakePlans();
+  set([1, 0, 0], [23, 0, 0]);
+  assert.equal(plans.choose(null, true), null, 'not compiled: the full composite');
+  pending.forEach((done) => done());
+  assert.ok(plans.choose(null, true)?.pipe, 'compiled: its own composite');
+  assert.equal(plans.choose(null, false), null, 'another effect in force: the full composite');
+  set([0, 0, 0], [23, 0, 0]);
+  assert.equal(plans.choose(null, true), 'lean', 'the last lens ended and nothing else: lean at once');
+  assert.equal(plans.choose(null, true), 'lean', 'and it stays lean while nothing else is in force');
+  assert.equal(plans.choose(null, false), null, 'another effect: the full composite');
+  assert.equal(plans.choose(null, true), null, 'no lens before: the rest latch decides (an ended effect keeps its hysteresis)');
+  set([1, 0, 0], [23, 0, 0]);
+  assert.ok(plans.choose(null, true));
+  set([0, 0, 0], [23, 0, 0]);
+  assert.equal(plans.choose(null, true, true), null, 'the barcode accent alone (no lens) is not the lean composite\'s picture');
+  assert.equal(plans.choose('lens', true), null, 'forced lens with no lens drawn is the full composite, not a lens one');
+  set([1, 0, 0], [24, 0, 0]);
+  assert.ok(plans.choose('lens', true)?.pipe, 'forced lens draws its entry even before it is compiled');
+  assert.equal(plans.choose('full', true), null);
+  assert.equal(plans.choose('lean', true), null);
+});
+
+ok('after a lens ends the lean composite draws for as long as nothing else is in force (30 frames)', () => {
+  const { plans, set, pending } = fakePlans();
+  set([1, 0, 0], [23, 0, 0]);
+  plans.choose(null, true);
+  pending.forEach((done) => done());
+  assert.ok(plans.choose(null, true)?.pipe);
+  set([0, 0, 0], [23, 0, 0]);
+  for (let i = 0; i < 30; i++) assert.equal(plans.choose(null, true), 'lean', `frame ${i} after the lens`);
+  assert.equal(plans.choose(null, true, true), null, 'the accent alone: not lean');
+  assert.equal(plans.choose(null, true), null, 'and the hold is over once another thing broke it');
+});
+
+ok('a plan still compiling when the world changes is freed when its compile settles, once', () => {
+  const { plans, set, pending, disposed } = fakePlans();
+  set([1, 0, 0], [23, 0, 0]);
+  plans.choose(null, true); // built, compiling
+  plans.setHook(() => 0);
+  assert.deepEqual(disposed, [], 'no dispose while the compile is in flight');
+  assert.equal(plans.size, 0, 'it left the cache at once');
+  pending.forEach((done) => done());
+  pending.length = 0;
+  assert.deepEqual(disposed, ['23,-1,-1'], 'exactly one dispose after it settles');
+  // the same through warm and release
+  set([1, 0, 0], [24, 0, 0]);
+  plans.choose(null, true); pending.forEach((done) => done()); pending.length = 0;
+  plans.warm(() => 1);
+  plans.release();
+  assert.deepEqual(disposed, ['23,-1,-1'], 'the set warmed ahead is still compiling: not disposed yet');
+  pending.forEach((done) => done());
+  pending.length = 0;
+  assert.deepEqual(disposed, ['23,-1,-1', '24,-1,-1'], 'released ahead: freed on settle');
+  plans.warm(() => 2); plans.setHook(() => 3);
+  pending.forEach((done) => done());
+  assert.equal(disposed.length, 4, 'a set warmed for another hook is freed when a different hook is set');
+});
+
+ok('the world\'s composites compile before the lens plan: warmWorld warms the plan only once its own compile is done', () => {
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
+  const warm = src.slice(src.indexOf('warmWorld(hook)'), src.indexOf('releaseWorld()'));
+  const at = warm.indexOf('lensPlans.warm(next)');
+  assert.ok(at > warm.indexOf('made.done ='), 'after the made.done chain is built');
+  assert.match(warm.slice(0, at).split('\n').pop(), /made\.done\.then\(\(\) => \{ if \(ahead === made\)/, 'inside the done callback, only while still ahead');
+});
+
+ok('lens composites are built on WebGPU only', () => {
+  const { plans, set } = fakePlans({ webgpu: false });
+  set([1, 0, 0], [23, 0, 0]);
+  plans.prepare([23, -1, -1]);
+  assert.equal(plans.choose(null, true), null);
+  assert.equal(plans.choose('lens', true), null, 'forced lens reports the full composite on WebGL2');
+  assert.equal(plans.size, 0, 'nothing built');
+  set([0, 0, 0], [23, 0, 0]);
+  assert.equal(plans.choose(null, true), 'lean', 'the lean composite still draws once the lens is off');
+});
+
+ok('lens composites carry the world hook: a hook change rebuilds them, a set warmed ahead is taken', () => {
+  const { plans, set, pending, disposed } = fakePlans();
+  set([1, 0, 0], [23, 0, 0]);
+  plans.choose(null, true);
+  pending.forEach((done) => done());
+  assert.equal(plans.choose(null, true).pipe.hook, null);
+  const hook = () => 0;
+  plans.warm(hook); // the plan drawn now, for the hook a world change brings
+  assert.equal(plans.ready([23, -1, -1]), true, 'the set in use is untouched');
+  pending.forEach((done) => done());
+  plans.setHook(hook);
+  assert.deepEqual(disposed, ['23,-1,-1'], 'the old hook\'s set is freed');
+  const taken = plans.choose(null, true);
+  assert.equal(taken?.pipe.hook, hook, 'the warmed one draws at once (a lens in a world is a lens composite)');
+  plans.setHook(() => 1);
+  assert.equal(plans.size, 0, 'a hook that was not warmed starts empty');
+  assert.equal(plans.choose(null, true), null, 'and the full composite draws until its plan is compiled');
+});
+
+// ---- the next lens is made ahead: the director's `next` plan, a bar before the pick
+
+/**
+ * A director run with a fake post: the plan `next` held before each step, the plan drawn after it (the lens states'
+ * strengths over `LENS_ON`, as `planOfLevels` names them), and the steps a slot's pick starts (its `sd` is drawn at
+ * each pick). Counts only after `warm` seconds (the music's smoothing settles). `sections`: `[seconds, section]` pairs
+ * the music cycles through, the section's entry at each change.
+ */
+function aheadRun({
+  seed, sections, seconds = 150, warm = 40, bpm = 128, rate = 30, want = 0, flat = 0.8, flux = 0.5, energy = 0.8, vj = null, moving = false,
+}) {
+  const rnd = mulberry(hashStr(`music:${seed}`));
+  const beatS = 60 / bpm;
+  const phase = rnd() * 6.28;
+  const baseLoud = 0.25 + 0.3 * rnd();
+  let smooth = 0.4;
+  let mFlat = flat;
+  let mFlux = flux;
+  let mEnergy = energy;
+  const lens = createLens();
+  lens.reset(seed);
+  lens.want(want);
+  const dt = 1 / rate;
+  const barS = 240 / bpm;
+  const all = [lens.state, lens.slots[0], lens.slots[1]];
+  const sd = [-1, -1, -1];
+  const drawn = [-1, -1, -1];
+  const held = [-1, -1, -1];
+  const prepared = new Map(); // plan key -> the time it was first asked for
+  const out = {
+    picks: 0, same: 0, miss: 0, missEntry: 0, missOther: 0, entries: 0, stepsNext: 0, ahead: [], late: 0, lonely: 0, unpredicted: 0,
+  };
+  let at = 0;
+  let nextBar = 0;
+  let sec = 0;
+  let secEnd = 0;
+  let lastNextBar = -1;
+  for (let i = 0; i < seconds * rate; i++) {
+    const t = i * dt;
+    const entered = i === 0 || t >= secEnd;
+    if (entered) {
+      const [len, name] = sections[sec++ % sections.length];
+      secEnd = t + len;
+      at = name;
+    }
+    const bar = t >= nextBar;
+    if (bar) nextBar += barS;
+    if (moving) {
+      // loudness with slow and bar-scale swings and a pulse on each beat, the energy smoothed as director.js does; flatness and flux move
+      const pulse = Math.exp(-8 * ((t % beatS) / beatS));
+      const loud = baseLoud + 0.12 * Math.sin((6.2832 * t) / 23 + phase) + 0.08 * Math.sin((6.2832 * t) / 7.3)
+        + 0.08 * pulse + 0.05 * (rnd() - 0.5);
+      const to = Math.min(1, Math.max(0, loud * 1.6));
+      smooth += (to - smooth) * (1 - Math.exp(-dt * (to > smooth ? 0.9 : 0.5)));
+      mEnergy = smooth;
+      mFlat = Math.min(1, Math.max(0, 0.35 + 0.1 * Math.sin((6.2832 * t) / 17 + phase) + 0.1 * (rnd() - 0.5)));
+      mFlux = Math.min(1, Math.max(0, 0.12 + 0.15 * pulse + 0.06 * (rnd() - 0.5)));
+    }
+    for (let k = 0; k < 3; k++) held[k] = lens.next[k];
+    lens.step(dt, {
+      section: at, bpm, energy: mEnergy, flat: mFlat, flux: mFlux, entered, bar, vj,
+    });
+    // the layer's hook, as a fake post sees it
+    if (lens.next[0] >= 0 || lens.next[1] >= 0 || lens.next[2] >= 0) {
+      const key = lensPlanKey(lens.next);
+      if (!prepared.has(key)) prepared.set(key, t);
+    }
+    let started = false;
+    for (let k = 0; k < 3; k++) {
+      drawn[k] = all[k].amt > LENS_ON ? all[k].style : -1;
+      if (all[k].sd !== sd[k]) {
+        if (sd[k] !== -1 && t >= warm) started = true;
+        sd[k] = all[k].sd;
+      }
+    }
+    if (t < warm) continue;
+    if (entered) out.entries++;
+    const anyHeld = held[0] >= 0 || held[1] >= 0 || held[2] >= 0;
+    if (anyHeld) out.stepsNext++;
+    if (started) {
+      out.picks++;
+      const eq = held[0] === drawn[0] && held[1] === drawn[1] && held[2] === drawn[2];
+      if (eq) {
+        out.same++;
+        const when = prepared.get(lensPlanKey(drawn));
+        if (when === undefined) out.unpredicted++;
+        else out.ahead.push(t - when);
+        if (when !== undefined && !(when < t)) out.late++;
+      } else {
+        out.miss++;
+        if (entered) out.missEntry++;
+        else out.missOther++;
+      }
+    } else if (anyHeld && bar && !entered) {
+      // a plan held across a bar start that began no lens: the prediction named a pick that did not happen
+      out.lonely++;
+    }
+    lastNextBar = nextBar;
+  }
+  return out;
+}
+
+const AHEAD_MUSICS = [
+  { flat: 0.8, flux: 0.5, energy: 0.8 },
+  { flat: 0.1, flux: 0, energy: 0.2 },
+  { flat: 0.4, flux: 0.2, energy: 0.5 },
+];
+
+function aheadSweep(label, make) {
+  const sum = {
+    picks: 0, same: 0, miss: 0, missEntry: 0, missOther: 0, entries: 0, late: 0, lonely: 0, unpredicted: 0, shortest: Infinity, runs: 0,
+  };
+  for (let seed = 1; seed <= 210; seed++) {
+    for (const opts of make(seed)) {
+      const r = aheadRun({ seed, ...opts });
+      sum.runs++;
+      for (const key of ['picks', 'same', 'miss', 'missEntry', 'missOther', 'entries', 'late', 'lonely', 'unpredicted']) sum[key] += r[key];
+      for (const a of r.ahead) sum.shortest = Math.min(sum.shortest, a);
+    }
+  }
+  console.log(`# ${label}: ${sum.runs} runs, ${sum.picks} picks, ${sum.same} as predicted, ${sum.miss} missed `
+    + `(${sum.missEntry} on a section's own entry bar of ${sum.entries} entries, ${sum.missOther} other), ${sum.lonely} held plans that began no lens`);
+  return sum;
+}
+
+ok('the next lens is known a bar ahead: `next` before a pick equals the plan drawn on its first frame (200+ seeds, every section, one to three lenses)', () => {
+  const sum = aheadSweep('fixed sections', (seed) => {
+    const list = [];
+    for (const section of SECTIONS) {
+      for (const [m, music] of AHEAD_MUSICS.entries()) {
+        list.push({ sections: [[1e9, section]], want: (seed + m) % 4, ...music });
+      }
+    }
+    return list;
+  });
+  assert.ok(sum.picks > 5000, `${sum.picks} picks`);
+  assert.equal(sum.miss, 0, `${sum.miss} of ${sum.picks} picks were not the plan held a step before`);
+  assert.equal(sum.lonely, 0, 'a held plan is always followed by its pick at the next bar');
+  assert.equal(sum.unpredicted, 0, 'every drawn plan was asked of the post before');
+});
+
+ok('a section changing on the pick\'s own bar may change the pick: only those are missed, and they are counted', () => {
+  const cycle = (seed, [a, b, c, d], bpm = 128) => [{
+    bpm,
+    sections: [[a, SECTIONS[seed % 4]], [b, SECTIONS[(seed + 1) % 4]], [c, SECTIONS[(seed + 2) % 4]], [d, SECTIONS[(seed + 3) % 4]]],
+    want: seed % 3 === 0 ? 2 : 0,
+  }];
+  const loose = aheadSweep('sections cycling', (seed) => cycle(seed, [9.1, 13.7, 7.3, 11.2]));
+  // entries on a bar's start (120 bpm: a bar is two seconds, sixty steps): the pick of that very bar is made with the new section
+  const onBar = aheadSweep('sections cycling on bar starts', (seed) => cycle(seed, [10, 16, 8, 14], 120));
+  for (const sum of [loose, onBar]) {
+    assert.ok(sum.picks > 400, `${sum.picks} picks`);
+    assert.equal(sum.missOther, 0, 'every miss is a section change on the pick\'s own bar');
+    assert.ok(sum.miss <= sum.entries, `${sum.miss} misses of ${sum.entries} section entries`);
+  }
+  assert.ok(onBar.miss > 0, 'the on-bar entries do change picks (the counted case exists)');
+});
+
+ok('the fake post is asked for the plan at least one bar before the lens shows', () => {
+  let shortest = Infinity;
+  let asked = 0;
+  for (let seed = 1; seed <= 210; seed++) {
+    const r = aheadRun({ seed, sections: [[1e9, SECTIONS[seed % 4]]], want: seed % 3 });
+    for (const a of r.ahead) {
+      shortest = Math.min(shortest, a);
+      asked++;
+    }
+  }
+  const barS = 240 / 128;
+  assert.ok(asked > 800, `${asked} picks`);
+  assert.ok(shortest >= barS - 0.05, `the shortest lead is ${shortest.toFixed(3)} s, a bar is ${barS} s`);
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/post.js', import.meta.url), 'utf8');
+  assert.match(src, /prepareAhead\(post, lens\.next, budget, off\); \/\/ 0\.44\.0 5\.2b hook/,
+    'the layer hands lens.next to the chain through prepareAhead');
+});
+
+ok('with no lens coming `next` is all -1: forced, in Calm, muted, mid-run and after a reset', () => {
+  const lens = createLens();
+  lens.reset(3);
+  assert.deepEqual([...lens.next], [-1, -1, -1]);
+  lens.force('thermal', 'circle');
+  for (let i = 0; i < 400; i++) {
+    lens.step(1 / 30, { section: 'drop', bpm: 128, bar: i % 60 === 0 });
+    assert.deepEqual([...lens.next], [-1, -1, -1], 'a forced lens has no next pick');
+  }
+  lens.force(null, null);
+  for (const flag of ['calm', 'mute']) {
+    const l = createLens();
+    l.reset(8);
+    for (let i = 0; i < 900; i++) {
+      l.step(1 / 30, { section: 'drop', bpm: 128, energy: 0.8, flat: 0.8, flux: 0.5, entered: i === 0, bar: i % 60 === 0, [flag]: true });
+      assert.deepEqual([...l.next], [-1, -1, -1], `${flag}: nothing is drawn`);
+    }
+  }
+  // mid-run: a lens of 4 or more bars shows an all -1 plan on its middle bars
+  let quiet = 0;
+  let named = 0;
+  const l = createLens();
+  l.reset(11);
+  for (let i = 0; i < 30 * 200; i++) {
+    l.step(1 / 30, { section: 'build', bpm: 128, energy: 0.5, flat: 0.4, flux: 0.2, entered: i === 0, bar: i % 56 === 0 });
+    if (l.state.on && l.next[0] < 0 && l.next[1] < 0 && l.next[2] < 0) quiet++;
+    if (l.next[0] >= 0 || l.next[1] >= 0 || l.next[2] >= 0) named++;
+  }
+  assert.ok(named > 0 && quiet > 0, `${named} steps named a plan, ${quiet} steps mid-run`);
+  l.reset(11);
+  assert.deepEqual([...l.next], [-1, -1, -1], 'a reset clears it');
+});
+
+ok('the layer\'s hook sits next to the live one and `next` is a plain three-slot Int8Array (nothing allocates per step)', () => {
+  const lens = createLens();
+  assert.ok(lens.next instanceof Int8Array && lens.next.length === 3);
+  const first = lens.next;
+  for (let i = 0; i < 300; i++) lens.step(1 / 30, { section: 'drop', bpm: 128, bar: i % 60 === 0, entered: i === 0 });
+  assert.equal(lens.next, first, 'the same array every step');
+});
+
+ok('the hook asks only while a lens can be drawn and only until the plan is ready: no ask at the grit step, with the lens off, or once compiled', () => {
+  const calls = [];
+  let ready = false;
+  const post = { prepareLens: (p) => calls.push([...p]), lensReady: () => ready };
+  const next = Int8Array.of(5, -1, 9);
+  const none = new Set();
+  prepareAhead(post, next, { grit: true }, none);
+  assert.equal(calls.length, 1, 'a plan named and not compiled is asked for');
+  assert.deepEqual(calls[0], [5, -1, 9]);
+  prepareAhead(post, next, { grit: false }, none);
+  assert.equal(calls.length, 1, 'the grit step draws no lens: no ask');
+  prepareAhead(post, next, { grit: true }, new Set(['lens']));
+  assert.equal(calls.length, 1, 'the lens switched off: no ask');
+  prepareAhead(post, Int8Array.of(-1, -1, -1), { grit: true }, none);
+  assert.equal(calls.length, 1, 'nothing named: no ask');
+  prepareAhead(post, next, undefined, none);
+  assert.equal(calls.length, 2, 'a frame with no budget asks');
+  ready = true;
+  for (let i = 0; i < 100; i++) prepareAhead(post, next, { grit: true }, none);
+  assert.equal(calls.length, 2, 'once ready, no more asks');
+});
+
+ok('moving music: the share of picks the plan a bar ahead misses (no latching of the music the pick reads), printed and bounded', () => {
+  const sum = aheadSweep('moving music', (seed) => [{
+    sections: [[1e9, SECTIONS[seed % 4]]], moving: true, seconds: 200, want: seed % 3 === 0 ? 2 : 0,
+  }]);
+  const rate = sum.miss / sum.picks;
+  console.log(`# moving music: ${(rate * 100).toFixed(1)} % of ${sum.picks} picks missed`);
+  assert.ok(sum.picks > 1000, `${sum.picks} picks`);
+  assert.ok(rate < 0.25, `${(rate * 100).toFixed(1)} % of picks missed`);
+});
+
+/** A fake live VJ for the lens: the first of the ranking, as a neutral one, with a swap to name. */
+const fakeVj = () => ({ level: 1, part: 'groove', tension: 0, fresh: (cat, ranked) => ranked[0], seen: () => {} });
+
+ok('a VJ swap that changes the lens makes the plan again: no stale plan for a pick that never comes', () => {
+  let stale = 0;
+  let swaps = 0;
+  for (let seed = 1; seed <= 100; seed++) {
+    const lens = createLens();
+    lens.reset(seed);
+    const vj = fakeVj();
+    let t = 0;
+    let barAt = 0;
+    let swapped = false;
+    const all = [lens.state, lens.slots[0], lens.slots[1]];
+    const sd = [-1, -1, -1];
+    let held = null;
+    for (let i = 0; i < 30 * 200; i++) {
+      t = i / 30;
+      const bar = t >= barAt;
+      if (bar) barAt += 1.875;
+      const events = [];
+      if (!swapped && t > 40 && (lens.next[0] >= 0 || lens.next[1] >= 0 || lens.next[2] >= 0)) {
+        events.push({ type: 'vj-swap', cat: 'lens', item: 'thermal' });
+        swapped = true;
+        swaps++;
+      }
+      lens.step(1 / 30, { section: 'drop', bpm: 128, energy: 0.8, flat: 0.8, flux: 0.5, entered: i === 0, bar, vj, events });
+      if (swapped && held === null) held = Int8Array.from(lens.next);
+      let started = false;
+      for (let k = 0; k < 3; k++) {
+        if (all[k].sd !== sd[k]) { if (sd[k] !== -1 && events.length === 0) started = true; sd[k] = all[k].sd; }
+      }
+      if (swapped && held && started && i > 0) {
+        if (held[0] >= 0 || held[1] >= 0 || held[2] >= 0) {
+          // the plan held after the swap names a pick: it must be the one that then starts, or the swap's own change
+          const drawn = all.map((x) => (x.amt > LENS_ON ? x.style : -1));
+          if (held.some((v, k) => v !== drawn[k])) stale++;
+        }
+        break;
+      }
+    }
+  }
+  assert.ok(swaps > 10, `${swaps} swaps made mid-plan`);
+  assert.equal(stale, 0, `${stale} plans left named by a swap were not the pick that came`);
+});
+
+ok('a count asked for with a live VJ: every slot-1 pick has a style (the fallback pick is ranked from its own draw)', () => {
+  let starts = 0;
+  let bad = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const lens = createLens();
+    lens.reset(seed);
+    lens.want(2);
+    const vj = fakeVj();
+    let sd = -1;
+    let barAt = 0;
+    for (let i = 0; i < 30 * 150; i++) {
+      const t = i / 30;
+      const bar = t >= barAt;
+      if (bar) barAt += 1.875;
+      lens.step(1 / 30, { section: 'build', bpm: 128, energy: 0.3, flat: 0.1, flux: 0, entered: i === 0, bar, vj });
+      if (lens.state.sd !== sd) {
+        sd = lens.state.sd;
+        starts++;
+        if (!(lens.state.style >= 0 && STYLES[lens.state.style] === lens.state.name)) bad++;
+      }
+    }
+  }
+  assert.ok(starts > 200, `${starts} slot-1 picks`);
+  assert.equal(bad, 0, `${bad} of ${starts} picks had no style`);
 });
 
 console.log(`voidgarden-lens: ${n} ok`);

@@ -25,7 +25,7 @@ function live(t) {
       x: 0.3 * Math.sin(t), y: 6 + 0.2 * Math.sin(t * 0.7), z: -8 * t, lookX: 0.1 * t, lookY: 3.6, lookZ: -8 * t - 34,
       fov: 55, roll: 0.01 * Math.sin(t), aspect: 1.6, dist: 1, anchorY: 6, anchorZ: -8 * t,
     },
-    u: { time: t, gt: t * 1.1, bass: 0.4, loud: 0.5 },
+    u: { time: t, gt: t * 1.1, bass: 0.4, loud: 0.5, whip: 0, race: 0 },
   };
 }
 

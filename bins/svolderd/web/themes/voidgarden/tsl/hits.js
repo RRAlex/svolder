@@ -57,7 +57,42 @@ export const HIT_SPEC = Object.freeze({
   freeze: Object.freeze({ beats: 1, ...jerky }),
   inverse: Object.freeze({ beats: 4, ...soft }),
   blackout: Object.freeze({ beats: 4, ...soft }),
+  // 0.44.0 5.1 hook: the effects' hits (vj/state.js): a length, a Calm gate and where the conductor may pick it (`when`)
+  blinders: Object.freeze({ beats: 4, ...soft, when: 'any' }),
+  'strobe-run': Object.freeze({ beats: 4, ...jerky, when: 'pre-drop' }),
+  'ring-burst': Object.freeze({ beats: 1, ...soft, when: 'any' }),
+  sweep: Object.freeze({ beats: 4, ...soft, when: 'any' }),
+  camflash: Object.freeze({ beats: 2, ...soft, when: 'drop' }),
+  crash: Object.freeze({ beats: 1, ...soft, when: 'drop' }),
+  roll: Object.freeze({ beats: 4, ...jerky, when: 'drop' }),
 });
+
+/** Where the conductor may pick a hit (`HIT_SPEC[kind].when`, `any` for a kind without one): `any` at a drop and at
+ * another section change, `drop` at a drop's entry only, `pre-drop` about a bar before a drop (the director's pending
+ * drop). */
+export const WHEN = Object.freeze(['any', 'drop', 'pre-drop']);
+
+/** The flash patterns: drawn by their own pass (layers/flash.js, tsl/flash.js) over the post chain's picture, never in
+ * the composite, so this stage gives them no strength. */
+export const FLASH_HITS = Object.freeze([
+  'blinders',
+  'strobe-run',
+  'ring-burst',
+  'sweep',
+  'camflash',
+]);
+
+/** The camera's hits: the camera reads `V.hit` itself (vj/timewarp.js, motion.js); this stage gives them no strength, so
+ * the composite's hit branches do not run for a camera move. */
+export const CAMERA_HITS = Object.freeze([
+  'crash',
+  'roll',
+]);
+
+/** The hits with no body yet (0.44.0 5.1 hook), one name a line: they pick, cost their slot and draw nothing. A body
+ * removes its own line. */
+export const NO_BODY = Object.freeze([
+]);
 
 /** The look's numbers, tunable at the look run. */
 export const FREEZE = Object.freeze({
@@ -412,7 +447,7 @@ export function createHitStage({ S, T, lib }) {
       if (!(level > 0)) return;
       const hit = V.hit;
       let on = 0;
-      if (hit?.kind && hit.kind in HIT_SPEC) {
+      if (hit?.kind && hit.kind in HIT_SPEC && !FLASH_HITS.includes(hit.kind) && !CAMERA_HITS.includes(hit.kind)) { // 0.44.0 5.1 hook
         const flash = hit.kind === 'white' && V.warp?.kind === 'flash';
         const k = (flash ? flashEnvelope(hit.age, V.warp.switchAt, hit.dur) : hitEnvelope(hit.kind, hit.age, hit.dur, level)) * (hit.k ?? 1);
         strengths[hit.kind].value = k;

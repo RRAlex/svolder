@@ -740,7 +740,7 @@ ok('the composites latch: lean at rest, the full one from the first render with 
 
 ok('the lean composite leaves out every effect\'s code, and the latch watches every strength it leaves out', () => {
   const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/post.js', import.meta.url), 'utf8');
-  const from = src.indexOf('const compositeOf = (lean) =>');
+  const from = src.indexOf('const compositeOf = (lean, plan = null) =>');
   assert.ok(from > 0, 'the composite is built twice, full and lean');
   const body = src.slice(from, src.indexOf('\n  });\n', from));
   assert.ok(/const vuv = lean \? screenUV : moments\.uv\(hits\.uv\(screenUV\)\);/.test(body), 'the lean one reads the screen\'s own coordinates');

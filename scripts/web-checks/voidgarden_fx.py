@@ -5,7 +5,7 @@ on a terrain handed in), eruptions and sparks in compute, and the post chain on 
 A cell is one engine at one tier (Chromium: stock is WebGL2, the four SwiftShader flags give WebGPU;
 Firefox: stock is WebGL2, the `dom.webgpu.enabled` pref gives WebGPU). The pixel cases are statistics
 of the canvas read in the draw's own task, never golden images and never a frame rate.
-  the_materials_compile                 `compileAsync` of the scene and a draw through the chain: no error or warning
+  the_materials_compile                 `gpu.compile` of the scene and a draw through the chain: no error or warning
   the_beacons_draw_and_the_switch_clears  beacons on: lit pixels in their region; off: fewer
   the_beacons_move_with_the_groove      a kick of 0 against 1 changes the readback
   the_new_beacon_kinds_draw             each kept kind (lasers, towers, arcs, spots, pillars) writes beams and changes the picture; the pillars' beam length and base range quiet against loud
@@ -91,7 +91,7 @@ CASES = """(async (shotNames) => {
   // the materials compile, the chain draws (an update first: the land's terrain cache makes its
   // textures there, and the land's shader reads them)
   layers.update(frame({ t: 3 }));
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   await warm();
   out.compiled = true;
   // beacons and the switch
@@ -492,7 +492,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         if SHOTS:

@@ -1041,6 +1041,14 @@ export const landLayer = (ctx) => {
     ...askedLand(globalThis.location?.search), form: askedGround(globalThis.location?.search),
     arch: askedArch(globalThis.location?.search),
   };
+  /** The seed's terrain with the page's asked land, form and arch. */ // 0.44.0 1.4b hook
+  const terrainOf = (seed) => createTerrain(seed, { // 0.44.0 1.4b hook
+    forceLand: asked.land ? landOfWord(asked.land) : -1, // 0.44.0 1.4b hook
+    forceForm: asked.form ? formOfWord(asked.form) : -1, // 0.44.0 1.4b hook
+    forceArch: asked.arch ? archOfWord(asked.arch) : -1, // 0.44.0 1.4b hook
+  }); // 0.44.0 1.4b hook
+  // the terrain made ahead for the next world's seed (its cache set fills from it), until `build` takes it // 0.44.0 1.4b hook
+  let early = null; // 0.44.0 1.4b hook
   const momentIn = { section: null, events: [], calm: false, settled: true };
   let drive = createMorph(0);
   let wall = createWall(0);
@@ -1049,10 +1057,12 @@ export const landLayer = (ctx) => {
   let lastTime = null;
   const wallC = uniform(new T.Color());
   // the terrain's height, normal and material noise, drawn into textures as the flight reaches them
-  const cache = createLandCache(ctx, nodes, sh);
+  const cache = createLandCache(ctx, nodes, sh, (t, z) => writeWorld(W, t, z)); // 0.44.0 1.4b hook
   // the seam the other layers place by: it delegates, so it survives a reseed
   const seam = {
     height: (x, z, oct) => terrain.height(x, z, oct),
+    // the settled ground (a world that eases the ground sets it): what the beacons rank their places by
+    rankHeight: (x, z, oct) => (terrain.rankHeight ?? terrain.height)(x, z, oct),
     riverX: (z) => terrain.riverX(z),
     // the camera's flight line: the ground's (a world may replace it: worlds/index.js)
     flightX: (z) => terrain.groundX(z),
@@ -1092,13 +1102,81 @@ export const landLayer = (ctx) => {
       if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return;
       wiredWith.vertex = hooks.vertex;
       wiredWith.colour = hooks.colour;
-      for (const r of rings) {
-        r.wire();
-        r.material.needsUpdate = true;
+      // the materials warmed for these hooks (`warmWorld`) take the rings' places: nothing is built or compiled now
+      const warmed = ahead && ahead.vertex === hooks.vertex && ahead.colour === hooks.colour ? ahead : null;
+      for (let i = 0; i < rings.length; i++) { // 0.44.0 1.4 hook
+        const r = rings[i]; // 0.44.0 1.4 hook
+        if (warmed) { // 0.44.0 1.4 hook
+          r.take(warmed.rings[i]); // 0.44.0 1.4 hook
+        } else { // 0.44.0 1.4 hook
+          r.wire();
+        }
         r.direct?.dispose();
         r.direct = null;
       }
+      if (warmed) ahead = null; // 0.44.0 1.4 hook
+      else ctx.land.releaseWorld(); // 0.44.0 1.4 hook
     },
+    /** Wire one material per ring with `hooks` (the next world's) for the meshes it returns, which a scratch scene
+     * compiles while the world on show draws; the next `applyWorld` with the same hooks takes them. */
+    warmWorld(hooks, seed) { // 0.44.0 1.4 hook
+      ctx.land.releaseWorld();
+      if (seed !== undefined && seed !== null) { // 0.44.0 1.4b hook
+        early = { seed, terrain: terrainOf(seed) }; // 0.44.0 1.4b hook
+        cache.prefill(early.terrain); // 0.44.0 1.4b hook
+      } // 0.44.0 1.4b hook
+      if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return [];
+      ahead = { vertex: hooks.vertex, colour: hooks.colour, rings: rings.map((r) => r.warm(hooks)) };
+      return ahead.rings.map((w) => w.mesh);
+    },
+    /** Free the materials warmed and not taken (`after`: a promise they are compiling for; freed once it settles). */
+    releaseWorld(after) { // 0.44.0 1.4 hook
+      if (early) { // 0.44.0 1.4b hook
+        early = null; // 0.44.0 1.4b hook
+        cache.prefill(null); // 0.44.0 1.4b hook
+      } // 0.44.0 1.4b hook
+      if (!ahead) return;
+      const rings = ahead.rings;
+      ahead = null;
+      const free = () => { for (const w of rings) w.material.dispose(); }; // 0.44.0 1.4 hook
+      if (after) after.then(free, free);
+      else free();
+    },
+    /** The land-as-bars hook on show (set by `adoptBars`, null: today's land). */
+    bars: null, // 0.44.0 3.2 hook
+    /** The world's land hooks `{ vertex, colour }` the ring materials are wired with (`next`: the world made ahead's, when there is one). */
+    hooks: (next = false) => { // 0.44.0 3.2 hook
+      const h = next && ahead ? ahead : hooksOf(ctx); // 0.44.0 3.2 hook
+      return { vertex: h.vertex, colour: h.colour }; // 0.44.0 3.2 hook
+    }, // 0.44.0 3.2 hook
+    /** Spare materials, one per ring, wired with `hooks` and the kind's `bars` (`make()` -> `{ vertex, colour }`, one pair per
+     * ring; the colour hook runs after the world's): `{ vertex, colour, rings: [{ material }] }`, to be shown by `adoptBars`
+     * once the hooks are the land's own. The caller disposes the materials. */
+    warmBars(bars, hooks) { // 0.44.0 3.2 hook
+      const set = rings.map((r) => { // 0.44.0 3.2 hook
+        const m = bars.make(); // 0.44.0 3.2 hook
+        return r.warm({ vertex: hooks.vertex, colour: (n) => m.colour(hooks.colour(n)), bars: m.vertex }); // 0.44.0 3.2 hook
+      }); // 0.44.0 3.2 hook
+      return { vertex: hooks.vertex, colour: hooks.colour, rings: set }; // 0.44.0 3.2 hook
+    }, // 0.44.0 3.2 hook
+    /** Meshes of the rings' current grids showing the set's materials, for a scratch scene to compile. */
+    placeBars: (set) => rings.map((r, i) => { // 0.44.0 3.2 hook
+      const m = new T.Mesh(r.mesh.geometry, set.rings[i].material); // 0.44.0 3.2 hook
+      m.frustumCulled = false; // 0.44.0 3.2 hook
+      return m; // 0.44.0 3.2 hook
+    }), // 0.44.0 3.2 hook
+    /** Show the set's materials in place of the rings' own (kept, put back by `dropBars`): nothing is wired or compiled now. */
+    adoptBars(bars, set) { // 0.44.0 3.2 hook
+      rings.forEach((r, i) => r.keep(set.rings[i])); // 0.44.0 3.2 hook
+      ctx.land.bars = bars; // 0.44.0 3.2 hook
+    }, // 0.44.0 3.2 hook
+    /** Let the hook go: the rings' own materials come back as they were wired. */
+    dropBars() { // 0.44.0 3.2 hook
+      ctx.land.bars = null; // 0.44.0 3.2 hook
+      rings.forEach((r) => r.unkeep()); // 0.44.0 3.2 hook
+    }, // 0.44.0 3.2 hook
+    /** For the checks: the rings' share as the budget sets it (the rings' grids are made again at a new one). */ // 0.44.0 1.4b hook
+    fit: (share) => fit(share), // 0.44.0 1.4b hook
     /** Write the world's uniforms for the camera's depth (every layer that reads the terrain's
      * nodes calls it, so a hidden land leaves them current). */
     sync: (frame) => writeWorld(W, terrain, frame.cam.z),
@@ -1124,6 +1202,8 @@ export const landLayer = (ctx) => {
   const object = new T.Group();
   // the world's land hooks (`ctx.world.vertex` / `.colour`: the identity at rest) the ring materials were wired with
   const wiredWith = { vertex: hooksOf(ctx).vertex, colour: hooksOf(ctx).colour };
+  // the materials warmed for the next world's hooks (0.44.0 1.4 hook)
+  let ahead = null;
   const rings = RINGS.map((spec, i) => {
     const uRing = uniform(new T.Vector2());
     // the ring's centre less the camera's, in doubles: the cache is read by the place relative to
@@ -1152,33 +1232,84 @@ export const landLayer = (ctx) => {
     // the position and the colour through the world's land hooks (the identity for the ground: the nodes
     // are the land's own)
     let colour;
-    const wire = () => {
-      const hooks = hooksOf(ctx);
-      const placed = hooks.vertex(world);
-      material.positionNode = placed;
+    const wire = (into, hooks = hooksOf(ctx)) => { // 0.44.0 1.4 hook
+      const base = hooks.vertex(world);
+      const placed = hooks.bars?.(base) ?? base; // 0.44.0 3.2 hook
+      into.positionNode = placed; // 0.44.0 1.4 hook
       const vW = varying(placed, 'vW');
       // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
       const toCam = placed.sub(S.cameraPosition);
       const vMist = varying(sh.mistI(toCam, S.length(toCam)), 'vMist');
-      colour = (direct) => hooks.colour(Fn(() => terrainColour({
+      const colourOf = (direct) => hooks.colour(Fn(() => terrainColour({
         ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
       }))());
-      material.colorNode = colour(false);
+      into.colorNode = colourOf(false); // 0.44.0 1.4 hook
+      return colourOf; // 0.44.0 1.4 hook
     };
-    wire();
+    colour = wire(material); // 0.44.0 1.4 hook
     // the checks' reference: the same material reading the terrain per fragment, made when asked
     const reference = () => {
-      const m = material.clone();
+      const m = ring.material.clone(); // 0.44.0 1.4 hook
       m.colorNode = colour(true);
       return m;
     };
     const mesh = new T.Mesh(gridGeometry(T, 2, spec.sp), material);
     mesh.frustumCulled = false;
     object.add(mesh);
-    return {
-      spec, mesh, material, reference, wire, direct: null, uRing, uRel, uInner, sp: spec.sp, half: 1,
-      cx: 0, cz: 0, share: -1,
+    const ring = { // 0.44.0 1.4 hook
+      spec, mesh, material, reference, direct: null, uRing, uRel, uInner, sp: spec.sp, half: 1,
+      cx: 0, cz: 0, share: -1, kept: null, // 0.44.0 3.2 hook
+      /** Wire the ring's own material with the world's hooks again (while a spare is on show, the kept own one: the spare stays as it is). */
+      wire() { // 0.44.0 1.4 hook
+        const own = ring.kept ?? { material: ring.material }; // 0.44.0 3.2 hook
+        const wired = wire(own.material); // 0.44.0 3.2 hook
+        own.material.needsUpdate = true; // 0.44.0 3.2 hook
+        if (ring.kept) ring.kept.colour = wired; // 0.44.0 3.2 hook
+        else colour = wired; // 0.44.0 3.2 hook
+      },
+      /** A material wired with `hooks` for a mesh of its own (not on show), and what takes it over later. */
+      warm(hooks) { // 0.44.0 1.4 hook
+        const spare = new T.MeshBasicNodeMaterial();
+        spare.side = T.DoubleSide;
+        const colourOf = wire(spare, hooks);
+        const place = new T.Mesh(mesh.geometry, spare);
+        place.frustumCulled = false;
+        return { material: spare, colour: colourOf, mesh: place };
+      },
+      /** Show the warmed material in place of the ring's. */
+      take(warm) { // 0.44.0 1.4 hook
+        if (ring.kept) { // 0.44.0 3.2 hook (a spare is on show: the kept own material is the one that is replaced)
+          ring.kept.material.dispose(); // 0.44.0 3.2 hook
+          ring.kept.material = warm.material; // 0.44.0 3.2 hook
+          ring.kept.colour = warm.colour; // 0.44.0 3.2 hook
+          return; // 0.44.0 3.2 hook
+        } // 0.44.0 3.2 hook
+        ring.material.dispose();
+        ring.material = warm.material;
+        colour = warm.colour;
+      },
+      /** Show the spare material, keeping the ring's own (and the colour it was wired with) to put back (`unkeep`). */
+      keep(warm) { // 0.44.0 3.2 hook
+        ring.kept = { material: ring.material, colour }; // 0.44.0 3.2 hook
+        show(warm.material, warm.colour); // 0.44.0 3.2 hook
+      }, // 0.44.0 3.2 hook
+      /** Put the kept material back: it was wired with the hooks `wiredWith` holds, which `applyWorld` compares. */
+      unkeep() { // 0.44.0 3.2 hook
+        const kept = ring.kept; // 0.44.0 3.2 hook
+        if (!kept) return; // 0.44.0 3.2 hook
+        ring.kept = null; // 0.44.0 3.2 hook
+        show(kept.material, kept.colour); // 0.44.0 3.2 hook
+      }, // 0.44.0 3.2 hook
     };
+    // the material the mesh draws now, so a swap inside a frame (after the land's update) never draws the one let go
+    const show = (material, wired) => { // 0.44.0 3.2 hook
+      ring.material = material; // 0.44.0 3.2 hook
+      colour = wired; // 0.44.0 3.2 hook
+      ring.direct?.dispose(); // 0.44.0 3.2 hook
+      ring.direct = null; // 0.44.0 3.2 hook
+      mesh.material = material; // 0.44.0 3.2 hook
+    }; // 0.44.0 3.2 hook
+    return ring; // 0.44.0 1.4 hook
   });
   /** The hero's light (the place it published last frame, the weight of the loudness and the bass,
    * the palette pair's colours mixed by the centroid) for the fragments. */
@@ -1254,11 +1385,17 @@ export const landLayer = (ctx) => {
       hero.at.value.w = 0;
       groove.rip.value.set(0, 0, 9, 0);
       ripple.kn = null;
-      const word = asked.land ? landOfWord(asked.land) : -1;
-      terrain = createTerrain(seed, {
-        forceLand: word, forceForm: asked.form ? formOfWord(asked.form) : -1,
-        forceArch: asked.arch ? archOfWord(asked.arch) : -1,
-      });
+      // the terrain made ahead for this seed is the land's now (its cache set swaps in at the next update) // 0.44.0 1.4b hook
+      if (early && early.seed === seed) { // 0.44.0 1.4b hook
+        terrain = early.terrain; // 0.44.0 1.4b hook
+        early = null; // 0.44.0 1.4b hook
+      } else { // 0.44.0 1.4b hook
+        terrain = terrainOf(seed); // 0.44.0 1.4b hook
+        if (early) { // 0.44.0 1.4b hook
+          early = null; // 0.44.0 1.4b hook
+          cache.prefill(null); // 0.44.0 1.4b hook
+        } // 0.44.0 1.4b hook
+      } // 0.44.0 1.4b hook
       drive = createMorph(seed, { forced: asked.morph });
       wall = createWall(seed);
       wallSection = null;
@@ -1266,10 +1403,12 @@ export const landLayer = (ctx) => {
       lastTime = null;
       ctx.terrain = seam;
       writeWorld(W, terrain, 0);
-      fit(1);
+      // the rings keep the budget's share across a build (the first one starts at the whole) // 0.44.0 1.4b hook
+      if (rings[0].share < 0) fit(1); // 0.44.0 1.4b hook
     },
     update(frame) {
       const { cam, budget } = frame;
+      cache.fillAhead(frame); // 0.44.0 1.4b hook
       sh.sync(frame);
       moments(frame);
       ctx.land.sync(frame);
@@ -1315,9 +1454,12 @@ export const landLayer = (ctx) => {
     dispose() {
       for (const r of rings) {
         r.mesh.geometry.dispose();
-        r.material.dispose();
+        // a spare on show is the kind's to free (`kept` holds the ring's own)
+        (r.kept ? r.kept.material : r.material).dispose(); // 0.44.0 3.2 hook
+        r.kept = null; // 0.44.0 3.2 hook
         r.direct?.dispose();
       }
+      ctx.land.releaseWorld(); // 0.44.0 1.4 hook
       cache.dispose();
     },
   };

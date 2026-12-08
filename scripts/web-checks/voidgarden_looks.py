@@ -36,7 +36,8 @@ HORIZONS = ['sun', 'planet', 'mountains', 'none']
 
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
-SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.length,
+# 0.44.0 4.5 hook: the fill's root is not counted among the world's objects
+SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.filter((o) => o.name !== 'fill').length,
   meshes: c.scene.children.filter((o) => o.isMesh).length, sprites: c.scene.children.filter((o) => o.isSprite).length,
   back: c.scene.children.filter((o) => o.isMesh && o.layers.mask === 2).length }}; }})()"""
 # the canvas as one frame of the scene (a screenshot of a WebGL canvas reads black: the picture is read in the task that draws it)

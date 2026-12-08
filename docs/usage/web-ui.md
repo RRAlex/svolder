@@ -1175,14 +1175,48 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   loudness and fades. They go with the effects when the scene has to give up detail.
 - **Genre.** When the player gives the track's genre, it shows as a faint mist that drifts apart once
   a track, and the TUI's Now playing row names it after the title and artist.
-- **Lenses.** For a few bars at a time, then a rest, the picture is seen through one to three of thirty styles
+- **Lenses.** For a few bars at a time, then a rest, the picture is seen through one to three of thirty-four styles
   (Ikeda, thermal, dither, glyphs, kaleidoscope, mirror, split, CRT, sort, slit-scan, posterize, toon,
   halftone, fisheye, shatter, trails, liquid, melt, rain, tear, voronoi, neon, infrared, tunnel, echo, mosaic,
-  ripple, emboss, duotone, swirl) cut to one of fourteen shapes (a ring or a sphere round the sphere, a circle,
-  triangle, hexagon, band, blob, the side strips, the whole frame, a spiral, a star, a diagonal, concentric
-  rings or a letterbox). A full-frame lens lasts one bar. A
+  ripple, emboss, duotone, swirl, colour split, datamosh, VHS, prism) cut to one of fourteen shapes (a ring or a
+  sphere round the sphere, a circle, triangle, hexagon, band, blob, the side strips, the whole frame, a spiral, a
+  star, a diagonal, concentric rings or a letterbox). A full-frame lens lasts one bar. A
   noisy, dense track calls up Ikeda often and a drop may make it the harsh black-and-white kind, half
-  see-through; a quiet track gets the soft styles. None on Calm, when muted or paused.
+  see-through; a quiet track gets the soft styles. None on Calm, when muted or paused. The text lens (*glyphs*)
+  draws letters in three sizes, big where the picture is bright and small in the shadows, from code symbols and, in
+  the live view, the track's title and artist: text over the picture or a cut-out that shows the scene only inside
+  the letters; a snare slips blocks of rows sideways, a drop sweeps wide lines of text across. Colour split pulls
+  red, green and blue apart, datamosh holds blocks still on kicks while the rest smears, VHS wobbles and rolls
+  a band, and prism makes three to six copies with rainbow edges. At most every two minutes the album cover may
+  show inside the moving lens instead of the scene, as a duotone, a halftone or tiles that shuffle on the beat
+  (it is skipped for a track with no cover).
+- **Atmospheres.** About two visits in three carry one, and one can roll in at a section change: a *storm* (low
+  clouds, rain, lightning on loud hits), *snow* in thick pale fog, *ash* with drifting embers, a *neon rain* night
+  (dark violet sky, wet ground, coloured lights smeared down the screen), *noir* (black and white keeping the
+  palette's accent colour, with grain), *blacklight* (deep violet with glowing edges) and a *sandstorm* (warm
+  orange, dust blown sideways, heat shimmer, short sight). Each world takes the ones that fit it, and the ground
+  with none is about an eighth of the time. Calm slows the weather and Still holds it in the air.
+- **The centre.** About half the sections keep the sphere's forms; the others show one of four pieces: a ring of 64
+  spectrum bars to fly into, the live waveform as a ribbon in the air with its history trailing away, a glass
+  monolith with the spectrum rising inside it (sometimes a row of three to fly through) and, on worlds with land, the
+  land itself rising and falling in rings by frequency band. The swap happens behind a flash on a downbeat.
+- **The worlds, filled.** Sky, space, underwater, tunnel, grid and data change their surface along the flight, with
+  a short blend, and place set pieces and life of their own that react to the music. Tunnel: rings, hex, veins,
+  data, carved stone, metal vents, geode, cables, an LED spectrum wall, ice, a glass tube and a liquid tube;
+  chambers, side branches, catwalks, fans and lamp gates; steam, sparks and racing lights; going in flies into a
+  mouth in a hillside. Grid: hex, polar and scanline lattices; a folding canyon, a room of planes, wire pyramids,
+  arches and mountains. Data: land shaded in text, a hex dump, circuit traces; a terminal room, floating windows,
+  bridges of text, a server tower. Sky: a cloud canyon, a night sea, a low sun; floating islands, cloud pillars, a
+  far storm, halos and rays. Space: four nebula moods; planets, an asteroid belt, a station, a ringed plane;
+  comets and stars stretching into lines on a drop. Underwater: sand, rock, coral, ice, the abyss and a view cut at
+  the waterline; reef arches, sunken pillars, vents; fish schools and manta shadows. Mirror: side to side, four
+  ways and a turning kaleidoscope. On a phone the surfaces stay and the costly extras go with the effects.
+- **Veils and flash patterns.** One veil at a time, held for a section, about one section in three: film grain,
+  warm light leaks, scanlines, dirt on the lens or coloured corners. New full-page hits: blinders alternating left and
+  right, a strobe run that speeds up before a drop (4, 8, then 16 flashes a bar), a ring of light from the centre
+  piece, a bar of light sweeping across, a camera flash that fades over a held frame, a crash zoom onto the
+  centre piece and a barrel roll. A *rise* moment climbs out of the world to show everything below. Calm halves
+  these and takes the jerky ones away, and Still and reduced motion show none.
 - **The land.** Each world takes one of ten land types (plain, dunes, terraces, canyon, ice shelves,
   floating islands, blocks, wireframe, contour lines, a field of glyphs), and the song's sections slowly
   morph it (ridges, flooding, steps, a shift); the cliffs take a new colour of the palette each section.
@@ -1266,8 +1300,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `light:fog`, `light:palette` or `light:off` the light rig; `light:laser`, `light:blackout`, `light:chase` and
   `light:sweep` the newer cues. The words added with the live VJ: `vj:off` (the VJ rests), `part:<part>` (`build`,
   `drop`, `groove`, `break`, `newtrack`), `moment:<name>` (`bullet`, `stutter`, `rewind`, `planet`, `shatter`,
-  `screens`, `inverse`, `blackout`, `wire`, `drift`), `hit:<name>` (`white`, `black`, `plug`, `negative`, `strobe`,
-  `tear`, `freeze`), `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`), `journey:<kind>` (`climb`,
+  `screens`, `inverse`, `blackout`, `wire`, `drift`, `rise`), `hit:<name>` (`white`, `black`, `plug`, `negative`,
+  `strobe`, `tear`, `freeze`, `blinders`, `strobe-run`, `ring-burst`, `sweep`, `camflash`, `crash`, `roll`),
+  `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`), `journey:<kind>` (`climb`,
   `climb-further`, `dive`, `approach`, `dissolve`, `flip`, `glyph-rise`), `world:<kind>` (`ground`, `sky`, `space`,
   `underwater`, `tunnel`, `grid`, `mirror`, `data`), `title` (the track's name in the world, once) and `memory:off`
   (nothing remembered or saved). A forced moment, hit, warp or journey fires on the next downbeat and again two
@@ -1278,6 +1313,20 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `palette`), `horizon:<name>` (`sun`, `planet`, `mountains`, `none`), `underwater:<mood>` (`teal`, `violet`, `amber`,
   `midnight`, `kelp`, `red`), `tunnel:<style>` (`rings`, `hex`, `veins`, `data`), `data:<style>` (`rain`, `ledger`,
   `static`), `lenses:<1 to 3>`,
+  `atmo:<name>` (`storm`, `snow`, `ash`, `neonrain`, `noir`, `blacklight`, `sandstorm`) or `atmo:none` (an
+  atmosphere over every world, or none), `centre:<name>` (`sphere`, `bars`, `ribbon`, `monolith`, `landbars`),
+  `veil:<name>` (`grain`, `leaks`, `scanlines`, `dirt`, `corners`) or `veil:none`, `cover-lens:<effect>`
+  (`duotone`, `halftone`, `tiles`: the album cover in the lens), the lenses `lens:colorsplit`, `lens:datamosh`,
+  `lens:vhs` and `lens:prism`, and the fill of the other worlds: `<world>:<surface>` keeps one surface on
+  (`tunnel:` `rings`, `hex`, `veins`, `data`, `carved`, `vents`, `geode`, `cables`, `led`, `ice`, `glass`, `liquid`;
+  `grid:` also `hex`, `polar`, `scanline`; `data:` also `ascii`, `hexdump`, `circuits`; `sky:` `cloudsea`,
+  `cloudcanyon`, `nightsea`, `lowsun`; `space:` `veil`, `ember`, `glacier`,
+  `viridian`; `underwater:` also `sand`, `rock`,
+  `coral`, `ice`, `abyss`, `waterline`; `mirror:` `horizon`, `side`, `four`, `kaleido`), `piece:<name>` places one set
+  piece (`chamber`, `branch`, `catwalk`, `fan`, `gate`; `canyon`, `room`, `pyramids`, `arch`, `mountains`;
+  `terminalroom`, `termwindow`, `textbridge`, `servertower`; `skyisle`, `cloudpillar`, `cloudanvil`, `farstorm`,
+  `skyhalo`, `sunrays`; `planet`, `belt`, `station`, `ringplane`; `pillar`, `vent`) and `fill:off` builds no fill,
+  as 0.43.0 drew the worlds. A forced style word needs its world: `?vg-debug=world:tunnel,tunnel:carved`.
   `beacon:<kind>`, `cut:<kind>` (`whip`, `topdown`, `punch`, `barrel`, `zoom`, `reverse`) and `arch:<name>` (a land
   shape: `valley`, `canyon`, `delta`, `archipelago`, `mesas`, `coast`, `gorge`, `spires`, `highlands`, `fjord`,
   `twins`, `tablelands`, `lakes`, `badlands`, `cliffs`, `needles`).

@@ -33,16 +33,23 @@ const ok = (name, fn) => {
 };
 
 const fake = () => new Proxy(function stand() {}, {
-  get: (_, key) => (key === 'then' || typeof key === 'symbol' ? undefined : fake()),
+  // 0.44.0 4.4 hook (the fill kit does arithmetic on the fake)
+  get: (_, key) => (key === Symbol.toPrimitive ? () => 0 : key === 'then' || typeof key === 'symbol' ? undefined : fake()),
   apply: () => fake(),
   construct: () => fake(),
   set: () => true,
 });
 const makeCtx = () => {
   const added = [];
-  const scene = { background: { clone: () => ({}), copy() {}, set() {} }, add: (o) => added.push(o), remove: (o) => added.splice(added.indexOf(o), 1) };
+  // the fill kit's root is a group that knows its parent (the scene), so it can leave it
+  const scene = {
+    background: { clone: () => ({}), copy() {}, set() {} },
+    add: (o) => { added.push(o); if (o && typeof o === 'object') o.parent = scene; },
+    remove: (o) => { const i = added.indexOf(o); if (i >= 0) added.splice(i, 1); },
+  };
+  const Group = class { constructor() { this.children = []; this.parent = null; } add(o) { this.children.push(o); o.parent = this; } remove(o) { this.children = this.children.filter((c) => c !== o); } traverse(f) { f(this); for (const c of this.children) (c.traverse ? c.traverse(f) : f(c)); } };
   return {
-    T: fake(), S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096) } }), upload() {}, spr: fake(), finish: fake() },
+    T: new Proxy(fake(), { get: (t, k) => (k === 'Group' ? Group : t[k]) }), S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096) } }), upload() {}, spr: fake(), finish: fake(), vn: () => fake(), h11: () => fake(), h13: () => fake() },
     sprites: { make: () => fake() }, scene, u: fake(), added, atlas: {}, camera: { aspect: 1.6 },
     terrain: { height: () => 3, flightX: (z) => z * 0.01, flightY: () => 0, riverX: (z) => z * 0.01 },
     chain: { applyWorld() {} },
@@ -179,8 +186,10 @@ ok('every_tunnel_style_is_reachable_and_pure_the_colours_are_the_palettes_and_th
   assert.ok(hueGap(rgbHue(a.c), rgbHue(a.a)) > 60, 'the lamps\' third colour is turned from them');
   for (const k of ['a', 'b', 'c']) assert.ok(dist3(a[k], b[k]) > 0.1, `colour ${k} differs across palettes`);
   // the style is picked at the build from the track's palette as the uniform block holds it (the fake's has none: the page's first pair)
-  const v = visitOf(createTunnel, 'tunnel', 7, PALS[1]);
+  // (with the fill kit the wall wears the fill's surfaces, its first run; `fill:off` is the pick from the seed and the palette)
+  const v = visitOf(createTunnel, 'tunnel', 7, PALS[1], '?vg-debug=world:tunnel,fill:off');
   assert.equal(v.style, LOOKS.pickOf(7, LOOKS.DEFAULT_PALETTE, 'tunnel', 4));
+  assert.equal(visitOf(createTunnel, 'tunnel', 7, PALS[1]).style, -1, 'the fill\'s surfaces carry no style index');
   for (const s of LOOKS.TUNNEL_STYLES) assert.equal(visitOf(createTunnel, 'tunnel', 7, PALS[1], `?vg-debug=world:tunnel,tunnel:${s}`).name, s);
 });
 
@@ -432,6 +441,48 @@ ok('the_horizon_quad_is_on_the_backdrop_layer_and_the_new_files_and_words_are_kn
   assert.ok(debugOf('?vg-debug=underwater:pink').unknown.includes('underwater:pink'));
   assert.ok(debugOf('?vg-debug=tunnel:cubes').unknown.includes('tunnel:cubes'));
   assert.ok(debugOf('?vg-debug=horizon:moon').unknown.includes('horizon:moon'));
+});
+
+ok('a_grid_visit_staged_by_the_runtimes_prepare_under_one_eased_pair_and_taken_under_another_has_one_horizon', () => {
+  // the runtime's own prepare builds the world on a stage a bar before the take, while the uniform block's eased pair moves
+  const eased = (pal) => ({ baseA: { getHexString: () => pal[0].slice(1) }, baseB: { getHexString: () => pal[1].slice(1) } });
+  const pickOf = (seed, pal) => LOOKS.GRID_HORIZONS[LOOKS.pickOf(seed, pal, 'horizon', 4)];
+  const run = (seed, stagePal, takePal, { drop = false } = {}) => {
+    const ctx = makeCtx();
+    ctx.scene.traverse = () => {};
+    ctx.land.warmWorld = () => [];
+    ctx.land.releaseWorld = () => {};
+    ctx.gpu = { compile: () => Promise.resolve() };
+    const mod = createGrid();
+    let staged = null;
+    const seen = Object.freeze({ ...mod, build(c, s) { mod.build(c, s); if (c.world?.kind === 'prepared') staged = mod.probe().horizon; } });
+    const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), grid: seen });
+    ctx.u = eased(stagePal ?? takePal);
+    rt.select('ground');
+    rt.build(seed + 1000);
+    if (stagePal) rt.prepare('grid', seed, frameAt(stagePal));
+    if (drop) rt.prepare(null);
+    ctx.u = eased(takePal);
+    rt.select('grid');
+    rt.build(seed);
+    rt.update(frameAt(takePal));
+    return { staged, taken: mod.probe().horizon };
+  };
+  let moved = 0;
+  let dropped = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const r = run(seed, PALS[2], PALS[5]);
+    assert.equal(r.staged, pickOf(seed, PALS[2]), 'the stage picks from its pair');
+    assert.equal(r.taken, r.staged, `seed ${seed}: the take shows the horizon the stage compiled`);
+    // nothing staged (a cold take, a still): the eased pair picks, as it always did
+    assert.equal(run(seed, null, PALS[5]).taken, pickOf(seed, PALS[5]), 'a cold build picks from the uniform pair');
+    if (pickOf(seed, PALS[2]) !== pickOf(seed, PALS[5])) moved++;
+    // a stage let go without a take leaves no pick behind: the set wraps and the seed comes back
+    const d = run(seed, PALS[2], PALS[5], { drop: true });
+    assert.equal(d.taken, pickOf(seed, PALS[5]), `seed ${seed}: a dropped stage's pick is not kept`);
+    if (pickOf(seed, PALS[2]) !== pickOf(seed, PALS[5])) dropped++;
+  }
+  assert.ok(moved > 15 && dropped > 15, `the eased pair alone does move the pick (${moved}, ${dropped} of 60 seeds)`);
 });
 
 console.log(`${n} ok`);

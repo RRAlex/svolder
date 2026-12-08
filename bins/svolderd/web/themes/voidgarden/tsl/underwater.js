@@ -17,12 +17,18 @@
 //                           segment + phase) for the shader; `update` writes in place and says whether it did
 //   waterColour(S, u, colour)   the land's colour seen through the water: absorption by distance, a haze toward the
 //                           water's colour, caustic light on the seabed
-//   surfaceMaterial(T, S, u)    the surface from below: a bright window straight up, dark water outside it
+//   surfaceMaterial(T, S, u, cover)  the surface from below: a bright window straight up, dark water outside it; `cover(node,
+//                           world, dist)` (the ice sheet) may change what it shows; the abyss dims it
 //   bubblePosition(S, u)    the bubbles' place node (stateless: a function of the instance and the clock)
 //   kelpPosition(S, u, buffer)  the kelp segments' place node
 //   hazeKeep(S, full)       the haze's share under a full-frame hit (1 - full)
 //   createHazeHook(S, u)    `(texture, full) => node`: the picture rippled by travelling light, tinted, hazed, with shafts
-//                           from the surface (`screenUV` is y down: the surface is at the top, y = 0)
+//                           from the surface (`screenUV` is y down: the surface is at the top, y = 0), and, while the
+//                           bag's `amount.split` is up, the air above a wavy waterline over the top of the view
+//   deepOf(S)               the deep colour as the visit has it now (dimmed toward black by the bag's `amount.abyss`)
+//   ABYSS_DIM               the share of the deep colour and the surface's light the abyss takes away
+// The bag's `amount` holds three camera-level amounts, 0 to 1: `ice` (the sheet overhead), `abyss` (the dark) and `split`
+// (the waterline view); the world writes them from the fill's run on show.
 
 /** The seabed's numbers: the hills keep this share of their height and everything sinks by `drop`. */
 export const SEABED = Object.freeze({ scale: 0.45, drop: 4 });
@@ -116,7 +122,8 @@ export function createKelpWindow() {
 /** The water's colours of the visit, as uniforms made once for a namespace `S` (a mount): `deep` the colour the distance
  * fades to, `light` the light that falls through the surface, `glow` the jellyfish's, `fleck` the bioluminescence's
  * (linear RGB, written with `setWater`), `absorb` the rate each channel is lost with the distance, `beat` 0 to 1 (the
- * flecks' flash: a beat event sets it, the world's update lets it fall). Each colour is three float uniforms so no
+ * flecks' flash: a beat event sets it, the world's update lets it fall), `amount` the three camera-level amounts of the
+ * fill's surfaces (`ice`, `abyss`, `split`, uniforms the world writes). Each colour is three float uniforms so no
  * vector type is needed here. */
 const bags = new WeakMap();
 const INITIAL = {
@@ -125,7 +132,7 @@ const INITIAL = {
 export function waterBag(S) {
   let bag = bags.get(S);
   if (bag) return bag;
-  bag = { beat: S.uniform(0) };
+  bag = { beat: S.uniform(0), amount: { ice: S.uniform(0), abyss: S.uniform(0), split: S.uniform(0) } };
   for (const [name, v] of Object.entries(INITIAL)) {
     const r = S.uniform(v[0]);
     const g = S.uniform(v[1]);
@@ -144,7 +151,10 @@ export function setWater(bag, name, rgb) {
   c.b.value = rgb[2];
 }
 
-const deep = (S) => waterBag(S).deep.node;
+/** The most the abyss dims the deep colour and the surface's light (a share of them). */
+export const ABYSS_DIM = 0.94;
+const deep = (S) => waterBag(S).deep.node.mul(S.float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM)));
+export const deepOf = deep;
 const light = (S) => waterBag(S).light.node;
 
 /** The land's colour `colour` (a node) seen through the water at a fragment: red goes first with the distance, the
@@ -174,9 +184,9 @@ export function waterColour(S, u, colour) {
 
 /** The surface seen from below as a material for a big plane hung over the camera: a bright window straight up,
  * dark mirror-water toward the horizon, ripples of light across it, all fading into the deep colour with distance. */
-export function surfaceMaterial(T, S, u) {
+export function surfaceMaterial(T, S, u, cover = null) {
   const {
-    vec3, vec4, mix, sin, pow, max, abs, length, smoothstep, positionWorld, cameraPosition, normalize,
+    vec3, vec4, float, mix, sin, pow, max, abs, length, smoothstep, positionWorld, cameraPosition, normalize,
   } = S;
   const material = new T.MeshBasicNodeMaterial();
   material.side = T.DoubleSide;
@@ -190,7 +200,9 @@ export function surfaceMaterial(T, S, u) {
   const sparkle = pow(max(wave, 0), 3);
   const window = smoothstep(0.55, 0.78, up);
   const glow = mix(deep(S).mul(0.7), light(S, u).mul(0.55), window);
-  const ripple = glow.mul(sparkle.mul(0.7).add(0.85)).add(light(S, u).mul(sparkle).mul(window).mul(0.35));
+  const water = glow.mul(sparkle.mul(0.7).add(0.85)).add(light(S, u).mul(sparkle).mul(window).mul(0.35));
+  const dim = float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM));
+  const ripple = (cover ? cover(water, world, dist) : water).mul(dim);
   material.colorNode = vec4(mix(ripple, deep(S), smoothstep(40, 200, dist)), 1);
   return material;
 }
@@ -296,8 +308,9 @@ export function hazeKeep(S, full) {
  * the shafts all scale by `1 - full`, so a full-frame hit shows the plain picture. */
 export function createHazeHook(S, u) {
   const {
-    vec2, vec3, vec4, float, mix, sin, pow, max, smoothstep, screenUV,
+    vec2, vec3, vec4, float, mix, sin, pow, max, abs, length, smoothstep, screenUV,
   } = S;
+  const split = waterBag(S).amount.split;
   return (tex, full) => {
     const keep = hazeKeep(S, full);
     const uv = screenUV;
@@ -312,6 +325,16 @@ export function createHazeHook(S, u) {
     const body = mix(seen.mul(mix(vec3(1), waterBag(S).light.node.mul(1.5), keep.mul(0.45))), deep(S).mul(1.4), haze.mul(keep));
     const shaft = pow(max(sin(uv.x.mul(14).add(sin(t.mul(0.3).add(uv.y.mul(2))).mul(1.5)).add(t.mul(0.2))), 0), 6)
       .mul(top.mul(top)).mul(keep.mul(0.16));
-    return vec4(body.add(light(S, u).mul(shaft)), 1);
+    const under = body.add(light(S, u).mul(shaft));
+    // the waterline: the view is cut by a wavy line a little above the middle; over it the air (a sky of the palette's two
+    // colours with a low sun and a bright seam), under it the water as it was. y is down: the sky is the smaller y
+    const line = float(0.42).add(sin(uv.x.mul(21).add(t.mul(1.3))).mul(0.011)).add(sin(uv.x.mul(53).sub(t.mul(2.2))).mul(0.005));
+    const above = smoothstep(line.add(0.004), line.sub(0.004), uv.y);
+    const up = smoothstep(line, 0, uv.y);
+    const sun = pow(max(float(1).sub(length(vec2(uv.x.sub(0.62).mul(1.7), uv.y.sub(line).add(0.1))).mul(3.2)), 0), 3);
+    const air = mix(u.colB.mul(1.15), u.colA.mul(0.5), up).add(vec3(1, 0.93, 0.8).mul(sun).mul(0.8));
+    const seam = pow(max(float(1).sub(abs(uv.y.sub(line)).mul(60)), 0), 2);
+    const share = split.mul(keep);
+    return vec4(mix(under, air, above.mul(share)).add(light(S, u).mul(seam).mul(share).mul(0.75)), 1);
   };
 }

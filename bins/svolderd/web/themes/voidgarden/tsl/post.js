@@ -22,7 +22,7 @@
 //   levelsOf(input)             the strength of each effect for a frame (see there)
 //   createPost(parts)           `{ pipeline, strengths, update(), render(), setBloom2(on),
 //                               setHistory(on), setBack(share), setPost(share), setWorld(hook), variant,
-//                               forceVariant(name), dispose() }`
+//                               forceVariant(name), prepareLens(styles), lensReady(styles), dispose() }`
 //   createRestLatch(renders)    `step(resting)` -> whether the lean composite is drawn (see below)
 //   REST_EPS, REST_RENDERS      a strength that is no effect; the renders at rest before the lean one
 //   BACK_LAYER, PRIME_LAYER     the camera layers of the backdrop and of the quad that lays it under
@@ -41,23 +41,28 @@
 // Two composites, both built and compiled at the first render: the full one above, and a lean one with
 // only what a picture at rest draws (the barrel, the chromatic split, the light, the tone, the drain and
 // the cover (one mix each), the vignette, the grain and the dither). A big graph costs even where its
-// branches are skipped, so while no moment, hit, drift, lens, accent, haze, tear, 1-bit grade, black hole
-// or world hook has a strength over
+// branches are skipped, so while no moment, hit, drift, lens, accent, haze, tear, 1-bit grade or black hole
+// has a strength over
 // `REST_EPS` for `REST_RENDERS` renders in a row the lean one is drawn; the first render with one draws
 // the full one (the latch reads the uniforms as they stand when the chain renders). At rest the two are
-// the same arithmetic: the swap shows nothing.
+// the same arithmetic: the swap shows nothing. On WebGPU a third kind draws while lenses are the only effect in
+// force: the lean composite with the lenses of the moment, built for their styles (tsl/lens-plans.js; the
+// full composite draws the lens until that is compiled, and the lean one as soon as no lens is drawn).
 //
 // The worlds' seams (worlds/index.js): a journey's cover (vj/journey.js `coverOf`) is a small mix toward its
 // colour on the finished picture, strength 0 at rest (a branch of one mix, skipped). A world's own post hook
-// (`setWorld(hook)`) is not in the composite at all: while a hook other than the identity is set the composite is
-// drawn into a target of its own and `hook(texture)` is the pipeline's output (a pass and a material of their
-// own); with the identity the pipeline's output is the composite itself, as it always was.
+// (`setWorld(hook)`) is not in the composite at all: while a hook other than the identity is set each composite (the
+// full and the lean) is drawn into a target of its own and `hook(texture)` is the pipeline's output (a pass and a
+// material of their own), so a world alone does not force the full composite; with the identity the pipeline's output
+// is the composite itself.
 
 import { createDriftStage } from './drift.js';
 import { createHitStage } from './hits.js';
 import { createLens, createLensUniforms, LENS_SLOTS } from './lens.js';
 import { createMomentStage } from './moments.js';
+import { afterCompiles, inLine } from '../gpu.js'; // 0.44.0 1.4 hook
 import { IDENTITY } from '../worlds/index.js'; // 0.43.0 2.1 hook
+import { createLensPlans, lensPlanDraw } from './lens-plans.js'; // 0.44.0 1.2 hook
 import { createV } from '../vj/state.js';
 import { coverOf } from '../vj/journey.js'; // 0.43.0 2.1 hook
 import { holeRemap } from './blackhole.js'; // 0.43.0 3.6 hook
@@ -306,10 +311,11 @@ const STREAK = [2.5, 6, 14];
 
 /**
  * The chain on `renderer` (`gpu.renderer`), for `scene` seen by `camera`, reading the uniform
- * block `u`. `T` and `S` are the vendored namespaces and `lib` the shared shading functions.
+ * block `u`. `T` and `S` are the vendored namespaces and `lib` the shared shading functions; `atlas` is the marks
+ * layer's glyph atlas (the text lens reads it; none: the text lens draws no letters). // 0.44.0 5.2 hook
  */
 export function createPost({
-  T, S, lib, u, scene, camera, renderer,
+  T, S, lib, u, scene, camera, renderer, atlas = null, // 0.44.0 5.2 hook
 }) {
   const {
     vec2, vec3, vec4, float, uniform, mix, clamp: sclamp, max, abs, floor, fract, step, smoothstep,
@@ -319,7 +325,7 @@ export function createPost({
   const exposure = uniform(1);
   const px = uniform(1);
   const barSeed = uniform(0);
-  const lensU = createLensUniforms(T, S);
+  const lensU = createLensUniforms(T, S, atlas); // 0.44.0 5.2 hook
   // the black hole's lens (0.41.0 3.4 fix 1 hook): its centre in `screenUV`, its radius in screen
   // heights (0: none); the picture is pulled in around it, apart from the one lens
   const hole = { c: uniform(new T.Vector2(0.5, 0.5)), r: uniform(0) };
@@ -374,6 +380,19 @@ export function createPost({
   const at = (tex, p) => tex.sample(p).level(0);
 
   const rtt = (node, scale) => S.rtt(node, null, null, { resolutionScale: scale });
+  // The bloom's passes are shared by every composite (the live one, the spares made ahead, the lens plans). three's
+  // RTTNode.setup gives its quad material a new context and a new version on every build of a graph that holds it,
+  // and a new version disposes the pass's render object and makes it again at the next draw. The quad is wired once,
+  // by the first build; later builds only run the texture node's own setup.
+  const shared = (node, scale) => {
+    const pass = rtt(node, scale);
+    const first = pass.setup;
+    pass.setup = function setup(builder) {
+      this.setup = S.TextureNode.prototype.setup;
+      return first.call(this, builder);
+    };
+    return pass;
+  };
   const blur = (tex, dir) => {
     const p = uv();
     const side = (k) => at(tex, p.add(dir.mul(k))).rgb.add(at(tex, p.sub(dir.mul(k))).rgb);
@@ -382,7 +401,7 @@ export function createPost({
       .add(side(3.2307692308).mul(0.0702702703));
     return vec4(c, 1);
   };
-  const bright = rtt(S.Fn(() => {
+  const bright = shared(S.Fn(() => {
     const p = uv();
     const c = at(sceneTex, p.sub(t0)).rgb
       .add(at(sceneTex, p.add(t0.mul(vec2(1, -1)))).rgb)
@@ -393,29 +412,41 @@ export function createPost({
   })(), 0.5);
   const dirX = (t, k = SPREAD) => vec2(t.x.mul(k), 0);
   const dirY = (t, k = SPREAD) => vec2(0, t.y.mul(k));
-  const b1h = rtt(blur(bright, dirX(t1)), 0.5);
-  const b1 = rtt(blur(b1h, dirY(t1)), 0.5);
-  const copy = rtt(vec4(at(b1, uv()).rgb, 1), 0.25);
-  const b2h = rtt(blur(copy, dirX(t2)), 0.25);
-  const b2 = rtt(blur(b2h, dirY(t2)), 0.25);
-  const a1 = rtt(blur(bright, dirX(t2, STREAK[0])), 0.25);
-  const a2 = rtt(blur(a1, dirX(t2, STREAK[1])), 0.25);
-  const an = rtt(blur(a2, dirX(t2, STREAK[2])), 0.25);
+  const b1h = shared(blur(bright, dirX(t1)), 0.5);
+  const b1 = shared(blur(b1h, dirY(t1)), 0.5);
+  const copy = shared(vec4(at(b1, uv()).rgb, 1), 0.25);
+  const b2h = shared(blur(copy, dirX(t2)), 0.25);
+  const b2 = shared(blur(b2h, dirY(t2)), 0.25);
+  const a1 = shared(blur(bright, dirX(t2, STREAK[0])), 0.25);
+  const a2 = shared(blur(a1, dirX(t2, STREAK[1])), 0.25);
+  const an = shared(blur(a2, dirX(t2, STREAK[2])), 0.25);
   const second = [copy, b2h, b2];
   // Each pass runs once per render of the chain. three runs a RENDER-kind node once per render id,
   // and every pass is itself a render (a new id), so left alone each pass would run again inside the
   // ones after it. A pass is let through once until `render()` clears the set: one draw of the chain
   // shows the scene once, and two draws in one task (a probe, a resize) each show it as it then stands.
   const ran = new Set();
-  for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an]) {
+  // each gated pass's own run, which a compile of it calls whatever `ran` holds
+  const ungated = new WeakMap();
+  /** Run `node` (a pass) once per render of the chain; `node` returned. */
+  const once = (node) => {
     node.updateBeforeType = T.NodeUpdateType.RENDER;
     const run = node.updateBefore.bind(node);
+    ungated.set(node, run);
     node.updateBefore = (frame) => {
       if (ran.has(node)) return undefined;
       ran.add(node);
       return run(frame);
     };
-  }
+    return node;
+  };
+  for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an]) once(node);
+  // A world pass (a composite drawn into a target for the world's post hook) is drawn once per render of the chain
+  // too, not once per three's frame: a still drawn in the task of a live frame draws its own.
+  const worldRtt = (node) => once(rtt(node, 1));
+  /** Run a world pass now whatever `ran` holds (in `compileNow`, a compile of what it draws). */
+  const runPass = (pass) => { if (pass) ungated.get(pass)({ renderer }); };
+  const sceneFrame = { renderer }; // the frame `render()` hands the scene pass when it draws it itself // 0.44.0 H6 hook
 
   // the previous scene, for the datamosh: a copy of the scene pass kept one frame back, at half size
   const prev = new T.RenderTarget(1, 1, { type: T.HalfFloatType });
@@ -484,8 +515,9 @@ export function createPost({
     S, lib, u, L: lensU, st, sceneTex, prevTex, bloomTex: b1, res, px, tone, encode, lum, bayer4, at, barSeed,
   });
 
+  const drawPlan = lensPlanDraw({ S, lens, st, lensU }); // 0.44.0 1.2 hook
   // the composite, full or `lean` (only what a picture at rest draws: see the header)
-  const compositeOf = (lean) => S.Fn(() => {
+  const compositeOf = (lean, plan = null) => S.Fn(() => { // 0.44.0 1.2 hook
     const asp = vec2(res.x.div(res.y), 1);
     const cc0 = screenUV.sub(0.5).mul(asp);
     const r2 = dot(cc0, cc0);
@@ -587,6 +619,7 @@ export function createPost({
     If(drain.greaterThan(0), () => {
       toned.assign(mix(toned, vec3(lum(toned)), drain));
     });
+    if (plan) drawPlan(plan, toned, vuv); // 0.44.0 1.2 hook
     if (!lean) {
       // VHS: the colour bleeds sideways and the scanlines darken
       If(st.vhs.greaterThan(0), () => {
@@ -657,8 +690,8 @@ export function createPost({
 
   const compositeNode = compositeOf(false)();
   const leanNode = compositeOf(true)();
-  const pipeline = new T.RenderPipeline(renderer, compositeNode);
-  const leanPipeline = new T.RenderPipeline(renderer, leanNode);
+  let pipeline = new T.RenderPipeline(renderer, compositeNode); // 0.44.0 1.4 hook
+  let leanPipeline = new T.RenderPipeline(renderer, leanNode); // 0.44.0 1.4 hook
   // the chain encodes its own output (see the tone), so the pipelines add no transform
   pipeline.outputColorTransform = false;
   leanPipeline.outputColorTransform = false;
@@ -669,18 +702,85 @@ export function createPost({
     ...[drift, hits, moments].flatMap((stage) => Object.values(stage.strengths)),
   ];
   const latch = createRestLatch();
+  // 0.44.0 1.2 hook: the lens composites (tsl/lens-plans.js): the lean composite with the lenses in force
+  const apartFromLens = watched.filter((w) => w !== st.lens && w !== lensU.more && w !== st.barcode); // 0.44.0 1.2 hook
+  const lensPlans = createLensPlans({ // 0.44.0 1.2 hook
+    slots: LENS_SLOTS, // 0.44.0 1.2 hook
+    amt: (i) => (i === 0 ? st.lens.value : lensU.slots.amt.array[i]), // 0.44.0 1.2 hook
+    style: (i) => (i === 0 ? lensU.style.value : lensU.slots.style.array[i]), // 0.44.0 1.2 hook
+    on: () => renderer.backend?.isWebGPUBackend === true, // 0.44.0 1.2 hook
+    build: (styles, hook) => { // 0.44.0 1.2 hook (carries the world's hook as the lean composite does)
+      const node = compositeOf(true, styles)(); // 0.44.0 1.2 hook
+      const pass = hook ? worldRtt(node) : null; // 0.44.0 1.2 hook
+      const pipe = new T.RenderPipeline(renderer, hook ? worldOutput(S, hook, pass, hits.uniforms.full) : node); // 0.44.0 1.2 hook
+      pipe.outputColorTransform = false; // 0.44.0 1.2 hook
+      return { pipe, dispose() { pass?.dispose?.(); pipe.dispose?.(); }, pass }; // 0.44.0 1.2 hook
+    }, // 0.44.0 1.2 hook
+    compile: (entry, done) => { // 0.44.0 1.2 hook (as the draw renders it, in line with the renderer's other compiles)
+      const live = () => !entry.disposed; // 0.44.0 1.2 hook
+      Promise.resolve(compileNow(() => entry.pipe.render(), live)) // 0.44.0 1.2 hook
+        .then(() => compileNow(() => runPass(entry.made.pass), live)) // 0.44.0 1.2 hook
+        .then(done, done); // 0.44.0 1.2 hook
+    }, // 0.44.0 1.2 hook
+  }); // 0.44.0 1.2 hook
+  const apartRest = () => { // 0.44.0 1.2 hook
+    for (let i = 0; i < apartFromLens.length; i++) if (apartFromLens[i].value > REST_EPS) return false; // 0.44.0 1.2 hook
+    return true; // 0.44.0 1.2 hook
+  }; // 0.44.0 1.2 hook
   let compiled = false;
+  let warmBoth = false; // 0.44.0 1.3 hook
   let forcedVariant = null;
   let variant = 'lean';
   /** Whether no effect the lean composite leaves out has a strength now. */
   const resting = () => {
-    if (worldHook) return false;
     for (let i = 0; i < watched.length; i++) if (watched[i].value > REST_EPS) return false;
     return true;
   };
-  // the world's post hook in force and the pass drawn for it (none at rest)
+  // the world's post hook in force and the passes drawn for it, one under each composite (none without a hook)
   let worldHook = null;
   let worldPass = null;
+  let leanWorldPass = null; // 0.44.0 1.3 hook (the lean composite carries the world's hook too, so a world alone does not force the full one)
+  // the pipelines (and their world passes) made for the next world's hook, compiled while the world on show draws
+  let ahead = null; // 0.44.0 1.4 hook
+  /** Free what `warmWorld` made and `setWorld` did not take; a compile still in flight finishes first. */
+  const releaseAhead = () => { // 0.44.0 1.4 hook
+    const made = ahead;
+    ahead = null;
+    if (!made) return;
+    const free = () => {
+      made.pass?.dispose?.();
+      made.leanPass?.dispose?.();
+      made.pipeline.dispose?.();
+      made.leanPipeline.dispose?.();
+    };
+    if (made.done) made.done.then(free, free);
+    else free();
+  };
+  /** Free world passes: one taken from `ahead` may still be compiling into its own target (depth texture included), so they go
+   * once the compiles of the renderer have settled. */
+  const freePasses = (a, b) => afterCompiles(renderer, () => {
+    a?.dispose?.();
+    b?.dispose?.();
+  });
+  /** In line with the renderer's compiles, run `draw` (unless `wanted()` says no by then), whose renderer calls compile what
+   * they would draw (`compileAsync`): a promise of the last one's. */
+  // the world hooks taken without a pipeline made ahead for them (the cold path of `setWorld`)
+  let coldTakes = 0;
+  const compileNow = (draw, wanted = null) => inLine(renderer, () => { // 0.44.0 1.4 hook
+    if (wanted && !wanted()) return null;
+    let done = null;
+    const own = Object.getOwnPropertyDescriptor(renderer, 'render');
+    renderer.render = (target, camera) => { done = renderer.compileAsync(target, camera); };
+    // the composites draw to the canvas; a compile before this one may have left its own target on the renderer
+    renderer.setRenderTarget(null);
+    try {
+      draw();
+    } finally {
+      if (own) Object.defineProperty(renderer, 'render', own);
+      else delete renderer.render;
+    }
+    return done;
+  });
   const size = new T.Vector2();
   let history = true;
   // the lenses the last update gave a strength (slot 1 and the extra slots)
@@ -704,25 +804,47 @@ export function createPost({
   }
 
   return {
-    pipeline,
+    get pipeline() { return pipeline; }, // 0.44.0 1.4 hook
+    /** How many world hooks (or returns to the plain composite) were taken with no pipeline made ahead for them. */
+    get coldTakes() { return coldTakes; },
+    /** For the checks: the material ids of the nine shared bloom quads (a pipeline of one is labelled `renderPipeline_RTT_<id>`). */
+    get bloomIds() { return [bright, b1h, b1, copy, b2h, b2, a1, a2, an].map((n) => n._quadMesh.material.id); },
+    /** The targets the scene is drawn into in the chain: the scene pass's with every layer, and the backdrop's with its own where its formats differ (what a compile of the scene runs against). */
+    get sceneTargets() {
+      const scene = { target: scenePass.renderTarget, mask: allLayers.mask };
+      // the backdrop's target has the scene pass's colour type and depth, so its pipelines are the scene pass's: it is compiled
+      // on its own only where they differ
+      return backTarget.texture.type === scene.target.texture.type && backTarget.depthTexture.type === scene.target.depthTexture?.type
+        ? [scene] : [scene, { target: backTarget, mask: backLayers.mask }];
+    },
     strengths,
     uniforms: {
       exposure, barSeed, px, res, lens: lensU, hole, drain, prevViewProj, viewProjInv,
     },
     held,
+    /** The bloom's first level as a texture (the overlay passes read it; null before it exists). */ // 0.44.0 5.1 hook
+    get bloomTexture() { return b1.renderTarget?.texture ?? null; }, // 0.44.0 5.1 hook
+    get prevTexture() { return prev.texture; }, // 0.44.0 5.6 hook (the blur pass reads the scene pass's copy)
+    get historyOn() { return history; }, // 0.44.0 5.6 hook
     camera, // 0.43.0 1.3 hook (the checks move it)
     stages: { drift, hits, moments },
     /** The lenses the last update gave a strength, slot 1 included (the budget's lens rungs read it). */
     get lensesDrawn() { return drawnLenses; },
-    /** The composite the last render drew: 'lean' (at rest) or 'full'. */
+    /** The composite the last render drew: 'lean' (at rest), 'lens' (a lens composite) or 'full'. */
     get variant() { return variant; },
     /** For the measure: the two composites' pipelines (`render()` of one after a chain render draws that
      * composite alone: the passes it reads ran in the chain's render). */
     get pipelines() { return { full: pipeline, lean: leanPipeline }; },
+    /** For the checks: the bloom's shared passes. */
+    get bloom() { return [bright, b1h, b1, copy, b2h, b2, a1, a2, an]; },
     /** For the checks and the measure: 'lean' or 'full' drawn whatever the latch says (null: the latch). */
     forceVariant(name) {
-      forcedVariant = name === 'lean' || name === 'full' ? name : null;
+      forcedVariant = name === 'lean' || name === 'full' || name === 'lens' ? name : null; // 0.44.0 1.2 hook
     },
+    /** The lens composite for `styles` (a style per slot, -1: none) built and compiled ahead (WebGPU only). */
+    prepareLens: (styles) => lensPlans.prepare(styles), // 0.44.0 1.2 hook
+    /** Whether the lens composite for `styles` can draw. */
+    lensReady: (styles) => lensPlans.ready(styles), // 0.44.0 1.2 hook
     /** Move the uniforms to a frame's: `levels` from `levelsOf`, the barcode's seed. */
     update(levels, seed) {
       resize();
@@ -774,23 +896,73 @@ export function createPost({
       for (const stage of stages) stage.update(v, frame, world);
     },
     /** The world's post hook (worlds/index.js `ctx.world.post`: `(texture) => node`): with a function other than
-     * the identity (or none: `null`) the composite is drawn into a target and the hook's node is the output; the
-     * pass is freed and the plain composite put back when the hook is the identity again. Wired only when the
-     * hook changed. */
+     * the identity (or none: `null`) each composite (full and lean) is drawn into a target of its own and the hook's
+     * node is each pipeline's output; both passes are freed and the plain composites put back when the hook is the
+     * identity again. Wired only when the hook changed, and both outputs are compiled at the next render (the one
+     * not drawn first, off the canvas: the drawn one follows over it), so a later swap of composite does not hitch. */
     setWorld(hook) { // 0.43.0 2.1 hook
       const next = hook === IDENTITY ? null : hook ?? null;
       if (next === worldHook) return;
       worldHook = next;
-      worldPass?.dispose?.();
+      lensPlans.setHook(next); // 0.44.0 1.2 hook
+      freePasses(worldPass, leanWorldPass);
       worldPass = null;
+      leanWorldPass = null; // 0.44.0 1.3 hook
+      // the pipelines made and compiled ahead for this hook (`warmWorld`) are the chain's now
+      if (ahead && ahead.hook === next) { // 0.44.0 1.4 hook
+        pipeline.dispose?.();
+        leanPipeline.dispose?.();
+        ({ pipeline, leanPipeline, pass: worldPass, leanPass: leanWorldPass } = ahead);
+        warmBoth = !ahead.ready; // 0.44.0 1.4 hook (a take before its compile ended leaves a variant to compile)
+        ahead = null;
+        return;
+      }
+      releaseAhead(); // 0.44.0 1.4 hook
+      coldTakes++;
       if (next) {
-        worldPass = rtt(compositeNode, 1);
+        worldPass = worldRtt(compositeNode);
+        leanWorldPass = worldRtt(leanNode); // 0.44.0 1.3 hook
         pipeline.outputNode = worldOutput(S, next, worldPass, hits.uniforms.full);
+        leanPipeline.outputNode = worldOutput(S, next, leanWorldPass, hits.uniforms.full); // 0.44.0 1.3 hook
       } else {
         pipeline.outputNode = compositeNode;
+        leanPipeline.outputNode = leanNode; // 0.44.0 1.3 hook
       }
+      leanPipeline.needsUpdate = true; // 0.44.0 1.3 hook
       pipeline.needsUpdate = true;
+      warmBoth = true; // 0.44.0 1.3 hook
     },
+    /** Make the pipeline `setWorld(hook)` will want (a hook, or `null` for the plain composite) and compile it
+     * without drawing: a promise that settles when it is ready. */
+    warmWorld(hook) { // 0.44.0 1.4 hook
+      releaseAhead();
+      lensPlans.release(); // 0.44.0 1.2 hook
+      const next = hook === IDENTITY ? null : hook ?? null;
+      if (next === worldHook) return Promise.resolve();
+      const pass = next ? worldRtt(compositeNode) : null;
+      const leanPass = next ? worldRtt(leanNode) : null;
+      const out = (node, via) => (next ? worldOutput(S, next, via, hits.uniforms.full) : node);
+      const spare = new T.RenderPipeline(renderer, out(compositeNode, pass));
+      const leanSpare = new T.RenderPipeline(renderer, out(leanNode, leanPass));
+      spare.outputColorTransform = false;
+      leanSpare.outputColorTransform = false;
+      const made = { hook: next, pass, pipeline: spare, leanPass, leanPipeline: leanSpare, done: null, ready: false };
+      ahead = made;
+      const live = () => ahead === made;
+      // each output's material first (drawing it sets up the world pass's own), then the world pass's, each as the
+      // draw will make it (its state, its vertex stage), compiled where the draw would be
+      const step = (draw) => compileNow(draw, live);
+      made.done = Promise.resolve(step(() => spare.render()))
+        .then(() => step(() => runPass(pass)))
+        .then(() => step(() => leanSpare.render()))
+        .then(() => step(() => runPass(leanPass)));
+      made.done.then(() => { made.ready = true; }, () => { made.ready = true; });
+      // the lens plan for the new hook queues its compile behind the world's own composites (a take before those end compiles at once) // 0.44.0 1.2 hook
+      made.done.then(() => { if (ahead === made) lensPlans.warm(next); }, () => {}); // 0.44.0 1.2 hook
+      return made.done;
+    },
+    /** Free the pipeline made ahead and not taken. */
+    releaseWorld() { releaseAhead(); lensPlans.release(); }, // 0.44.0 1.4 hook, 0.44.0 1.2 hook
     /** The drift level of the budget (1, 0.5, 0): the size the held targets take. At 0 (the drift is
      * shed) the targets keep the last non-zero share, 0.5 if there was none, never a bigger one. */
     setDrift(level) {
@@ -799,6 +971,8 @@ export function createPost({
     },
     /** Draw the chain to the canvas and keep the scene for the datamosh when it is on. */
     render() {
+      // a compile that began under a pass's target leaves that target set when it ends: the frame starts on the canvas
+      renderer.setRenderTarget(null); // 0.44.0 1.4 hook
       ran.clear();
       // the camera's matrices: this render's and the last one's
       camera.updateMatrixWorld();
@@ -824,15 +998,34 @@ export function createPost({
         renderer.setRenderTarget(null);
         camera.layers.mask = mask;
       }
+      // the scene is drawn here, at the depth of the chain's own render, and `ran` lets no composite draw it again: under a
+      // composite it would sit one render deeper with a world hook (the hook's pass draws the composite) than without, and
+      // three keeps an object's render objects per render depth, so a hook taken or let go would draw the scene in other
+      // render objects and build again the nodes of a mesh whose key moved meanwhile (the flora's, by its count)
+      scenePass.updateBefore(sceneFrame); // 0.44.0 H6 hook
       const lean = latch.step(resting());
       variant = forcedVariant ?? (lean ? 'lean' : 'full');
-      if (!compiled) {
+      let drawing = variant === 'lean' ? leanPipeline : pipeline; // 0.44.0 1.2 hook
+      const chosen = lensPlans.choose(forcedVariant, apartRest(), st.barcode.value > REST_EPS); // 0.44.0 1.2 hook
+      if (chosen === 'lean') { // 0.44.0 1.2 hook
+        variant = 'lean'; // 0.44.0 1.2 hook
+        drawing = leanPipeline; // 0.44.0 1.2 hook
+      } else if (chosen) { // 0.44.0 1.2 hook
+        variant = 'lens'; // 0.44.0 1.2 hook
+        drawing = chosen.pipe; // 0.44.0 1.2 hook
+      } else if (variant === 'lens') { // 0.44.0 1.2 hook (a forced lens with none to draw is the full composite)
+        variant = 'full'; // 0.44.0 1.2 hook
+        drawing = pipeline; // 0.44.0 1.2 hook
+      } // 0.44.0 1.2 hook
+      if (!compiled || warmBoth) { // 0.44.0 1.3 hook (a changed world hook compiles both outputs at the next render too)
         // both composites are compiled at the first render (the one not drawn first, then the one
-        // drawn over it), so neither swap hitches
+        // drawn over it), so neither swap hitches; the same after a world hook change
         compiled = true;
-        (variant === 'lean' ? pipeline : leanPipeline).render();
+        warmBoth = false;
+        // 0.44.0 1.2 hook: a lens composite drawing leaves both the lean and the full composite to compile
+        if (variant === 'lens') { leanPipeline.render(); pipeline.render(); } else (variant === 'lean' ? pipeline : leanPipeline).render(); // 0.44.0 1.2 hook
       }
-      (variant === 'lean' ? leanPipeline : pipeline).render();
+      drawing.render(); // 0.44.0 1.2 hook
       drawn = true;
       if (history) {
         renderer.setRenderTarget(prev);
@@ -866,17 +1059,23 @@ export function createPost({
       for (const node of second) node.autoUpdate = on;
     },
     dispose() {
-      worldPass?.dispose?.();
+      releaseAhead(); // 0.44.0 1.4 hook
+      freePasses(worldPass, leanWorldPass);
       pipeline.dispose?.();
       leanPipeline.dispose?.();
+      lensPlans.dispose(); // 0.44.0 1.2 hook
       for (const stage of stages) stage.dispose();
       for (const target of held) target.dispose();
       heldMaterial.dispose();
       prev.dispose();
       copyMaterial.dispose();
-      for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an]) node.dispose?.();
-      backTarget.depthTexture.dispose();
-      backTarget.dispose();
+      for (const node of [bright, b1h, b1, ...second, a1, a2, an]) node.dispose?.();
+      // the scene pass's target and the backdrop's wait for a compile that may be reading their depth textures
+      afterCompiles(renderer, () => {
+        scenePass.dispose?.();
+        backTarget.depthTexture.dispose();
+        backTarget.dispose();
+      });
       scene.remove(prime);
       prime.geometry.dispose();
       primeMaterial.dispose();

@@ -54,7 +54,7 @@ CASES = """(async () => {
   const rest = () => new Promise((r) => setTimeout(r, 0));
   const layers = createLayers(gpu, { seed: 7 });
   layers.update(frame(0));
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return { data: x.getImageData(0, 0, W, H).data, url: c.toDataURL('image/png') }; };
   const ob = layers.list.find((l) => l.name === 'objects');
   const plan = ob.probe().plan;
@@ -242,7 +242,7 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake', env=env)
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]

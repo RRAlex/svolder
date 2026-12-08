@@ -9,8 +9,10 @@
 //
 //   PARTS      the song's parts: build, drop, groove, break, newtrack
 //   MOMENTS    the crazy moments (2 to 8 s): bullet, stutter, rewind, planet, shatter, screens, inverse,
-//              blackout, wire, drift
-//   HITS       the full-page hits: white, black, plug, negative, strobe, tear, freeze
+//              blackout, wire, drift, rise
+//   HITS       the full-page hits: white, black, plug, negative, strobe, tear, freeze, and the effects' blinders,
+//              strobe-run, ring-burst, sweep, camflash, crash, roll (a hit with no body draws nothing and holds
+//              its slot: the pick, the budget's cost and the memory are the real ones)
 //   WARPS      the transitions between worlds: streaks, portal, fold, flash, drift
 //   JERKY      the kinds Calm never picks; HEAVY the frame moments the `vjfx` rung sheds
 //   RARE       the rare specials by category (`moment`, `warp`, `hit`, `object`)
@@ -37,11 +39,18 @@
 
 export const PARTS = Object.freeze(['build', 'drop', 'groove', 'break', 'newtrack']);
 export const MOMENTS = Object.freeze([
-  'bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift',
+  'bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise',
 ]);
-export const HITS = Object.freeze(['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze']);
+export const HITS = Object.freeze([
+  'white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze',
+  'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll',
+]);
+/** The moments with no body yet, one name a line (vj/timewarp.js, motion.js): they pick and run their length and show
+ * nothing. A body removes its own line. */
+export const NO_BODY_MOMENTS = Object.freeze([
+]);
 export const WARPS = Object.freeze(['streaks', 'portal', 'fold', 'flash', 'drift']);
-export const JERKY = Object.freeze(['stutter', 'strobe', 'freeze', 'tear', 'shatter']);
+export const JERKY = Object.freeze(['stutter', 'strobe', 'freeze', 'tear', 'shatter', 'strobe-run', 'roll']);
 export const HEAVY = Object.freeze(['shatter', 'screens', 'planet', 'wire']);
 export const RARE = Object.freeze({
   moment: Object.freeze(['planet', 'screens']),
@@ -75,6 +84,7 @@ export function neutral(V) {
   V.hit.dur = 0;
   V.hit.k = 0;
   V.hit.seed = 0;
+  V.hit.hold = false; // 0.44.0 5.4 hook
   V.warp.kind = null;
   V.warp.age = 0;
   V.warp.dur = 0;

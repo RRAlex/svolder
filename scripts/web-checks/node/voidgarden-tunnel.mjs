@@ -89,7 +89,7 @@ ok('the_flight_floor_is_the_bend_of_flat_ground', () => {
 /** The seam the layers make over real terrain, with the tube's runtime on it. */
 const tubeRun = (seed, kind = 'tunnel') => {
   const t = createTerrain(seed);
-  const ctx = { terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
+  const ctx = { scene: { add() {}, remove() {} }, terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
   const rt = createWorldRuntime(ctx);
   rt.select(kind);
   rt.build(seed);
@@ -422,7 +422,7 @@ ok('a_world_tunnel_still_is_the_same_whatever_came_before', () => {
   };
   const mk = () => {
     const t = createTerrain(7);
-    const ctx = { terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
+    const ctx = { scene: { add() {}, remove() {} }, terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
     const rt = createWorldRuntime(ctx);
     rt.select('tunnel');
     return { rt, ctx };
@@ -446,7 +446,7 @@ ok('a_world_tunnel_still_is_the_same_whatever_came_before', () => {
 
 ok('the_world_installs_its_line_and_height_and_puts_them_back', () => {
   const t = createTerrain(7);
-  const ctx = { terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
+  const ctx = { scene: { add() {}, remove() {} }, terrain: { height: t.height, riverX: t.riverX, flightX: t.riverX, flightY: () => 0 } };
   const own = ctx.terrain.height;
   const rt = createWorldRuntime(ctx);
   rt.select('tunnel');

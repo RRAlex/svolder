@@ -96,13 +96,16 @@ export const COVERS = Object.freeze({
   climb: Object.freeze({ r: 0.86, g: 0.9, b: 0.96 }),
   'climb-further': Object.freeze({ r: 0.03, g: 0.04, b: 0.1 }),
   dive: Object.freeze({ r: 0.08, g: 0.3, b: 0.4 }),
-  approach: Object.freeze({ r: 0.02, g: 0.02, b: 0.03 }),
+  approach: Object.freeze({
+    r: 0.02, g: 0.02, b: 0.03, from: 0.32, fallFrom: 0.52, fallTo: 0.64,
+  }), // 0.44.0 4.3 hook (the cover rises late, so the hillside shows first, and clears early, so the tube's first metres show)
   dissolve: Object.freeze({ r: 0.55, g: 0.85, b: 0.95, own: true }),
   flip: Object.freeze({ r: 0.92, g: 0.92, b: 0.96 }),
   'glyph-rise': Object.freeze({ r: 0.04, g: 0.16, b: 0.08, own: true }),
 });
 
-/** The cover's strength: rises over k 0.18 to 0.46, full to 0.54, falls to 0.82. The dissolve's and the glyph rise's covers are
+/** The cover's strength: rises over k 0.18 to 0.46, full to 0.54, falls to 0.82 (a kind's `from`, `fallFrom` and `fallTo` move those on its forward journey only: the approach's rises 0.32 to 0.46, is full to 0.52 and falls to 0.64; its reverse keeps the numbers above). // 0.44.0 4.3 hook
+ * The dissolve's and the glyph rise's covers are
  * their own (`own`: layers/journey-cover.js draws them from the effect, in the palette's two colours): `coverOf(J, out, 'post')`,
  * what the post chain asks, gives them no flat colour (strength 0); the camera and the cover layer read the whole. */
 export function coverOf(J, out, to = null) {
@@ -111,7 +114,8 @@ export function coverOf(J, out, to = null) {
     out.strength = 0;
     return out;
   }
-  out.strength = to === 'post' && c.own ? 0 : smooth(0.18, 0.46, J.k) * (1 - smooth(0.54, 0.82, J.k));
+  const fwd = !J.reverse; // 0.44.0 4.3 hook: the kind's own timing is for the forward journey
+  out.strength = to === 'post' && c.own ? 0 : smooth((fwd && c.from) || 0.18, 0.46, J.k) * (1 - smooth((fwd && c.fallFrom) || 0.54, (fwd && c.fallTo) || 0.82, J.k)); // 0.44.0 4.3 hook
   out.r = c.r;
   out.g = c.g;
   out.b = c.b;

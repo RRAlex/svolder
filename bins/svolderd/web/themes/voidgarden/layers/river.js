@@ -431,7 +431,37 @@ export const riverLayer = (ctx) => {
     t: 0, cam: null, events: null, groove: pulseGroove, section: 'build', noisy: 0.2, hero: null,
     riverX: null, calm: false, cap: MAX_PULSES, vj: null,
   };
-  ctx.river = { pattern: () => pulses.pattern };
+  // the sheet of the next world's seed, made ahead and compiled in a scratch scene (kind -> material): `build` takes it
+  // when it needs that kind, `releaseWorld` frees what was not taken
+  let spare = null;
+  const kindOf = (seed) => WATER[ASKED?.water ? waterRowOf(ASKED.water) : waterIndexOf(seed)].k;
+  const releaseSpare = (after) => {
+    const was = spare;
+    spare = null;
+    if (!was) return;
+    const free = () => was.material.dispose();
+    if (after) after.then(free, free);
+    else free();
+  };
+  ctx.river = {
+    pattern: () => pulses.pattern,
+    /** The mesh to compile for the water kind `seed` will wear, when no sheet of that kind exists yet (else none). */
+    warmWorld(seed) {
+      releaseSpare();
+      if (seed === undefined || seed === null) return [];
+      const k = kindOf(seed);
+      if (materials.has(k)) return [];
+      const material = makeMaterial(k);
+      spare = { k, material };
+      const twin = new T.Mesh(geometry, material);
+      twin.frustumCulled = false;
+      twin.renderOrder = mesh.renderOrder;
+      twin.layers.mask = mesh.layers.mask;
+      return [twin];
+    },
+    /** Free the sheet made ahead and not taken (`after`: a promise it is compiling for; freed once it settles). */
+    releaseWorld: (after) => releaseSpare(after),
+  };
   let terrain = null;
   let seeded = 0;
   let styleIndex = 0;
@@ -454,7 +484,14 @@ export const riverLayer = (ctx) => {
       styleIndex = ASKED?.water ? waterRowOf(ASKED.water) : waterIndexOf(seed);
       style.value.set(...WATER[styleIndex].w);
       const { k } = WATER[styleIndex];
-      if (!materials.has(k)) materials.set(k, makeMaterial(k));
+      if (!materials.has(k)) {
+        if (spare?.k === k) {
+          materials.set(k, spare.material);
+          spare = null;
+        } else {
+          materials.set(k, makeMaterial(k));
+        }
+      }
       mesh.material = materials.get(k);
     },
     update(frame) {
@@ -512,6 +549,7 @@ export const riverLayer = (ctx) => {
     },
     dispose() {
       geometry.dispose();
+      releaseSpare();
       materials.forEach((m) => m.dispose());
       sheets.geometry.dispose();
       sheetMaterial.dispose();

@@ -4,29 +4,334 @@
 // its walls. The vertex function is the twin of `bendOf` in worlds/tunnel.js (same constants, same order of
 // operations; the checks read it back against that mirror).
 //
-//   createTunnelNodes(ctx, TUBE) -> { vertex(node), colour(node), setPhases({ p1, p2 }), axisY, axisX, extras, light, lamp, tri, colourOf(style) }
+//   createTunnelNodes(ctx, TUBE) -> { vertex(node), colour(node), setPhases({ p1, p2 }), setWired(on), axisY, axisX, extras, light, lamp, tri, colourOf(style), colourWith(surface) }
+//     (and, 0.44.0 4.3 hook, mouthK and mouthZ: the cave mouth's daylight uniforms)
 //     vertex   the ring's flat world position (vec3: x across, the land's height, z along) to its place on the wall
 //     colour   the land's shaded colour (vec4) to the wall's: the land's own detail and art modes lit by the tube's
 //              palette, a glow at each rib, a lane down the floor, a strip along the roof, the far end falling
 //              into the dark. y is up in the world: the floor is the lowest point of the ellipse (the bend subtracts b cos phi)
 //     axisY    the uniform of the axis' height, `axisX` the centre's offset across from the flight line; `extras` 0 or 1 (the budget's `wfx`: the beat's pulse in the lights),
 //              `light` 0 to 1 (Motion: Still and reduced stop the pulse)
-// The wall's look is one of four styles of the visit (`colourOf(style)`, 0 to 3, worlds/looks.js `TUNNEL_STYLES`): neon rings
-// around the tube, hex panels, organic veins, a data wall of scrolling code. Each is a pattern in the wall's own
-// coordinates (`zc` along the flight in units, `sc` round the wall in units), inked from the palette's two colours and
-// `tri`, a third turned from them; the lamps (the ribs, the lane, the roof) take a colour that wanders between the three
-// with `lamp`, a phase the world advances on the beat events. Each style is a colour hook of its own (only the picked one is
-// wired into the land's material), so a pattern exists only while the tunnel shows it.
+// The wall's look is a surface (`SURFACES`, the order of `SURFACE_ORDER`): neon rings, hex panels, organic veins, a data wall of
+// scrolling code, carved stone with glowing inlays, metal panels with vents, a crystal geode, cables and pipes, an LED wall
+// showing the spectrum, ice, a glass tube (sky and land seen outside), a liquid tube (water caustics, and the walls
+// wobble with the bass in the vertex function). A surface is `(ctx, uvw) -> colour` over the wall's coordinates (`zc` along
+// the flight in units, `sc` round the wall in units, `ang`, `round` 0 floor to 1 roof, `pulse`, `lamp` the lamps' colour,
+// `tint`, `tri` a third colour turned from the palette's two, `P` the pixel's world position) and is inked on the wall;
+// `colourOf(style)` is the hook of one surface alone (the first four, a style's index), each made once.
+// `colourWith(surface)` (the last six kept) is a hook of a fill surface function (the fill's blend of two): `surface(ctx, uvw)`.
 // The hooks are made once and stay the same functions for every build, so the land wires them once for a visit.
 
 import { codeCell, colourUniform, hash21, inkOf } from './code-text.js';
+import { BLEND } from '../worlds/fill.js';
+import { REACH } from '../worlds/cave-mouth.js'; // 0.44.0 4.3 hook
 
 const TAU = Math.PI * 2;
+const sq = (x) => x.mul(x);
+
+/** The names of the fill's surfaces in the order the schedule indexes them: the first four styles, then the other eight. */
+export const SURFACE_ORDER = Object.freeze([
+  'rings', 'hex', 'veins', 'data', 'carved', 'vents', 'geode', 'cables', 'led', 'ice', 'glass', 'liquid',
+]);
+export const LIQUID = SURFACE_ORDER.indexOf('liquid');
+
+/** Neon rings round the tube every 5 units (a thick one every fourth), a pulse running down them, faint spokes. */
+const rings = (ctx, zc, ang, pulse) => {
+  const { S, u } = ctx;
+  const {
+    float, floor, fract, mod, step, exp, abs, pow, max, sin,
+  } = S;
+  const fz = abs(fract(zc.div(5).add(0.5)).sub(0.5));
+  const k = floor(zc.div(5).add(0.5));
+  const big = step(3.5, mod(k, 4));
+  const line = exp(sq(fz.mul(5).div(float(0.14).add(big.mul(0.12)))).negate());
+  const run = pow(max(sin(zc.mul(0.09).sub(u.time.mul(2.4))), 0), 2).mul(0.55).add(0.45);
+  const fs = abs(fract(ang.div(TAU).mul(28).add(0.5)).sub(0.5));
+  const spoke = exp(sq(fs.div(0.06)).negate()).mul(0.2);
+  return line.mul(big.mul(0.6).add(0.7)).mul(run.add(pulse.mul(0.5))).add(spoke);
+};
+
+/** Hex panels (6 units): bright edges, panels that light on their own count, the beat in them. */
+const hexes = (ctx, zc, sc, pulse) => {
+  const { S, u } = ctx;
+  const {
+    float, vec2, floor, fract, mod, select, step, abs, max,
+  } = S;
+  const p = vec2(zc, sc).div(6);
+  const s2 = vec2(1, 1.7320508);
+  const a = mod(p, s2).sub(s2.mul(0.5));
+  const b = mod(p.sub(s2.mul(0.5)), s2).sub(s2.mul(0.5));
+  const gv = select(a.dot(a).lessThan(b.dot(b)), a, b);
+  // the cell's centre in half units, a whole number (a float difference would make the hash noise)
+  const id = floor(p.sub(gv).mul(2).add(0.5));
+  const q = abs(gv);
+  const edge = float(0.5).sub(max(q.dot(vec2(0.5, 0.8660254)), q.x));
+  const line = float(1).sub(S.smoothstep(0.02, 0.07, edge));
+  const h = hash21(S, id.x, id.y);
+  const on = step(0.8, fract(h.add(floor(u.time.mul(0.35).add(h.mul(5))).mul(0.37))));
+  return line.mul(0.85).add(on.mul(pulse.mul(0.5).add(0.45))).add(h.mul(0.06));
+};
+
+/** The nearest two distances and the nearest point's number (0 to 1) of a jittered cell field at `p` (a vec2 in cells). */
+const cells = (ctx, p, drift = null) => {
+  const { S } = ctx;
+  const {
+    float, vec2, floor, fract, length, min, max, select,
+  } = S;
+  const i = floor(p);
+  const f = fract(p);
+  let f1 = float(8);
+  let f2 = float(8);
+  let id = float(0);
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const c = i.add(vec2(dx, dy));
+      const jit = vec2(hash21(S, c.x, c.y), hash21(S, c.y.add(17.3), c.x.add(5.1)));
+      const move = drift ? drift(jit) : jit.mul(0.5).add(0.25);
+      const d = length(vec2(dx, dy).add(move).sub(f));
+      id = select(d.lessThan(f1), hash21(S, c.x.add(3.3), c.y.add(8.8)), id);
+      f2 = min(f2, max(d, f1));
+      f1 = min(f1, d);
+    }
+  }
+  return { f1, f2, id };
+};
+
+/** Organic veins: the edges of a drifting cellular field (where the two nearest points are near equal). */
+const veins = (ctx, zc, sc, pulse) => {
+  const { S, u } = ctx;
+  const { vec2, sin } = S;
+  const p0 = vec2(zc, sc).div(9);
+  const p = p0.add(sin(p0.yx.mul(1.3).add(u.time.mul(0.2))).mul(0.35));
+  const { f1, f2 } = cells(ctx, p, (jit) => jit.mul(0.5).add(sin(u.time.mul(0.3).add(jit.mul(TAU))).mul(0.25).add(0.25)));
+  const vein = S.float(1).sub(S.smoothstep(0, 0.12, f2.sub(f1)));
+  return vein.mul(pulse.mul(0.6).add(0.6));
+};
+
+/** A data wall: streams of code running along the tube (each round-the-wall column its own speed and way). */
+const data = (ctx, zc, sc, pulse) => {
+  const { S, u } = ctx;
+  const {
+    float, vec2, floor, fract, mod, select, step,
+  } = S;
+  if (!ctx.atlas) return { value: float(0), kind: float(3) };
+  const q = sc.div(1.7);
+  const col = floor(q);
+  const speed = hash21(S, col, float(4.4)).mul(1.6).add(0.6);
+  const way = select(hash21(S, col, float(9.1)).lessThan(0.5), float(1), float(-1));
+  const run = zc.div(1.7).add(u.time.mul(speed).mul(way));
+  const cell = floor(run);
+  const f = vec2(fract(run), float(1).sub(fract(q)));
+  // a line is 40 cells along the tube, then another line of the column (the cell counts from the line's start)
+  const g = codeCell(S, ctx.atlas, vec2(mod(cell, 40), col.add(floor(cell.div(40)).mul(131))), f, floor(u.time.mul(0.6)), float(0.05),
+    { min: 5, max: 26 });
+  const live = step(0.4, hash21(S, col, float(2.9)));
+  return { value: g.cover.mul(live).mul(pulse.mul(0.5).add(0.85)), kind: g.kind };
+};
+
+// ---- the surfaces: `(ctx, uvw) -> colour`, `uvw` = { zc, sc, ang, round, pulse, lamp, tint, tri, P } (the wall's coordinates,
+// the lamps' colour, the wall's tint, the third colour, the pixel's world position)
+
+const inkMix = (S, w) => S.mix(w.lamp, w.tint, 0.35);
+
+const ringsSurface = (ctx, w) => inkMix(ctx.S, w).mul(rings(ctx, w.zc, w.ang, w.pulse));
+const hexSurface = (ctx, w) => inkMix(ctx.S, w).mul(hexes(ctx, w.zc, w.sc, w.pulse));
+const veinsSurface = (ctx, w) => inkMix(ctx.S, w).mul(veins(ctx, w.zc, w.sc, w.pulse));
+const dataSurface = (ctx, w) => {
+  if (!ctx.atlas) return ringsSurface(ctx, w);
+  const dg = data(ctx, w.zc, w.sc, w.pulse);
+  return inkOf(ctx.S, dg.kind, { a: ctx.u.colA, b: ctx.u.colB, c: w.tri }).mul(dg.value);
+};
+
+/** Carved stone: courses of blocks laid in bond, chiselled edges, and runes inlaid in some blocks that glow with the beat. */
+const carved = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, float, floor, fract, mod, min, smoothstep, step, sin, abs,
+  } = S;
+  const q = w.sc.div(4.5);
+  const row = floor(q);
+  const x = w.zc.div(9).add(mod(row, 2).mul(0.5));
+  const f = vec2(fract(x), fract(q));
+  const h = hash21(S, floor(x).add(row.mul(17)), row.add(3.1));
+  const edge = min(min(f.x, float(1).sub(f.x)).mul(9), min(f.y, float(1).sub(f.y)).mul(4.5));
+  const face = smoothstep(0.05, 0.9, edge);
+  const grain = hash21(S, floor(w.zc.mul(2.3)), floor(w.sc.mul(2.3))).mul(0.12);
+  const stone = w.tint.mul(float(0.3).add(h.mul(0.34)).add(grain)).mul(face);
+  // a rune: a wavy line across the block's face, the block's own wave count, lit by the beat
+  const line = abs(f.y.sub(0.5).sub(sin(f.x.mul(TAU).mul(floor(h.mul(3)).add(1))).mul(0.2)));
+  const rune = float(1).sub(smoothstep(0.03, 0.09, line)).mul(smoothstep(0.3, 0.7, edge)).mul(step(0.74, h));
+  const glow = w.lamp.mul(rune).mul(w.pulse.mul(1.2).add(0.75).add(sin(u.time.mul(1.7).add(h.mul(30))).mul(0.2)));
+  return stone.add(glow);
+};
+
+/** Metal panels (8 by 6 units) with bevelled edges and rivets; every other panel is a vent whose slats show a glow behind. */
+const vents = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, float, floor, fract, min, smoothstep, step, sin, length, mix, clamp,
+  } = S;
+  const px = w.zc.div(8);
+  const py = w.sc.div(6);
+  const f = vec2(fract(px), fract(py));
+  const e = vec2(min(f.x, float(1).sub(f.x)).mul(8), min(f.y, float(1).sub(f.y)).mul(6));
+  const edge = min(e.x, e.y);
+  const h = hash21(S, floor(px), floor(py).add(9.7));
+  const brushed = hash21(S, floor(w.sc.mul(4)), float(1.7));
+  const metal = w.tint.mul(brushed.mul(0.16).add(0.24));
+  const bevel = float(1).sub(smoothstep(0, 0.45, edge));
+  const rivet = float(1).sub(smoothstep(0.32, 0.55, length(e.sub(0.95))));
+  const inner = smoothstep(1.1, 1.6, edge);
+  const slot = step(0.5, fract(f.y.mul(7))).mul(inner).mul(step(0.5, h));
+  const flick = sin(u.time.mul(3).add(h.mul(40))).mul(0.3).add(0.7);
+  const behind = w.lamp.mul(w.pulse.mul(1.1).add(0.45)).mul(flick);
+  const body = mix(metal, w.tint.mul(0.1), slot);
+  return body.add(w.tint.mul(bevel).mul(0.38)).add(clamp(rivet, 0, 1).mul(0.45)).add(behind.mul(slot));
+};
+
+/** A crystal geode: facets, each its own colour from the palette and the third, bright edges, glints that come and go. */
+const geode = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, float, floor, fract, smoothstep, step, mix, pow, sin,
+  } = S;
+  const { f1, f2, id } = cells(ctx, vec2(w.zc, w.sc).div(6));
+  const hue = mix(mix(u.colA, u.colB, id), w.tri, step(0.7, fract(id.mul(7))));
+  const shade = float(1).sub(smoothstep(0, 0.8, f1)).mul(0.5).add(0.12);
+  const edge = float(1).sub(smoothstep(0, 0.1, f2.sub(f1)));
+  const tw = pow(sin(u.time.mul(2.1).add(id.mul(60))).mul(0.5).add(0.5), 12);
+  const spark = step(0.55, fract(id.mul(13))).mul(tw);
+  return hue.mul(shade).add(w.lamp.mul(edge).mul(w.pulse.mul(0.6).add(0.55))).add(float(0.9).mul(spark));
+};
+
+/** Cables and pipes: bundles running along the tube, each its own thickness, shaded like a cylinder, with clamp bands;
+ * some are cables whose packets of light run along them. */
+const cables = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec3, float, floor, fract, smoothstep, step, sin, abs, sqrt, max, pow, mix,
+  } = S;
+  const q = w.sc.div(2.6);
+  const row = floor(q);
+  const h1 = hash21(S, row, float(4.1));
+  const h2 = hash21(S, row, float(8.3));
+  const p = fract(q).mul(2).sub(1);
+  const width = h2.mul(0.4).add(0.55);
+  const cyl = sqrt(max(float(1).sub(sq(p.div(width))), 0));
+  const spec = pow(max(float(1).sub(abs(p.div(width).add(0.4))), 0), 6);
+  const band = step(0.92, fract(w.zc.div(14).add(h1.mul(3))));
+  const pipe = w.tint.mul(pow(cyl, 1.5).mul(0.45).add(0.05)).add(vec3(0.85, 0.9, 0.95).mul(spec).mul(0.18)).mul(float(1).sub(band.mul(0.65)));
+  const way = step(0.5, h2).mul(2).sub(1);
+  const packet = pow(max(sin(w.zc.mul(0.35).sub(u.time.mul(h1.mul(4).add(2)).mul(way)).add(h2.mul(30))), 0), 6);
+  const cable = w.lamp.mul(pow(cyl, 1.2)).mul(packet.mul(1.1).add(0.15).add(w.pulse.mul(0.5)));
+  const exists = smoothstep(0.2, 0.26, h1);
+  return mix(pipe, cable, step(0.72, h1)).mul(exists).mul(smoothstep(0, 0.12, cyl));
+};
+
+/** An LED wall showing the spectrum: columns every 1.3 units along the tube each a band of the spectrum, bars rising from the
+ * floor up both walls in rows of round dots, a bright dot at the peak. */
+const led = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, float, floor, fract, smoothstep, step, length, mix, clamp, max, int,
+  } = S;
+  const col = floor(w.zc.div(1.3));
+  const k = fract(col.div(32));
+  const rows = 40;
+  const r = floor(w.round.mul(rows));
+  const f = vec2(fract(w.zc.div(1.3)), fract(w.round.mul(rows)));
+  const band = mix(mix(u.bass, u.mid, smoothstep(0.2, 0.6, k)), u.high, smoothstep(0.55, 0.95, k));
+  const spec = ctx.audio?.spectrum ? ctx.audio.spectrum(int(floor(k.mul(32).mul(2)))) : float(0);
+  const jitter = hash21(S, col, float(6.1)).mul(0.3).add(0.85);
+  const level = clamp(max(band.mul(0.95), spec.mul(1.7)).mul(jitter).add(0.08), 0, 1).mul(0.9);
+  const at = r.add(0.5).div(rows);
+  const on = step(at, level);
+  const peak = step(at.sub(1 / rows), level).mul(float(1).sub(on));
+  const dot = float(1).sub(smoothstep(0.26, 0.4, length(f.sub(0.5))));
+  const hue = mix(u.colB, u.colA, at.mul(1.2));
+  const lit = hue.mul(on.mul(0.95).add(peak.mul(1.4))).add(w.tri.mul(peak).mul(0.5));
+  return dot.mul(lit.add(w.tint.mul(0.05)));
+};
+
+/** Ice: frosted pale walls, cracks that hold a faint glow, glints. */
+const ice = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, vec3, float, floor, fract, smoothstep, step, sin, mix,
+  } = S;
+  const pale = mix(vec3(0.62, 0.84, 0.98), u.colA, 0.25);
+  const n = sin(w.zc.mul(0.31).add(sin(w.sc.mul(0.23)).mul(2.1))).mul(0.5).add(0.5)
+    .mul(sin(w.sc.mul(0.37).sub(w.zc.mul(0.17)).add(1.3)).mul(0.5).add(0.5));
+  const { f1, f2 } = cells(ctx, vec2(w.zc, w.sc).div(8));
+  const crack = float(1).sub(smoothstep(0, 0.07, f2.sub(f1)));
+  const glint = step(0.985, fract(hash21(S, floor(w.zc.mul(1.7)), floor(w.sc.mul(1.7))).add(floor(u.time.mul(2)).mul(0.37))));
+  return pale.mul(n.mul(0.24).add(0.2)).add(mix(pale, w.lamp, 0.5).mul(crack).mul(w.pulse.mul(0.5).add(0.55))).add(glint.mul(0.8));
+};
+
+/** A glass tube: the sky above the horizon and the land below it, seen from inside through struts that run along it and
+ * ring it every 12 units, with a streak of glint. */
+const glass = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec3, float, fract, smoothstep, sin, abs, pow, max, clamp, mix, normalize, cameraPosition,
+  } = S;
+  const rd = normalize(w.P.sub(cameraPosition));
+  const up = clamp(rd.y, 0, 1);
+  const down = clamp(rd.y.negate(), 0, 1);
+  const horizon = mix(u.colB, u.colA, 0.35).mul(0.55);
+  const sky = mix(horizon, u.colA.mul(0.06), pow(up, 0.45));
+  const cloud = smoothstep(0.55, 1, sin(rd.x.mul(14).add(sin(rd.z.mul(9)).mul(2)).add(u.time.mul(0.04))).mul(0.5).add(0.5))
+    .mul(smoothstep(0.05, 0.35, up)).mul(float(1).sub(smoothstep(0.35, 0.7, up)));
+  const far = mix(horizon.mul(0.45), u.colA.mul(0.03), smoothstep(0, 0.5, down));
+  const gz = rd.z.div(down.add(0.06));
+  const gx = rd.x.div(down.add(0.06));
+  const field = float(1).sub(smoothstep(0.02, 0.1, abs(fract(gz.mul(0.8).add(w.P.z.mul(0.01))).sub(0.5)))).mul(smoothstep(0.1, 0.4, down))
+    .add(float(1).sub(smoothstep(0.02, 0.1, abs(fract(gx.mul(0.7)).sub(0.5)))).mul(smoothstep(0.1, 0.4, down)).mul(0.5));
+  const outside = mix(sky.add(vec3(0.7, 0.8, 0.9).mul(cloud).mul(0.12)), far.add(w.lamp.mul(field).mul(0.07)), smoothstep(-0.02, 0.02, rd.y.negate()));
+  const ring = float(1).sub(smoothstep(0.1, 0.35, abs(fract(w.zc.div(12).add(0.5)).sub(0.5)).mul(12)));
+  const mullion = float(1).sub(smoothstep(0.03, 0.09, abs(fract(w.ang.div(Math.PI / 6).add(0.5)).sub(0.5))));
+  const strut = max(ring, mullion);
+  const glint = pow(max(sin(w.zc.mul(0.07).add(w.ang.mul(2.5)).add(u.time.mul(0.2))), 0), 30).mul(0.15);
+  return mix(outside, w.tint.mul(0.28).add(w.lamp.mul(0.05)), strut).add(glint);
+};
+
+/** A liquid tube: water-coloured walls crossed by caustics that quicken with the bass (the walls' wobble is the vertex part). */
+const liquid = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    vec2, float, sin, abs, pow, max, mix,
+  } = S;
+  const p = vec2(w.zc, w.sc).mul(u.bass.mul(0.1).add(1)).mul(0.18);
+  const t = u.time;
+  const a = sin(p.x.mul(3.1).add(sin(p.y.mul(2.3).add(t.mul(0.9))).mul(1.6)).add(t.mul(0.7)));
+  const b = sin(p.y.mul(3.7).add(sin(p.x.mul(2.7).sub(t.mul(0.8))).mul(1.4)).sub(t.mul(0.6)));
+  const caustic = pow(max(float(1).sub(abs(sin(a.add(b).mul(1.8)))), 0), 3);
+  const body = mix(u.colB.mul(0.1), u.colA.mul(0.28), a.mul(0.5).add(0.5));
+  return body.add(mix(w.lamp, S.vec3(0.8, 0.95, 1), 0.4).mul(caustic).mul(w.pulse.mul(1.2).add(0.6)));
+};
+
+export const SURFACES = Object.freeze({
+  rings: ringsSurface,
+  hex: hexSurface,
+  veins: veinsSurface,
+  data: dataSurface,
+  carved,
+  vents,
+  geode,
+  cables,
+  led,
+  ice,
+  glass,
+  liquid,
+});
+
+
+const WOBBLE = 1.5;
 
 export function createTunnelNodes(ctx, TUBE) {
   const { S, u } = ctx;
   const {
-    float, vec3, vec4, uniform, sin, cos, clamp, smoothstep, mix, atan, abs, length, exp, dot,
+    float, vec3, vec4, uniform, sin, cos, clamp, smoothstep, mix, atan, abs, length, exp, dot, select,
     cameraPosition, positionWorld,
   } = S;
   const axisY = uniform(0);
@@ -36,6 +341,9 @@ export function createTunnelNodes(ctx, TUBE) {
   const extras = uniform(1);
   const light = uniform(1);
   const lamp = uniform(0);
+  const mouthK = uniform(0); // 0.44.0 4.3 hook: the cave mouth's daylight (0 to 1) and the world z of the entry it comes in at
+  const mouthZ = uniform(0); // 0.44.0 4.3 hook
+  const wired = uniform(0);
   const tri = colourUniform(S, [0.5, 1, 0.5]);
 
   const pathAt = (z) => sin(z.mul(TAU / TUBE.len1).add(p1)).mul(TUBE.wave1)
@@ -46,81 +354,22 @@ export function createTunnelNodes(ctx, TUBE) {
   };
 
 
-  const { vec2, floor, fract, mod, select, step, min, pow, max, texture } = S;
-  const sq = (x) => x.mul(x);
-
-  /** Neon rings round the tube every 5 units (a thick one every fourth), a pulse running down them, faint spokes. */
-  const rings = (zc, ang, pulse) => {
-    const fz = abs(fract(zc.div(5).add(0.5)).sub(0.5));
-    const k = floor(zc.div(5).add(0.5));
-    const big = step(3.5, mod(k, 4));
-    const line = exp(sq(fz.mul(5).div(float(0.14).add(big.mul(0.12)))).negate());
-    const run = pow(max(sin(zc.mul(0.09).sub(u.time.mul(2.4))), 0), 2).mul(0.55).add(0.45);
-    const fs = abs(fract(ang.div(TAU).mul(28).add(0.5)).sub(0.5));
-    const spoke = exp(sq(fs.div(0.06)).negate()).mul(0.2);
-    return line.mul(big.mul(0.6).add(0.7)).mul(run.add(pulse.mul(0.5))).add(spoke);
-  };
-
-  /** Hex panels (6 units): bright edges, panels that light on their own count, the beat in them. */
-  const hexes = (zc, sc, pulse) => {
-    const p = vec2(zc, sc).div(6);
-    const s2 = vec2(1, 1.7320508);
-    const a = mod(p, s2).sub(s2.mul(0.5));
-    const b = mod(p.sub(s2.mul(0.5)), s2).sub(s2.mul(0.5));
-    const gv = select(a.dot(a).lessThan(b.dot(b)), a, b);
-    // the cell's centre in half units, a whole number (a float difference would make the hash noise)
-    const id = floor(p.sub(gv).mul(2).add(0.5));
-    const q = abs(gv);
-    const edge = float(0.5).sub(max(q.dot(vec2(0.5, 0.8660254)), q.x));
-    const line = float(1).sub(S.smoothstep(0.02, 0.07, edge));
-    const h = hash21(S, id.x, id.y);
-    const on = step(0.8, fract(h.add(floor(u.time.mul(0.35).add(h.mul(5))).mul(0.37))));
-    return line.mul(0.85).add(on.mul(pulse.mul(0.5).add(0.45))).add(h.mul(0.06));
-  };
-
-  /** Organic veins: the edges of a drifting cellular field (where the two nearest points are near equal). */
-  const veins = (zc, sc, pulse) => {
-    const p0 = vec2(zc, sc).div(9);
-    const p = p0.add(sin(p0.yx.mul(1.3).add(u.time.mul(0.2))).mul(0.35));
-    const i = floor(p);
-    const f = fract(p);
-    let f1 = float(8);
-    let f2 = float(8);
-    for (let dy = -1; dy <= 1; dy++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const c = i.add(vec2(dx, dy));
-        const jit = vec2(hash21(S, c.x, c.y), hash21(S, c.y.add(17.3), c.x.add(5.1)));
-        const at = vec2(dx, dy).add(jit.mul(0.5).add(sin(u.time.mul(0.3).add(jit.mul(TAU))).mul(0.25).add(0.25))).sub(f);
-        const d = length(at);
-        f2 = min(f2, S.max(d, f1));
-        f1 = min(f1, d);
-      }
-    }
-    const vein = float(1).sub(S.smoothstep(0, 0.12, f2.sub(f1)));
-    return vein.mul(pulse.mul(0.6).add(0.6));
-  };
-
-  /** A data wall: streams of code running along the tube (each round-the-wall column its own speed and way). */
-  const data = (zc, sc, pulse) => {
-    if (!ctx.atlas) return { value: float(0), kind: float(3) };
-    const q = sc.div(1.7);
-    const col = floor(q);
-    const speed = hash21(S, col, float(4.4)).mul(1.6).add(0.6);
-    const way = select(hash21(S, col, float(9.1)).lessThan(0.5), float(1), float(-1));
-    const run = zc.div(1.7).add(u.time.mul(speed).mul(way));
-    const cell = floor(run);
-    const f = vec2(fract(run), float(1).sub(fract(q)));
-    // a line is 40 cells along the tube, then another line of the column (the cell counts from the line's start)
-    const g = codeCell(S, ctx.atlas, vec2(mod(cell, 40), col.add(floor(cell.div(40)).mul(131))), f, floor(u.time.mul(0.6)), float(0.05),
-      { min: 5, max: 26 });
-    const live = step(0.4, hash21(S, col, float(2.9)));
-    return { value: g.cover.mul(live).mul(pulse.mul(0.5).add(0.85)), kind: g.kind };
+  // the liquid surface's wobble: the walls' push breathes with the bass where the run on show (or the next) is the liquid
+  // surface, only with the world's effects and Motion on; zero elsewhere, so the vertex function is `bendOf`'s twin
+  const run = ctx.fill?.uniforms?.() ?? null;
+  const wobble = (z, phi) => {
+    if (!run) return float(0);
+    const k = smoothstep(run.edge.sub(BLEND / 2), run.edge.add(BLEND / 2), abs(z));
+    const here = select(run.a.equal(LIQUID), float(1), float(0));
+    const next = select(run.b.equal(LIQUID), float(1), float(0));
+    const swell = sin(z.mul(0.31).add(phi.mul(3)).sub(u.time.mul(2.2)));
+    return mix(here, next, k).mul(wired).mul(extras).mul(light).mul(swell).mul(u.bass.mul(1.1).add(0.35)).mul(WOBBLE);
   };
 
   const vertex = (p) => {
     const path = pathAt(p.z).add(axisX);
     const phi = clamp(p.x.sub(path).div(TUBE.arc), -Math.PI, Math.PI);
-    const d = smoothstep(0, TUBE.reliefAt, p.y).mul(TUBE.relief).add(ribAt(p.z).mul(TUBE.ribDepth));
+    const d = smoothstep(0, TUBE.reliefAt, p.y).mul(TUBE.relief).add(ribAt(p.z).mul(TUBE.ribDepth)).add(wobble(p.z, phi));
     return vec3(
       path.add(sin(phi).mul(d.negate().add(TUBE.a))),
       axisY.sub(cos(phi).mul(d.negate().add(TUBE.b))),
@@ -128,7 +377,7 @@ export function createTunnelNodes(ctx, TUBE) {
     );
   };
 
-  const makeColour = (which) => (node) => {
+  const makeColour = (which, surface = null) => (node) => {
     const P = positionWorld;
     const ex = P.x.sub(pathAt(P.z)).sub(axisX).div(TUBE.a);
     const ey = axisY.sub(P.y).div(TUBE.b);
@@ -158,27 +407,42 @@ export function createTunnelNodes(ctx, TUBE) {
     const sc = ang.mul(26);
     const near = smoothstep(2, 10, dist);
     // only the visit's style is in this graph: each style has a hook of its own, made when first asked for
-    const style = which === 3 && !ctx.atlas ? 0 : which;
-    let pat;
-    let patInk = mix(lampCol, tint, float(0.35));
-    if (style === 0) pat = rings(P.z, ang, pulse);
-    else if (style === 1) pat = hexes(P.z, sc, pulse);
-    else if (style === 2) pat = veins(P.z, sc, pulse);
-    else {
-      const dg = data(P.z, sc, pulse);
-      pat = dg.value;
-      patInk = inkOf(S, dg.kind, { a: u.colA, b: u.colB, c: tri.node });
-    }
-    const ink = patInk.mul(pat).mul(near).mul(float(0.55).add(round.mul(0.25)));
+    const style = which;
+    const uvw = {
+      zc: P.z, sc, ang, round, pulse, lamp: lampCol, tint, tri: tri.node, P,
+    };
+    // the style's surface (or the fill's own blend of two), the same functions: a surface gives its colour for the wall's coordinates
+    const patInk = surface ? surface(ctx, uvw) : SURFACES[SURFACE_ORDER[style]](ctx, uvw);
+    const ink = patInk.mul(near).mul(float(0.55).add(round.mul(0.25)));
     const lit = wall.add(ribGlow).add(lampCol.mul(lane.mul(0.8))).add(u.colA.mul(roof)).add(ink);
     const far = smoothstep(40, 330, dist);
-    const out = mix(lit, u.colA.mul(0.035), far);
+    // 0.44.0 4.3 hook: daylight from the cave mouth behind the entry, on the wall's own rock after the surface's colour: the wall turns toward
+    // warm sunlit stone (the land's own detail, `lum`), a seventh of the surface's colour showing through; full over the first half of `REACH`
+    // past the entry, gone `REACH` units in
+    const day = float(1).sub(smoothstep(REACH * 0.5, REACH, mouthZ.sub(P.z))).mul(mouthK);
+    const stone = vec3(1, 0.72, 0.42).mul(lum.mul(2.4).add(0.6));
+    const far0 = mix(lit, u.colA.mul(0.035), far);
+    const out = mix(far0, stone.add(far0.mul(0.15)), day);
     return vec4(out.mul(u.fade), 1);
   };
 
   const hooks = [];
+  const surfaceHooks = new Map();
   /** The colour hook of wall style `which` (0 to 3, worlds/looks.js `TUNNEL_STYLES`): one function for each, made once. */
   const colourOf = (which) => (hooks[which] ??= makeColour(which));
+
+  /** The colour hook of a fill surface function `(ctx, uvw) => colour` (worlds/fill.js): one function for each, made once. */
+  const colourWith = (surface) => {
+    let hook = surfaceHooks.get(surface);
+    if (hook) {
+      surfaceHooks.delete(surface);
+    } else {
+      hook = makeColour(0, surface);
+      if (surfaceHooks.size >= 6) surfaceHooks.delete(surfaceHooks.keys().next().value);
+    }
+    surfaceHooks.set(surface, hook);
+    return hook;
+  };
 
   // the uniforms the vertex function reads, for the checks
   vertex.uniforms = { axisY, axisX, p1, p2 };
@@ -187,12 +451,19 @@ export function createTunnelNodes(ctx, TUBE) {
     vertex,
     colour: colourOf(0),
     colourOf,
+    colourWith,
     axisY,
     axisX,
     extras,
     light,
     lamp,
+    mouthK,
+    mouthZ,
     tri,
+    /** 1 when the build wires the kit's surfaces (the liquid's wobble reads the kit's run), else 0. */
+    setWired(on) {
+      wired.value = on ? 1 : 0;
+    },
     setPhases(ph) {
       p1.value = ph.p1;
       p2.value = ph.p2;

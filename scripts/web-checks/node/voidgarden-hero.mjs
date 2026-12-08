@@ -667,7 +667,7 @@ for (const tier of ['webgl2', 'webgpu']) {
       return out;
     };
     const river = Math.max(...order(s.layers.list.find((l) => l.name === 'river')));
-    const heroOrders = s.heroLayer.object.children.map((o) => o.renderOrder);
+    const heroOrders = s.heroLayer.object.children[0].children.map((o) => o.renderOrder);
     assert.equal(heroOrders.length, 8, 'lattice, icosphere, halo, the children, two sprites, the ring, the scope');
     assert.ok(heroOrders.every((o) => o > river), `the hero's ${heroOrders} come after the river's ${river}`);
     const beacons = s.layers.list.find((l) => l.name === 'beacons');
@@ -709,7 +709,7 @@ await ok('the_sections_stage_the_ring_the_curves_and_the_scope_and_they_ease_in_
   const s = stack('webgl2', { seed });
   s.step({ dt: 0 });
   s.step();
-  const [ring, scope] = s.heroLayer.object.children.slice(-2);
+  const [ring, scope] = s.heroLayer.object.children[0].children.slice(-2);
   s.step({ events: [{ type: 'section', section: 'intro' }] });
   const { h, state } = s.heroLayer.probe();
   assert.equal(state.plan.state.ring, false);

@@ -1,0 +1,60 @@
+{
+ "licence_1": "SPDX-FileCopyrightText: 2026 the svolder authors",
+ "licence_2": "SPDX-License-Identifier: GPL-3.0-or-later",
+ "chromium-webgl2": {
+  "11:0:all": "a39e70d5",
+  "11:0:hero": "619fe2b0",
+  "11:24:all": "af90812",
+  "11:24:hero": "5b6bf698",
+  "3:0:all": "93d1c46",
+  "3:0:hero": "50fe6d41",
+  "3:24:all": "7976ffdb",
+  "3:24:hero": "8b70fd4a",
+  "5:0:all": "504da7",
+  "5:0:hero": "e9e72213",
+  "5:24:all": "7d1cce26",
+  "5:24:hero": "c217e1c8"
+ },
+ "chromium-webgpu": {
+  "11:0:all": "3cfdfdf7",
+  "11:0:hero": "5b95e5a6",
+  "11:24:all": "ea8ba45a",
+  "11:24:hero": "a25a8ba1",
+  "3:0:all": "441b297a",
+  "3:0:hero": "7a84cc05",
+  "3:24:all": "2e74c953",
+  "3:24:hero": "57624fa6",
+  "5:0:all": "c63def39",
+  "5:0:hero": "1589f2f5",
+  "5:24:all": "4b07c6b6",
+  "5:24:hero": "ead8cdea"
+ },
+ "firefox-webgl2": {
+  "11:0:all": "a99e7ae6",
+  "11:0:hero": "c6f2e2ae",
+  "11:24:all": "8e70aa55",
+  "11:24:hero": "e410715d",
+  "3:0:all": "d03a4c38",
+  "3:0:hero": "fc04a0f2",
+  "3:24:all": "12bebb58",
+  "3:24:hero": "71636229",
+  "5:0:all": "290785c",
+  "5:0:hero": "add7d02b",
+  "5:24:all": "f5c37316",
+  "5:24:hero": "2ef2b7a0"
+ },
+ "firefox-webgpu": {
+  "11:0:all": "64d1c1ac",
+  "11:0:hero": "acf99436",
+  "11:24:all": "9aa23d2a",
+  "11:24:hero": "e5073d9e",
+  "3:0:all": "5918d199",
+  "3:0:hero": "510a6fb",
+  "3:24:all": "a5b963c0",
+  "3:24:hero": "9e948fb8",
+  "5:0:all": "e757d4a4",
+  "5:0:hero": "7eefd862",
+  "5:24:all": "46f667d7",
+  "5:24:hero": "75a1b999"
+ }
+}

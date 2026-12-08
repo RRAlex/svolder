@@ -29,7 +29,7 @@ import { FORM_WORDS, askedGround } from '../../../bins/svolderd/web/themes/voidg
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import {
-  CACHE, FILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
+  CACHE, FILL_PER_FRAME, PREFILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
   levelTile, slotOf, slotRects, tileWorld, windowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-cache.js';
 
@@ -703,7 +703,7 @@ const { shading } = await import('../../../bins/svolderd/web/themes/voidgarden/l
 
 /** A cache on a recording renderer of `tier`: each pass is `pass <width>x<height>`, each flush
  * `flush`. */
-function recordedCache(tier) {
+function recordedCache(tier, write = null) {
   const order = [];
   let target = null;
   const renderer = {
@@ -721,7 +721,7 @@ function recordedCache(tier) {
   ctx.u = {};
   const sh = shading(ctx);
   const nodes = terrainNodes(ctx);
-  return { cache: createLandCache(ctx, nodes, sh), order, renderer };
+  return { cache: createLandCache(ctx, nodes, sh, write), order, renderer };
 }
 const flight = (t, z, yaw = 0) => ({
   cam: { x: t.riverX(z), y: 9, z, lookX: t.riverX(z) + Math.sin(yaw) * 34, lookY: 4, lookZ: z - Math.cos(yaw) * 34 },
@@ -1166,6 +1166,254 @@ ok('the kick ripple spawns on the flight line, not the channel, and the zTerms b
   const zt = src.slice(src.indexOf('const zTerms = '), src.indexOf('const heightFrom = '));
   assert.equal((zt.match(/groundX\(z\)/g) ?? []).length, 1, 'groundX built once in zTerms');
   assert.ok(!/const c = riverX\(z\)/.test(zt), 'the channel is the line plus its offset');
+});
+
+/** The camera the new world has at the same depth and look: its own ground line. */
+const groundFlight = (u, z) => ({ cam: { x: u.groundX(z), y: 9, z, lookX: u.groundX(z - 34), lookY: 4, lookZ: z - 34 } });
+/** Each fill of the second set and the live update, as the land's update makes them. */
+const frameOf = (cache, f, terrain) => { cache.fillAhead(f); cache.update(f, terrain); };
+/** The render targets disposed while `fn` runs. */
+const disposing = (fn) => {
+  const disposed = [];
+  const was = T.RenderTarget.prototype.dispose;
+  T.RenderTarget.prototype.dispose = function dispose() { disposed.push(this); return was.call(this); };
+  try {
+    fn(disposed);
+  } finally {
+    T.RenderTarget.prototype.dispose = was;
+  }
+};
+
+ok('a prefilled second set is swapped in at the new seed: no level is drawn at once, the shading\'s nodes follow, the old targets are freed', () => {
+  disposing((disposed) => {
+    const { cache } = recordedCache('webgpu');
+    const t = createTerrain(7);
+    const u = createTerrain(8);
+    cache.update(flight(t, -100), t);
+    const liveRts = cache.levels.map((L) => L.rts);
+    // the shading's nodes exist before the swap (the rings' materials are built long before)
+    const nodes = cache.levels.map((L, k) => [0, 1, 2].map((i) => cache.tex(k, i)));
+    nodes.forEach((row, k) => row.forEach((node, i) => assert.equal(node.value, liveRts[k][i].texture)));
+    const bytes = cache.stats().bytes;
+    assert.equal(cache.prefilled(), null);
+    cache.prefill(u);
+    cache.prefill(u);
+    assert.equal(cache.prefilled().key, u.key, 'the same chain asked again is the same set');
+    let prev = 0;
+    for (let f = 0; f < 40; f++) {
+      const before = cache.stats().tiles;
+      frameOf(cache, flight(t, -100 - f * 0.5), t);
+      assert.ok(cache.stats().tiles - before <= FILL_PER_FRAME + PREFILL_PER_FRAME, `frame ${f}`);
+      const now = cache.prefilled().tiles;
+      assert.ok(now >= prev && now - prev <= PREFILL_PER_FRAME, `the set grows by the pace: ${prev} to ${now}`);
+      prev = now;
+    }
+    assert.ok(prev >= CACHE.levels * CACHE.shown * CACHE.shown, `the set holds the shown squares (${prev})`);
+    assert.equal(cache.stats().bytes, 2 * bytes, 'the second set is counted');
+    assert.deepEqual(cache.levels.map((L) => L.rts), liveRts, 'the live targets stay while the set fills');
+    const syncs = cache.stats().sync;
+    const tiles = cache.stats().tiles;
+    cache.update(groundFlight(u, -100 - 39 * 0.5), u);
+    assert.equal(cache.stats().sync, syncs, 'no level drawn at once');
+    assert.ok(cache.stats().tiles - tiles <= FILL_PER_FRAME, 'the step draws the flight\'s few at most');
+    assert.equal(cache.prefilled(), null, 'the set is the live one now');
+    assert.equal(cache.stats().bytes, bytes, 'and its memory is the one set\'s again');
+    cache.levels.forEach((L, k) => {
+      assert.notEqual(L.rts, liveRts[k], `level ${k}: the other targets are on show`);
+      assert.ok(L.shown && L.kon.some((v) => v === 1), `level ${k} holds its tiles`);
+      for (let i = 0; i < 3; i++) {
+        assert.equal(nodes[k][i].value, L.rts[i].texture, `level ${k} target ${i}: the node the shading holds follows the swap`);
+        assert.ok(disposed.includes(liveRts[k][i]), `level ${k} target ${i}: the old target is freed`);
+      }
+    });
+  });
+});
+
+ok('a level the second set left unfinished fills a few tiles a frame after the swap, the coarser levels standing in', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  const u = createTerrain(8);
+  cache.update(flight(t, -100), t);
+  cache.prefill(u);
+  // frames of the pace for the coarsest level (196 tiles) and a part of the next, none of the finer
+  for (let f = 0; f < Math.ceil((1.5 * CACHE.shown * CACHE.shown) / PREFILL_PER_FRAME); f++) frameOf(cache, flight(t, -100), t);
+  const held = cache.prefilled().tiles;
+  assert.ok(held > 196 && held < 2 * 196, `the coarse levels first: ${held} tiles`);
+  const syncs = cache.stats().sync;
+  const at = groundFlight(u, -100);
+  cache.update(at, u);
+  assert.equal(cache.stats().sync, syncs, 'no level is drawn at once at the swap');
+  assert.ok(cache.levels[CACHE.levels - 1].shown, 'the coarsest level is shown');
+  assert.equal(cache.levels[0].shown, null, 'the finest is not yet');
+  let frames = 0;
+  while (cache.levels.some((L) => !L.shown) && frames < 400) {
+    const before = cache.stats().tiles;
+    cache.update(at, u);
+    assert.ok(cache.stats().tiles - before <= FILL_PER_FRAME, `frame ${frames}: a few tiles`);
+    cache.levels.forEach((L, k) => {
+      if (k < CACHE.levels - 1 && L.shown) assert.ok(cache.levels[k + 1].shown, `frame ${frames}: level ${k} shows only over a shown level ${k + 1}`);
+    });
+    frames++;
+  }
+  assert.ok(cache.levels.every((L) => L.shown), `every level is shown after ${frames} frames`);
+  assert.equal(cache.stats().sync, syncs, 'and none was drawn at once');
+  assert.ok(frames > 5, 'over several frames');
+});
+
+ok('the second set stops at the shown squares', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  const u = createTerrain(8);
+  cache.update(flight(t, -100), t);
+  cache.prefill(u);
+  for (let f = 0; f < 80; f++) frameOf(cache, flight(t, -100), t);
+  assert.equal(cache.prefilled().tiles, CACHE.levels * CACHE.shown ** 2, 'the shown squares and no ring around them');
+});
+
+ok('a second set for the next world made while a level still fills after a swap leaves that fill alone', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  const u = createTerrain(8);
+  const w = createTerrain(9);
+  cache.update(flight(t, -100), t);
+  cache.prefill(u);
+  for (let f = 0; f < Math.ceil((1.5 * CACHE.shown * CACHE.shown) / PREFILL_PER_FRAME); f++) frameOf(cache, flight(t, -100), t);
+  const at = groundFlight(u, -100);
+  cache.update(at, u);
+  assert.equal(cache.levels[0].shown, null, 'levels are still filling');
+  const syncs = cache.stats().sync;
+  cache.prefill(w);
+  let frames = 0;
+  while (cache.levels.some((L) => !L.shown) && frames < 400) {
+    frameOf(cache, at, u);
+    frames++;
+  }
+  assert.ok(cache.levels.every((L) => L.shown), 'every level got shown');
+  assert.equal(cache.stats().sync, syncs, 'a level of the new set finishing never makes the live level draw at once');
+});
+
+ok('a swap with the coarsest level unfinished draws that level at once and the finer ones over frames', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  const u = createTerrain(8);
+  cache.update(flight(t, -100), t);
+  cache.prefill(u);
+  for (let f = 0; f < 2; f++) frameOf(cache, flight(t, -100), t);
+  const syncs = cache.stats().sync;
+  const at = groundFlight(u, -100);
+  cache.update(at, u);
+  assert.equal(cache.stats().sync, syncs + 1, 'level 4 has nothing to stand in for it: drawn at once');
+  assert.ok(cache.levels[CACHE.levels - 1].shown);
+  assert.equal(cache.levels[0].shown, null, 'the finer levels fill over frames');
+  let frames = 0;
+  while (cache.levels.some((L) => !L.shown) && frames < 400) {
+    cache.update(at, u);
+    frames++;
+  }
+  assert.ok(cache.levels.every((L) => L.shown));
+  assert.equal(cache.stats().sync, syncs + 1, 'and nothing else at once');
+});
+
+ok('a set for the chain on show makes no targets and draws no tile', () => {
+  const { cache } = recordedCache('webgpu');
+  const t = createTerrain(7);
+  cache.update(flight(t, -100), t);
+  cache.prefill(createTerrain(7));
+  const tiles = cache.stats().tiles;
+  cache.fillAhead(flight(t, -100));
+  assert.equal(cache.prefilled().made, false, 'no targets made');
+  assert.equal(cache.stats().tiles, tiles, 'no tile drawn');
+});
+
+ok('a set for another seed than the one built falls back to the clear, and a dropped set frees its targets', () => {
+  disposing((disposed) => {
+    const { cache } = recordedCache('webgpu');
+    const t = createTerrain(7);
+    const u = createTerrain(8);
+    cache.update(flight(t, -100), t);
+    cache.prefill(u);
+    for (let f = 0; f < 5; f++) frameOf(cache, flight(t, -100), t);
+    const syncs = cache.stats().sync;
+    const w = createTerrain(9);
+    cache.update(flight(w, -100), w);
+    assert.equal(cache.stats().sync, syncs + CACHE.levels, 'the seed that came is drawn at once, as without a set');
+    assert.equal(cache.prefilled(), null);
+    assert.equal(disposed.length, CACHE.levels * 3, 'the set\'s 15 targets are freed');
+    const x = createTerrain(10);
+    cache.prefill(x);
+    for (let f = 0; f < 5; f++) frameOf(cache, flight(w, -100), w);
+    assert.equal(cache.prefilled().made, true);
+    disposed.length = 0;
+    cache.prefill(null);
+    assert.equal(disposed.length, CACHE.levels * 3, 'a dropped set frees its targets');
+    assert.equal(cache.prefilled(), null);
+    const tiles = cache.stats().tiles;
+    frameOf(cache, flight(w, -100), w);
+    assert.ok(cache.stats().tiles - tiles <= FILL_PER_FRAME, 'nothing fills it any more');
+    cache.prefill(x);
+    for (let f = 0; f < 3; f++) frameOf(cache, flight(w, -100), w);
+    disposed.length = 0;
+    cache.reset();
+    assert.equal(disposed.length >= CACHE.levels * 3, true);
+    assert.equal(cache.prefilled(), null);
+    cache.update(flight(w, -100), w);
+    cache.prefill(w);
+    cache.update(flight(w, -100), w);
+    assert.equal(cache.prefilled(), null, 'the chain on show needs no second set');
+  });
+});
+
+ok('a throw while the second set fills puts the live levels and the uniforms back', () => {
+  const writes = [];
+  const { cache, renderer } = recordedCache('webgpu', (terrain) => writes.push(terrain));
+  const t = createTerrain(7);
+  const u = createTerrain(8);
+  cache.update(flight(t, -100), t);
+  const liveRts = cache.levels.map((L) => L.rts);
+  const liveShown = cache.levels.map((L) => L.shown);
+  cache.prefill(u);
+  frameOf(cache, flight(t, -100), t);
+  assert.equal(writes[0], u, 'the second set draws with its terrain\'s numbers');
+  writes.length = 0;
+  const render = renderer.render;
+  renderer.render = () => { throw new Error('a draw failed'); };
+  assert.throws(() => cache.fillAhead(flight(t, -100)), /a draw failed/);
+  renderer.render = render;
+  assert.equal(writes[writes.length - 1], t, 'the live terrain\'s numbers are back on the uniforms');
+  assert.deepEqual(cache.levels.map((L) => L.rts), liveRts, 'the live targets are the levels\'');
+  assert.deepEqual(cache.levels.map((L) => L.shown), liveShown);
+  assert.ok(renderer.autoClear, 'the renderer\'s own state is back');
+  frameOf(cache, flight(t, -100), t);
+  assert.ok(cache.prefilled().tiles > 0, 'and the set goes on filling');
+});
+
+ok('the land makes the seed\'s terrain ahead for the cache set and builds with it; the rings keep their share across a build', () => {
+  const rest = { vertex: (node) => node, colour: (node) => node };
+  const hooks = { vertex: (node) => node, colour: (node) => node };
+  const ctx = {
+    T: stand(), S: stand(), lib: stand(), u: stand(), sprites: stand(), world: rest,
+  };
+  const layer = landLayer(ctx);
+  layer.build(1);
+  ctx.land.warmWorld(hooks, 5);
+  const set = ctx.land.cache.prefilled();
+  assert.ok(set && set.key.startsWith('5/'), 'a set asked for the seed');
+  layer.build(5);
+  assert.equal(ctx.land.mirror, set.terrain, 'build adopts the terrain made ahead');
+  assert.ok(ctx.land.cache.prefilled(), 'the set waits for the first update');
+  ctx.land.warmWorld(hooks, 6);
+  layer.build(7);
+  assert.equal(ctx.land.cache.prefilled(), null, 'another seed built: the set is let go');
+  ctx.land.warmWorld(hooks, 8);
+  ctx.land.releaseWorld();
+  assert.equal(ctx.land.cache.prefilled(), null, 'a world let go takes its set');
+  // the share
+  const before = ctx.land.rings.map((r) => r.sp);
+  ctx.land.fit(0.4);
+  const thin = ctx.land.rings.map((r) => r.sp);
+  assert.notDeepEqual(thin, before, 'the budget thinned the rings');
+  layer.build(9);
+  assert.deepEqual(ctx.land.rings.map((r) => r.sp), thin, 'a build keeps the share');
 });
 
 // the cache's planning while flying allocates (almost) nothing a frame: its tile records, ranks and

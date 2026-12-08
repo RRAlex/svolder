@@ -70,7 +70,10 @@ SUBSET_EXACT = {'ND_ONLY', 'ND_CASES', 'WEB_CHECK_THEMES', 'WEB_CHECK_POPUPS', '
                 'SCROLL_SECTIONS', 'HIDDEN_SECS', 'SECS', 'REPS', 'VIZ_SHOTS', 'ARRANGE_SHOTS',
                 'MUT_WORKERS', 'MUT_CASES', 'DEVICES_POPUP_ONLY', 'WEB_CHECK_SHOTS', 'WEB_CHECK_PALETTE',
                 'MENU_ROW_SHOTS', 'MENU_ROW_TAG', 'VU_STILLS', 'VU_STILLS_ONLY', 'VG_ONLY',
-                'VG_SHOTS', 'VG_STILLS', 'SPACE_SHOTS', 'FILM_SHOTS', 'FILM_DIST', 'FILM_FOV'}
+                'VG_SHOTS', 'VG_STILLS', 'VG_CENTRE_BASE', 'VG_CENTRE_RECORD', 'SPACE_SHOTS', 'FILM_SHOTS', 'FILM_DIST', 'FILM_FOV',
+                # narrow a run to some kinds, cells or modes, or compare against / record a base tree's hashes
+                'ATMO_FALL_ONLY', 'NIGHT_LOOK_ONLY', 'CAM_MOVES', 'VG_BARS_RUNS', 'VG_FILL_BASE', 'VG_FILL_BASEONLY',
+                'VG_FILL_RECORD', 'VG_FILL_ONLYAHEAD', 'VG_UW_AHEADONLY', 'LENS_CASES', 'SKIP_DRAW'}
 SUBSET_PREFIX = ('LOOK_', 'ND_', 'SVOLDER_FAKE_')
 
 
@@ -253,9 +256,11 @@ def named_files(path):
             for sub in ast.walk(arg):
                 if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
                     for m in NAMED.findall(sub.value):
-                        cand = os.path.normpath(os.path.join(CHECKS_DIR, m.lstrip('/')))
-                        if cand.startswith(CHECKS_DIR + os.sep) and os.path.isfile(cand):
-                            found.add(cand)
+                        # a name is a file of this directory, or of its fixtures (joined path by path)
+                        for folder in ('', 'fixtures'):
+                            cand = os.path.normpath(os.path.join(CHECKS_DIR, folder, m.lstrip('/')))
+                            if cand.startswith(CHECKS_DIR + os.sep) and os.path.isfile(cand):
+                                found.add(cand)
     return found
 
 

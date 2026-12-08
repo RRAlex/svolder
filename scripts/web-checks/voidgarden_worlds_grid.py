@@ -40,7 +40,8 @@ HEIGHTS = f"""(() => {{ const t = {DRIVER}.layerCtx().terrain; let top = 0, high
   for (let z = -300; z < 0; z += 6) for (let x = -90; x <= 90; x += 9) {{ const h = Math.max(0, t.height(x, z, 5));
     top = Math.max(top, h); if (h > 3) high++; }}
   return {{ top, high }}; }})()"""
-SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.length, atlas: !!c.atlas,
+# 0.44.0 4.5 hook: the fill's root is not counted among the world's objects
+SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.children.filter((o) => o.name !== 'fill').length, atlas: !!c.atlas,
   columns: c.scene.children.filter((o) => o.isMesh && o.count !== undefined && !o.isInstancedMesh && o.geometry
     && o.geometry.type === 'PlaneGeometry').map((o) => o.count) }}; }})()"""
 

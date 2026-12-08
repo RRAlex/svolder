@@ -18,8 +18,7 @@
 //            standing along the path it rode (shared vertices, so no gaps), fading with age, a thin bright sheet;
 //            the path weaves across the view so the sheet shows its face
 //   tower    a four-faced glass tower: each face three or four columns of terminal screens by five to nine
-//            lines, under a glass top (a translucent frustum with lit edges and a glint that sweeps over it
-//            and swells with the beat); each screen shows streams of characters from the marks layer's atlas
+//            lines, under a flat clear glass top (one pane, a faint tint and a thin lit edge); each screen shows streams of characters from the marks layer's atlas
 //            going up a line at a time, each at its own pace and place (the cells are made by `screenCell`,
 //            a pure function of the seed); `vj-title` near a live tower writes the track's title across one
 //            row of its front face
@@ -105,8 +104,7 @@ export function wallIndex(n, out = new Uint16Array(6 * (n - 1))) {
 /** The tower's numbers: a screen's size in units, the characters across and the lines on one (and the slots a
  * screen keeps: one more than it shows each side, for the line that enters and the one that leaves). */
 export const TOWER = Object.freeze({
-  panelW: 3.4, panelH: 3.2, textCols: 5, textLines: 3, slots: 4, maxCols: 4, maxRows: 9, faces: 4, capH: 0.16,
-  capTop: 0.6,
+  panelW: 3.4, panelH: 3.2, textCols: 5, textLines: 3, slots: 4, maxCols: 4, maxRows: 9, faces: 4, glassAlpha: 0.9,
 });
 const PER = TOWER.textCols * TOWER.slots;
 const MAXP = TOWER.faces * TOWER.maxCols * TOWER.maxRows;
@@ -190,7 +188,7 @@ export const createFilm = () => {
   const lay = { faces: 4, cols: 3, rows: 5 };
   const tower = {
     born: -1, k: 0, n: 0, g: 0, dirty: false, panelsMesh: null, glyphMesh: null, titleAt: -1, titleLife: 0,
-    titleN: 0, titleRow: 0, shown: 0, capMesh: null,
+    titleN: 0, titleRow: 0, shown: 0, topMesh: null,
   };
   const titleCells = new Uint8Array(24);
   const tw = {
@@ -291,7 +289,6 @@ export const createFilm = () => {
       tw.cols = S.uniform(3);
       tw.rows = S.uniform(5);
       tw.vis = S.uniform(0);
-      tw.pulse = S.uniform(0);
       // read at computed indices (the panel and the line of an instance): a table, not a buffer element
       tw.cellTable = lib.table(MAXP * PER);
       tw.panelTable = lib.table(MAXP * 4);
@@ -393,37 +390,29 @@ export const createFilm = () => {
       tower.glyphMesh.renderOrder = 3;
       g.add(tower.glyphMesh);
 
-      // the glass top: a four-sided frustum over the block, a faint tinted body, bright rims on its edges and a
-      // glint that sweeps round it and swells with the beat
+      // the glass top: one flat clear pane over the block, a faint tint and a thin lit edge; the sky shows through
       {
-        const capMat = new T.MeshBasicNodeMaterial();
-        capMat.transparent = true;
-        capMat.depthWrite = false;
-        capMat.side = T.DoubleSide;
-        capMat.blending = T.AdditiveBlending;
-        const geo = new T.CylinderGeometry(TOWER.capTop, 1, 1, 4, 1, false);
-        geo.rotateY(Math.PI / 4);
-        const hh = tw.rows.mul(ph);
-        const rb = half.mul(Math.SQRT2);
-        const gy = S.positionGeometry.y.add(0.5);
-        capMat.positionNode = vec3(
-          tw.o.x.add(S.positionGeometry.x.mul(rb)),
-          tw.o.y.add(hh).add(gy.mul(TOWER.capH).mul(hh)),
-          tw.o.z.add(S.positionGeometry.z.mul(rb)),
+        const topMat = new T.MeshBasicNodeMaterial();
+        topMat.transparent = true;
+        topMat.depthWrite = false;
+        topMat.side = T.DoubleSide;
+        topMat.blending = T.AdditiveBlending;
+        const geo = new T.PlaneGeometry(1, 1);
+        geo.rotateX(-Math.PI / 2);
+        topMat.positionNode = vec3(
+          tw.o.x.add(S.positionGeometry.x.mul(half.mul(2))),
+          tw.o.y.add(tw.rows.mul(ph)),
+          tw.o.z.add(S.positionGeometry.z.mul(half.mul(2))),
         );
         const q = uv();
-        const rim = float(1).sub(smoothstep(0.02, 0.1, min(min(q.x, float(1).sub(q.x)), min(q.y, float(1).sub(q.y)))));
-        const swept = S.atan(S.positionGeometry.z, S.positionGeometry.x).add(u.time.mul(0.6));
-        const glint = smoothstep(0.82, 1, sin(swept.mul(2)).mul(0.5).add(0.5)).mul(float(0.5).add(tw.pulse));
-        const body = float(0.05).add(gy.mul(0.06));
-        const tone = mix(u.colA, u.colB, gy);
-        capMat.colorNode = vec4(lib.finish(tone.mul(body.add(rim.mul(0.85)).add(glint.mul(0.7))), u), 1);
-        capMat.opacityNode = tw.vis.mul(0.8);
-        tower.capMesh = new T.Mesh(geo, capMat);
-        tower.capMesh.frustumCulled = false;
-        tower.capMesh.renderOrder = 2;
-        tower.capMesh.visible = false;
-        g.add(tower.capMesh);
+        const rim = float(1).sub(smoothstep(0.01, 0.04, min(min(q.x, float(1).sub(q.x)), min(q.y, float(1).sub(q.y)))));
+        topMat.colorNode = vec4(lib.finish(mix(u.colA, u.colB, 0.5).mul(float(0.08).add(rim.mul(0.5))), u), 1);
+        topMat.opacityNode = tw.vis.mul(TOWER.glassAlpha);
+        tower.topMesh = new T.Mesh(geo, topMat);
+        tower.topMesh.frustumCulled = false;
+        tower.topMesh.renderOrder = 2;
+        tower.topMesh.visible = false;
+        g.add(tower.topMesh);
       }
     }
 
@@ -578,12 +567,11 @@ export const createFilm = () => {
     tw.cols.value = lay.cols;
     tw.rows.value = lay.rows;
     tw.vis.value = clamp(vis);
-    tw.pulse.value = r.pulse;
-    tower.capMesh.visible = true;
+    tower.topMesh.visible = true;
     tower.panelsMesh.count = tower.n;
     tower.glyphMesh.count = tower.g;
     tower.shown = tower.n;
-    // the glass: the block's four vertical edges and its two rings as faint dots, the glass top's rim brighter
+    // the glass: the block's four vertical edges and its top ring as faint dots
     out.size('tower');
     const nEdge = out.qs > 0.6 ? 12 : 8;
     for (let c = 0; c < 4; c++) {
@@ -591,20 +579,13 @@ export const createFilm = () => {
       const pz = m.z + (c < 2 ? W : -W);
       for (let i = 0; i <= nEdge; i++) out.put.light(px, m.y + (i / nEdge) * H, pz, 0.3 + 0.1 * c, 0.34, vis * 0.4);
     }
-    const capY = m.y + H + TOWER.capH * H;
-    const capW = W * TOWER.capTop;
     for (let i = 1; i < 8; i++) {
       const f = (i / 8) * 2 - 1;
       out.put.light(m.x + f * W, m.y + H, m.z - W, 0.3, 0.3, vis * 0.4);
       out.put.light(m.x + f * W, m.y + H, m.z + W, 0.3, 0.3, vis * 0.4);
       out.put.light(m.x - W, m.y + H, m.z + f * W, 0.3, 0.3, vis * 0.4);
       out.put.light(m.x + W, m.y + H, m.z + f * W, 0.3, 0.3, vis * 0.4);
-      out.put.light(m.x + f * capW, capY, m.z - capW, 0.9, 0.34, vis * (0.5 + 0.4 * r.pulse));
-      out.put.light(m.x + f * capW, capY, m.z + capW, 0.9, 0.34, vis * (0.5 + 0.4 * r.pulse));
-      out.put.light(m.x - capW, capY, m.z + f * capW, 0.9, 0.34, vis * (0.5 + 0.4 * r.pulse));
-      out.put.light(m.x + capW, capY, m.z + f * capW, 0.9, 0.34, vis * (0.5 + 0.4 * r.pulse));
     }
-    out.put.light(m.x, capY + 1.4, m.z, 1.8, 2.2 * (1 + 0.3 * r.pulse), vis * (0.5 + 0.5 * r.pulse));
     out.size(null);
   }
 
@@ -785,7 +766,7 @@ export const createFilm = () => {
     if (!show.tower && tower.glyphMesh) {
       tower.glyphMesh.count = 0;
       tower.panelsMesh.count = 0;
-      tower.capMesh.visible = false;
+      tower.topMesh.visible = false;
       tower.shown = 0;
       tower.born = -1;
       tower.titleAt = -1;
@@ -854,7 +835,7 @@ export const createFilm = () => {
       for (const t of tables) t.dispose();
       tables.length = 0;
       if (ctx) ctx.towerTitle = false;
-      for (const m of [wall.mesh, tower.panelsMesh, tower.glyphMesh, tower.capMesh, tv.bodyMesh, tv.screenMesh]) {
+      for (const m of [wall.mesh, tower.panelsMesh, tower.glyphMesh, tower.topMesh, tv.bodyMesh, tv.screenMesh]) {
         if (!m) continue;
         m.geometry.dispose();
         m.material.dispose();

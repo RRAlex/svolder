@@ -646,7 +646,9 @@ export const skyLayer = (ctx) => {
   });
   // the first compile draws every effect once (shown for it), so the first effect mood of a session
   // does not compile mid-song
+  const skyWarm = ctx.skyWarm;
   ctx.skyWarm = (on) => {
+    skyWarm?.(on);
     for (const fxDome of fxDomes) fxDome.visible = on;
   };
 

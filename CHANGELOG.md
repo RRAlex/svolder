@@ -8,6 +8,89 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.44.0
+
+Special is the new normal. Void Garden now spends most of its time away from the plain ground, the river and the
+sphere: whole settings change the look of a world, every world is filled with its own surfaces, structures and
+life, and the effects over the picture are many more. It also runs faster.
+
+- **Faster, with a much shorter hold at a world change.** On WebGPU a lens set now compiles as a small picture of
+  its own instead of one big one, so a lens costs what it draws; the underwater and mirror worlds and the
+  tunnel's styles were cheapened too. At most two lenses draw at once on the lower steps of a weak machine. The
+  next world is built and compiled during the approach, its plants, atmosphere and centre piece included, so the
+  frame of the switch only swaps, and the next lens is prepared a bar before it is picked.
+- **Seven atmospheres** change the whole setting of a world: a storm (low dark clouds, rain, lightning on loud
+  hits that lights the land white), snow in thick pale fog, ash with drifting embers, a neon rain night (a dark
+  violet sky, a wet glossy ground, coloured lights smeared down the screen), noir (black and white keeping only the
+  palette's accent colour, with grain), blacklight (deep violet with glowing edges, river and centre piece) and a
+  sandstorm (warm orange, dust blown sideways, a heat shimmer, a short sight). About two visits in three carry
+  one, and one can roll in at a section change. Each world takes the ones that fit it.
+- **The ground's share drops** from about two fifths of the time to about a quarter, and the plain ground with
+  no atmosphere is on screen about an eighth of the time.
+- **Four centre pieces besides the sphere.** A ring of 64 spectrum bars the camera flies into, a ribbon of the
+  live waveform in the air with its history trailing away, a tall glass monolith with the spectrum rising inside it
+  (now and then a row of three to fly through), and the land itself rising and falling in rings by frequency
+  band. About half the sections keep the sphere's forms; the swap happens behind a flash on a downbeat, and the
+  sparks, the camera's framing and the orbit shots follow whichever piece shows.
+- **The other worlds are filled.** Each of sky, space, underwater, tunnel, grid and data now changes its
+  surface along the flight, with a short blend, never one pattern for a whole visit, and places set pieces of
+  its own, more of them in dense music, with life that moves to the beat.
+  - Tunnel: twelve surfaces (rings, hex, veins, data, carved stone with glowing runes, metal panels with vents,
+    crystal geode, cables and pipes, an LED wall showing the spectrum, ice, a glass tube with the land and sky seen
+    outside, a liquid tube whose walls wobble with the bass); colonnade chambers, side branches, catwalks, turning
+    fans and gates of lamps; steam and sparks from vents on snares, lights racing along the walls. Going in now
+    flies into a mouth in a hillside, rock lit by daylight from behind.
+  - Grid: hex, polar and broken-scanline lattices; folding canyon walls, a room of vertical planes, wire pyramids,
+    arches and far wire mountains; glowing nodes that swell on the beat.
+  - Data: land shaded in text, a hex dump, circuit traces; a terminal room, floating terminal windows, bridges of
+    text and a far server tower; packets, and cursors that flash on beats.
+  - Sky: a cloud canyon, a night sea and a low sun besides the cloud sea; floating rock islands, cloud pillars
+    and anvils, a far storm, halos and rays; lightning that follows the snares.
+  - Space: four nebula moods; planets passing close, an asteroid belt to fly through, a station, a ringed plane to
+    skim; comets and, on a drop, the stars stretching into lines.
+  - Underwater: sand, rock, coral, ice with light through its cracks, the abyss and a view cut at the waterline;
+    reef arches, sunken pillars and vents; schools of fish that turn on the bass and manta shadows.
+  - Mirror: side to side, four ways and a slowly turning kaleidoscope, besides the mirror at the horizon.
+- **The tower's glass top** is now a flat clear glass instead of a geometric ceiling.
+- **The album cover in the lens.** Now and then, at most every two minutes and for a few bars, the cover shows
+  inside the moving lens instead of the scene, as a duotone in the palette's two colours, a halftone or tiles that
+  shuffle on the beat. It is a live pick only; a track with no cover skips it.
+- **The text lens, redone.** Letters in three sizes (big where the picture is bright, small in the shadows)
+  from the code symbols and, in the live view, the track's title and artist; either text over the picture or a
+  cut-out that shows the scene only inside the letters; blocks of rows slip sideways on snares, wide lines of text
+  sweep across on drops, and each row has a bright head with a coloured fringe on the newest letter.
+- **Four new lenses:** colour split (red, green and blue drift apart and turn with the beat), datamosh (blocks
+  hold still on kicks while the rest smears), VHS (tracking wobble, colour bleed, a rolling band) and prism (three to
+  six refracted copies with rainbow edges). Thirty-four styles in all.
+- **Flash patterns** beside white, black and the rest: coloured blinders alternating left and right on the
+  beat, strobe runs that speed up from 4 to 8 to 16 flashes over the bar before a drop, a ring of light bursting
+  from the centre piece, a bar of light sweeping across and a camera flash (white, then a slow fade over a held
+  frame).
+- **Veils**, one at a time and held for a whole section, about one section in three: film grain, drifting warm
+  light leaks, scanlines, dirt on the lens and coloured corners.
+- **Camera moves.** A race shot that builds speed over a bar into the drop with streaks and a widening view, a
+  whip pan that blurs a turn between two shots on a downbeat, a crash zoom onto the centre piece on a hit, a rise
+  (a quick climb out of the world to see all below) and a barrel roll on drops.
+- **Beacons stand on the ground they light.** After some world changes they stood a few seconds on the old
+  world's line or ground, and while a dissolve into the grid or a glyph rise into the data eased the ground they
+  floated above it or sank into it. They now stand on the new ground and keep their places while it settles.
+- **For people who build it.** New `?vg-debug` words: `atmo:<name>` and `atmo:none`, `centre:<name>`,
+  `<world>:<surface>` for every surface, `piece:<name>`, `fill:off`, `veil:<name>` and `veil:none`,
+  `cover-lens:<effect>`, the new lenses, hits, moment and shot. They are listed in the Web UI guide.
+  `make vg-probe` measures a word's frames a second against the plain scene.
+- **Known issues** (all in `docs/known-issues.md`):
+  - A world change still holds a frame on a software renderer: 0.2 to 0.4 seconds over the usual step (it was
+    0.6 to 1.5 seconds), the new world's first frames being drawn.
+  - A change between two worlds of the same kind with another seed (sky to sky) is built cold.
+  - A drop can lose its burst of changes when the new world's own compile holds the build.
+  - On WebGL2 a lens draws through the full picture and costs more than on WebGPU; a new lens set draws the
+    full picture until its own compiles, and about one pick in eight is not the one prepared a bar early.
+  - The phone's first compile is about a tenth longer than in 0.43.0 (1.75 seconds), its first draw 430 to 460 ms.
+  - In the sky world a piece of the fill can stand off the sea far ahead for a moment.
+  - The tunnel has no cave mouth on the way out, and its walls take only the flat land's sun lighting.
+  - The first compile of the tunnel and the first shatter can hitch once on a cold WebGPU start.
+  - The surprise numbers (how often moments, hits, swaps and rare specials fire) are first values.
+
 ## 0.43.0
 
 A release of Void Garden, the live VJ: the theme now reads the song's shape and spends its surprises on

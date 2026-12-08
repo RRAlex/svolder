@@ -30,16 +30,22 @@
 //                       flight reads from the seam the tube's floor while it shows (put back on dispose; the flat
 //                       ground's floor until the visit's first `update`)
 //
-// The look of a visit: one of four wall styles (neon rings, hex panels, organic veins, a data wall of code; `TUNNEL_STYLES`,
-// `tunnel:<style>` forces one) picked from the seed and the track's palette at the visit's build (the land is wired with that style's colour hook), the walls and lamps
-// in the palette's colours and a third turned from them; the lamps' colour wanders with the music (a phase that steps on
-// each beat event and drifts with the loudness; Calm halves it, Still and reduced motion hold it).
+// The look of a visit: the wall wears the fill's surfaces (worlds/fill/tunnel.js: rings, hex, veins, data, carved stone, metal
+// vents, geode, cables, an LED spectrum wall, ice, a glass tube, a liquid tube), one for a run of 2 to 6 bars and the next blended
+// in along the flight (`tunnel:<surface>` forces one), in the palette's colours and a third turned from them; the lamps' colour
+// wanders with the music (a phase that steps on each beat event and drifts with the loudness; Calm halves it, Still and reduced
+// motion hold it). Set pieces and life are the fill's. A tree without the fill kit, or `fill:off`, wears one of the four first
+// surfaces picked from the seed and the track's palette at the visit's build (the land is wired with that style's colour hook).
 //
 // Pure (no clock, no random): the tube is a function of the seed, the camera's height and the land.
 
 import { hashStr } from '../rng.js';
 import { createTunnelNodes } from '../tsl/tunnel.js';
 import { frameLevel } from '../layers/marks.js';
+import fill from './fill/tunnel.js'; // 0.44.0 4.1 hook
+import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.1 hook
+import { surfaceNames } from './fill.js'; // 0.44.0 4.1 hook
+import { MOUTH, steerMouth } from './cave-mouth.js'; // 0.44.0 4.3 hook
 import {
   TUNNEL_STYLES, askedWord, linearOf, palOf, pickOf, tunnelLook,
 } from './looks.js';
@@ -151,6 +157,11 @@ const OPEN = 12;
 const DIP = 2;
 
 export function approachMove(pose, k, reverse, t) {
+  // 0.44.0 4.3 hook: the way in is the cave mouth's, which steers the camera into the opening until the tunnel takes over
+  if (!reverse && steerMouth(pose, k, t)) {
+    pose.fov += OPEN * Math.sin(Math.PI * k) ** 2;
+    return;
+  }
   const rise = smooth(0, 0.55, k);
   const w = rise * (1 - smooth(0.55, 1, k));
   const s = Math.sin(Math.PI * k);
@@ -162,11 +173,15 @@ export function approachMove(pose, k, reverse, t) {
   pose.fov += OPEN * s * s;
 }
 
+/** Whether the address switches the fill off (`fill:off`): the wall then wears one of the four styles, as without the kit. */
+const fillOff = () => /(^|[,=])fill:off(,|&|$)/.test(new URLSearchParams(globalThis.location?.search ?? '').get('vg-debug') ?? '');
+
 export const createTunnel = () => {
   let nodes = null;
   let seam = null;
   let was = null;
   let phases = tubePhases(0);
+  let made = null; // 0.44.0 1.4 hook
   const axis = createAxis();
   let primed = false;
   const mine = (x, z) => (primed ? tubeFloor(x, z, axis.axisY, phases, axis.axisX) : 0);
@@ -176,13 +191,38 @@ export const createTunnel = () => {
   const live = { axisY: 0, axisX: 0, p1: 0, p2: 0 };
   // the visit's style (picked at build), the palette's key and the third colour, the lamps' phase
   const visit = {
-    seed: 0, style: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], phase: 0, target: 0, last: null,
+    seed: 0, style: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], phase: 0, target: 0, last: null, surface: null, wired: false, names: [],
   };
-  /** The style of a new visit: the address's word, else the pick from the seed and the track's palette now (`ctx.u`'s eased
-   * pair), made at the build so the land is wired with the style's own colour hook. */
+  let kit = null; // the fill kit, for the probe's name of the surface on show
+  // the colour hook of the fill's pair (a, b) in the wall's own hook: the pair's function is made once (the kit keeps it)
+  const pairColour = (c, a, b) => nodes.colourWith(c.fill.hookFor(`tunnel:${a}:${b}`, // 0.44.0 4.1 hook
+    () => (cc, uvw) => blendSurfaces(cc, fill, { a, b }, uvw)));
+  /** The first surface of a new visit. With the fill kit (and not `fill:off`) the wall wears the fill's surfaces: the visit starts on the
+   * schedule's first run (a forced word: that surface), which the kit then changes along the flight. Without it the style is the
+   * address's word, else the pick from the seed and the track's palette now (`ctx.u`'s eased pair), made at the build so the land is
+   * wired with the style's own colour hook. */
   const choose = (ctx, seed) => {
+    visit.wired = !!(ctx.fill?.uniforms && fill && !fillOff());
+    visit.names = surfaceNames('tunnel');
+    kit = visit.wired ? ctx.fill : null;
+    if (visit.wired) {
+      visit.surface = askedWord(globalThis.location?.search, 'tunnel:', visit.names);
+      visit.style = -1;
+      made = null;
+      return;
+    }
+    visit.surface = null;
     const asked = askedWord(globalThis.location?.search, 'tunnel:', TUNNEL_STYLES);
-    visit.style = asked ? TUNNEL_STYLES.indexOf(asked) : pickOf(seed, palOf(null, ctx.u), 'tunnel', TUNNEL_STYLES.length);
+    if (asked) {
+      visit.style = TUNNEL_STYLES.indexOf(asked);
+    } else if (made && made.seed === seed) { // 0.44.0 1.4 hook
+      visit.style = made.style; // 0.44.0 1.4 hook
+    } else {
+      visit.style = pickOf(seed, palOf(null, ctx.u), 'tunnel', TUNNEL_STYLES.length);
+    }
+    // a build on a scratch stage (the world made ahead) keeps its pick for the real build of that seed, which
+    // would otherwise read a palette the track has moved on from, and wire the land again
+    made = ctx.live === true ? { seed, style: visit.style } : null; // 0.44.0 1.4 hook
   };
   /** The style, the third colour and the lamp phase for this frame (written into the nodes' uniforms in place). */
   const dress = (ctx, frame) => {
@@ -208,9 +248,10 @@ export const createTunnel = () => {
     name: 'tunnel',
     off: Object.freeze(['river', 'flora', 'beacons', 'marks', 'objects']),
     journey: Object.freeze({ from: 'ground', kind: 'approach' }),
+    fill, // 0.44.0 4.1 hook
     flight: () => line,
     /** The tube's live numbers (the axis' height and the flight line's phases), for the checks. */
-    probe: () => ({ style: visit.style, name: TUNNEL_STYLES[visit.style] ?? null, lamp: visit.phase }),
+    probe: () => ({ style: visit.style, name: visit.surface ?? (kit ? visit.names[kit.surface.a] : TUNNEL_STYLES[visit.style]) ?? null, lamp: visit.phase, mouth: nodes ? { k: nodes.mouthK.value, z: nodes.mouthZ.value } : null }), // 0.44.0 4.3 hook (the `mouth` member)
     read() {
       live.axisY = axis.axisY;
       live.axisX = axis.axisX;
@@ -231,19 +272,28 @@ export const createTunnel = () => {
       axis.held = null;
       axis.axisX = 0;
       axis.axisY = 0;
+      if (ctx.live !== true) MOUTH.entered = MOUTH.planted; // 0.44.0 4.3 hook (the real build of a journey's tunnel ends the way in)
       seam = ctx.terrain ?? null;
       if (seam) {
         was = seam.height;
         seam.height = mine;
         seam.tube = TUBE; // 0.43.0 L2.4 hook: the camera roams the tube
         seam.roamY = 0; // 0.43.0 L2.4 hook
+        seam.axis = axis; // 0.44.0 4.2 hook (the fill's life follows the tube's centre)
       }
       if (ctx.S) {
         nodes ??= createTunnelNodes(ctx, TUBE);
         nodes.setPhases(phases);
         choose(ctx, seed);
+        nodes.setWired(visit.wired);
         ctx.world.vertex = nodes.vertex;
-        ctx.world.colour = nodes.colourOf(visit.style);
+        if (visit.wired) { // the pair the visit starts on, then the kit's schedule
+          const first = ctx.fill.initialPair('tunnel', seed);
+          ctx.world.colour = pairColour(ctx, first.a, first.b);
+          ctx.world.fillWire = { colour: (a, b) => pairColour(ctx, a, b) };
+        } else {
+          ctx.world.colour = nodes.colourOf(visit.style);
+        }
       }
     },
     update(ctx, frame) {
@@ -257,12 +307,18 @@ export const createTunnel = () => {
         nodes.axisX.value = axis.axisX;
         nodes.extras.value = frame.wfx ? 1 : 0;
         nodes.light.value = frame.u?.light ?? 1;
+        // 0.44.0 4.3 hook: the daylight of the cave mouth, from where the camera went in, kept full until the cover has lifted (k 0.64), then eased out
+        const J = frame.vj?.journey;
+        nodes.mouthK.value = MOUTH.entered && J && J.kind === 'approach' && !J.reverse ? 1 - smooth(0.64, 1, J.k) : 0;
+        nodes.mouthZ.value = MOUTH.z;
         dress(ctx, frame);
       }
     },
-    dispose() {
+    dispose(ctx) {
+      if (ctx?.live === true && ctx.taken !== true) made = null; // 0.44.0 1.4 hook
       if (seam && was) seam.height = was;
       if (seam) seam.tube = null; // 0.43.0 L2.4 hook
+      if (seam) seam.axis = null; // 0.44.0 4.2 hook
       seam = null;
       was = null;
     },

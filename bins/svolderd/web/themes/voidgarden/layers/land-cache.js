@@ -22,9 +22,14 @@
 //   tileWorld(k, tz)           the world (flip) a tile row is drawn in
 //   cacheTexel(terrain, k, gx, gz, top)   a texel's height and normal on the mirror
 //   cacheBytes(packed)         the memory the cache's textures take
-//   createLandCache(ctx, nodes, sh)   -> `{ update(frame, terrain), sample(rel, only), stats(),
-//                              reset(), dispose() }`; `sample` gives the shading's nodes (`only`
-//                              'h': the height alone)
+//   createLandCache(ctx, nodes, sh, write)   -> `{ update(frame, terrain), prefill(terrain),
+//                              sample(rel, only), stats(), reset(), dispose() }`; `sample` gives
+//                              the shading's nodes (`only` 'h': the height alone); `prefill` makes
+//                              the cache's second set for the terrain of the world made ahead (null
+//                              lets it go): `update` fills it a few tiles a frame at the camera's
+//                              windows, and swaps it in when the terrain it is given has its key;
+//                              `write(terrain, z)` puts a terrain's world numbers on the
+//                              drawings' uniforms
 
 /** The layout: levels, texels per tile side, tiles per window side, the tiles shown of them (the
  * outer ring is drawn ahead), the finest texel in units, and how far ahead of the camera a window's
@@ -40,6 +45,9 @@ export const RES = CACHE.tile * CACHE.tiles;
  * view at once). */
 export const FILL_PER_FRAME = 8;
 
+/** The most tiles a frame draws into the second set while the next world's land is made ahead. */
+export const PREFILL_PER_FRAME = 32;
+
 /** The octaves the cache draws at, whatever the budget's step: the per-pixel cost does not depend on
  * them (a pixel reads texels), and a step change then never leaves a tile of the old count to redraw,
  * so no patchwork of two counts shows. The steps lighten the land through the detail normals, the
@@ -51,6 +59,9 @@ const SEGMENT = 1800;
 
 /** The rank a tile that is not drawn at all gets ahead of a stale one. */
 const GONE = 1e8;
+
+/** What a level's rank drops by per level while the second set fills: the coarser first. */
+const LEVEL_RANK = 1e5;
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sst = (a, b, x) => {
@@ -196,12 +207,12 @@ const SLOTS = CACHE.tiles * CACHE.tiles;
  * `sample(rel)` gives, for the camera-relative place `rel` (vec2 node), the shading's nodes
  * `{ h, n, r1, rs, st, snow, gc, cl }`.
  */
-export function createLandCache(ctx, nodes, sh) {
+export function createLandCache(ctx, nodes, sh, write = null) {
   const { T, S } = ctx;
   const renderer = ctx.gpu?.renderer;
   const {
     Fn, If, float, int, vec2, vec3, vec4, ivec2, uniform, floor, mod, max, min, clamp: clampN,
-    normalize, sin, select, abs, mix, screenCoordinate, texture, textureLoad,
+    normalize, sin, select, abs, mix, screenCoordinate, texture,
   } = S;
   const { W } = nodes;
   const tile = CACHE.tile;
@@ -250,6 +261,8 @@ export function createLandCache(ctx, nodes, sh) {
       cx: 0,
       cz: 0,
       win: { cx: 0, cz: 0 },
+      // the level came out of the second set unfinished: it fills over the next frames
+      soft: false,
       idle: false,
       idleX: 0,
       idleZ: 0,
@@ -259,6 +272,8 @@ export function createLandCache(ctx, nodes, sh) {
       missing: new Array(SLOTS).fill(null),
       todo: new Array(SLOTS).fill(null),
       quads: null,
+      // the shading's texture node of each target (made once; a swap of the sets re-points them)
+      texNodes: [null, null, null],
       // the A and B drawings with the cell types' block, and whether the four worlds need them
       cellQuads: null, // 0.43.0 2.2b hook
       cells: false,
@@ -364,7 +379,8 @@ export function createLandCache(ctx, nodes, sh) {
     }
   };
 
-  const makeTargets = (L) => {
+  /** A level's three targets. */
+  const makeRts = () => {
     const target = (type, filter) => {
       const rt = new T.RenderTarget(RES, RES, {
         type, depthBuffer: false, stencilBuffer: false, generateMipmaps: false,
@@ -377,16 +393,23 @@ export function createLandCache(ctx, nodes, sh) {
       rt.texture.generateMipmaps = false;
       return rt;
     };
-    L.rts = [
+    return [
       packed ? target(T.UnsignedByteType, T.NearestFilter)
         : target(T.HalfFloatType, T.LinearFilter),
       target(T.UnsignedByteType, T.LinearFilter),
       target(T.UnsignedByteType, T.LinearFilter),
     ];
+  };
+
+  const makeTargets = (L) => {
+    L.rts = makeRts();
     L.quads = drawings(L, false);
     L.cellQuads = drawings(L, true);
     warm(L);
   };
+
+  /** Level `L`'s texture node of target `i`: one node, whose value follows the set on show. */
+  const texOf = (L, i) => (L.texNodes[i] ??= texture(L.rts[i].texture));
 
   let terrain = null;
   let seed = null;
@@ -479,8 +502,11 @@ export function createLandCache(ctx, nodes, sh) {
   /** The tiles to draw of every level this frame, ranked: the records, and how many. */
   const queue = new Array(CACHE.levels * SLOTS).fill(null);
   let queued = 0;
-  /** The `FILL_PER_FRAME` best of them, in rank order (the earlier first on a tie). */
-  const best = new Array(FILL_PER_FRAME).fill(null);
+  /** The most tiles a frame draws (the prefill's, the greater), the best of them, in rank order (the
+   * earlier first on a tie). */
+  const best = new Array(Math.max(FILL_PER_FRAME, PREFILL_PER_FRAME)).fill(null);
+  /** Whether the planning is for the second set: a level does not draw what it lacks at once. */
+  let pacing = false;
 
   /** Level `L`'s window for the camera (x, z, looking along fx, fz): the tiles it still needs,
    * ranked (the shown ones missing, nearest first; then the ring ahead, the side the camera looks
@@ -514,12 +540,21 @@ export function createLandCache(ctx, nodes, sh) {
     }
     if (!missing) {
       show(L, x0, x1, z0, z1);
-    } else if (!(L.shown && inWindow(L.shown, cx, cz))) {
-      draw(L, L.missing, missing);
-      counts.sync++;
-      for (let i = 0; i < missing; i++) L.missing[i].held = true;
-      show(L, x0, x1, z0, z1);
+    } else if (!pacing && !(L.shown && inWindow(L.shown, cx, cz))) {
+      // a level the second set left unfinished, with a coarser level shown to stand in for it, fills a few
+      // tiles a frame (below) instead of in this step
+      let backed = false;
+      for (let j = L.k + 1; j < CACHE.levels; j++) if (levels[j].shown) backed = true;
+      if (!(L.soft && backed)) {
+        draw(L, L.missing, missing);
+        counts.sync++;
+        for (let i = 0; i < missing; i++) L.missing[i].held = true;
+        show(L, x0, x1, z0, z1);
+        L.soft = false;
+      }
     }
+    // (the second set's planning leaves the live level's flag alone)
+    if (!missing && !pacing) L.soft = false;
     const from = queued;
     for (let i = 0; i < inner; i++) {
       const t = L.tiles[i];
@@ -528,10 +563,12 @@ export function createLandCache(ctx, nodes, sh) {
       const dx = (t.tx + 0.5) * L.tau - cam.x;
       const dz = (t.tz + 0.5) * L.tau - cam.z;
       // a square root, not Math.hypot (the builtin call boxes its numbers)
-      t.rank = Math.sqrt(dx * dx + dz * dz) - (t.held ? 0 : GONE);
+      // the second set and a level finishing after the swap draw the coarsest level first: nothing stands in for it
+      t.rank = Math.sqrt(dx * dx + dz * dz) - (t.held ? 0 : GONE) - (pacing || L.soft ? L.k * LEVEL_RANK : 0);
       queue[queued++] = t;
     }
-    for (let i = inner; i < n; i++) {
+    // the ring around the shown square is the live fill's, not the second set's
+    for (let i = inner; i < (pacing ? inner : n); i++) {
       const t = L.tiles[i];
       if (t.fresh) continue;
       const ahead = ((t.tx + 0.5) * L.tau - cam.x) * fx + ((t.tz + 0.5) * L.tau - cam.z) * fz;
@@ -541,14 +578,14 @@ export function createLandCache(ctx, nodes, sh) {
     return queued - from;
   };
 
-  /** The `FILL_PER_FRAME` least ranks of the queue into `best`, in order (a tie keeps the queue's
+  /** The `limit` least ranks of the queue into `best`, in order (a tie keeps the queue's
    * order, as a stable sort would); how many. */
-  const pickBest = () => {
+  const pickBest = (limit) => {
     let count = 0;
     for (let i = 0; i < queued; i++) {
       const t = queue[i];
-      if (count === FILL_PER_FRAME && t.rank >= best[count - 1].rank) continue;
-      let j = count < FILL_PER_FRAME ? count++ : count - 1;
+      if (count === limit && t.rank >= best[count - 1].rank) continue;
+      let j = count < limit ? count++ : count - 1;
       while (j > 0 && best[j - 1].rank > t.rank) {
         best[j] = best[j - 1];
         j--;
@@ -558,9 +595,163 @@ export function createLandCache(ctx, nodes, sh) {
     return count;
   };
 
+  // the second set: per level the fields that make a set (its targets, which tile each slot holds,
+  // the shown square, the window), for the terrain of the world made ahead
+  const SET = ['rts', 'kx', 'kz', 'kon', 'eps', 'shown', 'shownRect', 'cx', 'cz', 'idle', 'idleX', 'idleZ'];
+  let spare = null;
+
+  const newSet = () => ({
+    rts: makeRts(),
+    kx: new Float64Array(SLOTS),
+    kz: new Float64Array(SLOTS),
+    kon: new Uint8Array(SLOTS),
+    eps: new Float64Array(SLOTS),
+    shown: null,
+    shownRect: {
+      x0: 0, x1: 0, z0: 0, z1: 0,
+    },
+    cx: 0,
+    cz: 0,
+    idle: false,
+    idleX: 0,
+    idleZ: 0,
+  });
+
+  /** Swap level `L`'s set with `B`'s. */
+  const exchange = (L, B) => {
+    for (let i = 0; i < SET.length; i++) {
+      const f = SET[i];
+      const v = L[f];
+      L[f] = B[f];
+      B[f] = v;
+    }
+  };
+
+  /** Free the second set's textures and let go of its terrain. */
+  const freeSpare = () => {
+    if (!spare) return;
+    const sets = spare.sets;
+    spare = null;
+    for (const B of sets ?? []) for (const rt of B.rts) rt.dispose();
+  };
+
+  /** Draw the tiles the levels' windows need (`limit` of them) at the camera, level by level in the
+   * order their first tile ranks. */
+  const work = (cam, fx, fz, limit) => {
+    queued = 0;
+    for (let k = levels.length - 1; k >= 0; k--) {
+      const L = levels[k];
+      if (!L.rts) makeTargets(L);
+      // a level whose window holds every tile it needs at these octaves has nothing to do
+      // until the window moves
+      const at = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
+      if (L.idle && L.idleX === at.cx && L.idleZ === at.cz) continue;
+      L.idle = plan(L, cam, fx, fz) === 0;
+      L.idleX = L.cx;
+      L.idleZ = L.cz;
+    }
+    pending = queued;
+    const chosen = pickBest(limit);
+    for (let i = 0; i < chosen; i++) {
+      const L = best[i].L;
+      let seen = false;
+      for (let j = 0; j < i; j++) if (best[j].L === L) seen = true;
+      if (seen) continue;
+      let count = 0;
+      for (let j = i; j < chosen; j++) if (best[j].L === L) L.todo[count++] = best[j];
+      draw(L, L.todo, count);
+    }
+  };
+
+  /** The camera the world made ahead will have: the live camera's depth (it carries across the
+   * switch) on the new terrain's ground line (the flight line the land follows by default). */
+  const ahead = {
+    x: 0, z: 0, lookX: 0, lookZ: 0,
+  };
+
+  // the live state while the second set fills
+  let heldTerrain = null;
+  let heldEpoch = 0;
+  let heldPending = 0;
+
+  /** Fill the second set a few tiles at the windows of the camera `cam` will have in the new world
+   * (its terrain's numbers on the drawings for the while: the land's `sync` of the frame puts the live
+   * ones back, as does a throw here). */
+  const fillSpare = (cam) => {
+    spare.sets ??= levels.map(newSet);
+    const t = spare.terrain;
+    ahead.z = cam.z;
+    ahead.x = t.groundX(cam.z);
+    ahead.lookZ = cam.lookZ;
+    ahead.lookX = t.groundX(cam.lookZ);
+    let fx = ahead.lookX - ahead.x;
+    let fz = ahead.lookZ - ahead.z;
+    const len = Math.hypot(fx, fz);
+    if (len < 1e-6) {
+      fx = 0;
+      fz = -1;
+    } else {
+      fx /= len;
+      fz /= len;
+    }
+    heldTerrain = terrain;
+    heldEpoch = epoch;
+    heldPending = pending;
+    terrain = t;
+    epoch = spare.epoch;
+    let done = false;
+    for (let k = 0; k < levels.length; k++) exchange(levels[k], spare.sets[k]);
+    pacing = true;
+    try {
+      write?.(t, cam.z);
+      work(ahead, fx, fz, PREFILL_PER_FRAME);
+      done = true;
+    } finally {
+      pacing = false;
+      for (let k = 0; k < levels.length; k++) exchange(levels[k], spare.sets[k]);
+      terrain = heldTerrain;
+      epoch = heldEpoch;
+      pending = heldPending;
+      if (!done && terrain) write?.(terrain, cam.z);
+    }
+  };
+
   return {
     packed,
     levels,
+
+    /** Make a second set for `next`, the terrain of the world made ahead (null: let go of it, and
+     * free the set). The same chain again does nothing. */
+    prefill(next) {
+      const key = next ? (next.key ?? next.seed) : null;
+      if (spare ? spare.key === key : next === null) return;
+      freeSpare();
+      if (next) spare = { terrain: next, key, epoch: next.morph?.key ?? 0, sets: null };
+    },
+
+    /** Fill the second set a few tiles (the land's update calls it before its own `sync`, which puts the
+     * live terrain's numbers back on the drawings' uniforms). */
+    fillAhead(frame) {
+      // (a set for the chain on show is freed by the next `update`)
+      if (!spare || spare.key === seed || !renderer?.setRenderTarget || !levels[0].rts) return;
+      const wasTarget = renderer.getRenderTarget();
+      const wasClear = renderer.autoClear;
+      renderer.autoClear = false;
+      try {
+        fillSpare(frame.cam);
+      } finally {
+        renderer.setRenderTarget(wasTarget);
+        renderer.autoClear = wasClear;
+      }
+    },
+
+    /** The second set: null, or its chain's key, terrain and how many tiles it holds (for the checks). */
+    prefilled() {
+      if (!spare) return null;
+      let tiles = 0;
+      for (const B of spare.sets ?? []) for (let i = 0; i < SLOTS; i++) tiles += B.kon[i];
+      return { key: spare.key, terrain: spare.terrain, made: spare.sets !== null, tiles };
+    },
 
     /** Move the windows to the camera of `frame` and draw what they need, for the mirror's
      * `terrain`. The cache is keyed on the terrain's chain of worlds (its `key`, else its seed):
@@ -578,11 +769,25 @@ export function createLandCache(ctx, nodes, sh) {
         // another seed (or another chain of worlds of it: a check's forced land): no tile of the
         // last one is kept
         seed = next.key ?? next.seed; // 0.43.0 2.2b hook
-        for (const L of levels) {
-          L.kon.fill(0);
-          L.shown = null;
-          L.idle = false;
+        if (spare?.sets && spare.key === seed) {
+          // the second set was drawn for this chain: it takes the place of the first, no tile is drawn now
+          for (let k = 0; k < levels.length; k++) {
+            const L = levels[k];
+            exchange(L, spare.sets[k]);
+            L.soft = L.shown === null;
+            for (let i = 0; i < L.texNodes.length; i++) if (L.texNodes[i]) L.texNodes[i].value = L.rts[i].texture;
+          }
+          epoch = spare.epoch;
+        } else {
+          for (const L of levels) {
+            L.kon.fill(0);
+            L.shown = null;
+            L.idle = false;
+          }
         }
+        freeSpare();
+      } else if (spare && spare.key === seed) {
+        freeSpare();
       }
       const { cam } = frame;
       let fx = cam.lookX - cam.x;
@@ -598,29 +803,8 @@ export function createLandCache(ctx, nodes, sh) {
       const wasTarget = renderer.getRenderTarget();
       const wasClear = renderer.autoClear;
       renderer.autoClear = false;
-      queued = 0;
-      for (const L of levels) {
-        if (!L.rts) makeTargets(L);
-        // a level whose window holds every tile it needs at these octaves has nothing to do
-        // until the window moves
-        const at = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
-        if (L.idle && L.idleX === at.cx && L.idleZ === at.cz) continue;
-        L.idle = plan(L, cam, fx, fz) === 0;
-        L.idleX = L.cx;
-        L.idleZ = L.cz;
-      }
-      pending = queued;
       // the best few, drawn level by level in the order their first tile ranks
-      const chosen = pickBest();
-      for (let i = 0; i < chosen; i++) {
-        const L = best[i].L;
-        let seen = false;
-        for (let j = 0; j < i; j++) if (best[j].L === L) seen = true;
-        if (seen) continue;
-        let count = 0;
-        for (let j = i; j < chosen; j++) if (best[j].L === L) L.todo[count++] = best[j];
-        draw(L, L.todo, count);
-      }
+      work(cam, fx, fz, FILL_PER_FRAME);
       renderer.setRenderTarget(wasTarget);
       renderer.autoClear = wasClear;
       // the shading's uniforms: the camera's place in each window's texture, the shown square
@@ -663,13 +847,15 @@ export function createLandCache(ctx, nodes, sh) {
         const B = vec4(0).toVar();
         const C = vec4(0).toVar();
         const one = (L) => () => {
+          // a build that runs after the targets are freed (a theme left while a compile is in flight) reads nothing
+          if (!L.rts) return; // 0.44.0 2.1 hook
           const uv = L.off.add(rel.div(L.s * RES)).toVar();
           if (packed) {
             const t = uv.mul(RES).sub(0.5).toVar();
             const i0 = floor(t).toVar();
             const f = t.sub(i0).toVar();
             const at = (dx, dy) => {
-              const v = textureLoad(L.rts[0].texture,
+              const v = texOf(L, 0).load(
                 ivec2(int(mod(i0.x.add(dx), RES)), int(mod(i0.y.add(dy), RES))));
               const h = v.x.mul(255 * 256).add(v.y.mul(255)).div(65535).mul(H_SPAN).add(H_MIN);
               const sp = v.zw.mul(2).sub(1).toVar();
@@ -678,11 +864,11 @@ export function createLandCache(ctx, nodes, sh) {
             };
             A.assign(mix(mix(at(0, 0), at(1, 0), f.x), mix(at(0, 1), at(1, 1), f.x), f.y));
           } else {
-            A.assign(texture(L.rts[0].texture, uv).level(0));
+            A.assign(texOf(L, 0).sample(uv).level(0));
           }
           if (!all) return;
-          B.assign(texture(L.rts[1].texture, uv).level(0));
-          C.assign(texture(L.rts[2].texture, uv).level(0));
+          B.assign(texOf(L, 1).sample(uv).level(0));
+          C.assign(texOf(L, 2).sample(uv).level(0));
         };
         let chain = If(kNode.equal(0), one(levels[0]));
         for (let k = 1; k < CACHE.levels; k++) chain = chain.ElseIf(kNode.equal(k), one(levels[k]));
@@ -707,6 +893,9 @@ export function createLandCache(ctx, nodes, sh) {
       };
     },
 
+    /** The shading's texture node of level `k`'s target `i` (its value follows the set on show). */
+    tex: (k, i) => texOf(levels[k], i),
+
     /** Whether every tile the windows need is drawn (the drift's next quantum may be applied). */
     settled: () => pending === 0,
 
@@ -714,11 +903,12 @@ export function createLandCache(ctx, nodes, sh) {
     ready: () => levels[0].rts !== null,
 
     /** What the cache has done: tiles drawn, draws, levels drawn at once, frames; its memory. */
-    stats: () => ({ ...counts, bytes: cacheBytes(packed), packed }),
+    stats: () => ({ ...counts, bytes: cacheBytes(packed) * (spare?.sets ? 2 : 1), packed }),
 
     /** Drop every texture and every record of what they hold, for a lost context: the next
      * `update` makes the targets again and draws what is shown at once. */
     reset() {
+      freeSpare();
       for (const L of levels) {
         for (const rt of L.rts ?? []) rt.dispose();
         for (const q of [...(L.quads ?? []), ...(L.cellQuads ?? [])]) q.material.dispose();

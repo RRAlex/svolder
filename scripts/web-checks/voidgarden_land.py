@@ -225,7 +225,7 @@ LAND_CASES = PRELUDE + """  const names = ['sky', 'land', 'river', 'flora'];
     const before = window.__vg.logs.length;
     layers.setOff(layers.list.map((l) => l.name).filter((n) => n !== name));
     await look(name === 'flora' ? 11 : 7, name === 'flora' ? -200 : -175);
-    await gpu.renderer.compileAsync(ctx.scene, ctx.camera);
+    await gpu.compile(ctx.scene, ctx.camera);
     const px = await look(name === 'flora' ? 11 : 7, name === 'flora' ? -200 : -175);
     out.compile[name] = { lit: stat(px).lit, logged: window.__vg.logs.slice(before),
       count: layers.list.find((l) => l.name === name).object.children.map((c) => c.count ?? 0).reduce((a, b) => a + b, 0) };

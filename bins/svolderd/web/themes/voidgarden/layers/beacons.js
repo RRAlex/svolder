@@ -59,6 +59,9 @@ export const POOLS = Object.freeze({
 
 const FLAT = Object.freeze({ height: () => 0, riverX: () => 0 });
 
+/** The members of a layer not placed since its build. */
+const NONE = Object.freeze([]);
+
 /** The body shapes a kind cycles through, one step each 4-bar phrase from the member's start (0
  * crystal, 1 monolith, 2 ring, 3 lantern, 4 obelisk, 5 octahedron). */
 export const SHAPE_LISTS = Object.freeze({
@@ -114,11 +117,21 @@ export function kindsFor(name, seed, world = 0) {
 /** The world a live frame shows: the director's index, 0 for a frame with no director (a still). */
 export const worldOf = (frame) => frame?.director?.world ?? 0;
 
-/** Whether the clusters are placed anew: a new seed, a new window of cells, a new terrain or a
- * new world (which draws other kinds). `placed` holds what the last placement used. */
-export function needsPlace(placed, { seed, first, terrain, world }) {
+/** The steps the ground's ease (`ctx.land.mirror.groundEase`, 0 to 1: the grid's squash and the data's
+ * rise while a journey moves them) is read in: the clusters follow it a step at a time. */
+export const GROUND_STEPS = 32;
+
+/** The ground's ease of the terrain on `ctx` as a whole step (`GROUND_STEPS` once it is at rest). */
+export const groundKeyOf = (ctx) => Math.round((ctx.land?.mirror?.groundEase ?? 1) * GROUND_STEPS);
+
+/** Whether the clusters are placed anew: a new seed, a new window of cells, a new terrain, a new
+ * world (which draws other kinds) or a new step of the ground's ease. `placed` holds what the last
+ * placement used (`first` null: none since a build). */
+export function needsPlace(placed, {
+  seed, first, terrain, world, ground = GROUND_STEPS,
+}) {
   return seed !== placed.seed || first !== placed.first || terrain !== placed.terrain
-    || world !== placed.world;
+    || world !== placed.world || ground !== (placed.ground ?? GROUND_STEPS);
 }
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -272,14 +285,16 @@ export function placeBeacons({
 }) {
   const out = [];
   const ground = (x, z) => Math.max(terrain.height(x, z), 0);
+  // places are ranked by the settled ground, so they do not move while the ground eases; heights stand on the current one
+  const rank = terrain.rankHeight ?? terrain.height;
   const snap = (x, z, rad, r) => {
     let bx = x;
     let bz = z;
-    let bh = terrain.height(x, z);
+    let bh = rank(x, z);
     for (let k = 0; k < 5; k++) {
       const xx = x + (r() - 0.5) * rad * 2;
       const zz = z + (r() - 0.5) * rad * 2;
-      const hh = terrain.height(xx, zz);
+      const hh = rank(xx, zz);
       if (hh > bh) {
         bh = hh;
         bx = xx;
@@ -306,7 +321,7 @@ export function placeBeacons({
       let best = -1e9;
       for (let k = 0; k < 6; k++) {
         const x = c0 + side * (RV + r() * (kind === 2 ? 6 : 34));
-        const h = terrain.height(x, zc);
+        const h = rank(x, zc);
         if (h > best) {
           best = h;
           ax = x;
@@ -1261,6 +1276,7 @@ export const beaconsLayer = (ctx) => {
     state.seed = seed;
     state.first = cells[0];
     state.terrain = ctx.terrain;
+    state.ground = groundKeyOf(ctx);
     state.members = placeBeacons({
       seed, cells, terrain, kinds: state.kinds,
       near: { z: -BEACON.near, kind: state.kinds[0] },
@@ -1294,8 +1310,11 @@ export const beaconsLayer = (ctx) => {
       bodyPasses, lampPasses, beamPasses, eruptClear, sparkClear, eruptSpawn, eruptStep, sparkSpawn,
       sparkStep,
     },
-    /** A seed's start: the beacons placed, the spins and the eased mix back at their start and
-     * the particles gone, so a frame of the seed reads nothing the frames before it left. */
+    /** A seed's start: the spins and the eased mix back at their start and the particles gone, so a
+     * frame of the seed reads nothing the frames before it left. The clusters are placed by the next
+     * update, not here: the world's build runs after the layers' and puts its flight line and its
+     * ground on `ctx.terrain`, which the placement reads (placed now, they would stand on the last
+     * world's line and the ground before its hooks). */
     build(seed) {
       for (const key of ['sK', 'sN', 'sH', 'sD', 'sU']) bu[key].value = 0;
       mix6.reset();
@@ -1304,7 +1323,12 @@ export const beaconsLayer = (ctx) => {
       seenPeak.peak = 0;
       Object.assign(state, { spawnAt: -1e9, eruptsAt: 0, sparksAt: 0, pendingSpawn: false });
       state.clear = true;
-      place(seed, state.cam ?? 0, 0);
+      state.seed = seed;
+      state.world = 0;
+      state.kinds = kindsFor(state.forced ?? ASKED?.beacon ?? null, seed, 0);
+      // no window placed: `needsPlace` is true at the next update
+      state.first = null;
+      state.members = NONE;
     },
 
     /** Keep one kind (a name of `KIND_NAMES`) on, or all the world's again with null: the clusters
@@ -1340,7 +1364,9 @@ export const beaconsLayer = (ctx) => {
       // the window of cells follows the camera; a new seed or terrain places it again
       const first = cellsAt(cam.z)[0];
       const world = worldOf(frame);
-      if (needsPlace(state, { seed: frame.seed, first, terrain: ctx.terrain, world })) {
+      if (needsPlace(state, {
+        seed: frame.seed, first, terrain: ctx.terrain, world, ground: groundKeyOf(ctx),
+      })) {
         place(frame.seed ?? state.seed ?? 0, cam.z, world);
       }
       bu.kk.value = calm ? 0.3 : groove.kick;

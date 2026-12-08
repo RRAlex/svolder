@@ -970,26 +970,46 @@ that branch rather than listed here.
   bound on a jump between frames holds with a thin margin (`motion.js`).
 - [observed] **A forced reverse or top-down cut can bring the skim and chase shots close to a hillside.**
   The wall clearance can fall to about 0.9; it is to be retuned after a look run (`motion.js`).
-- [limit] **The tunnel has no cave mouth in the ground.** The approach is a rush, a lens and a dark
-  cover, and the tunnel's walls take only the flat land's sun lighting while the lamps carry the light
-  (`worlds/tunnel.js`).
+- [limit] **Leaving the tunnel has no cave mouth.** Going in flies into a mouth in a hillside; coming out
+  is the old rush, lens and dark cover, with no daylight at the exit. The tunnel's walls take only the
+  flat land's sun lighting while the lamps carry the light (`worlds/tunnel.js`, `worlds/cave-mouth.js`).
 - [observed] **The first compile of the tunnel and the first shatter can hitch once on a cold WebGPU
   start** (`worlds/tunnel.js`, `tsl/moments.js`).
-- [observed] **On a software renderer a few worlds and effects cost a quarter or more of the frame
-  rate, and a jump into another world holds a frame.** Measured on SwiftShader only, on the WebGPU
-  tier: the tunnel lens draws about 70 % fewer frames than the scene at rest, the underwater world's
-  teal look about 50 %, the mirror world and the tunnel's veins about 35 %, the underwater world and
-  the tunnel's rings about 30 %, three lenses at once about 25 %; a journey's jump holds one frame
-  0.6 to 1.5 s longer than the usual step (the dive the longest). A real GPU was not measured
-  (`worlds/underwater.js`, `worlds/mirror.js`, `worlds/tunnel.js`, `layers/lens.js`).
-- [trade-off] **Ground worlds take about two fifths of the time.** The lean may want tuning
-  (`worlds/index.js`, `vj/conductor.js`).
+- [observed] **A jump into another world still holds a frame on a software renderer.** The next world is built
+  and compiled during the approach, and almost nothing is built in the frames of the switch, so the hold is the
+  new world's first frames being drawn (its fill, atmosphere and veil). On SwiftShader, over a normal frame, the
+  switch draws 0.2 to 0.26 s longer after an approach (+208 ms), a dissolve (+261) and a glyph rise (+236), and
+  0.36 s longer after a dive (WebGPU up to +389 ms); it was 0.6 to 1.5 s in 0.43.0. A real GPU was not
+  measured (`worlds/index.js`, `vj/journey.js`).
+- [limit] **A change between two worlds of the same kind with another seed is built cold.** Sky to sky and
+  space to space are examples: such a world holds one build at a time, so nothing is prepared ahead for the
+  change and its first frame costs more. The ground's change to another ground is prepared ahead
+  (`worlds/index.js`).
+- [limit] **A drop can lose its burst of changes when the new world's own compile holds the build.** The build
+  waits (up to two seconds) for the world's compile, and the swaps the drop would have shown are lost with it;
+  a flash's white can be over before the new world shows (`scene-wire.js`, `layers/objects.js`).
 - [observed] **A pillar beam's base can float up to 50 units off its crystal in loud music**
   (`layers/beacon-kinds.js`).
+- [observed] **In the sky world a piece of the fill can stand off the sea far ahead for a moment.** Past
+  the sea's reach the canyon fades and the sea draws flat, but a floor piece placed there stands on the
+  canyon's floor or walls, up to 26 units off, until the reach eases out over it (at most 50 units a
+  second). Over 24 minutes of flight: 14 pieces at 20 units a second, all 200 units ahead or more, and 35
+  at 35 units a second (`worlds/sky.js`, `worlds/fill-kit.js`).
 - [trade-off] **The surprise numbers are first values.** How often moments, hits, swaps and rare specials
   fire is set in `TUNING` and is to be tuned after longer look runs; the drift's blur, the speckle on the
   wire look and after a freeze jolt, the portal and fold glow, the title's size and forms, the feel of
   stutter and rewind and the blackout beacons are still to be judged by eye (`vj/surprise.js`).
+- [observed] **On WebGL2 a lens draws through the full picture.** Only WebGPU compiles a lens set as a small
+  picture of its own; WebGL2 draws every lens through the full composite, which on SwiftShader reads 22 to 79 %
+  fewer frames a second than the plain scene once it has settled (the first renders after a page loads draw the
+  full picture), against 0 to +64 % on WebGPU (`tsl/post.js`, `layers/lens.js`).
+- [observed] **A new lens set draws the full picture until its own compiles.** The director names the next pick a
+  bar early and prepares it, but about one pick in eight is not the one named (the pick reads the energy as it is
+  at the pick), and a section that begins on the pick's own bar misses that bar's prediction; those picks draw
+  the full picture for a moment on WebGPU (`layers/lens.js`, `layers/post.js`).
+- [trade-off] **The phone's first compile is about a tenth longer than in 0.43.0, and its first draw later.** The
+  first compile is about 1.75 s against 1.55 to 1.65 s, and the first draw 430 to 460 ms against 330 to 380 ms,
+  on a 390 x 844 phone at DPR 3 on SwiftShader (`gpu.js`, `scene-wire.js`).
 
 ### GNOME indicator
 

@@ -144,9 +144,29 @@ ok('the_hooks_are_real_nodes_set_once_and_the_same_each_build', () => {
     assert.ok(placed.isNode, 'the vertex hook returns a node');
     const lit = colour(S.vec4(0.2, 0.3, 0.4, 1));
     assert.ok(lit.isNode, 'the colour hook returns a node');
-    rt.build(9);
+    // the data world's colour hook is its fill's pair on show (the visit's first pair, made once for the pair): the same
+    // function for the same pair, which another seed may start on or not
+    // 0.44.0 4.5 hook: data's colour hook is its first pair's, so another seed that starts on the same pair is looked for
+    let other = 9;
+    if (kind === 'data') {
+      const first = ctx.fill.initialPair('data', 7);
+      const [fa, fb] = [first.a, first.b];
+      for (other = 8; other < 400; other++) {
+        const p = ctx.fill.initialPair('data', other);
+        if (p.a === fa && p.b === fb) break;
+      }
+      assert.ok(other < 400, 'a second seed starts on the same pair');
+    }
+    rt.build(other);
     assert.equal(ctx.world.vertex, vertex, 'the same function for another seed');
-    assert.equal(ctx.world.colour, colour);
+    // 0.44.0 4.4 hook: the grid's colour hook is one per pair of fill surfaces (a seed's first run), so seed 7 again;
+    // 0.44.0 4.5 hook: data's is its first pair's, so the seed above starts on the same pair
+    if (kind === 'grid') {
+      rt.build(7);
+      assert.equal(ctx.world.colour, colour, 'the same pair, the same function');
+    } else {
+      assert.equal(ctx.world.colour, colour, kind === 'data' ? 'the same pair, the same function' : 'the same function for another seed');
+    }
     rt.select('ground');
     assert.equal(ctx.world.vertex, IDENTITY);
     assert.equal(ctx.scene.children.length, 0, 'a world left leaves nothing in the scene');

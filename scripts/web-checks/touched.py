@@ -63,9 +63,9 @@ HARNESS = (CHECKS + 'common.py',)
 # files of the gate itself: no mapping vouches for them, the full gate does
 GATE = tuple(CHECKS + n for n in ('run-all.sh', 'fingerprint.py', 'gate_cache.sh', 'lockwait.sh',
                                   'gate_wait.sh'))
-# files here that no check reads and no check can be affected by
+# files here that no check reads and no check can be affected by (the vg probes are measuring tools)
 QUIET = re.compile(r'(^|/)(touched\.py|load-map\.json|[^/]*\.md|mutate_[^/]*|mutants\.sh|'
-                   r'mutpool\.py|snippets\.py|node-list\.py)$')
+                   r'mutpool\.py|snippets\.py|node-list\.py|vg_(?:jump_|phone_)?probe\.py)$')
 # a string literal naming a file; a literal ending in the web dir or the root is a base
 PATH = re.compile(r'''['"`]([\w./${}-]*\.(?:m?js|json|css|svg|rs|html|png|woff2?))['"`]''')
 WORD = re.compile(r"['\"]([\w-]{2,40})['\"]")
@@ -480,6 +480,8 @@ entries+=("solo-chromium|solo.py|" "pre|pre.py|")
     got, warn = after(CHECKS + 'mystery.txt')
     assert got == everything and any('mystery.txt' in w for w in warn), (got, warn)
     assert after(CHECKS + 'README.md') == ([], []), 'a note is not unmapped'
+    for probe in ('vg_probe.py', 'vg_jump_probe.py', 'vg_phone_probe.py'):
+        assert after(CHECKS + probe) == ([], []), f'{probe} is a tool, not a check'
     got, _ = after(CHECKS + 'common.py')
     assert not any(g.startswith('node') for g in got) and 'solo-chromium' in got and 'pre' in got, got
     # refresh writes what the records say and keeps the rest

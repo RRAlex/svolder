@@ -17,20 +17,34 @@
 // water and bioluminescent flecks flash on the beat events; both are the world's own sprites (they exist while the world
 // shows and follow the budget's `wfx`), their light a few uniforms the module writes in place.
 //
-// The land's hooks are the seabed (`vertex`) and the water's colour (`colour`); the post hook is set at the first frame
-// when `wfx` says so (the plain render otherwise: the body does not depend on `wfx`). The kelp is the world's own
+// The fill (worlds/fill/underwater.js) gives the seabed six surfaces that change along the flight (sand, rock, coral, ice,
+// the abyss, the waterline): the land's colour hook is the pair on show's blend, seen through the water (a hook for each pair,
+// made once by the kit), and three camera-level amounts follow the run (the kit's `surface`): the ice sheet over the camera
+// (the surface plane's), the dark of the abyss (the deep colour, the surface's light and the background) and the view cut at
+// the waterline (the haze pass's air, only while `wfx` allows it). The amounts ease toward what the run says.
+//
+// The land's hooks are the seabed (`vertex`) and the water's colour (`colour`); the post hook is set at the build when
+// the last visit's `wfx` allowed it (the first visit counts as allowed) and the first frame corrects it when `wfx` says
+// otherwise (the plain render without it: the body does not depend on `wfx`). The kelp is the world's own
 // (glowing strands in a window of rows that follows the camera) and replaces the trees: the flora layer is hidden.
 
 import {
-  DIVE_DEPTH, DIVE_RAMP, FLECKS, JELLY, SURFACE_RISE, WATER_DEEP, bubblePosition, createHazeHook, createKelpWindow, fleckPosition,
-  jellyPosition, kelpPosition, seabedNode, setWater, surfaceMaterial, waterBag, waterColour, KELP,
+  ABYSS_DIM, DIVE_DEPTH, DIVE_RAMP, FLECKS, JELLY, SURFACE_RISE, WATER_DEEP, bubblePosition, createHazeHook, createKelpWindow,
+  fleckPosition, jellyPosition, kelpPosition, seabedNode, seabedY, setWater, surfaceMaterial, waterBag, waterColour, KELP,
 } from '../tsl/underwater.js';
+import {
+  ABYSS, ICE, WATERLINE, iceCover, waterColourWith,
+} from '../tsl/underwater-fill.js';
 import { frameLevel } from '../layers/marks.js';
+import fill from './fill/underwater.js';
+import { blendSurfaces } from './fill-kit.js';
 import {
   MOOD_NAMES, WATER_MOODS, askedWord, linearOf, palOf, pickOf, waterLook,
 } from './looks.js';
 
 const smooth = (k) => k * k * (3 - 2 * k);
+/** The share of the surface `k` in the run `s` (`{ a, b, mix }`: this run's surface, the next one's, the blend): 0 to 1. */
+const shareOf = (s, k) => (s ? (s.a === k ? 1 - s.mix : 0) + (s.b === k ? s.mix : 0) : 0);
 const BUBBLES = 240;
 export const SURFACE_SIZE = 460;
 
@@ -48,17 +62,24 @@ export const createUnderwater = () => {
   let post = null;
   let wfx = null;
   let applied = false;
+  let identity = null; // the post slot as the runtime reset it (worlds/index.js imports this module, so it cannot import IDENTITY)
   const hooks = {};
   // the visit's mood (picked at its first frame, from the seed and the palette then), the colours it made
   const visit = {
-    mood: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], extras: null, beat: 0, last: null,
+    mood: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], deep: [0, 0, 0], extras: null, beat: 0, last: null,
+    // the camera-level amounts of the fill's surfaces, eased; the share of the deep colour the background keeps
+    ice: 0, abyss: 0, split: 0, keep: 1, first: true,
   };
+  /** The land's colour hook for the pair (a, b): its blend of the two surfaces seen through the water (one function for each
+   * pair, made once by the kit's table). */
+  const pairColour = (c, a, b) => c.fill.hookFor(`underwater:${a}:${b}`,
+    () => waterColourWith(c, (uvw) => blendSurfaces(c, fill, { a, b }, uvw)));
   /** What a build made, so `dispose` frees exactly it. */
   const dispose = (ctx) => {
     if (!parts) return;
     for (const o of parts.objects) {
       ctx.scene.remove(o);
-      o.geometry?.dispose?.();
+      if (!o.isSprite) o.geometry?.dispose?.(); // a sprite's geometry is three's, shared by every sprite // 0.44.0 1.4 hook
       o.material?.dispose?.();
     }
     if (parts.background) ctx.scene.background.copy(parts.background);
@@ -82,7 +103,29 @@ export const createUnderwater = () => {
     setWater(bag, 'fleck', linearOf(l.fleck, visit.rgb));
     setWater(bag, 'absorb', l.absorb);
     linearOf(l.deep, visit.rgb);
-    ctx.scene.background?.set?.(visit.rgb[0], visit.rgb[1], visit.rgb[2]);
+    visit.deep[0] = visit.rgb[0];
+    visit.deep[1] = visit.rgb[1];
+    visit.deep[2] = visit.rgb[2];
+    ctx.scene.background?.set?.(visit.rgb[0] * visit.keep, visit.rgb[1] * visit.keep, visit.rgb[2] * visit.keep);
+  };
+  /** The camera-level amounts of the run on show (ice, abyss, waterline) eased toward what the kit's `surface` says (the first
+   * step of a visit, and a step with no time, take it), written into the bag; the background keeps the deep colour's share. */
+  const amounts = (ctx, frame, bag) => {
+    // a world made ahead (a scratch stage) reads no run: the kit's is the world on show's
+    const s = ctx.live === true ? null : ctx.fill?.surface;
+    const ease = visit.first || !frame.dt ? 1 : 1 - Math.exp(-Math.min(0.25, frame.dt) * 2.5);
+    visit.ice += (shareOf(s, ICE) - visit.ice) * ease;
+    visit.abyss += (shareOf(s, ABYSS) - visit.abyss) * ease;
+    visit.split += (shareOf(s, WATERLINE) - visit.split) * ease;
+    visit.first = false;
+    bag.amount.ice.value = visit.ice;
+    bag.amount.abyss.value = visit.abyss;
+    bag.amount.split.value = visit.split;
+    const keep = 1 - ABYSS_DIM * visit.abyss;
+    if (Math.abs(keep - visit.keep) > 0.002) {
+      visit.keep = keep;
+      ctx.scene.background?.set?.(visit.deep[0] * keep, visit.deep[1] * keep, visit.deep[2] * keep);
+    }
   };
   /** The mood (picked once for the visit) and its colours for the palette now: written into the water's uniforms when the
    * pair changes; the beats' flash from the events, falling away between them. */
@@ -107,6 +150,7 @@ export const createUnderwater = () => {
     }
     if (level === 0 || wfx === false) visit.beat = 0;
     bag.beat.value = visit.beat;
+    amounts(ctx, frame, bag);
     if (visit.extras && wfx !== null) for (const o of visit.extras) o.visible = wfx;
   };
 
@@ -114,7 +158,13 @@ export const createUnderwater = () => {
     name: 'underwater',
     off: Object.freeze(['sky', 'river', 'flora']),
     journey: Object.freeze({ from: 'ground', kind: 'dive' }),
-    flight: (terrain) => ({ flightX: (z) => (terrain.ground?.flightX ?? terrain.riverX)(z), flightY: () => -1.5 }), // 0.43.0 2.2a hook
+    fill,
+    // the seabed's top at a place: the fill's pieces stand on it (the journey's camera stays over the land, which is never lower)
+    flight: (terrain) => ({
+      flightX: (z) => (terrain.ground?.flightX ?? terrain.riverX)(z), // 0.43.0 2.2a hook
+      flightY: () => -1.5,
+      floorAt: (x, z) => seabedY(terrain.height(x, z, 4)),
+    }),
     build(ctx, seed) {
       dispose(ctx);
       const { T, S, lib, sprites, u } = ctx;
@@ -122,11 +172,19 @@ export const createUnderwater = () => {
       hooks.colour ??= (c) => waterColour(ctx.S, ctx.u, c);
       hooks.post ??= createHazeHook(ctx.S, ctx.u);
       post = hooks.post;
+      identity = ctx.world.post;
       ctx.world.vertex = hooks.vertex;
-      ctx.world.colour = hooks.colour;
+      if (ctx.fill?.uniforms) {
+        // the visit starts on the schedule's first pair (a forced surface: that one), the kit wires each next pair
+        const first = ctx.fill.initialPair('underwater', seed);
+        ctx.world.colour = pairColour(ctx, first.a, first.b);
+        ctx.world.fillWire = { colour: (a, b) => pairColour(ctx, a, b) };
+      } else {
+        ctx.world.colour = hooks.colour;
+      }
       const objects = [];
       // the surface from below, hung over the camera
-      const surface = new T.Mesh(new T.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE), surfaceMaterial(T, S, u));
+      const surface = new T.Mesh(new T.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE), surfaceMaterial(T, S, u, iceCover(ctx)));
       surface.rotation.x = Math.PI / 2;
       surface.frustumCulled = false;
       objects.push(surface);
@@ -193,13 +251,23 @@ export const createUnderwater = () => {
         line: (z) => terrain.flightX(z),
       };
       wfx = null;
-      applied = false;
+      // the haze is in force from the build unless the last visit gave `wfx` up, so the first frame rarely swaps it
+      applied = hooks.wfx !== false;
+      if (applied) ctx.world.post = post;
       visit.mood = -1;
       visit.key0 = '';
       visit.key1 = '';
       visit.beat = 0;
       visit.last = null;
+      visit.ice = 0;
+      visit.abyss = 0;
+      visit.split = 0;
+      visit.keep = 1;
+      visit.first = true;
       setWater(bag, 'deep', linearOf(WATER_DEEP, visit.rgb));
+      visit.deep[0] = WATER_DEEP[0];
+      visit.deep[1] = WATER_DEEP[1];
+      visit.deep[2] = WATER_DEEP[2];
     },
     /** For the checks: the visit's mood and colours. */
     probe: () => ({ mood: visit.mood, name: WATER_MOODS[visit.mood]?.name ?? null, look: visit.look }),
@@ -210,9 +278,11 @@ export const createUnderwater = () => {
       const c = frame.cam;
       parts.surface.position.set(c.x, c.y + SURFACE_RISE, c.z);
       if (parts.window.update(c.z, parts.seed, parts.height, parts.line)) ctx.lib.upload(parts.buffer, parts.window.sprites);
-      if (wfx && !applied) {
-        applied = true;
-        ctx.world.post = post;
+      hooks.wfx = wfx;
+      if (wfx !== applied) {
+        applied = wfx;
+        const hook = wfx ? post : identity;
+        ctx.world.post = ctx.atmo ? ctx.atmo.compose(hook) : hook;
         ctx.chain?.applyWorld?.();
       }
     },

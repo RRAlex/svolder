@@ -21,7 +21,8 @@
 // the director's state and the step's events (the VJ pushes its own `vj-*` events into them), the
 // Motion level (1 / 0.5 / 0), what the budget affords (`drift`: 1 / 0.5 / 0; `vjfx`: whether the heavy
 // frame moments may run; `wfx` is the worlds' own effects, which never gate a world change) and the director's world change without the fade (`cover` 'warp', 'drift' or 'journey'; `kind` the world kind to
-// show when the debug word forces one).
+// show when the debug word forces one). `input.cover` (0.44.0 1.5 hook) is true while a drawable cover is in hand:
+// the cover lens is offered (a `vj-cover-lens` event `{ effect, bars }`) only then.
 //
 // What it spends, and when (the numbers are `TUNING`'s, vj/surprise.js):
 //   a drop       a world change (a journey when the two worlds have one, else a warp or a drift) when a
@@ -39,6 +40,8 @@
 //   a track       `titleChance` of the tracks (one draw from the seed) get one `vj-title`, on the first
 //                 downbeat in a break or groove 30 s in; never at Still or reduced motion
 //   a new track  while its fade is out, a jump to the freshest of the track's first 4 worlds
+//   a downbeat   the world the next change goes to is chosen and announced: `vj-prepare { kind, seed }` (`kind` null: let it go),
+//                a journey announces its world at its start, a cut (warp or drift) waits until its world was announced a bar before
 // A hit lasts its `HIT_SPEC` length in beats (tsl/hits.js; a plug to the next downbeat), the `inverse` and `blackout`
 // moments a bar; no `blackout` in a world that hides the beacons (it keeps only their light). A moment, a hit and a
 // warp are one each at a time; no moment runs during a drift or a journey,
@@ -52,6 +55,8 @@ import { CATEGORIES } from './categories.js';
 import { createGrammar } from './grammar.js';
 import { createMemory } from './memory.js';
 import { kindFitsWorld } from '../layers/objects-plan.js'; // 0.43.0 R.2b-fix hook
+import { COVER_EFFECTS, COVER_GAP_S } from '../layers/cover-effects.js'; // 0.44.0 1.5 hook
+import { createCentreCue } from '../layers/centre.js'; // 0.44.0 3.1 hook
 import {
   HEAVY, HITS, JERKY, MOMENTS, RARE, WARPS, createV, neutral,
 } from './state.js';
@@ -59,6 +64,7 @@ import {
   FLASH, FREEZE, HIT_SPEC, flashLength,
 } from '../tsl/hits.js';
 import { createSurprise, TUNING } from './surprise.js';
+
 import { hashStr, mulberry } from '../rng.js';
 import { createMood, MOODS } from '../layers/sky.js';
 import { MODULES, journeyBetween, kindWeights } from '../worlds/index.js';
@@ -66,6 +72,9 @@ import { JOURNEYS, createJourney } from './journey.js';
 import { ARCHETYPES, LANDS, createTerrain, wetLine } from '../layers/land.js'; // 0.43.0 2.2a hook (wetLine)
 import { FLORA } from '../layers/flora-kinds.js';
 import { WATER, waterIndexOf } from '../layers/water-kinds.js'; // 0.43.0 2.4 hook
+
+/** The director's pending-drop warning, seconds (director.js `SECTION.PENDING_S`: a case holds the two equal). */
+export const PENDING_S = 3.5; // 0.44.0 5.1 hook
 
 export { TUNING };
 
@@ -158,6 +167,11 @@ export function createVj({
   let expectSeed = null;
   let trackFadePrev = false;
   let owed = null;
+  // the world the next cut or journey goes to, chosen on a downbeat and prepared then: a cut waits a bar for it
+  let releaseDue = false;
+  const ahead = {
+    on: false, index: 0, kind: '', seed: 0, world: -1, part: '', bar: 0,
+  };
   // a forced journey's hops still to run (filled at its pick, emptied in place)
   const chain = [];
   let owedCover = 'warp';
@@ -171,6 +185,18 @@ export function createVj({
   const surpriseIn = { values: null, groove: null, level: 1 };
   const grammarIn = { director: null, values: null, events: null };
   let nextSwapBar = 0;
+  // 0.44.0 5.1 hook: the one hit roll of a drop is made when its pending drop is a bar from landing (`dropHitOwed`: the
+  // roll passed and the drop picks its hit; `dropHitAt`: the clock of the roll, a roll older than the pending warning
+  // (+ 1 s) is not the drop's)
+  let preDropSeen = false;
+  let dropHitOwed = false;
+  let dropHitAt = -99;
+  // 0.44.0 1.5 hook: the cover lens's offers (a stream of their own, so no other pick moves) and the time of the last one
+  let coverRng = mulberry(hashStr(`vj-cover:${seed}`)); // 0.44.0 1.5 hook
+  let coverAt = 30 - COVER_GAP_S; // 0.44.0 1.5 hook
+  const centreCue = createCentreCue(); // 0.44.0 3.1 hook
+  const centreOwed = { name: null, at: 0 }; // 0.44.0 3.1 hook
+  let centreRng = mulberry(hashStr(`vj-centre:${seed}`)); // 0.44.0 3.1 hook (the swap's flash draws here, so no other pick moves)
   let momentDue = -1;
   let warpDue = -1;
   let momentRng = mulberry(hashStr(`vj-moment:${seed}`));
@@ -224,8 +250,14 @@ export function createVj({
 
   /** Whether the level and the budget allow a moment, hit or warp of this kind (and the world on show: a blackout
    * keeps only the beacons' light, so not where the world hides them). */
-  const allowed = (item, input, heavy) => {
+  const allowed = (item, input, heavy, at = null) => {
     if (input.level < 1 && JERKY.includes(item)) return false;
+    // 0.44.0 5.1 hook: where a hit may be picked (`HIT_SPEC[kind].when`: any, drop, pre-drop; `at`: drop, section, pre)
+    if (at !== null) {
+      const when = HIT_SPEC[item]?.when ?? 'any';
+      if (at === 'pool') return when === 'any' || when === 'drop' || when === 'pre-drop';
+      if (at === 'pre' ? when !== 'pre-drop' : when === 'pre-drop' || (when === 'drop' && at !== 'drop')) return false;
+    }
     if (item === 'blackout' && hidesBeacons(kindHere(input.director))) return false;
     if (heavy && !input.afford.vjfx && HEAVY.includes(item)) return false;
     return !(item === 'drift' && !(input.afford.drift > 0));
@@ -275,13 +307,14 @@ export function createVj({
     input.events.push({ type: 'vj-moment', kind });
   }
 
-  function startHit(kind, d, input, dur = 0) {
+  function startHit(kind, d, input, dur = 0, draw = rng) { // 0.44.0 3.1 hook (draw: the stream the seed comes from)
     const h = V.hit;
     const bs = barS(d);
     h.kind = kind;
     h.age = 0;
     h.k = lk(input);
-    h.seed = Math.floor(rng() * 1e6);
+    h.seed = Math.floor(draw() * 1e6); // 0.44.0 3.1 hook
+    h.hold = kind === 'camflash' && input.afford.vjfx === true && input.level >= 1; // 0.44.0 5.4 hook (the camera flash holds its frame only where the budget affords it)
     if (dur > 0) {
       h.dur = dur;
     } else if (kind === 'plug') {
@@ -341,6 +374,47 @@ export function createVj({
     own.memory.see('world:kind', kind, wall);
   }
 
+  /** Let go of the world prepared ahead (`release`: the host frees what it built for it). */
+  function clearAhead(input, release) {
+    if (!ahead.on) return;
+    ahead.on = false;
+    if (release) input.events.push({ type: 'vj-prepare', kind: null, seed: 0 });
+  }
+
+  /** Ask the host to prepare world `index` of the director's set (shown as `kind`: the debug word's, else its own). */
+  function prepareWorld(d, index, kind, input) {
+    const at = worldAt(d, index);
+    input.events.push({ type: 'vj-prepare', kind: kind ?? at.kind, seed: at.seed });
+  }
+
+  /** On a downbeat: choose the world the next cut or journey goes to (the freshest of the next worlds for the part the
+   * music is heading to: a build heads for its drop) and have the host prepare it; a pick that stands stays and keeps
+   * its bar, a new one starts over. */
+  function planAhead(d, input) {
+    if (owed !== null || own.force?.journey) return; // a change (or a forced journey's announce) owns the world the host holds
+    if (d.fadeDir !== 0 || d.fade < 1) {
+      clearAhead(input, true);
+      return;
+    }
+    const part = V.part === 'build' ? 'drop' : V.part;
+    // the pick of a visit stands until the music turns to a drop or leaves one (a new pick lets go of the world held, and a world
+    // pair that flip-flops would build and free one each time)
+    if (ahead.on && ahead.world === d.world && (ahead.part === part || (part !== 'drop' && ahead.part !== 'drop'))) return;
+    const index = freshestWorld(d, d.world + 1, NEXT_WORLDS, part);
+    if (!(ahead.on && ahead.world === d.world && ahead.index === index)) {
+      ahead.on = true;
+      ahead.index = index;
+      ahead.world = d.world;
+      ahead.bar = barNow;
+      ahead.kind = '';
+      prepareWorld(d, index, null, input);
+    }
+    ahead.part = part;
+  }
+
+  /** Whether the world prepared ahead was prepared a bar ago or more, for the director's world on show. */
+  const aheadReady = (d) => ahead.on && ahead.world === d.world && barNow > ahead.bar;
+
   function startWarp(kind, d, input, index) {
     const w = V.warp;
     const bs = barS(d);
@@ -377,7 +451,7 @@ export function createVj({
 
   /** A journey from `from` to `to` (world kinds; the move is `journeyBetween`'s) ending in world `index`, shown as
    * `kind` when the debug word forces one: the world changes in its middle. */
-  function startJourney(index, from, to, kind, input) {
+  function startJourney(index, from, to, kind, input, d) {
     const j = V.journey;
     const move = journeyBetween(from, to);
     j.kind = move.kind;
@@ -389,6 +463,8 @@ export function createVj({
     j.switched = false;
     j.reverse = move.reverse;
     run.reset();
+    prepareWorld(d, index, kind, input);
+    if (ahead.on && ahead.index !== index) ahead.on = false; // the host holds this world's now
     owed = index;
     owedCover = 'journey';
     owedKind = kind;
@@ -421,6 +497,7 @@ export function createVj({
       const at = worldAt(d, index);
       expectSeed = at.seed;
       input.jump(index, owedCover, kind);
+      ahead.on = false; // the world the host held ahead is the one on show now (or was let go at the jump)
       seeWorld(expectSeed, kind ?? at.kind);
       shownKind = forcedWorld ?? kind ?? at.kind; // 0.43.0 R.2b-fix hook: the swing's object swap suits the new world
     }
@@ -453,14 +530,21 @@ export function createVj({
     rng = mulberry(hashStr(`vj:${seedNow}`));
     track.maxDrop = -1;
     track.drops = 0;
+    dropHitOwed = false; // a new track holds no roll of the track before
+    dropHitAt = -99;
     track.titled = false;
     track.startedAt = clock;
     track.seed = seedNow;
     track.wants = null;
     for (const k of Object.keys(picks)) delete picks[k];
     nextSwapBar = 0;
+    coverRng = mulberry(hashStr(`vj-cover:${seedNow}`)); // 0.44.0 1.5 hook
+    centreRng = mulberry(hashStr(`vj-centre:${seedNow}`)); // 0.44.0 3.1 hook
+    coverAt = Math.max(coverAt, clock + 30 - COVER_GAP_S); // 0.44.0 1.5 hook (the gap runs on across tracks)
     owed = null;
     swing.count = 0;
+    if (ahead.on) releaseDue = true; // the host is told at the next step
+    ahead.on = false;
     endAll();
     seeWorld(seedNow, kind);
   }
@@ -487,6 +571,44 @@ export function createVj({
     lastSwap[cat] = barNow;
   }
 
+  /** The cover lens, offered to the lens layer (layers/cover-lens.js) as a lens swap: only with a cover in hand (`input.cover`),
+   * at Full, outside a build, with nothing else big on, at most once every `COVER_GAP_S`, the effect the freshest of the
+   * three, held two to four bars. Draws come from a stream of its own. */
+  // 0.44.0 1.5 hook: offerCover, the whole function
+  function offerCover(input, part, density) {
+    if (input.cover !== true || input.level < 1 || clock - coverAt < COVER_GAP_S) return;
+    if (part === 'build' || part === 'newtrack') return;
+    if (V.moment.kind || V.warp.kind || V.journey.kind || V.drift.on) return;
+    if (coverRng() >= 0.15 + 0.2 * density) return;
+    const ranked = rank('cover-lens', COVER_EFFECTS);
+    const effect = own.memory.pick('cover-lens', ranked, wall);
+    own.memory.see('cover-lens', effect, wall);
+    coverAt = clock;
+    input.events.push({ type: 'vj-cover-lens', effect, bars: 2 + Math.floor(coverRng() * 3) });
+  }
+
+  /** The centre piece's swap and warm-up (layers/centre.js `createCentreCue`): the kind the next section shows is announced
+   * a bar ahead (`vj-centre-warm`), and a swap goes out (`vj-centre`) on a downbeat under a white flash, at its peak;
+   * under a warp, a journey or another hit it goes out at once, and with no motion (silent, Still, a gap) or under forced
+   * words at once with no flash. The flash spends no token. `input.centre` (the debug word's kind) silences the cue. */
+  // 0.44.0 3.1 hook: centreStep, the whole function
+  function centreStep(d, input, down, motion) {
+    if (centreOwed.name !== null && (V.hit.kind !== 'white' || V.hit.age >= centreOwed.at)) {
+      input.events.push({ type: 'vj-centre', name: centreOwed.name });
+      centreOwed.name = null;
+    }
+    const c = centreCue.step(d.seed, d.sections ?? 0, shownKind, down, input.centre ?? null);
+    if (c.warm !== undefined) input.events.push({ type: 'vj-centre-warm', name: c.warm });
+    if (c.swap === undefined) return;
+    if (!motion || own.force || V.hit.kind || V.warp.kind || V.journey.kind) {
+      input.events.push({ type: 'vj-centre', name: c.swap });
+      return;
+    }
+    startHit('white', d, input, 0, centreRng);
+    centreOwed.name = c.swap;
+    centreOwed.at = 0.08 * V.hit.dur;
+  }
+
   /** The least recently swapped category (the seeded order breaks ties). */
   function leastRecent() {
     const order = rank('swapcat', SWAP_CATS);
@@ -495,20 +617,54 @@ export function createVj({
     return best;
   }
 
-  function maybeHit(d, input) {
+  function maybeHit(d, input, at = 'section') {
     if (V.hit.kind || own.force?.hit || !surprise.can(TUNING.cost.hit, 'hit')) return;
-    const kind = choose('hit', HITS, (item) => allowed(item, input, false));
+    const kind = choose('hit', HITS, (item) => allowed(item, input, false, at));
     if (!kind) return;
     surprise.spend('hit', TUNING.cost.hit);
     startHit(kind, d, input);
+  }
+
+  /** The drop's one hit roll, made a bar before a pending drop lands. When it passes, the freshest kind a drop may show is
+   * looked at (nothing is seen yet): a pre-drop kind starts now and is the drop's hit; otherwise the drop owes a hit, picked
+   * fresh-first at the drop with no roll of its own. */
+  function rollDropHit(d, input) {
+    dropHitOwed = false;
+    dropHitAt = clock;
+    if (rng() >= TUNING.dropHit || V.hit.kind || own.force?.hit || !surprise.can(TUNING.cost.hit, 'hit')) return;
+    const pool = rank('hit', HITS).filter((x) => !RARE.hit.includes(x) && allowed(x, input, false, 'pool'));
+    if (!pool.length) return;
+    const first = own.memory.pick('hit', pool, wall);
+    if (HIT_SPEC[first]?.when === 'pre-drop') {
+      own.memory.see('hit', first, wall);
+      surprise.spend('hit', TUNING.cost.hit);
+      startHit(first, d, input);
+    } else {
+      dropHitOwed = true;
+    }
+  }
+
+  /** The drop's hit: the one its pre point owes, or (a drop with no pending phase before it) a roll of its own. */
+  function dropHitNow(d, input) {
+    const rolled = clock - dropHitAt <= PENDING_S + 1;
+    const owed = dropHitOwed;
+    dropHitOwed = false;
+    dropHitAt = -99;
+    if (rolled) {
+      if (owed) maybeHit(d, input, 'drop');
+      return;
+    }
+    if (rng() < TUNING.dropHit) maybeHit(d, input, 'drop');
   }
 
   function maybeWarp(d, input) {
     if (own.force?.warp || own.force?.journey || V.warp.kind || V.journey.kind || V.moment.kind
       || d.fadeDir !== 0 || d.fade < 1) return false;
     if (!surprise.can(TUNING.cost.warp, 'warp')) return false;
+    // a world change waits for the world prepared a bar ago: nothing is built or compiled on the switch frame
+    if (!aheadReady(d)) return false;
     // the world to go to decides the way: a journey when the two have one
-    const index = freshestWorld(d, d.world + 1, NEXT_WORLDS);
+    const index = ahead.index;
     const from = kindHere(d);
     const to = worldAt(d, index).kind;
     // 0.43.0 2.2a hook: a dive needs water under the ground's line (the ground's seed: here, else the next world's)
@@ -516,7 +672,7 @@ export function createVj({
     // Calm reaches the flip's world by a covered change: a full turn of the picture is not a calm move
     if (way && !(input.level < 1 && way.kind === 'flip')) { // 0.43.0 2.6 hook
       surprise.spend('warp', TUNING.cost.warp);
-      startJourney(index, from, to, null, input);
+      startJourney(index, from, to, null, input, d);
       return true;
     }
     const hitFree = !V.hit.kind;
@@ -537,7 +693,8 @@ export function createVj({
     swing.big = big;
     // the world it changes to shows the swing: it waits for the switch (performOwed)
     if (!world) swingNow(input);
-    if (motion && !world && rng() < TUNING.dropHit) maybeHit(d, input);
+    if (motion && !world) dropHitNow(d, input);
+    else dropHitOwed = false;
   }
 
   /** The kind a journey leads into `kind` from (the ground has none). */
@@ -569,9 +726,24 @@ export function createVj({
     const here = kindHere(d);
     const hops = here === owner.name ? [{ from: owner.name, to: owner.journey.from }] : routeTo(here, owner.name);
     if (!hops.length) return;
+    // the world it leads into is announced a bar before the journey starts, as a cut's is
+    const first = hops[0].to;
+    const index = d.world + 1;
+    const announced = ahead.on && ahead.world === d.world && ahead.index === index && ahead.kind === first;
+    if (!announced) {
+      ahead.on = true;
+      ahead.index = index;
+      ahead.kind = first;
+      ahead.world = d.world;
+      ahead.bar = barNow;
+      ahead.part = '';
+      prepareWorld(d, index, first, input);
+      return;
+    }
+    if (barNow <= ahead.bar) return;
     chain.length = 0;
     for (let i = 1; i < hops.length; i++) chain.push(hops[i]);
-    startJourney(d.world + 1, hops[0].from, hops[0].to, hops[0].to, input);
+    startJourney(index, hops[0].from, hops[0].to, hops[0].to, input, d);
   }
 
   function forcedStep(d, input) {
@@ -582,7 +754,7 @@ export function createVj({
     if (f.hit && !V.hit.kind && barNow >= forced.hit && !calmHeld(f.hit)) startHit(f.hit, d, input);
     if (f.warp && free() && !V.hit.kind && barNow >= forced.warp && d.fadeDir === 0
       && !(f.warp === 'drift' && !(input.afford.drift > 0))) {
-      startWarp(f.warp, d, input, freshestWorld(d, d.world + 1, NEXT_WORLDS));
+      if (aheadReady(d)) startWarp(f.warp, d, input, ahead.index);
     }
     if (f.journey && free() && barNow >= forced.journey && d.fadeDir === 0) forceJourney(f.journey, d, input);
     if (f.title && !forced.title) {
@@ -612,7 +784,9 @@ export function createVj({
         forced.hit = barNow + FORCE_WAIT_BARS;
       }
     }
-    if (V.warp.kind) {
+    // a change waiting for its world to compile holds the effect that covers it (its cover stays at its peak)
+    const held = input.holdBuild === true; // 0.44.0 1.4 hook
+    if (V.warp.kind && !held) {
       V.warp.age += sdt;
       if (!V.warp.switched && V.warp.age >= V.warp.switchAt) performOwed(d, input);
       // a drift that snaps ends in the moments' downbeat window; one that eases ends at its length
@@ -628,7 +802,7 @@ export function createVj({
         forced.warp = barNow + FORCE_WAIT_BARS;
       }
     }
-    if (V.journey.kind) {
+    if (V.journey.kind && !held) {
       const j = V.journey;
       runIn.from = j.from;
       runIn.to = j.to;
@@ -642,7 +816,7 @@ export function createVj({
         clearJourney();
         forced.journey = barNow + FORCE_WAIT_BARS;
         const next = chain.shift();
-        if (next && d.fadeDir === 0) startJourney(d.world + 1, next.from, next.to, next.to, input);
+        if (next && d.fadeDir === 0) startJourney(d.world + 1, next.from, next.to, next.to, input, d);
         else chain.length = 0;
       }
     }
@@ -686,6 +860,16 @@ export function createVj({
       }
     }
     if (!motion) return;
+    // 0.44.0 5.1 hook: a bar before a drop the director has pending, a hit that builds into it may be picked (once a pending drop)
+    if (d.pending === 'drop') {
+      if (!preDropSeen && d.pendingFor >= PENDING_S - bs) {
+        preDropSeen = true;
+        rollDropHit(d, input);
+      }
+    } else {
+      preDropSeen = false;
+    }
+    offerCover(input, part, density); // 0.44.0 1.5 hook
     if (momentDue < 0) momentDue = clock + momentGap(density);
     if (warpDue < 0) warpDue = clock + warpGap(density);
     // a world change off a drop: in a groove, when the warps' own bucket pays
@@ -733,6 +917,10 @@ export function createVj({
       }
       shownKind = kindHere(d); // 0.43.0 R.2b-fix hook
       syncSeed(d.seed, shownKind);
+      if (releaseDue) {
+        releaseDue = false;
+        input.events.push({ type: 'vj-prepare', kind: null, seed: 0 });
+      }
       barNow = Math.floor(d.beat / 4);
       const down = bar !== null && barNow !== bar;
       bar = barNow;
@@ -788,10 +976,12 @@ export function createVj({
       }
 
       if (down) {
+        if (level > 0 && !gapped && (motion || own.force)) planAhead(d, input);
         if (!quiet) downbeat(d, input, g, part, motion);
         if (own.force && level > 0 && !gapped) forcedStep(d, input);
       }
       ageEffects(sdt, d, input, down);
+      centreStep(d, input, down, motion); // 0.44.0 3.1 hook
       V.tokens = surprise.tokens;
     },
     reseed(next, kind = 'ground') {
@@ -811,6 +1001,8 @@ export function createVj({
       owed = null;
       bar = null;
       partPrev = null;
+      centreCue.reset(); // 0.44.0 3.1 hook
+      centreOwed.name = null; // 0.44.0 3.1 hook
     },
   };
 }

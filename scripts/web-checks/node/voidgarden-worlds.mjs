@@ -9,9 +9,10 @@
 // and changes through a journey when the two worlds have one (else a warp), and the flight reads
 // `flightX` / `flightY`; and the review's fixes: a forced world is built once, the camera is continuous through
 // a terrain swap on a real rig, the post hook and the journey's cover, the swing follows the flight line, the
-// ground is about two fifths of the time over a song (2 h of the song fixtures, about 50 s), one camera path, a
+// ground is about a quarter of the time over a song (2 h of the song fixtures, about 50 s), one camera path, a
 // module for each mount with its context, `wfx` read once a visit, a forced journey chained. Run: node voidgarden-worlds.mjs [part of a case's name]
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createDirector, WORLDS } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import {
   JOURNEY_KINDS, MODULES, WORLD_KINDS, createWorldRuntime, journeyBetween, kindWeights, moduleOf, worldOf,
@@ -20,13 +21,16 @@ import { JOURNEYS, createJourney, journeyPose } from '../../../bins/svolderd/web
 import { createVj } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
 import { FLORA } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora-kinds.js';
-import { WATER } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
+import { WATER, waterIndexOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import * as LAYERS_API from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import * as JOURNEY from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
 import * as WORLDS_API from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
-import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
-import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { createTerrain, landLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { createBuildHold, createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
+import { afterCompiles, createGpu, inLine } from '../../../bins/svolderd/web/themes/voidgarden/gpu.js';
+import { createPost } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { createTunnel } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel.js';
 import { songOf } from './fixtures/vj-songs.mjs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { BUDGET, ladderOf } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
@@ -68,7 +72,7 @@ ok('world_of_is_pure_and_the_director_walks_it', () => {
   assert.notEqual(worldOf(12.34, 2, 1).seed, worldOf(12.34, 2, 0).seed, 'a new set has its own seeds');
 });
 
-ok('about_two_in_three_worlds_are_ground_over_200_seeds', () => {
+ok('about_seven_in_twelve_worlds_are_ground_over_200_seeds', () => {
   const count = Object.fromEntries(WORLD_KINDS.map((k) => [k, 0]));
   let total = 0;
   for (let s = 0; s < 200; s++) {
@@ -78,7 +82,7 @@ ok('about_two_in_three_worlds_are_ground_over_200_seeds', () => {
     }
   }
   const share = count.ground / total;
-  assert.ok(share > 0.6 && share < 0.74, `ground is ${share.toFixed(3)} of the worlds`);
+  assert.ok(share > 0.53 && share < 0.64, `ground is ${share.toFixed(3)} of the worlds`);
   for (const k of ABSTRACT) assert.ok(count[k] > 20, `${k} comes up (${count[k]})`);
 });
 
@@ -719,11 +723,11 @@ function groundShare(seed) {
   return ground / all;
 }
 
-ok('the_ground_shows_about_two_fifths_of_the_time_over_a_song', () => {
+ok('the_ground_shows_about_a_quarter_of_the_time_over_a_song', () => {
   const shares = [1, 2, 3, 4].map(groundShare);
   const mean = shares.reduce((a, b) => a + b, 0) / shares.length;
-  assert.ok(mean > 0.34 && mean < 0.46, `the mean ground share is ${mean.toFixed(3)} (${shares.map((s) => s.toFixed(2))})`);
-  for (const s of shares) assert.ok(s > 0.25 && s < 0.6, `a track set's ground share ${s.toFixed(3)}`);
+  assert.ok(mean > 0.18 && mean < 0.32, `the mean ground share is ${mean.toFixed(3)} (${shares.map((s) => s.toFixed(2))})`);
+  for (const s of shares) assert.ok(s > 0.1 && s < 0.45, `a track set's ground share ${s.toFixed(3)}`);
 });
 
 ok('the_journey_pose_is_the_one_camera_path_and_takes_the_real_time', () => {
@@ -846,6 +850,890 @@ ok('the_abstract_worlds_have_a_rung_on_the_ladder', () => {
   const vjfx = lad.findIndex((s) => s.what === 'vjfx');
   assert.ok(at > vjfx, 'after the heavy frame moments');
   assert.ok(at < lad.findIndex((s) => s.what === 'sky'), 'before the backdrop');
+});
+
+// ---- a world made ahead (prepare) ----------------------------------------------------------------------------
+
+/** Waits for the promise callbacks queued so far. */
+const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+const okLater = async (name, fn) => {
+  if (only && !name.includes(only)) return;
+  await fn();
+  n++;
+  console.log('ok', name);
+};
+
+/** A runtime over fake modules `a`, `b` and `c` with a log of what the context's land, chain and gpu were asked.
+ * `hold`: the compile stays pending until `gate.open()`; `c` adds a mesh (with a shared sprite geometry) to its scene. */
+function preparing({ hold = false, river = false } = {}) {
+  const log = [];
+  const T = { Scene: class { constructor() { this.children = []; } add(o) { this.children.push(o); } remove(o) { this.children = this.children.filter((c) => c !== o); } traverse(f) { f(this); this.children.forEach(f); } } };
+  const terrain = { riverX: (z) => z, height: () => 0 };
+  const land = {
+    applyWorld() { log.push('apply'); },
+    seeds: [],
+    warmWorld(h, seed) { land.seeds.push(seed); log.push(['warm', h.vertex === WORLDS_API.IDENTITY ? 'identity' : 'hooked']); return [{ mesh: true }]; },
+    releaseWorld(after) {
+      const done = () => log.push('release-land');
+      if (after) after.then(done, done);
+      else done();
+    },
+  };
+  const chain = {
+    applyWorld() {},
+    warmWorld() { log.push('warm-chain'); return Promise.resolve(); },
+    releaseWorld() { log.push('release-chain'); },
+  };
+  const scene = new T.Scene();
+  const gate = {};
+  const pending = new Promise((resolve) => { gate.open = resolve; });
+  const gpu = {
+    compile: (sc) => {
+      log.push(['compile', sc === scene ? 'real' : 'scratch', sc.children.length]);
+      return hold ? pending : Promise.resolve();
+    },
+  };
+  const ctx = { T, terrain, land, chain, scene, gpu, camera: {} };
+  if (river) {
+    ctx.river = {
+      warmWorld(seed) { log.push(['river-warm', seed]); return [{ sheet: true }]; },
+      releaseWorld(after) {
+        const done = () => log.push('release-river');
+        if (after) after.then(done, done);
+        else done();
+      },
+    };
+  }
+  const parts = {
+    geometry: 0, material: 0, shared: 0, objs: [],
+  };
+  const sharedGeometry = { dispose() { parts.shared++; } };
+  const mod = (name) => ({
+    name, off: [], flight: () => null,
+    build(c, seed) {
+      log.push([name, 'build', seed, c.scene === scene ? 'real' : 'scratch']);
+      c.world.vertex = (x) => x;
+      if (name === 'c') {
+        const first = { geometry: { dispose() { parts.geometry++; } }, material: { dispose() { parts.material++; } } };
+        parts.objs.push(first);
+        c.scene.add(first);
+        c.scene.add({ isSprite: true, geometry: sharedGeometry, material: { dispose() { parts.material++; } } });
+      }
+      if (name === 'k') {
+        // a material whose `dispose` is its class's (three's are): holding it must not add a key
+        class Part { dispose() { parts.material++; } }
+        const proto = { geometry: new Part(), material: new Part() };
+        parts.objs.push(proto);
+        c.scene.add(proto);
+      }
+    },
+    update(c, f) { log.push([name, 'update', f.wfx, c.scene === scene ? 'real' : 'scratch']); },
+    dispose(c) { log.push([name, 'dispose', c.scene === scene ? 'real' : 'scratch']); },
+  });
+  // a module that keeps its build in its closure and puts its objects in the scene it is built on, as the worlds do
+  const made = [];
+  let kept = null;
+  const holder = {
+    name: 'u', off: [], flight: () => null,
+    build(c, seed) {
+      const o = { seed, geometry: { dispose() {} }, material: { disposed: 0, dispose() { this.disposed++; } } };
+      c.scene.add(o);
+      kept = o;
+      made.push(o);
+    },
+    update() {},
+    dispose(c) {
+      if (!kept) return;
+      c.scene.remove(kept);
+      kept.material.dispose();
+      kept = null;
+    },
+  };
+  const rt = createWorldRuntime(ctx, {
+    ground: moduleOf('ground'), a: mod('a'), b: mod('b'), c: mod('c'), k: mod('k'), u: holder, s: { ...mod('s'), off: ['land'] }, r: { ...mod('r'), off: ['river'] },
+  });
+  rt.select('ground');
+  rt.build(1);
+  log.length = 0;
+  return {
+    rt, ctx, log, scene, terrain, gate, parts, made,
+  };
+}
+const FRAME = { budget: { wfx: true }, cam: {} };
+
+ok('prepare_builds_the_world_on_a_scratch_context_and_compiles_it_without_touching_the_real_one', () => {
+  const { rt, ctx, log, scene } = preparing();
+  const hooks = ctx.world.vertex;
+  rt.prepare('a', 7, FRAME);
+  assert.deepEqual(log, [
+    ['a', 'build', 7, 'scratch'], ['a', 'update', true, 'scratch'], ['warm', 'hooked'], 'warm-chain', ['compile', 'scratch', 1],
+  ]);
+  assert.equal(ctx.world.vertex, hooks, 'the world on show keeps its hooks');
+  assert.equal(scene.children.length, 0, 'nothing is added to the real scene');
+  assert.equal(rt.kind, 'ground');
+  // idempotent
+  log.length = 0;
+  rt.prepare('a', 7, FRAME);
+  assert.deepEqual(log, [], 'asking again for the same world does nothing');
+});
+
+ok('prepare_asks_the_land_for_the_seed_unless_the_world_hides_the_land', () => {
+  const { rt, ctx } = preparing();
+  rt.prepare('a', 7, FRAME);
+  assert.deepEqual(ctx.land.seeds, [7], 'a world that shows the land: its seed, for the cache set');
+  rt.prepare('s', 9, FRAME);
+  assert.deepEqual(ctx.land.seeds, [7, null], 'a world that hides the land (sky, space): no seed, no set');
+});
+
+ok('prepare_then_select_and_build_hands_the_warmed_materials_over', () => {
+  const { rt, log } = preparing();
+  rt.prepare('a', 7, FRAME);
+  log.length = 0;
+  rt.select('a');
+  assert.deepEqual(log, [], 'select keeps the world made ahead');
+  rt.build(7);
+  assert.deepEqual(log, [['a', 'dispose', 'scratch'], ['a', 'build', 7, 'real'], 'apply'], 'the scratch world is freed, the world built once for real, the land told');
+  assert.ok(!log.includes('release-land') && !log.includes('release-chain'), 'what was warmed is left for the land and the chain to take');
+});
+
+await okLater('prepare_is_freed_when_another_world_or_seed_is_built_or_it_is_let_go', async () => {
+  const run = async (act) => {
+    const { rt, log } = preparing();
+    rt.prepare('a', 7, FRAME);
+    log.length = 0;
+    act(rt);
+    await settle();
+    return log;
+  };
+  const freed = (log) => log.includes('release-land') && log.includes('release-chain') && log.some((e) => Array.isArray(e) && e[1] === 'dispose' && e[2] === 'scratch');
+  assert.ok(freed(await run((rt) => { rt.select('b'); rt.build(7); })), 'another world');
+  assert.ok(freed(await run((rt) => { rt.select('a'); rt.build(8); })), 'another seed');
+  assert.ok(freed(await run((rt) => rt.prepare(null))), 'let go');
+  assert.ok(freed(await run((rt) => rt.dispose())), 'the runtime disposed');
+  assert.ok(freed(await run((rt) => rt.prepare('b', 1, FRAME))), 'another world asked for');
+});
+
+ok('prepare_leaves_the_world_on_show_and_a_failing_world_alone', () => {
+  const { rt, log } = preparing();
+  rt.select('a');
+  rt.build(1);
+  log.length = 0;
+  rt.prepare('a', 2, FRAME);
+  assert.deepEqual(log, [], 'the world on show is not prepared');
+  rt.prepare('b', 2, null);
+  assert.deepEqual(log, [], 'with no frame to update it with nothing is prepared');
+  const boom = preparing();
+  const rt2 = createWorldRuntime(boom.ctx, { ground: moduleOf('ground'), bad: { name: 'bad', off: [], flight: () => null, build() { throw new Error('no'); }, update() {}, dispose() {} } });
+  rt2.select('ground');
+  rt2.build(1);
+  boom.log.length = 0;
+  rt2.prepare('bad', 3, FRAME);
+  assert.ok(boom.log.includes('release-land'), 'a world that cannot be made is freed, not thrown');
+});
+
+ok('the_scratch_twin_is_kept_for_three_updates_after_it_is_taken_and_then_freed_once', () => {
+  const { rt, parts } = preparing();
+  rt.prepare('c', 7, FRAME);
+  rt.select('c');
+  rt.build(7);
+  assert.deepEqual([parts.geometry, parts.material], [0, 0], 'taken: the twin\'s resources are not freed with it');
+  for (let i = 0; i < 3; i++) {
+    rt.update(FRAME);
+    assert.deepEqual([parts.geometry, parts.material], [0, 0], `update ${i + 1}: still kept`);
+  }
+  rt.update(FRAME);
+  assert.deepEqual([parts.geometry, parts.material], [1, 2], 'the fourth update frees each once');
+  for (let i = 0; i < 4; i++) rt.update(FRAME);
+  assert.deepEqual([parts.geometry, parts.material], [1, 2], 'and no more');
+  assert.equal(parts.shared, 0, 'a sprite\'s geometry is three\'s own, shared by every sprite: never disposed here');
+});
+
+ok('a_change_to_the_ground_of_another_seed_stages_the_atmosphere_and_the_terrain_ahead', () => {
+  const { rt, ctx, log } = preparing();
+  const asked = [];
+  ctx.atmo = { prepare: (kind, seed) => { asked.push([kind, seed]); return null; }, compose: (h) => h };
+  rt.prepare('ground', 1, FRAME);
+  assert.deepEqual(asked, [], 'the ground on show of the same seed is not prepared');
+  assert.deepEqual(ctx.land.seeds, []);
+  rt.prepare('ground', 7, FRAME);
+  assert.deepEqual(asked, [['ground', 7]], 'another ground seed: its atmosphere is staged');
+  assert.deepEqual(ctx.land.seeds, [7], 'and its terrain set warmed for the seed');
+  assert.ok(log.some((e) => Array.isArray(e) && e[0] === 'compile'), 'compiled beside the one on show');
+  const again = log.length;
+  rt.prepare('ground', 7, FRAME);
+  assert.equal(log.length, again, 'asking again for the same ground does nothing');
+  rt.select('ground');
+  rt.build(7);
+  assert.ok(!log.includes('release-land'), 'the build takes what was warmed');
+  // an abstract kind holds one build at a time: a second world of its kind is not prepared
+  rt.select('a');
+  rt.build(2);
+  asked.length = 0;
+  rt.prepare('a', 3, FRAME);
+  assert.deepEqual(asked, []);
+});
+
+ok('the_linger_of_a_world_taken_into_the_ground_ticks_on_the_ground_too', () => {
+  const { rt, ctx } = preparing();
+  let freed = 0;
+  const piece = { dispose() { freed++; } };
+  ctx.atmo = { prepare: () => ({ root: {}, post: null, release: () => [piece] }), compose: (h) => h };
+  rt.select('a');
+  rt.build(1);
+  rt.prepare('ground', 7, FRAME);
+  rt.select('ground');
+  rt.build(7);
+  assert.equal(freed, 0, 'taken: the staged atmosphere\'s piece is kept');
+  // the layers call `tick` for a world with no update of its own
+  for (let i = 0; i < 3; i++) {
+    rt.tick();
+    assert.equal(freed, 0, `tick ${i + 1}: still kept`);
+  }
+  rt.tick();
+  assert.equal(freed, 1, 'the fourth frees it once');
+  rt.tick();
+  assert.equal(freed, 1);
+});
+
+await okLater('a_world_dropped_while_it_compiles_is_freed_after_the_compile_settles', async () => {
+  const { rt, log, gate } = preparing({ hold: true });
+  rt.prepare('a', 7, FRAME);
+  assert.equal(rt.waiting(), true, 'compiling: a build is held');
+  log.length = 0;
+  rt.prepare(null);
+  await settle();
+  assert.equal(rt.waiting(), true, 'a dropped world still compiling still holds a build');
+  assert.ok(!log.includes('release-land'), `the land's materials are not freed while the compile runs: ${JSON.stringify(log)}`);
+  assert.ok(log.some((e) => Array.isArray(e) && e[1] === 'dispose' && e[2] === 'scratch'), 'the module is freed at once, so a build of it can come');
+  gate.open();
+  await settle();
+  assert.ok(log.includes('release-land'), 'the land\'s materials are freed once it settled');
+  assert.equal(rt.waiting(), false, 'and nothing holds a build');
+});
+
+await okLater('a_real_build_of_a_module_keeps_its_parts_when_a_prepare_of_it_is_dropped', async () => {
+  for (const hold of [false, true]) {
+    const {
+      rt, ctx, gate, made,
+    } = preparing({ hold });
+    rt.prepare('u', 7, FRAME);
+    if (!hold) await settle();
+    rt.select('u');
+    rt.build(8);
+    gate.open();
+    await settle();
+    await settle();
+    const real = made.find((o) => o.seed === 8);
+    assert.ok(real && ctx.scene.children.includes(real), `${hold ? 'inside a pending compile' : 'after it settled'}: the real build is in the real scene`);
+    assert.equal(real.material.disposed, 0, 'its material is alive: the dropped twin freed only its own');
+    rt.select('ground');
+    rt.build(2);
+    assert.ok(!ctx.scene.children.includes(real), 'leaving the world takes its objects out of the real scene');
+    assert.equal(real.material.disposed, 1, 'and frees its material once');
+  }
+});
+
+await okLater('what_a_dropped_world_made_is_freed_when_its_compile_settles', async () => {
+  const {
+    rt, gate, parts,
+  } = preparing({ hold: true });
+  rt.prepare('c', 7, FRAME);
+  rt.prepare(null);
+  await settle();
+  assert.deepEqual([parts.geometry, parts.material], [0, 0], 'kept while the compile reads it');
+  gate.open();
+  await settle();
+  assert.deepEqual([parts.geometry, parts.material], [1, 2], 'freed once, after it');
+  assert.equal(parts.shared, 0, 'a sprite\'s geometry is never freed here');
+});
+
+await okLater('a_held_material_keeps_its_own_keys_through_keep_and_release', async () => {
+  for (const name of ['c', 'k']) {
+    const {
+      rt, gate, parts,
+    } = preparing({ hold: true });
+    rt.prepare(name, 7, FRAME);
+    const [obj] = parts.objs;
+    const keys = () => [Object.keys(obj.material), Object.keys(obj.geometry)];
+    const before = keys();
+    const own = obj.material.dispose;
+    rt.prepare(null);
+    await settle();
+    assert.deepEqual(keys(), before, `${name}: held while the compile reads it: no key came or went`);
+    assert.notEqual(obj.material.dispose, own, `${name}: and it is held (its dispose does nothing)`);
+    gate.open();
+    await settle();
+    assert.deepEqual(keys(), before, `${name}: released: the same keys`);
+    assert.equal(obj.material.dispose, own, `${name}: its own dispose is back`);
+  }
+});
+
+await okLater('a_world_ready_to_show_is_not_waited_for', async () => {
+  const { rt } = preparing();
+  rt.prepare('a', 7, FRAME);
+  assert.equal(rt.waiting(), true, 'just asked for');
+  await settle();
+  assert.equal(rt.waiting(), false, 'the compile settled');
+});
+
+ok('the_change_waits_for_a_compile_in_flight_and_goes_after_a_bar', () => {
+  const hold = createBuildHold(2);
+  assert.equal(hold.wait(false, 10), false, 'nothing compiling: no wait');
+  assert.equal(hold.wait(true, 10), true, 'compiling: it waits');
+  assert.equal(hold.wait(true, 11.9), true, 'still within the cap');
+  assert.equal(hold.wait(true, 12), false, 'the cap lets it go');
+  assert.equal(hold.wait(false, 12.1), false);
+  assert.equal(hold.wait(true, 20), true, 'the next change starts a new wait');
+  assert.equal(hold.wait(false, 20.5), false, 'ready: it goes at once');
+  assert.equal(hold.wait(true, 21), true, 'and the one after waits from its own start');
+  assert.equal(hold.wait(true, 22.9), true);
+});
+
+// the land and the post chain take what was warmed ahead (real code, a stand-in for the GPU namespaces)
+const stand = () => new Proxy(function standIn() {}, {
+  get: (_, key) => (key === 'then' ? undefined : stand()),
+  apply: () => stand(),
+  construct: () => stand(),
+});
+const namespaces = (own) => new Proxy(own, { get: (t, k) => (k in t ? t[k] : stand()[k]) });
+
+ok('the_land_takes_the_materials_warmed_for_its_hooks_and_wires_nothing', () => {
+  const made = [];
+  class Material {
+    constructor() { this.disposed = 0; made.push(this); }
+
+    dispose() { this.disposed++; }
+  }
+  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
+  class Mesh { constructor(geometry, material) { this.geometry = geometry; this.material = material; } }
+  const T = namespaces({ MeshBasicNodeMaterial: Material, Group, Mesh });
+  const calls = { a: 0, b: 0 };
+  const hookSet = (name) => ({ vertex: (node) => { calls[name]++; return node; }, colour: (node) => node });
+  const rest = { vertex: (node) => node, colour: (node) => node };
+  const ctx = {
+    T, S: stand(), lib: stand(), u: stand(), sprites: stand(), world: rest,
+  };
+  const layer = landLayer(ctx);
+  const rings = made.slice();
+  assert.equal(rings.length, 3, 'a material for each of the three rings');
+  const A = hookSet('a');
+  const warmed = ctx.land.warmWorld(A);
+  assert.equal(warmed.length, 3, 'a mesh to compile for each ring');
+  assert.equal(calls.a, 3, 'wired once, for the spares');
+  assert.equal(ctx.land.warmWorld(rest).length, 0, 'hooks the rings already wear need nothing');
+  const spares = made.slice(3);
+  ctx.land.warmWorld(A);
+  // the first warm was freed for the second: three more spares
+  const second = made.slice(6);
+  assert.equal(second.length, 3);
+  assert.deepEqual(spares.map((m) => m.disposed), [1, 1, 1], 'a warm replaced is freed');
+  ctx.world = A;
+  ctx.land.applyWorld();
+  assert.equal(calls.a, 6, 'the rings were not wired again: the 3 spares of the second warm are the only others');
+  assert.deepEqual(rings.map((m) => m.disposed), [1, 1, 1], 'the rings\' old materials are freed');
+  assert.deepEqual(second.map((m) => m.disposed), [0, 0, 0], 'the warmed ones are kept');
+  layer.dispose();
+  assert.deepEqual(second.map((m) => m.disposed), [1, 1, 1], 'and they are the rings\' own now: the layer frees them');
+  // other hooks than the ones warmed: the warmed materials are freed and the rings are wired
+  const ctx2 = {
+    T, S: stand(), lib: stand(), u: stand(), sprites: stand(), world: rest,
+  };
+  landLayer(ctx2);
+  const before = made.length;
+  ctx2.land.warmWorld(A);
+  const spare2 = made.slice(before);
+  const B = hookSet('b');
+  ctx2.world = B;
+  ctx2.land.applyWorld();
+  assert.deepEqual(spare2.map((m) => m.disposed), [1, 1, 1], 'a warm for other hooks is freed');
+  assert.equal(calls.b, 3, 'the rings are wired for the hooks that came');
+});
+
+ok('the_post_chain_takes_the_pipelines_warmed_for_its_hook_and_frees_the_others', async () => {
+  const made = [];
+  class Pipeline {
+    constructor(renderer, node) { this.outputNode = node; this.updates = 0; this.disposed = 0; made.push(this); }
+
+    set needsUpdate(v) { if (v) this.updates++; }
+
+    dispose() { this.disposed++; }
+
+    render() {}
+  }
+  const T = namespaces({ RenderPipeline: Pipeline });
+  const renderer = { compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v };
+  const chain = createPost({
+    T, S: stand(), lib: stand(), u: stand(), scene: stand(), camera: stand(), renderer,
+  });
+  const [full, lean] = made;
+  assert.equal(made.length, 2, 'a pipeline for each composite');
+  const H = (node) => node;
+  chain.warmWorld(H);
+  assert.equal(made.length, 4, 'a spare for each composite');
+  const [spareFull, spareLean] = made.slice(2);
+  await settle();
+  chain.setWorld(H);
+  assert.equal(chain.pipelines.full, spareFull, 'the spare is the chain\'s full pipeline');
+  assert.equal(chain.pipelines.lean, spareLean, 'and its lean one');
+  assert.equal(full.disposed, 1, 'the ones it replaced are freed');
+  assert.equal(lean.disposed, 1);
+  assert.equal(spareFull.updates, 0, 'nothing is wired or built again');
+  // another hook than the one warmed: the spares are freed (after their compile) and the chain wires its own
+  chain.warmWorld((node) => node);
+  const [other, otherLean] = made.slice(4);
+  await settle();
+  chain.setWorld((node) => node.add(1));
+  await settle();
+  assert.equal(other.disposed, 1, 'a spare for another hook is freed');
+  assert.equal(otherLean.disposed, 1);
+  assert.equal(chain.pipelines.full, spareFull, 'the chain keeps its own pipeline');
+  assert.ok(spareFull.updates >= 1, 'and wires it for the hook');
+});
+
+ok('the_post_chain_draws_the_scene_at_one_render_depth_whatever_the_world_hook', () => {
+  // stand-ins that read as 0 where the chain compares a strength
+  const quiet = () => new Proxy(function standIn() {}, {
+    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
+    apply: () => quiet(),
+    construct: () => quiet(),
+  });
+  const own = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
+  // a renderer that counts its render depth as three does (a render inside a render is one deeper, the top one is 0):
+  // three keeps an object's render objects per depth, so a scene drawn at two depths builds a mesh's nodes twice
+  const renderer = own({ depth: -1, compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v });
+  const depths = [];
+  const scenePass = own({ updateBefore(frame) { depths.push(frame.renderer.depth + 1); } });
+  // a composite's pipeline draws its quad, which reads the scene pass; with a world hook its output is the hook's pass,
+  // which draws the composite one render deeper (the chain's first two pipelines are the plain composites)
+  const plain = new Set();
+  class Pipeline {
+    constructor(r, node) { this.outputNode = node; if (plain.size < 2) plain.add(node); }
+
+    set needsUpdate(v) {}
+
+    dispose() {}
+
+    render() {
+      const deep = plain.has(this.outputNode) ? 1 : 2;
+      renderer.depth += deep;
+      scenePass.updateBefore({ renderer });
+      renderer.depth -= deep;
+    }
+  }
+  const chain = createPost({
+    T: own({ RenderPipeline: Pipeline }), S: own({ pass: () => scenePass }), lib: quiet(), u: quiet(), scene: quiet(), camera: quiet(), renderer,
+  });
+  const drawn = (what) => {
+    depths.length = 0;
+    chain.render();
+    assert.equal(depths.length, 1, `${what}: the scene is drawn once a render (${depths})`);
+    return depths[0];
+  };
+  const at = drawn('no hook');
+  chain.setWorld((node) => node);
+  assert.equal(drawn('a world hook wired at the take'), at, 'a world hook draws the scene at the depth the plain composite does');
+  chain.setWorld(null);
+  assert.equal(drawn('the hook let go'), at, 'and so does the plain composite again');
+  const made = (node) => node.add(1);
+  chain.warmWorld(made);
+  chain.setWorld(made);
+  assert.equal(drawn('a hook made ahead and taken'), at, 'a hook made ahead and taken too');
+  assert.equal(drawn('a second render'), at, 'and every render after it');
+  assert.equal(at, 0, 'the depth of the chain\'s own render');
+});
+
+ok('the_tunnel_keeps_the_style_picked_on_the_stage_for_the_real_build_of_that_seed', () => {
+  const tunnel = createTunnel();
+  const palette = (a, b) => ({ baseA: { getHexString: () => a }, baseB: { getHexString: () => b } });
+  const ctx = (live, u) => {
+    const c = {
+      terrain: { height: () => 0 }, world: { vertex: null, colour: null }, S: stand(), T: stand(), lib: stand(), u,
+    };
+    if (live) c.live = true;
+    return c;
+  };
+  const styleOf = (live, pal, seed) => {
+    tunnel.build(ctx(live, pal), seed);
+    const { style } = tunnel.probe();
+    tunnel.dispose();
+    return style;
+  };
+  const pals = [['112233', 'aabbcc'], ['445566', 'ddeeff'], ['778899', '112200'], ['ff0000', '00ff00'], ['0000ff', 'ffff00'], ['abcdef', 'fedcba']].map(([a, b]) => palette(a, b));
+  const seed = 12.5;
+  const own = pals.map((p) => styleOf(false, p, seed));
+  const other = own.findIndex((st) => st !== own[0]);
+  assert.ok(other > 0, `the palettes pick different styles for one seed (${own})`);
+  // the stage picks with the palette of the time of the prepare, the real build comes after the palette moved on
+  styleOf(true, pals[0], seed);
+  assert.equal(styleOf(false, pals[other], seed), own[0], 'the real build of the seed wears the style the stage picked');
+  assert.equal(styleOf(false, pals[other], seed), own[other], 'and it is used once: the next build picks for itself');
+  // a stage's pick is for its own seed only
+  styleOf(true, pals[0], seed);
+  assert.equal(styleOf(false, pals[other], seed + 1), styleOf(false, pals[other], seed + 1), 'another seed picks for itself');
+  assert.equal(styleOf(false, pals[other], seed), own[other], 'a build of another seed let the stage\'s pick go');
+  // a stage dropped without being taken lets its pick go: the set wraps and the seed comes back
+  const stage = ctx(true, pals[0]);
+  tunnel.build(stage, seed);
+  tunnel.dispose(stage);
+  assert.equal(styleOf(false, pals[other], seed), own[other], 'a dropped stage\'s pick is not kept');
+  // a stage taken keeps it
+  const taken = ctx(true, pals[0]);
+  tunnel.build(taken, seed);
+  taken.taken = true;
+  tunnel.dispose(taken);
+  assert.equal(styleOf(false, pals[other], seed), own[0], 'a taken stage\'s pick is kept for the real build');
+});
+
+await okLater('a_compile_that_never_settles_lets_the_next_one_go_after_the_cap', async () => {
+  const renderer = {};
+  const log = [];
+  const never = inLine(renderer, () => new Promise(() => {}), 30);
+  const next = inLine(renderer, () => { log.push('second'); return 'done'; }, 30);
+  const warn = console.info;
+  console.info = () => log.push('warned');
+  try {
+    assert.equal(await next, 'done', 'the second compile ran');
+  } finally {
+    console.info = warn;
+  }
+  assert.deepEqual(log, ['warned', 'second'].sort((a, b) => (a === 'second' ? 1 : -1)), 'after the first held the line its cap, once logged');
+  assert.ok(never instanceof Promise);
+  const order = [];
+  await Promise.all([inLine(renderer, () => { order.push(1); return new Promise((r) => { setTimeout(r, 10); }); }), inLine(renderer, () => { order.push(2); })]);
+  assert.deepEqual(order, [1, 2], 'compiles run one after the other');
+});
+
+await okLater('a_target_is_freed_at_once_with_no_compile_and_after_the_queued_compiles_settle', async () => {
+  const renderer = {};
+  const log = [];
+  afterCompiles(renderer, () => log.push('free-idle'));
+  assert.deepEqual(log, ['free-idle'], 'no compile queued: freed at once');
+  let finish = null;
+  const first = inLine(renderer, () => new Promise((r) => { finish = r; }));
+  const second = inLine(renderer, () => { log.push('second-compile'); });
+  afterCompiles(renderer, () => log.push('free-busy'));
+  await new Promise((r) => { setTimeout(r, 5); });
+  assert.deepEqual(log, ['free-idle'], 'a compile running and one queued: nothing freed');
+  finish();
+  await first;
+  await second;
+  await new Promise((r) => { setTimeout(r, 5); });
+  assert.deepEqual(log, ['free-idle', 'second-compile', 'free-busy'], 'freed after the queued compile too, not between them');
+  const late = inLine(renderer, () => { throw new Error('boom'); });
+  await late.catch(() => {});
+  afterCompiles(renderer, () => log.push('free-after-throw'));
+  assert.equal(log[log.length - 1], 'free-after-throw', 'a compile that threw leaves the count');
+});
+
+
+await okLater('gpu_and_post_dispose_free_nothing_a_compile_in_flight_reads_until_it_settles', async () => {
+  // gpu.dispose under a compile in flight
+  let finish = null;
+  let disposed = 0;
+  class Renderer {
+    constructor() { this.backend = { isWebGPUBackend: true, utils: {} }; this.rt = null; }
+    async init() {}
+    hasFeature() { return false; }
+    setPixelRatio() {}
+    compute() {}
+    getRenderTarget() { return this.rt; }
+    setRenderTarget(t) { this.rt = t; }
+    compileAsync() { return new Promise((r) => { finish = r; }); }
+    dispose() { disposed++; }
+  }
+  const gpu = await createGpu({ canvas: {}, load: async () => ({ T: { WebGPURenderer: Renderer }, S: {} }), firefox: false });
+  const pending = gpu.compile({}, { layers: { mask: 1 } });
+  await settle();
+  assert.ok(finish, 'the compile started');
+  gpu.dispose();
+  assert.equal(disposed, 0, 'gpu.dispose under a compile in flight: the renderer is not disposed yet');
+  finish();
+  await pending;
+  await settle();
+  assert.equal(disposed, 1, 'and it is disposed once the compile settled');
+
+  // post.dispose under a compile in flight
+  const log = [];
+  const recorder = (name) => {
+    const own = {};
+    return new Proxy(function r() {}, {
+      get: (_, k) => (k === 'then' ? undefined : k === 'dispose' ? () => log.push(name) : (k in own ? own[k] : stand())),
+      set: (_, k, v) => { own[k] = v; return true; },
+      apply: () => stand(),
+      construct: () => stand(),
+    });
+  };
+  class Pipeline { constructor(r, node) { this.outputNode = node; } dispose() {} render() {} }
+  const T = namespaces({ RenderPipeline: Pipeline, RenderTarget: function RT() { return recorder('rt'); }, DepthTexture: function DT() { return recorder('depth'); } });
+  let passes = 0;
+  const S = namespaces({ pass: () => recorder('scenePass'), rtt: () => recorder(`worldPass${passes++}`) });
+  const renderer = { compileAsync: () => Promise.resolve(), getDrawingBufferSize: (v) => v, setRenderTarget() {}, getRenderTarget: () => null };
+  const chain = createPost({ T, S, lib: stand(), u: stand(), scene: stand(), camera: stand(), renderer });
+  let done = null;
+  const held = inLine(renderer, () => new Promise((r) => { done = r; }));
+  // a world pass taken from `ahead` before its own compile ended
+  const hook = (t) => t;
+  const first = passes;
+  chain.warmWorld(hook);
+  const mine = [`worldPass${first}`, `worldPass${first + 1}`];
+  chain.setWorld(hook);
+  await settle();
+  chain.dispose();
+  assert.ok(!mine.some((n) => log.includes(n)), `post.dispose under a compile in flight keeps a world pass taken from ahead (${log})`);
+  assert.ok(!log.includes('scenePass') && !log.includes('depth'), `post.dispose under a compile in flight keeps the scene pass and the backdrop's depth (${log})`);
+  done();
+  await held;
+  await settle();
+  assert.ok(log.includes('scenePass') && log.includes('depth') && mine.every((n) => log.includes(n)), `and frees them once it settled (${log})`);
+});
+
+await okLater('the_river_sheet_of_the_next_seed_is_warmed_with_the_prepare_taken_by_the_build_and_freed_when_dropped', async () => {
+  const mk = () => preparing({ river: true });
+  // the real worlds/index.js record: the sheet is asked for the seed and compiled in the scratch scene with the land's
+  const first = mk();
+  first.rt.prepare('a', 7, FRAME);
+  assert.deepEqual(first.log.filter((e) => Array.isArray(e) && e[0] !== 'a'), [['warm', 'hooked'], ['river-warm', 7], ['compile', 'scratch', 2]],
+    'the river is asked for the seed, its sheet joins the scratch scene the compile reads');
+  // a world that hides the river asks for no sheet
+  const hidden = mk();
+  hidden.rt.prepare('r', 7, FRAME);
+  assert.ok(!hidden.log.some((e) => Array.isArray(e) && e[0] === 'river-warm' && e[1] === 7), 'a world with the river off warms no seed');
+  // the take: the build of the same seed hands the sheet over and frees nothing of it
+  first.rt.select('a');
+  first.log.length = 0;
+  first.rt.build(7);
+  await settle();
+  assert.ok(!first.log.includes('release-river'), 'a prepare taken is not freed by the river');
+  // a dropped prepare lets the river go of its own sheet (after the compile)
+  const dropped = mk();
+  dropped.rt.prepare('a', 7, FRAME);
+  dropped.log.length = 0;
+  dropped.rt.prepare(null);
+  await settle();
+  assert.deepEqual(dropped.log.filter((e) => e === 'release-river'), ['release-river'], 'dropped: freed once');
+  // a prepare for another seed than the one built is dropped
+  const other = mk();
+  other.rt.prepare('a', 7, FRAME);
+  other.rt.select('a');
+  other.log.length = 0;
+  other.rt.build(8);
+  await settle();
+  assert.deepEqual(other.log.filter((e) => e === 'release-river'), ['release-river'], 'another seed: freed once');
+});
+
+await okLater('the_chain_counts_a_world_hook_taken_cold_and_not_one_taken_ahead_or_the_same_twice', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const chain = createLayers(gpu, { seed: 1 }).list.find((l) => l.name === 'post').post;
+  const hook = (node) => node.mul(0.9);
+  assert.equal(chain.coldTakes, 0);
+  chain.setWorld(hook);
+  assert.equal(chain.coldTakes, 1, 'a hook taken with nothing made ahead is cold');
+  chain.setWorld(hook);
+  assert.equal(chain.coldTakes, 1, 'the same hook again is no take');
+  chain.setWorld(null);
+  assert.equal(chain.coldTakes, 2, 'the cold return to the plain composite counts');
+  chain.setWorld(null);
+  assert.equal(chain.coldTakes, 2, 'and the plain composite again is no take');
+  assert.equal(chain.bloomIds.length, 9, 'nine bloom quads');
+  assert.equal(new Set(chain.bloomIds).size, 9, 'with a material of its own each');
+});
+
+await okLater('each_render_of_the_chain_draws_the_world_pass_once_even_two_in_one_frame_of_three', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const renderer = {
+    compute() {}, render() {}, setRenderTarget() {}, getRenderTarget: () => null, getDrawingBufferSize: (v) => v.set(1280, 800),
+    // what the scene pass reads and sets around its draw (the chain draws it itself)
+    getOutputRenderTarget: () => null, getMRT: () => null, setMRT() {}, contextNode: null, lighting: null,
+  };
+  const gpu = { T, S, tier: 'webgl2', caps, renderer, render() {} };
+  const chain = createLayers(gpu, { seed: 1 }).list.find((l) => l.name === 'post').post;
+  // three's node frame: a draw of a pipeline is a render of its own (a new render id) in the animation frame's id,
+  // and it runs the output's world pass through the frame as three does
+  const frame = new T.NodeFrame();
+  frame.renderer = renderer;
+  frame.frameId = 7;
+  const draws = [];
+  const own = S.RTTNode.prototype.updateBefore;
+  S.RTTNode.prototype.updateBefore = function count() { draws.push(this); };
+  try {
+    const passes = [];
+    chain.setWorld((pass) => { passes.push(pass); return pass.mul(0.9); });
+    chain.forceVariant('full');
+    const [full, lean] = passes;
+    const { pipelines } = chain;
+    pipelines.full.render = () => { frame.renderId++; frame.updateBeforeNode(full); };
+    pipelines.lean.render = () => { frame.renderId++; frame.updateBeforeNode(lean); };
+    chain.render();
+    const once = draws.filter((p) => p === full).length;
+    assert.equal(once, 1, 'a render of the chain draws the world pass');
+    pipelines.full.render();
+    assert.equal(draws.filter((p) => p === full).length, 1, 'once: a draw of the pipeline after it reads that render\'s pass');
+    chain.render();
+    assert.equal(draws.filter((p) => p === full).length, 2,
+      'the next render of the chain in the same frame of three (a still drawn in a live frame\'s task) draws its own');
+  } finally {
+    S.RTTNode.prototype.updateBefore = own;
+  }
+});
+
+await okLater('a_river_warm_that_throws_leaves_prepare_built_when_shown_and_every_release_called', async () => {
+  const { rt, ctx, log } = preparing({ river: true });
+  ctx.river.warmWorld = () => { throw new Error('no material'); };
+  rt.prepare('a', 7, FRAME);
+  await settle();
+  assert.ok(log.includes('release-land') && log.includes('release-chain'), 'the land and chain are let go');
+  assert.ok(log.includes('release-river'), 'and the river');
+  assert.equal(rt.kind, 'ground', 'the world on show is left alone');
+  rt.select('a');
+  rt.build(7);
+});
+
+await okLater('the_river_layer_makes_the_sheet_ahead_the_take_builds_nothing_and_a_drop_frees_only_the_spare', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const layers = createLayers(gpu, { seed: 1 });
+  const river = layers.list.find((l) => l.name === 'river');
+  const sheet = river.object.children[0];
+  const kindOf = (seed) => WATER[waterIndexOf(seed)].k;
+  const live = sheet.material;
+  let seed = 2;
+  while (kindOf(seed) === kindOf(1)) seed += 1;
+  const count = (m) => { m.disposed = 0; const was = m.dispose.bind(m); m.dispose = () => { m.disposed++; was(); }; return m; };
+  count(live);
+  // the live sheet's kind needs nothing
+  assert.deepEqual(layers.ctx.river.warmWorld(1), [], 'a kind the layer already holds makes no sheet');
+  // another kind: one mesh over the layer's own geometry
+  const [twin] = layers.ctx.river.warmWorld(seed);
+  assert.ok(twin && twin.geometry === sheet.geometry && twin.material !== live, 'a mesh with its own material and the shared ribbon');
+  assert.equal(twin.layers.mask, sheet.layers.mask);
+  // a drop frees the spare once and never the sheet on show
+  count(twin.material);
+  layers.ctx.river.releaseWorld();
+  layers.ctx.river.releaseWorld();
+  assert.equal(twin.material.disposed, 1, 'the spare is freed once');
+  assert.equal(live.disposed, 0, 'the live sheet is never freed');
+  // the take: the build of that seed wears the very material made ahead and makes none of its own
+  const [again] = layers.ctx.river.warmWorld(seed);
+  count(again.material);
+  river.build(seed);
+  assert.equal(sheet.material, again.material, 'the take wears the spare');
+  layers.ctx.river.releaseWorld();
+  assert.equal(again.material.disposed, 0, 'a taken spare is not freed by the release');
+  assert.equal(live.disposed, 0, 'and the sheet it replaced on show is still kept for its kind');
+  // a spare of the kind built is the layer's own now; a new warm for the other kind frees nothing of it
+  layers.ctx.river.warmWorld(1);
+  assert.equal(again.material.disposed, 0);
+});
+
+await okLater('the_plants_warm_reaches_the_flora_layer_through_the_page_hook_and_not_through_the_first_compile', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const layers = createLayers(gpu, { seed: 1 });
+  const flora = layers.list.find((l) => l.name === 'flora');
+  const hidden = () => flora.object.children.filter((o) => !o.visible).length;
+  assert.equal(hidden(), 7, 'six plant meshes and the plants\' far sprite start hidden');
+  layers.ctx.skyWarm(true);
+  assert.equal(hidden(), 7, 'the first compile (the scene\'s skyWarm) shows none of them');
+  layers.ctx.skyWarm(false);
+  assert.equal(typeof layers.ctx.plantsWarm, 'function', 'the flora layer answers the page\'s second compile');
+  layers.ctx.plantsWarm(true);
+  assert.equal(hidden(), 0, 'the second compile shows the six plant meshes and the far sprite');
+  layers.ctx.plantsWarm(false);
+  assert.equal(hidden(), 7, 'and hides them again');
+  const wire = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/scene-wire.js', import.meta.url), 'utf8');
+  assert.ok(/run\.draws === 1\) warmPlants\(/.test(wire) && /plants\(true\);\s*Promise\.resolve\(gpu\.compile\(/.test(wire),
+    'the page compiles again with the plants shown right after the first draw');
+});
+
+await okLater('building_another_composite_leaves_the_live_bloom_passes_as_they_are', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const gpu = { T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {} };
+  const layers = createLayers(gpu, { seed: 1 });
+  const bloom = layers.list.find((l) => l.name === 'post').post.bloom;
+  assert.equal(bloom.length, 9, 'the nine shared passes');
+  const props = new WeakMap();
+  // a node builder as far as the texture node's setup reads it; each build has a context of its own
+  const builder = () => ({
+    context: {}, getSharedContext: () => ({}), getNodeProperties: (n) => { if (!props.has(n)) props.set(n, {}); return props.get(n); },
+  });
+  for (const pass of bloom) {
+    const quad = pass._quadMesh.material;
+    pass.setup(builder());
+    const live = quad.version;
+    const context = quad.contextNode;
+    pass.setup(builder()); // a spare composite's build
+    pass.setup(builder()); // a lens plan's
+    assert.equal(quad.version, live, 'the live pass\'s material is not made again (it would dispose its render object)');
+    assert.equal(quad.contextNode, context, 'with the context it was built with');
+  }
+});
+
+await okLater('a_compile_runs_against_each_draw_target_detached_too_and_leaves_the_renderer_where_it_was', async () => {
+  for (const webgpu of [true, false]) {
+    const calls = [];
+    class Renderer {
+      constructor() {
+        this.backend = { isWebGPUBackend: webgpu, gl: webgpu ? undefined : { flush() {} }, utils: webgpu ? { getCurrentColorSpace: (c) => `own-${c.textures}` } : undefined };
+        this.rt = null;
+      }
+      async init() {}
+      hasFeature() { return false; }
+      setPixelRatio() {}
+      compute() {}
+      getRenderTarget() { return this.rt; }
+      setRenderTarget(t) { this.rt = t; }
+      compileAsync(scene, camera) {
+        const at = this.rt;
+        calls.push({ rt: at, mask: camera.layers.mask });
+        // three puts the compile's own target back when its last work item ends
+        return new Promise((resolve) => { setTimeout(() => { this.rt = at; resolve(); }, 1); });
+      }
+    }
+    const T = { WebGPURenderer: Renderer, ColorManagement: { workingColorSpace: 'working' } };
+    const gpu = await createGpu({ canvas: {}, load: async () => ({ T, S: {} }) });
+    const camera = { layers: { mask: 3 } };
+    gpu.drawTargets = () => [{ target: 'scenePassRT', mask: 3 }, { target: 'backTarget', mask: 2 }];
+    await gpu.compile({}, camera);
+    const { compile } = gpu; // the atmosphere's roll-in calls it detached
+    await compile({}, camera);
+    if (webgpu) {
+      assert.deepEqual(calls.map((c) => c.rt), ['scenePassRT', 'backTarget', 'scenePassRT', 'backTarget'], 'a compile per target, also detached');
+      assert.deepEqual(calls.map((c) => c.mask), [3, 2, 3, 2], 'with the layers of the target');
+      assert.equal(gpu.renderer.rt, null, 'the renderer is back on the canvas once the compiles settled');
+      assert.equal(camera.layers.mask, 3, 'the camera keeps its layers');
+      const utils = gpu.renderer.backend.utils;
+      assert.equal(utils.getCurrentColorSpace({ textures: null }), 'working', 'a canvas pipeline is keyed by the working colour space');
+      assert.equal(utils.getCurrentColorSpace({ textures: [1] }), 'own-1', 'a target keeps its own');
+      gpu.drawTargets = () => [{ target: 'scenePassRT', mask: 3 }];
+      const first = calls.length;
+      gpu.drawTargets = (() => { let n = 0; return () => (n++ === 0 ? [{ target: 'a', mask: 1 }, { target: 'b', mask: 1 }] : [{ target: 'a', mask: 1 }]); })();
+      await gpu.compile({}, camera);
+      assert.deepEqual(calls.slice(first).map((c) => c.rt), ['a'], 'a target the chain let go between two passes is not compiled into');
+    } else {
+      assert.deepEqual(calls.map((c) => c.rt), [null, null], 'WebGL2 makes one plain compile each');
+    }
+  }
 });
 
 console.log(`${n} ok`);

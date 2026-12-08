@@ -132,7 +132,13 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   (25 s), so two crazy moments in a row are the exception and never closer than `momentGapS` + `momentWaitS`.
   Off a drop, a groove downbeat brings a world change (warp or journey) after a seeded `warpGapS` (45 s) plus an
   exponential extra of mean `warpMeanS` (75 s) over `0.5 + density`, paid from the warps' own bucket (the sim:
-  37 warps and 30 journeys in 3 h, the base 28 and 7). Peaks and strong kicks in a build or a drop push `vj-accent` (amp = the onset).
+  37 warps and 30 journeys in 3 h, the base 28 and 7). **No frame holds at a world change**: on every downbeat the
+  conductor chooses the world the next change goes to (the freshest of the next 4 for the part the music heads to, a
+  build heading for its drop) and pushes `vj-prepare { kind, seed }`, which the scene hands to the layers (worlds
+  `prepare`: built and compiled in a scratch scene while the world on show draws); a visit's pick stands until the music turns to a drop or leaves one. A journey
+  asks at its start (a forced one a bar before); a cut (warp or drift) waits until its world was prepared a bar before, so
+  with none prepared a drop changes no world. A track change's fade and a user's pick prepare nothing; `vj-prepare` with
+  `kind` null lets a world go (a new track sends it). Peaks and strong kicks in a build or a drop push `vj-accent` (amp = the onset).
   A track's `vj-title` (`titleChance`, 0.3 of the tracks, one draw from the seed; once, on the first downbeat in a
   break or groove 30 s in) never fires at Still or reduced motion: the layer refuses it there too. Every cadence has a seeded spread
   and a music term; the draws happen on downbeats and events only, so the timeline is the same at 30, 60 and

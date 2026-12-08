@@ -36,10 +36,16 @@
 //   rewind    the ring played backwards at 2 to 4 times (at most the ring's span over the moment's
 //             length), `t` running back, `dt` 0
 //   planet    a climb to 80 to 120 units looking down
+//   rise      a quick climb to 36 to 56 units, the view tipped down onto the land below and the lens opened, held, and
+//             let back down over a bar (or half the moment, if that is less)
+//   crash     (a hit, `V.hit`) a fast push onto `subjects.hero` (the centre record's place): the camera moves a share of
+//             the way to it and the lens narrows, in over a fifth of the hit and out over its rest; never nearer than
+//             `CRASH_NEAR` units and never under the ground
 //   streaks   the fov punches +20 degrees into the switch; portal: a dolly forward through the ring;
 //             fold: a roll, its side from `V.warp.seed`, peaking at `switchAt`
 
 import { mulberry } from '../rng.js';
+import { MOUTH } from '../worlds/cave-mouth.js'; // 0.44.0 4.3 hook (the import of the line below)
 
 export const RING_S = 8;
 export const RING_HZ = 30;
@@ -108,6 +114,18 @@ const DOLLY = 22;
 const FOLD_ROLL = 0.45;
 /** The camera's least height over the ground during a swing or a dolly. */
 const GROUND_CLEAR = 1.3;
+/** The rise: the share of the moment its climb takes, the lens' opening (degrees) and the least of a bar's length it
+ * comes back over (seconds). */
+const RISE_UP = 0.3;
+const RISE_FOV = 14;
+const RISE_BACK = Object.freeze([1.2, 4]);
+/** The crash: the share of the way to the centre piece the camera pushes, the lens' narrowing (degrees), the nearest it
+ * comes (units) and the shares of the hit its push in and out take. */
+const CRASH_PUSH = 0.6;
+const CRASH_FOV = 12;
+const CRASH_NEAR = 7;
+const CRASH_IN = 0.2;
+const CRASH_OUT = 0.8;
 
 /** `from`'s fields copied into `to` (the same keys each time: nothing is allocated). */
 function copy(from, to) {
@@ -120,7 +138,7 @@ const smooth = (x) => {
   const c = clamp01(x);
   return c * c * (3 - 2 * c);
 };
-const isCamera = (kind) => kind === 'bullet' || kind === 'stutter' || kind === 'rewind' || kind === 'planet';
+const isCamera = (kind) => kind === 'bullet' || kind === 'stutter' || kind === 'rewind' || kind === 'planet' || kind === 'rise';
 
 export function createTimewarp() {
   const cam = {};
@@ -219,7 +237,7 @@ export function createTimewarp() {
         : (ev.evens > 0 ? ev.clock - ev.evenAt : 0);
       act.loopStart = ev.size ? Math.max(newestClock() - since - 2 * spb, oldestClock()) : 0;
     } else {
-      act.top = 80 + 40 * r();
+      act.top = kind === 'rise' ? 36 + 20 * r() : 80 + 40 * r();
     }
   }
 
@@ -253,6 +271,42 @@ export function createTimewarp() {
     cam.lookX = c.lookX + (c.x - c.lookX) * e;
     cam.lookY = c.lookY * (1 - e);
     cam.lookZ = c.lookZ + (c.z - 4 - c.lookZ) * e;
+  }
+
+  /** The rise: the camera climbs `act.top` units over the first `RISE_UP` of the moment, the view tipping down onto the land
+   * ahead and the lens opening, and comes back over a bar. */
+  function rise(V, input, calmF) {
+    const c = input.cam;
+    const dur = Math.max(V.moment.dur, 1e-3);
+    const bpm = input.director?.bpm > 30 ? input.director.bpm : ev.bpm;
+    const back = Math.min(dur * 0.5, Math.min(Math.max(240 / bpm, RISE_BACK[0]), RISE_BACK[1]));
+    const e = smooth(V.moment.age / (dur * RISE_UP)) * (1 - smooth((V.moment.age - (dur - back)) / back));
+    cam.y = c.y + act.top * calmF * e;
+    cam.lookY = c.lookY * (1 - e * calmF);
+    cam.lookZ = c.lookZ + (c.z - 20 - c.lookZ) * e * calmF;
+    cam.fov = c.fov + RISE_FOV * calmF * e;
+  }
+
+  /** The crash: a push onto the centre record's place (`subjects.hero`), by the hit's strength `k`. */
+  function crash(V, input) {
+    const hero = input.subjects?.hero;
+    if (!hero || !(hero.hs > 0.05) || (MOUTH.planted && !MOUTH.entered && V.journey?.kind === 'approach' && !V.journey.reverse)) return; // 0.44.0 4.3 hook: no push while the camera is steered into the cave mouth (the push would end in the rock)
+    const p = V.hit.dur > 0 ? V.hit.age / V.hit.dur : 1;
+    const e = Math.min(smooth(p / CRASH_IN), smooth((1 - p) / CRASH_OUT)) * (V.hit.k ?? 1);
+    if (!(e > 0)) return;
+    const dx = hero.x - cam.x;
+    const dy = hero.y - cam.y;
+    const dz = hero.z - cam.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1e-3) return;
+    const step = Math.min(dist * CRASH_PUSH * e, Math.max(0, dist - CRASH_NEAR)) / dist;
+    cam.x += dx * step; cam.y += dy * step; cam.z += dz * step;
+    cam.lookX += (hero.x - cam.lookX) * e;
+    cam.lookY += (hero.y - cam.lookY) * e;
+    cam.lookZ += (hero.z - cam.lookZ) * e;
+    const lift = floorAt(cam.x, cam.z) - cam.y;
+    if (lift > 0) cam.y += lift;
+    cam.fov = Math.max(cam.fov - CRASH_FOV * e, 14);
   }
 
   /** The warps' camera on the live pose: `p` rises to 1 at the switch and falls away after it. */
@@ -342,8 +396,11 @@ export function createTimewarp() {
         return out;
       }
       const calmF = V.moment.k ?? 1;
+      // the blur reads the rig's whip and race: a camera moment that holds the pose has no turn or streaks of its own
+      if (isCamera(kind)) { u.whip = 0; u.race = 0; }
       if (!isCamera(kind)) {
         act.kind = null;
+        if (V.hit.kind === 'crash') crash(V, input);
         if (V.warp.kind) warp(V.warp, V.warp.k ?? 1);
         return out;
       }
@@ -354,6 +411,8 @@ export function createTimewarp() {
         swing(V);
       } else if (kind === 'planet') {
         climb(V, input, calmF);
+      } else if (kind === 'rise') {
+        rise(V, input, calmF);
       } else if (ev.size > 0) {
         if (kind === 'rewind') {
           act.rp = Math.max(act.rp - act.speed * dt, oldestClock());
@@ -366,6 +425,7 @@ export function createTimewarp() {
         sampleAt(act.rp);
         play(true);
       }
+      if (V.hit.kind === 'crash') crash(V, input); // a crash lands on the moment's pose too
       return out;
     },
   };

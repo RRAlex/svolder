@@ -47,11 +47,20 @@ adds to its own heading and the seams below are what the lanes build on.
 ## Lenses
 
 **Lenses.** A lens is a style drawn inside a shape, up to three at a time, by the post chain's composite (no
-target of its own: the shapes are signed distance fields in the shader, the style a branch on a
-uniform, so a lens costs nothing at rest and one style's taps while it runs). `layers/lens.js` is the
+target of its own: the shapes are signed distance fields in the shader). A big graph costs even where its
+branches are skipped, so a lens costs nothing only where the lean composite draws (at rest). While lenses are
+the only effect in force the post chain draws a lens composite: the lean one with the lenses of the moment,
+built for their styles (each slot's style a constant, one style's code and no chain of branches; `tsl/lens-plans.js`
+keeps at most twelve, one per set of styles, least recently used out, never one still compiling or just drawn).
+A lens inside a world draws its lens composite too: each carries the world's post hook the way the lean composite does (a pass of its own under `worldOutput`), the set follows `setWorld`, and `warmWorld` builds the plan in use for the next world's hook. Each is compiled as the draw renders it (`compileNow`, in line with the renderer's other compiles) when a pick draws, and the full composite (the chain over every
+style, in a loop over the slots) draws the lens until it is ready; with a moment, a hit, the drift or any other
+effect in force the full composite draws, as ever, and the lean composite draws the moment no lens is. Only on
+WebGPU: on WebGL2 a lens keeps the full composite and nothing is built (measured on SwiftShader, settled: -36 to -79 % frames against lean rest).
+`layers/lens.js` is the
 pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, 1-bit dither, glyphs,
 kaleidoscope, mirror, chromatic split, CRT, pixel sort, slit-scan, posterize, toon outlines, halftone,
-fisheye and shattered glass (the next fifteen below); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
+fisheye and shattered glass (the next fifteen below, then four looks, colour split, datamosh, VHS and prism, in
+web-voidgarden-effects.md); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
 follows it), circle, triangle, hexagon, band, irregular blob, the sphere's own outline, the side strips
 and the full frame (for a bar). The director picks a lens per section from the seed and the music: a
 section's entry starts a run of picks, each lens runs a few bars and rests a few (a drop's are the
@@ -73,7 +82,7 @@ shape:<shape>` keeps one on (`pure:1` makes the Ikeda the drop's pure black and 
 
 ### Styles, shapes and motion
 
-- **Fifteen more styles** (30 in all, in `STYLES` after the shatter, so the old numbers stand): feedback trails (the
+- **Fifteen more styles** (30 in all before the four looks, in `STYLES` after the shatter, so the old numbers stand): feedback trails (the
   last picture dragged toward the lens's centre), liquid warp, pixel melt (blocks dripping down their columns),
   rain (columns of marks falling over a dimmed picture), scanline tear, voronoi glass, neon edge, infrared,
   tunnel zoom, echo copies, mosaic, ripple, emboss, duotone and swirl. All sit in the composite's one slot loop; a
@@ -95,6 +104,32 @@ shape:<shape>` keeps one on (`pure:1` makes the Ikeda the drop's pure black and 
   and bursts the size, dying away in a few tenths of a second. The motion level is the VJ's `level`: Calm draws
   no lens at all, Still and reduced motion add no motion (the slow drift stays). A lens on the sphere keeps its place and
   takes the size, the turn and the bounce only.
+
+### The cover lens
+
+The track's cover seen through the moving lens now and then. It is the live VJ's alone: the seeded `pickLens`
+never returns it (it is no `STYLES` entry), so `frame(seed, t)` and the stills never show it.
+
+- **The copy.** `decodeImage` (scene-wire.js) draws the cover into its 32x32 palette canvas and keeps a second
+  canvas of it at `coverSize` (long side at most 512 px, never enlarged). `ctx.coverTexture` is a `CanvasTexture` of
+  that copy (no colour-space change, mirrored past its edge), or null for no cover, a grey cover (`fromCover` null),
+  a failed load or no copy. A texture is let go when the cover changes or the scene unmounts.
+- **The offer.** The conductor pushes `vj-cover-lens { effect, bars }` on a downbeat when `input.cover` is true, at Full
+  (never Calm, Still or reduced motion), outside a build with no moment, warp, journey or drift on, at most once
+  every 120 s (`COVER_GAP_S`), by a seeded chance that rises with the music's density; the effect is the freshest of
+  duotone, halftone and tiles through the VJ's memory, held 2 to 4 bars. It draws from a stream of its own, so no
+  other pick moves.
+- **The pass** (layers/cover-lens.js, tsl/cover-lens.js). `createCoverLens` (pure) takes the offer and waits up to 8 bars
+  for slot 1's lens (`ctx.lensState`) to give a shape (`lensUsable`: on, mostly faded in, not full, strips or
+  letterbox), then follows that lens's place, size and turn, counts its bars on beat events, and ends with the lens.
+  A quad drawn over the post chain's finished picture (the layer wraps `ctx.render`), alpha by the shape's mask
+  (circle, hexagon, ring, triangle, star, blob, band as `shapeSdf` writes them; the other shapes take a circle). It exists
+  from the offer until the cover has faded out, so nothing of it is in the composite. Duotone maps the cover's light
+  onto the palette's pair, halftone draws a turned grid of dots in the cover's colours sized by its light, tiles cut the
+  cover in 5x5 squares that trade places along rows and columns on every beat. Screen y is down: the maths works in
+  heights with y up, the cover is sampled upright.
+- **Forcing.** `?vg-debug=cover-lens:<duotone|halftone|tiles>` keeps it on (its own drifting circle when slot 1 has no
+  lens), on live frames only.
 
 ## Objects
 
@@ -205,8 +240,7 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
   edge. The wall stands: its shape does not follow the beat, the loudness or the Motion level, only its first
   15 % behind the bike rises with the beat and the level. One mesh whose vertices are rewritten each step.
 - **Tower.** A four-faced glass tower: each face 3 or 4 columns of terminal screens by 5 to 9 lines (`towerLayout`,
-  per seed), under a glass top (a translucent four-sided frustum with lit rim lights and a glint that sweeps round it
-  and swells with the beat). Each screen is a glass panel (faint fill, bright frame, scan lines) with 5 characters by 3 lines of text from the marks
+  per seed), under a flat clear glass top (one pane, a faint tint and a thin lit edge: the sky shows through it). Each screen is a glass panel (faint fill, bright frame, scan lines) with 5 characters by 3 lines of text from the marks
   layer's atlas (`CHARS`, shared texture); a screen goes up a line at a time at its own speed (`streamSpeed`) and a
   fifth of the places are blank (`screenCell`, a pure hash of the seed). One instanced quad draw for the panels and
   one for the characters; the cells are written only when a line moves. A `vj-title` while the tower shows writes the

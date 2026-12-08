@@ -1,0 +1,242 @@
+/* SPDX-FileCopyrightText: 2026 the svolder authors */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+// The underwater world's fill, in TSL (worlds/fill/underwater.js registers it, worlds/underwater.js wires it): the six
+// surfaces of the seabed, the ice sheet over the camera, the materials of the set pieces and the two kinds of life.
+//
+//   SURFACES                      the surfaces in the order the schedule's indices follow: sand, rock, coral, ice, abyss,
+//                                 waterline; `ICE`, `ABYSS`, `WATERLINE` their indices
+//   surfaceFns(name)              `(ctx, uvw) -> vec3`: the seabed's colour before the water (`uvw`: `{ zc, P, dist, c }`, the
+//                                 pixel's world z and position, its distance from the camera and the land's shaded colour)
+//   waterColourWith(ctx, blend)   the land's colour hook of a pair's blend (`blend(uvw) -> vec3`, worlds/fill-kit.js
+//                                 `blendSurfaces` of the pair): the seabed's colour seen through the water (`waterColour`);
+//                                 one function for each pair, made once by the caller
+//   iceCover(ctx)                 `(node, world, dist) -> node`: the surface's colour with the ice sheet over it, as far as
+//                                 the bag's `amount.ice` says (a slab of pale blue with the light coming through its cracks)
+//   pieceMaterial(ctx, kind)      the material of a set piece (`arch`, `pillar`, `vent`): shaded from above, the water's
+//                                 colour and caustics on it, fading to the deep colour with the distance
+//   schoolMaterial(ctx, seed)     `{ material, turn, bass }`: the fish of the schools (`seed` 0 to 1), placed in the vertex shader from the
+//                                 instance and the clock; `turn` (radians) and `bass` (0 to 1) are uniforms the life writes
+//   shadowMaterial(ctx)           the manta shadow's: a soft dark shape draped on the seabed (placed by the life's matrices)
+//   VENT_HEIGHT                   the vent's chimney height
+//
+// Every function builds nodes once; nothing here runs per step.
+
+import { ABYSS_DIM, FADE, SURFACE_RISE, deepOf, waterBag, waterColour } from './underwater.js';
+
+const TAU = Math.PI * 2;
+/** The vent's chimney height (units), the geometry's (worlds/fill/underwater.js) and the glow's reference. */
+export const VENT_HEIGHT = 11;
+
+export const SURFACES = Object.freeze(['sand', 'rock', 'coral', 'ice', 'abyss', 'waterline']);
+export const ICE = SURFACES.indexOf('ice');
+export const ABYSS = SURFACES.indexOf('abyss');
+export const WATERLINE = SURFACES.indexOf('waterline');
+
+/** The land's brightness as the seabed's relief: the surfaces keep the land's shading and change its colours. */
+const reliefOf = (S, c, lo = 0.03, hi = 1.1) => S.clamp(S.dot(c, S.vec3(0.3, 0.59, 0.11)), lo, hi);
+
+/** Value noise on the ground plane at `scale` (units a cell), `seed` shifting it. */
+const flat = (ctx, P, scale, seed = 0) => ctx.lib.vn(ctx.S.vec3(P.x.mul(1 / scale), seed, P.z.mul(1 / scale)));
+
+/** A thin bright line where the noise `n` crosses one half, `sharp` the line's narrowness. */
+const crossing = (S, n, sharp) => S.exp(S.pow(S.abs(n.sub(0.5)).mul(sharp), 2).negate());
+
+const sand = (ctx, { P, c }) => {
+  const { S, lib } = ctx;
+  const n = flat(ctx, P, 5.5);
+  const ripple = S.sin(P.x.mul(1.3).add(P.z.mul(0.45)).add(n.mul(7))).mul(0.5).add(0.5);
+  const grain = lib.vn(S.vec3(P.x.mul(2.4), 1.7, P.z.mul(2.4)));
+  const tone = S.mix(S.vec3(0.62, 0.5, 0.3), S.vec3(0.9, 0.78, 0.55), ripple.mul(0.6).add(grain.mul(0.4)));
+  return tone.mul(reliefOf(S, c).mul(1.1).add(0.12));
+};
+
+const rock = (ctx, { P, c }) => {
+  const { S } = ctx;
+  const plate = flat(ctx, P, 2.6, 0.5);
+  const crack = crossing(S, plate, 18).add(crossing(S, flat(ctx, P, 1.1, 3.1), 22).mul(0.6));
+  const tone = S.mix(S.vec3(0.1, 0.13, 0.18), S.vec3(0.36, 0.4, 0.44), S.smoothstep(0.2, 0.8, flat(ctx, P, 7, 9.4)));
+  const moss = S.vec3(0.04, 0.2, 0.09).mul(S.smoothstep(0.62, 0.82, flat(ctx, P, 3.3, 5.2)));
+  return tone.mul(reliefOf(S, c).mul(1.2).add(0.1)).mul(S.float(1).sub(S.min(crack, 1).mul(0.85))).add(moss);
+};
+
+const coral = (ctx, { P, c }) => {
+  const { S, u, lib } = ctx;
+  const patch = S.smoothstep(0.46, 0.6, flat(ctx, P, 6, 2.2));
+  const wob = lib.vn(S.vec3(P.x.mul(0.9), 4.4, P.z.mul(0.8))).mul(6);
+  const branch = S.abs(S.sin(P.x.mul(2.2).add(wob))).mul(S.abs(S.sin(P.z.mul(2).sub(wob))));
+  const hot = S.mix(u.colA, u.colB, flat(ctx, P, 14, 7.7)).mul(branch.mul(1.1).add(0.55));
+  const base = S.vec3(0.2, 0.16, 0.12).mul(reliefOf(S, c).add(0.2));
+  return S.mix(base, hot.mul(reliefOf(S, c).mul(0.6).add(0.55)), patch);
+};
+
+const ice = (ctx, { P, c }) => {
+  const { S } = ctx;
+  const slab = S.mix(S.vec3(0.35, 0.55, 0.7), S.vec3(0.8, 0.93, 1), flat(ctx, P, 6, 1.3));
+  const seam = crossing(S, flat(ctx, P, 4.5, 6.1), 16);
+  return slab.mul(reliefOf(S, c).mul(0.9).add(0.15)).add(S.vec3(0.6, 0.9, 1).mul(seam).mul(0.9));
+};
+
+const abyss = (ctx, { P, c, dist }) => {
+  const { S, u, lib } = ctx;
+  // the camera's own light is all there is: a cone of it close by, and glints where the light finds a speck of the floor
+  const cone = S.exp(dist.mul(-0.085));
+  const speck = S.step(0.993, lib.h13(S.floor(P.mul(1.6)))).mul(S.exp(dist.mul(-0.03)));
+  return c.mul(S.vec3(0.45, 0.7, 0.9)).mul(cone).mul(1.6).add(u.colB.mul(speck).mul(1.4)).add(c.mul(0.03));
+};
+
+const waterline = (ctx, { P, c }) => {
+  const { S, u } = ctx;
+  const t = u.time;
+  const a = S.sin(P.x.mul(0.9).add(t.mul(0.6)).add(S.sin(P.z.mul(0.6).add(t.mul(0.4))).mul(1.3)));
+  const b = S.sin(P.z.mul(1.1).sub(t.mul(0.5)).add(S.sin(P.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
+  const web = S.pow(S.max(a.mul(b), 0), 2);
+  return S.vec3(0.95, 0.85, 0.6).mul(reliefOf(S, c).mul(1.1).add(0.3)).add(S.vec3(1, 0.95, 0.8).mul(web).mul(0.9));
+};
+
+const FNS = { sand, rock, coral, ice, abyss, waterline };
+export const surfaceFns = (name) => FNS[name];
+
+/** The land's colour hook of a pair's `blend` (`(uvw) -> vec3`, the pair's surfaces blended per pixel): the seabed's colour,
+ * seen through the water. */
+export function waterColourWith(ctx, blend) {
+  const { S } = ctx;
+  // the land's colour and the distance are stacked before the blend, so both of its branches read the one variable
+  return (colour) => S.Fn(() => {
+    const c = colour.rgb.toVar();
+    const P = S.positionWorld;
+    const dist = S.length(P.sub(S.cameraPosition)).toVar();
+    return waterColour(S, ctx.u, S.vec4(blend({ zc: P.z, P, dist, c }), 1));
+  })();
+}
+
+export function iceCover(ctx) {
+  const { S, lib } = ctx;
+  const bag = waterBag(S);
+  return (node, world, dist) => {
+    const n = lib.vn(S.vec3(world.x.mul(0.09), 0, world.z.mul(0.09)));
+    const fine = lib.vn(S.vec3(world.x.mul(0.31), 2.5, world.z.mul(0.31)));
+    const crack = crossing(S, n, 20).add(crossing(S, fine, 26).mul(0.5));
+    const slab = S.mix(S.vec3(0.05, 0.12, 0.17), S.vec3(0.4, 0.62, 0.74), lib.vn(S.vec3(world.x.mul(0.04), 5.1, world.z.mul(0.04))));
+    const lit = slab.add(bag.light.node.mul(S.min(crack, 1.4)).mul(1.6));
+    return S.mix(node, lit.mul(S.exp(dist.mul(-0.004))), bag.amount.ice);
+  };
+}
+
+// ---- the set pieces
+
+/** What a piece shows: a colour from the shading of its normal (lit from the surface), its place and its height `h` above
+ * the piece's own base (`positionGeometry.y`), before the water. */
+const pieceColour = (ctx, kind) => {
+  const { S, u, lib } = ctx;
+  const P = S.positionWorld;
+  const lit = S.normalWorld.y.mul(0.5).add(0.5);
+  const shade = lit.mul(0.8).add(0.25);
+  if (kind === 'arch') {
+    // sunlit stone with the reef growing on what faces up: the palette's colours in patches
+    const grow = S.smoothstep(0.5, 0.68, lib.vn(P.mul(0.22))).mul(S.smoothstep(0.45, 0.8, S.normalWorld.y));
+    const stone = S.mix(S.vec3(0.3, 0.26, 0.2), S.vec3(0.5, 0.44, 0.34), lib.vn(P.mul(0.35)));
+    return S.mix(stone.mul(shade), S.mix(u.colA, u.colB, lib.vn(P.mul(0.08))).mul(shade).mul(1.2), grow);
+  }
+  if (kind === 'pillar') {
+    // fluted pale stone with a band every few units and weathering
+    const band = S.smoothstep(0.82, 0.9, S.abs(S.sin(P.y.mul(0.62))));
+    const wear = lib.vn(P.mul(0.4));
+    const stone = S.mix(S.vec3(0.55, 0.58, 0.55), S.vec3(0.22, 0.3, 0.25), S.smoothstep(0.4, 0.8, wear));
+    return stone.mul(shade).mul(S.float(1).sub(band.mul(0.45)));
+  }
+  // a vent: dark chimney rock, glowing at the mouth, the glow pulsing with the bass
+  const h = S.positionGeometry.y;
+  const mouth = S.smoothstep(0.82, 0.98, h.div(VENT_HEIGHT));
+  const pulse = u.bass.mul(1.4).add(0.6);
+  const rockCol = S.vec3(0.07, 0.08, 0.1).mul(shade).add(S.vec3(0.1, 0.08, 0.06).mul(lib.vn(P.mul(0.7))).mul(shade));
+  return rockCol.add(u.colB.mul(mouth).mul(pulse).mul(1.5));
+};
+
+export function pieceMaterial(ctx, kind) {
+  const { T, S, lib, u } = ctx;
+  const material = new T.MeshBasicNodeMaterial();
+  material.side = T.DoubleSide;
+  const water = waterColour(S, u, S.vec4(pieceColour(ctx, kind), 1));
+  material.colorNode = S.vec4(lib.finish(water.rgb, u), 1);
+  return material;
+}
+
+// ---- the life
+
+export const SCHOOLS = 6;
+export const SCHOOL_FISH = 16;
+const SCHOOL_BOX = [130, 15, 150];
+
+/** The fish: `SCHOOLS` schools of `SCHOOL_FISH`, each a circle round a drifting centre in a box that wraps round the camera
+ * (the bubbles' way: a place that is a function of the instance and the clock); `turn` swings every school round its centre,
+ * the life moves it with the bass, so a school turns on the beat. A fish is a small leaf of triangles facing along the circle. */
+export function schoolMaterial(ctx, seed = 0) {
+  const { T, S, lib, u } = ctx;
+  const {
+    float, vec3, vec4, floor, sin, cos, sign, mix, step, mod, min, abs, normalize, smoothstep, exp, uniform, instanceIndex,
+    positionGeometry, cameraPosition,
+  } = S;
+  const turn = uniform(0);
+  const bass = uniform(0);
+  // the seed shifts every hash (a uniform, so every seed is the one program)
+  const shift = uniform(seed * 53);
+  const id = float(instanceIndex);
+  const school = floor(id.div(SCHOOL_FISH));
+  const hs = (k) => lib.h11(school.mul(7.13).add(shift).add(k * 31.7 + 3.1));
+  const hf = (k) => lib.h11(id.mul(3.77).add(shift).add(k * 17.3 + 9.1));
+  const box = vec3(...SCHOOL_BOX);
+  const dir = mix(float(-1), float(1), step(0.5, hs(2)));
+  const ang = hs(1).mul(TAU).add(turn.mul(dir).mul(hs(3).mul(0.5).add(0.35)));
+  const radius = hs(4).mul(20).add(12);
+  const raw = vec3(hs(5).mul(box.x), hs(6).mul(box.y), hs(7).mul(box.z));
+  const off = mod(raw.sub(cameraPosition), box).sub(box.mul(0.5)).sub(vec3(0, 0, 40));
+  const centre = cameraPosition.add(off);
+  const swim = vec3(cos(ang).mul(radius), sin(ang.mul(0.7)).mul(2.6), sin(ang).mul(radius));
+  const spread = vec3(hf(1).sub(0.5).mul(7), hf(2).sub(0.5).mul(3.5), hf(3).sub(0.5).mul(7));
+  const wobble = sin(u.time.mul(hf(4).mul(0.9).add(0.7)).add(hf(5).mul(TAU))).mul(0.7);
+  const at = centre.add(swim).add(spread).add(vec3(0, wobble, 0));
+  const fwd = normalize(vec3(sin(ang).negate().mul(dir), 0, cos(ang).mul(dir)));
+  const side = vec3(fwd.z.negate(), 0, fwd.x);
+  // near the wall of the wrapping box a fish shrinks away, so it never pops
+  const wall = min(min(box.x.mul(0.5).sub(abs(off.x)), box.y.mul(0.5).sub(abs(off.y))), box.z.mul(0.5).sub(abs(off.z)));
+  const size = hf(6).mul(1.2).add(1.8).mul(smoothstep(0, 9, wall));
+  const g = positionGeometry;
+  const wag = sin(u.time.mul(8).add(hf(7).mul(TAU))).mul(g.x.negate().add(0.5)).mul(0.22);
+  const local = fwd.mul(g.x).add(vec3(0, 1, 0).mul(g.y)).add(side.mul(g.z.add(wag)));
+  const placed = at.add(local.mul(size));
+  const ceiling = cameraPosition.y.add(SURFACE_RISE - 1);
+  const material = new T.MeshBasicNodeMaterial();
+  material.side = T.DoubleSide;
+  material.positionNode = vec3(placed.x, min(placed.y, ceiling), placed.z);
+  const bag = waterBag(S);
+  const dim = float(1).sub(bag.amount.abyss.mul(ABYSS_DIM * 0.4));
+  const body = mix(bag.glow.node.mul(0.55), vec3(0.8, 0.92, 1).mul(0.5), hf(8).mul(0.6)).mul(g.y.mul(0.8).add(0.85));
+  // in the dark the fish are what shows: they glow, and the pulse of the bass lights them
+  const lightUp = float(1).add(bag.amount.abyss.mul(3)).add(bass.mul(0.5));
+  const dist = S.length(S.positionWorld.sub(cameraPosition));
+  const fogged = mix(deepOf(S), body.mul(lightUp), exp(dist.mul(-0.02).mul(dim)));
+  material.colorNode = vec4(lib.finish(fogged, u), 1);
+  return { material, turn, bass };
+}
+
+/** The manta's shadow: a flat soft shape (the geometry's own, in the xz plane) draped on the seabed, dark, fading with the
+ * distance and toward the middle of its length. */
+export function shadowMaterial(ctx) {
+  const { T, S, lib, u } = ctx;
+  const {
+    float, vec4, smoothstep, exp, positionGeometry, positionWorld, cameraPosition,
+  } = S;
+  const material = new T.MeshBasicNodeMaterial();
+  material.side = T.DoubleSide;
+  material.transparent = true;
+  material.depthWrite = false;
+  material.polygonOffset = true;
+  material.polygonOffsetFactor = -2;
+  material.polygonOffsetUnits = -2;
+  const g = positionGeometry;
+  const dist = S.length(positionWorld.sub(cameraPosition));
+  const far = float(1).sub(smoothstep(FADE.from * 0.5, FADE.to, dist));
+  material.colorNode = vec4(lib.finish(deepOf(S).mul(0.12), u), 1);
+  material.opacityNode = far.mul(0.62).mul(exp(g.z.mul(g.z).mul(-0.01)).mul(0.4).add(0.6));
+  return material;
+}

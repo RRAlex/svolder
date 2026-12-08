@@ -27,7 +27,7 @@ import { palette as paletteOf } from '../../../bins/svolderd/web/themes/voidgard
 import { frameStats } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createRig, keepFrame, motionOf, paceOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  NO_GPU_WORDS, budgetView, createFeed, spectrumOf, wireScene,
+  NO_GPU_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
 } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { BANDS } from '../../../bins/svolderd/web/core/viz-model.js';
 
@@ -90,7 +90,7 @@ function rig(model, { prefs = {} } = {}) {
 /** A renderer and layers that note what they were asked, in place of the vendored three. `clock`
  * (`{ now }`, ms) is moved by `cost.ms` at each draw; `gate` holds the renderer back until it opens. */
 function fakes({ tier = 'webgl2', fail = false, clock = null, gate = null } = {}) {
-  const log = { sizes: [], updates: [], draws: 0, builds: [], disposed: 0, reads: 0, audio: [], made: [] };
+  const log = { sizes: [], updates: [], draws: 0, builds: [], disposed: 0, reads: 0, audio: [], made: [], options: [] };
   const cost = { ms: 0 };
   const gpu = {
     tier,
@@ -113,7 +113,7 @@ function fakes({ tier = 'webgl2', fail = false, clock = null, gate = null } = {}
       makeLayers: (_, options = {}) => {
         const layers = {
           seed: options.seed ?? 0,
-          ctx: { audio: { set: (audio) => log.audio.push(audio) } },
+          ctx: { audio: { set: (audio) => log.audio.push(audio) }, u: { baseA: { set() {} }, baseB: { set() {} } } },
           update: (frame) => log.updates.push(frame),
           draw: () => { log.draws++; if (clock) clock.now += cost.ms; },
           refit: () => { log.refits = (log.refits ?? 0) + 1; },
@@ -122,6 +122,7 @@ function fakes({ tier = 'webgl2', fail = false, clock = null, gate = null } = {}
           dispose: () => { log.disposed++; },
         };
         log.made.push(options.seed ?? 0);
+        log.options.push(options);
         return layers;
       },
     },
@@ -599,6 +600,66 @@ await ok('a_cover_that_arrives_after_the_track_changed_is_not_used', async () =>
   assert.deepEqual(r.events.at(-1).palette, paletteOf(null, { title: 'Other', artist: 'Artist' }));
 });
 
+await ok('cover_copy_for_the_cover_lens: a texture for a cover with colour, null for none, grey, failed and a gone track', async () => {
+  assert.deepEqual(coverSize(4000, 3000), [512, 384], 'a 4000 px picture is kept at 512 on the long side');
+  assert.deepEqual(coverSize(3000, 4000), [384, 512]);
+  assert.deepEqual(coverSize(4000, 4000), [512, 512]);
+  assert.deepEqual(coverSize(300, 200), [300, 200], 'a small one is not made larger');
+  assert.deepEqual(coverSize(1, 4000), [1, 512], 'a thin one keeps at least a pixel');
+  assert.deepEqual(coverSize(0, 0), [0, 0], 'no picture, no copy');
+  const page = clone(PAGES.base);
+  const f = fakes();
+  const r = rig(() => page);
+  const made = [];
+  class Tex { constructor(canvas) { this.image = canvas; this.gone = false; } dispose() { this.gone = true; } }
+  const T = { CanvasTexture: Tex, NoColorSpace: 'none', MirroredRepeatWrapping: 'mirror', LinearFilter: 'linear' };
+  const copy = { width: 512, height: 512, tag: 'copy' };
+  const decoded = { abc: { pixels: TWO, copy }, grey: { pixels: GREY, copy }, nocopy: { pixels: TWO, copy: null } };
+  r.wire({
+    ...f.seams,
+    makeLayers: (g, o) => { const l = f.seams.makeLayers(g, o); l.ctx.T = T; made.push(l); return l; },
+    decodeCover: async (url) => decoded[url.split('=')[1]] ?? null,
+  });
+  await tick();
+  const ctx = () => made.at(-1).ctx;
+  r.draw(0.1, 1);
+  await tick();
+  r.draw(0.1, 2);
+  const first = ctx().coverTexture;
+  assert.ok(first instanceof Tex && first.image === copy, 'a cover with colour: a texture of its copy');
+  assert.equal(first.colorSpace, 'none');
+  page.host.track.cover = 'grey';
+  r.draw(0.1, 3);
+  await tick();
+  r.draw(0.1, 4);
+  assert.equal(ctx().coverTexture, null, 'a grey cover: none');
+  assert.equal(first.gone, true, 'the texture of the cover before is let go');
+  page.host.track.cover = 'abc';
+  r.draw(0.1, 5);
+  await tick();
+  r.draw(0.1, 6);
+  assert.ok(ctx().coverTexture instanceof Tex);
+  page.host.track.cover = 'missing';
+  r.draw(0.1, 7);
+  await tick();
+  r.draw(0.1, 8);
+  assert.equal(ctx().coverTexture, null, 'a cover that fails to load: none');
+  page.host.track.cover = 'nocopy';
+  r.draw(0.1, 9);
+  await tick();
+  r.draw(0.1, 10);
+  assert.equal(ctx().coverTexture, null, 'no copy kept: none');
+  page.host.track.cover = 'abc';
+  r.draw(0.1, 11);
+  await tick();
+  r.draw(0.1, 12);
+  assert.ok(ctx().coverTexture);
+  page.host.track.cover = null;
+  r.draw(0.1, 13);
+  r.draw(0.1, 14);
+  assert.equal(ctx().coverTexture, null, 'a track with no cover: none');
+});
+
 await ok('the_tier_is_told_in_words_with_its_reason_and_the_vendor', async () => {
   assert.equal(tierReason({ forced: true }), 'chosen');
   assert.equal(tierReason({ forced: true, hasApi: false, secure: false }), 'chosen');
@@ -633,6 +694,19 @@ await ok('the_detail_pref_reaches_the_budget_at_the_start_and_at_run_time', asyn
   assert.equal(wired.driver.perf().detail, 'high', 'read again at run time');
   assert.equal(wired.driver.perf().step, 0);
   assert.equal(r.prefs.tier, undefined, 'a pinned Detail is not kept as the held tier');
+});
+
+await ok('the_layers_are_made_with_the_budgets_wfx_word_so_a_phones_first_visit_builds_without_the_effects', async () => {
+  for (const [detail, want] of [['low', false], ['high', true]]) {
+    const f = fakes();
+    const r = rig(() => PAGES.base, { prefs: { detail } });
+    r.wire(f.seams);
+    await tick();
+    r.seen.loop.resize(1280, 800, 2);
+    const last = f.log.options.at(-1);
+    assert.ok(last, `${detail}: the layers were made`);
+    assert.equal(last.wfx, want, `${detail}: the options carry the budget's wfx`);
+  }
 });
 
 await ok('changed_is_the_computers_changes_and_a_dac_at_minus_20_db_is_not_changed', async () => {

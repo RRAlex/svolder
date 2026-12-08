@@ -47,10 +47,17 @@ const TAU = Math.PI * 2;
 /** A layers context as a world is handed: the namespaces, a scene that remembers what is added, the hooks. */
 const makeCtx = () => {
   const added = [];
-  const scene = { background: { clone: () => ({ was: true }), copy() {}, set() {} }, add: (o) => added.push(o), remove: (o) => added.splice(added.indexOf(o), 1) };
+  // the fill kit's root is a group that knows its parent (the scene), so it can leave it
+  const scene = {
+    background: { clone: () => ({ was: true }), copy() {}, set() {} },
+    add: (o) => { added.push(o); if (o && typeof o === 'object') o.parent = scene; },
+    remove: (o) => { const i = added.indexOf(o); if (i >= 0) added.splice(i, 1); },
+  };
+  const Group = class { constructor() { this.children = []; this.parent = null; } add(o) { this.children.push(o); o.parent = this; } remove(o) { this.children = this.children.filter((c) => c !== o); } traverse(f) { f(this); for (const c of this.children) (c.traverse ? c.traverse(f) : f(c)); } };
+  const T = new Proxy(fake(), { get: (t, k) => (k === 'Group' ? Group : t[k]) });
   const applied = [];
   const ctx = {
-    T: fake(), S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096), needsUpdate: false } }), upload() {}, spr: fake(), finish: fake() },
+    T, S: fake(), lib: { cpuBuffer: () => ({ element: () => fake(), value: { array: new Float32Array(4096), needsUpdate: false } }), upload() {}, spr: fake(), finish: fake(), vn: () => fake(), h11: () => fake(), h13: () => fake() },
     sprites: { make: () => fake() }, scene, u: fake(), added, applied,
     terrain: { height: (x, z) => 3 + Math.sin(x * 0.1) + Math.cos(z * 0.07), flightX: (z) => z * 0.01, flightY: () => 0, riverX: (z) => z * 0.01 },
     chain: { applyWorld: () => applied.push('chain') },
@@ -183,7 +190,7 @@ ok('the_mirror_horizon_follows_the_pitch_with_y_down', () => {
   assert.ok(Math.abs(back.x - 0.8) < 1e-9 && Math.abs(back.y - 0.3) < 1e-9, 'reflecting twice is the point again');
 });
 
-ok('the_underwater_module_sets_its_hooks_and_the_post_only_with_wfx', () => {
+ok('the_underwater_module_sets_its_hooks_and_the_haze_from_the_build_unless_wfx_is_shed', () => {
   const m = createUnderwater();
   assert.ok(Object.isFrozen(m));
   assert.deepEqual(m.journey, { from: 'ground', kind: 'dive' });
@@ -197,25 +204,44 @@ ok('the_underwater_module_sets_its_hooks_and_the_post_only_with_wfx', () => {
     assert.equal(typeof ctx.world.vertex, 'function');
     assert.notEqual(ctx.world.vertex, IDENTITY, 'the seabed hook');
     assert.notEqual(ctx.world.colour, IDENTITY, 'the water\'s colour hook');
-    assert.equal(ctx.world.post, IDENTITY, 'no post before the first frame says whether it may run');
+    const haze = ctx.world.post;
+    assert.notEqual(haze, IDENTITY, 'the first visit builds with the haze in force (one compile)');
     assert.ok(ctx.added.length >= 2, 'the surface and the bubbles and the kelp are in the scene');
     ctx.applied.length = 0;
     rt.update(frameAt(-100, wfx));
     if (wfx) {
-      assert.notEqual(ctx.world.post, IDENTITY, 'haze and ripples while the rung allows');
-      assert.deepEqual(ctx.applied, ['chain'], 'the chain is told once');
+      assert.equal(ctx.world.post, haze, 'haze and ripples while the rung allows');
+      assert.deepEqual(ctx.applied, [], 'the chain is not touched: nothing swaps at the first frame');
     } else {
-      assert.equal(ctx.world.post, IDENTITY, 'rung shed: the plain render');
-      assert.deepEqual(ctx.applied, [], 'and the chain is not touched');
+      assert.equal(ctx.world.post, IDENTITY, 'rung shed: the first frame takes the haze away, the plain render');
+      assert.deepEqual(ctx.applied, ['chain'], 'and the chain is told once');
     }
     const hook = ctx.world.post;
     ctx.applied.length = 0;
     rt.update(frameAt(-130, !wfx));
     assert.equal(ctx.world.post, hook, 'wfx is read once a visit');
     assert.deepEqual(ctx.applied, []);
+    // the next visit builds with what the last one settled on
+    rt.select('underwater');
+    rt.build(5);
+    assert.equal(ctx.world.post, wfx ? haze : IDENTITY, 'the build follows the last visit\'s wfx');
     rt.select('ground');
     assert.equal(ctx.added.length, 0, 'leaving frees what build added');
   }
+});
+
+ok('a_wfx_flip_keeps_the_atmospheres_hook_composed_after_the_waters', () => {
+  const ctx = makeCtx();
+  // the atmosphere's compose: a hook that remembers the world's hook it wraps
+  ctx.atmo = { compose: (h) => Object.assign((c) => c, { of: h }) };
+  const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), underwater: createUnderwater() });
+  rt.select('underwater');
+  rt.build(5);
+  const haze = ctx.world.post.of;
+  assert.notEqual(haze, IDENTITY, 'built composed with the haze');
+  rt.update(frameAt(-100, false));
+  assert.ok(ctx.world.post.of, 'the shed frame still wears the atmosphere\'s hook');
+  assert.equal(ctx.world.post.of, IDENTITY, 'over the plain render');
 });
 
 ok('the_underwater_module_keeps_its_state_per_mount_and_its_hooks_stable', () => {
@@ -229,9 +255,12 @@ ok('the_underwater_module_keeps_its_state_per_mount_and_its_hooks_stable', () =>
   const v = ctx.world.vertex;
   const c = ctx.world.colour;
   rt.select('underwater');
-  rt.build(2);
+  rt.build(1);
   assert.equal(ctx.world.vertex, v, 'the same hook each build: the land does not rewire');
-  assert.equal(ctx.world.colour, c);
+  assert.equal(ctx.world.colour, c, 'the same seed starts on the same pair, whose hook the fill kit keeps');
+  rt.select('underwater');
+  rt.build(2);
+  assert.equal(ctx.world.vertex, v, 'the seabed hook is the same for every seed');
   // the surface follows the camera
   const surface = ctx.added[0];
   assert.ok(surface !== undefined);
@@ -247,28 +276,19 @@ ok('the_mirror_module_draws_its_picture_twice_through_a_post_hook', () => {
   const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), mirror: m });
   rt.select('mirror');
   rt.build(3);
-  const plain = ctx.world.post;
-  assert.notEqual(plain, IDENTITY, 'the mirror is the body: in force from the build (a still has no frame)');
+  const hook = ctx.world.post;
+  assert.notEqual(hook, IDENTITY, 'the mirror is the body: in force from the build (a still has no frame)');
   ctx.applied.length = 0;
   rt.update(frameAt(-100, false));
-  assert.equal(ctx.world.post, plain, 'wfx shed: the plain mirror stays');
+  assert.equal(ctx.world.post, hook, 'wfx shed: the same one hook (its `rich` uniform goes to 0)');
   assert.deepEqual(ctx.applied, [], 'and the chain is not told again');
   rt.select('mirror');
   rt.build(3);
-  assert.equal(ctx.world.post, plain, 'the same hook each build');
+  assert.equal(ctx.world.post, hook, 'the same hook each build');
   ctx.applied.length = 0;
   rt.update(frameAt(-100, true));
-  const rich = ctx.world.post;
-  assert.notEqual(rich, plain, 'wfx: the rippled mirror with its tint');
-  assert.deepEqual(ctx.applied, ['chain']);
-  // the next visit builds with the hook the last one's wfx chose: the chain compiles one hook, not two
-  rt.select('mirror');
-  rt.build(3);
-  assert.equal(ctx.world.post, rich, 'the build picks the hook the last visit settled on');
-  ctx.applied.length = 0;
-  rt.update(frameAt(-100, true));
-  assert.equal(ctx.world.post, rich);
-  assert.deepEqual(ctx.applied, [], 'the first frame changes nothing');
+  assert.equal(ctx.world.post, hook, 'wfx: still the one hook: the first frame never swaps it (one compile)');
+  assert.deepEqual(ctx.applied, []);
   rt.select('ground');
   assert.equal(ctx.world.post, IDENTITY);
 });

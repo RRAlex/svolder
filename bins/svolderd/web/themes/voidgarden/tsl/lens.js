@@ -2,27 +2,37 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The lenses in TSL: one style (layers/lens.js STYLES) drawn inside one shape (SHAPES, as signed
 // distance fields written here the way `shapeSdf` there writes them), in the post chain's composite
-// and nowhere else: no target of its own. The style and the shape are uniforms, so a lens costs
-// nothing at rest (the composite's branch is skipped) and a lens costs one style's taps.
+// and nowhere else: no target of its own. The shape is a uniform. The style is a uniform in the full
+// composite (a chain of branches over every style, in a loop over the slots), where a lens costs the
+// chain's size; the lens composite (tsl/post.js) is built for the styles in force and writes each
+// slot's lens with its style a constant, one style's code and no branch, so a lens costs one style's taps
+// over the lean composite. A big graph costs even where its branches are skipped, so a lens costs
+// nothing only where the lean composite draws (at rest).
 // The Ikeda style is a field of barcode columns scrolling at their own speeds with rows of data bits
 // that change many times a second, half of each column white and half black on average so the
 // mean brightness stays steady; blended it is tinted to the palette with the land through it, and pure
 // black and white on a drop of a noisy track. The old barcode accent is the same field in the side
 // strips, drawn on its own after the lens.
 //
-//   createLensUniforms(T, S)       the lens's uniforms: `{ style, shape, pure, r, c, rot, ph, pulse,
+//   createLensUniforms(T, S, atlas) the lens's uniforms (`atlas`: the marks layer's glyph atlas for the text style; its // 0.44.0 5.2 hook
+//                                  `glyph` field is tsl/lens-glyphs.js's): `{ style, shape, pure, r, c, rot, ph, pulse,
 //                                  seed }` (slot 1's, today's lens) and `slots`, the same fields as arrays of
 //                                  `LENS_SLOTS` (index 0 unused: slot 1 reads the scalars) with `amt` (each
 //                                  slot's strength) and `more` (the largest of slots 2 and 3, 0 at rest)
 //   LENS_SLOTS                     the lenses drawn at once, at most (3)
-//   createLens(parts)              `apply(toned, amount, uv, slot)` (the lens in slot `slot`, a loop index node;
-//                                  none: slot 1) and `strips(toned, amount, uv)`
+//   createLens(parts)              `apply(toned, amount, uv, slot, style)` (the lens in slot `slot`: a loop index
+//                                  node, a plain slot number, or none for slot 1; `style` a style's number to
+//                                  write that style alone, none for the chain over every style) and `strips(toned, amount, uv)`
 //                                  (the barcode accent): the nodes the composite calls with its
 //                                  display-referred colour variable and the picture's uv (`screenUV`
 //                                  unless the VJ's stages warp it); `parts` are the composite's own
 //                                  helpers (see there)
 
 import { IKEDA_PURE_ALPHA, STRIPS_ALPHA } from '../layers/lens.js';
+import { STYLES } from '../layers/lens.js'; // 0.44.0 5.3 hook
+import { LOOKS } from '../layers/lens-looks.js'; // 0.44.0 5.3 hook
+import { createLooks, createLooksUniforms } from './lens-looks.js'; // 0.44.0 5.3 hook
+import { createGlyphUniforms, glyphsStyle } from './lens-glyphs.js'; // 0.44.0 5.2 hook
 
 /** Whether the picture's y is down (screenUV starts at the top on this renderer): the lens works
  * with y up, as the layer's numbers do. */
@@ -36,7 +46,7 @@ const STRIP_W = 0.058;
  * black-and-white Ikeda and the barcodes stay at most half opaque together). */
 export const LENS_SLOTS = 3;
 
-export function createLensUniforms(T, S) {
+export function createLensUniforms(T, S, atlas = null) { // 0.44.0 5.2 hook
   const { uniform, uniformArray } = S;
   const filled = (v) => uniformArray(new Array(LENS_SLOTS).fill(v), 'float');
   const floats = () => filled(0);
@@ -47,6 +57,8 @@ export function createLensUniforms(T, S) {
       c, rot: floats(), ph: floats(), pulse: floats(), seed: floats(), amt: floats(),
     },
     more: uniform(0),
+    looks: createLooksUniforms(S), // 0.44.0 5.3 hook
+    glyph: createGlyphUniforms(T, S, atlas), // 0.44.0 5.2 hook
     style: uniform(1),
     shape: uniform(8),
     pure: uniform(0),
@@ -73,6 +85,7 @@ export function createLens(parts) {
   } = S;
   const TAU = 6.28318530718;
   const white = vec3(1, 1, 1);
+  const looks = createLooks(parts); // 0.44.0 5.3 hook
 
   /** The Ikeda field (0 or 1) at `sp` (pixels): columns of data scrolling at their own speeds, rows
    * of bits that change 45 times a second; half white on average. `sdv` varies the pattern. */
@@ -96,14 +109,23 @@ export function createLens(parts) {
     return mix(bar, bit, isData);
   }
 
-  function apply(toned, amount, suv = screenUV, slot = null) {
+  /**
+   * The lens of slot `slot` drawn over `toned`. `slot` is a loop index node (the generic chain over every style:
+   * the style is read from a uniform), a plain number (that slot's uniforms, no loop), or null (slot 1). `style`,
+   * a style's number, makes it a compile-time constant: only that style's code is written, with no branch.
+   */
+  function apply(toned, amount, suv = screenUV, slot = null, style0 = null) {
     // slot 1 reads the scalars; the loop's other slots their arrays (a slot's Ikeda is never pure)
-    const arr = (scalar, a) => (slot === null ? scalar : select(slot.equal(0), scalar, a.element(slot)));
+    const fixedSlot = typeof slot === 'number';
+    const arr = (scalar, a) => {
+      if (slot === null) return scalar;
+      return fixedSlot ? (slot === 0 ? scalar : a.element(slot)) : select(slot.equal(0), scalar, a.element(slot));
+    };
     const A = L.slots;
     const P = {
-      style: arr(L.style, A.style),
+      style: style0 === null ? arr(L.style, A.style) : float(style0),
       shape: arr(L.shape, A.shape),
-      pure: slot === null ? L.pure : select(slot.equal(0), L.pure, float(0)),
+      pure: slot === null || slot === 0 ? L.pure : fixedSlot ? float(0) : select(slot.equal(0), L.pure, float(0)),
       r: arr(L.r, A.r),
       c: arr(L.c, A.c),
       rot: arr(L.rot, A.rot),
@@ -114,6 +136,11 @@ export function createLens(parts) {
     const asp = res.x.div(res.y);
     const aa = float(1.5).div(res.y);
     const style = P.style;
+    // one style's code: behind its own branch in the generic chain, written bare for a style fixed at build
+    const styleIf = (n, body) => {
+      if (style0 === null) If(style.equal(n), body);
+      else if (style0 === n) body();
+    };
     const shape = P.shape;
     const pure = P.pure;
     const r = P.r;
@@ -228,7 +255,7 @@ export function createLens(parts) {
     // the styles run only inside the shape
     If(sd.lessThan(aa), () => {
     // the Ikeda inside: the field, tinted with the land through it, or pure black and white
-    If(style.equal(0), () => {
+    styleIf(0, () => {
       const v = ikedaField(sdv, sp);
       const pulse = float(1).add(P.pulse.mul(0.25));
       If(pure.greaterThan(0.5), () => {
@@ -241,7 +268,7 @@ export function createLens(parts) {
     });
 
     // thermal: the lightness through a heat ramp, tinted a little to the palette
-    If(style.equal(1), () => {
+    styleIf(1, () => {
       const l = clamp(lum(toned).mul(1.25), 0, 1);
       const s0 = vec3(0.02, 0, 0.12);
       const s1 = vec3(0.5, 0.05, 0.55);
@@ -257,46 +284,20 @@ export function createLens(parts) {
     });
 
     // the 1-bit dither: ink and paper from the palette
-    If(style.equal(2), () => {
+    styleIf(2, () => {
       const paper = mix(u.colA, white, 0.7);
       lc.assign(mix(ink, paper, step(bayer4(sp.div(px.mul(2))), lum(toned).mul(1.15).add(0.03))));
     });
 
-    // glyphs: a cell is a mark that gets denser with the light of the picture under it
-    If(style.equal(3), () => {
-      const cs = vec2(px.mul(8), px.mul(14));
-      const cell = floor(sp.div(cs));
-      const cuv = cell.add(0.5).mul(cs).div(res);
-      const src = tcb(cuv);
-      const lvl = clamp(lum(src).mul(1.4), 0, 0.999);
-      const g = fract(sp.div(cs)).sub(0.5);
-      const box = (hx, hy) => step(abs(g.x), hx).mul(step(abs(g.y), hy));
-      const n = floor(lvl.mul(6));
-      const gly = float(0).toVar();
-      If(n.equal(1), () => {
-        gly.assign(step(length(g.mul(vec2(1, 0.57))), 0.13));
-      });
-      If(n.equal(2), () => {
-        gly.assign(box(0.3, 0.06));
-      });
-      If(n.equal(3), () => {
-        gly.assign(max(box(0.07, 0.38), box(0.3, 0.06)));
-      });
-      If(n.equal(4), () => {
-        const hx = step(abs(abs(g.x).sub(0.17)), 0.05).mul(step(abs(g.y), 0.38));
-        const hy = step(abs(abs(g.y).sub(0.17)), 0.05).mul(step(abs(g.x), 0.32));
-        gly.assign(max(hx, hy));
-      });
-      If(n.greaterThan(4.5), () => {
-        gly.assign(box(0.38, 0.4));
-      });
-      const fg = mix(mix(u.colB, white, 0.35), src, 0.4).mul(1.3);
-      lc.assign(mix(toned.mul(0.1).add(ink), fg, gly));
-      sa.assign(0.96);
-    });
+    // glyphs: the text lens (tsl/lens-glyphs.js) // 0.44.0 5.2 hook
+    styleIf(3, () => { // 0.44.0 5.2 hook
+      glyphsStyle({ // 0.44.0 5.2 hook
+        S, lib, u, G: L.glyph, seed: sdv, sp, res, px, sceneTex, at, lum, toned, lc, sa, ink, white, wrap, // 0.44.0 5.2 hook
+      }); // 0.44.0 5.2 hook
+    }); // 0.44.0 5.2 hook
 
     // the kaleidoscope: the picture folded into the sectors of a wheel
-    If(style.equal(4), () => {
+    styleIf(4, () => {
       const n = floor(float(5).add(P.seed.mul(4)));
       const sec = float(TAU).div(n);
       const a = S.atan(q.y, q.x);
@@ -306,7 +307,7 @@ export function createLens(parts) {
     });
 
     // the mirror: one side of a line laid over the other
-    If(style.equal(5), () => {
+    styleIf(5, () => {
       const ang = P.rot.mul(0.3);
       const nrm = vec2(cos(ang), sin(ang));
       const tt = min(dot(d, nrm), 0);
@@ -315,7 +316,7 @@ export function createLens(parts) {
     });
 
     // the chromatic split: the three channels apart along a line, wider on a hit
-    If(style.equal(6), () => {
+    styleIf(6, () => {
       const off = vec2(cos(P.rot).div(asp), cos(P.rot.sub(1.5707963)).mul(sgn))
         .mul(float(0.012).add(P.pulse.mul(0.02)));
       lc.assign(vec3(
@@ -326,7 +327,7 @@ export function createLens(parts) {
     });
 
     // the CRT: curved glass, scanlines, a phosphor triad and a slow bright roll
-    If(style.equal(7), () => {
+    styleIf(7, () => {
       const pp = suv.sub(0.5);
       const bent = pp.mul(float(1).add(dot(pp, pp).mul(0.12))).add(0.5);
       const src = tcb(bent);
@@ -343,7 +344,7 @@ export function createLens(parts) {
     });
 
     // the pixel sort: bright pixels smear along their column
-    If(style.equal(8), () => {
+    styleIf(8, () => {
       const cx = floor(sp.x.div(px.mul(3)));
       const act = step(0.45, lib.h11(cx.mul(0.37).add(P.seed.mul(9))));
       const reach = float(0.2).mul(lib.h11(cx.add(P.seed)).mul(0.6).add(0.4)).mul(float(0.5).add(P.pulse));
@@ -363,7 +364,7 @@ export function createLens(parts) {
 
     // the slit-scan: rows slide sideways and stretch about the lens's centre, with the last picture
     // dragged under them
-    If(style.equal(9), () => {
+    styleIf(9, () => {
       const wob = sin(yy.mul(14).add(P.ph.mul(2)));
       const sx = float(1).add(sin(yy.mul(7).add(P.ph)).mul(0.35));
       const p = vec2(
@@ -376,13 +377,13 @@ export function createLens(parts) {
     });
 
     // posterize: a few flat levels per channel, a little more saturated
-    If(style.equal(10), () => {
+    styleIf(10, () => {
       const q4 = floor(toned.mul(3.5).add(0.5)).div(3.5);
       lc.assign(mix(vec3(lum(q4)), q4, 1.3));
     });
 
     // toon outlines: flat levels and an ink line along every edge
-    If(style.equal(11), () => {
+    styleIf(11, () => {
       const e = vec2(px.mul(1.5).div(res.x), px.mul(1.5).div(res.y));
       const ll = (p) => sqrt(lum(at(sceneTex, p).rgb));
       const gx = ll(suv.add(vec2(e.x, 0))).sub(ll(suv.sub(vec2(e.x, 0))));
@@ -392,7 +393,7 @@ export function createLens(parts) {
     });
 
     // halftone: dots of the palette's light on a turned grid, sized by the picture's light
-    If(style.equal(12), () => {
+    styleIf(12, () => {
       const cz = px.mul(7);
       const ang = 0.785398;
       const ca = cos(ang);
@@ -410,7 +411,7 @@ export function createLens(parts) {
     });
 
     // the fisheye: a bubble that magnifies the middle of the lens
-    If(style.equal(13), () => {
+    styleIf(13, () => {
       const rb = max(P.r.mul(1.7), 0.15);
       const rr = dl.div(rb);
       const f = select(rr.lessThan(1), float(0.35).add(rr.mul(rr).mul(0.65)), float(1));
@@ -420,7 +421,7 @@ export function createLens(parts) {
     });
 
     // shattered glass: shards, each sliding its own way, with dark cracks between them
-    If(style.equal(14), () => {
+    styleIf(14, () => {
       const g = d.div(0.11);
       const id = floor(g);
       const best = float(9).toVar();
@@ -450,7 +451,7 @@ export function createLens(parts) {
     });
 
     // feedback trails: the last picture dragged toward the lens's centre, streaking what is bright
-    If(style.equal(15), () => {
+    styleIf(15, () => {
       const toward = suv.sub(cUV).mul(float(0.035).add(P.pulse.mul(0.02)));
       const old1 = encode(tone(at(prevTex, vec2(wrap(suv.x.sub(toward.x)), wrap(suv.y.sub(toward.y)))).rgb));
       const old2 = encode(tone(at(prevTex, vec2(wrap(suv.x.sub(toward.x.mul(2.4))), wrap(suv.y.sub(toward.y.mul(2.4))))).rgb));
@@ -458,7 +459,7 @@ export function createLens(parts) {
     });
 
     // liquid warp: the picture sways like water
-    If(style.equal(16), () => {
+    styleIf(16, () => {
       const amp = float(1).add(P.pulse);
       const dx = sin(yy.mul(11).add(P.ph.mul(2))).mul(0.012).add(sin(suv.x.mul(asp).mul(7).sub(P.ph)).mul(0.006));
       const dy = sin(suv.x.mul(asp).mul(9).add(P.ph.mul(1.7))).mul(0.012);
@@ -466,7 +467,7 @@ export function createLens(parts) {
     });
 
     // pixel melt: blocks of the picture drip down their columns, each at its own length
-    If(style.equal(17), () => {
+    styleIf(17, () => {
       const cxm = floor(sp.x.div(px.mul(6)));
       const hh = lib.h11(cxm.mul(0.73).add(P.seed.mul(9)));
       const off = hh.mul(float(0.12).add(P.pulse.mul(0.08)))
@@ -476,7 +477,7 @@ export function createLens(parts) {
     });
 
     // rain: columns of marks falling over a dimmed picture, bright at the head
-    If(style.equal(18), () => {
+    styleIf(18, () => {
       const cs = vec2(px.mul(9), px.mul(16));
       const cell = floor(sp.div(cs));
       const g = fract(sp.div(cs));
@@ -494,7 +495,7 @@ export function createLens(parts) {
     });
 
     // scanline tear: bands of rows slide sideways in bursts, their colours parting
-    If(style.equal(19), () => {
+    styleIf(19, () => {
       const band = floor(sp.y.div(px.mul(9)));
       const tk = floor(t.mul(9));
       const hh = lib.h13(vec3(band, tk, P.seed.mul(13)));
@@ -508,7 +509,7 @@ export function createLens(parts) {
     });
 
     // voronoi glass: the picture in flat cells of a jittered grid, lit along the cell walls
-    If(style.equal(20), () => {
+    styleIf(20, () => {
       const g = d.div(0.09);
       const id = floor(g);
       const best = float(9).toVar();
@@ -536,7 +537,7 @@ export function createLens(parts) {
     });
 
     // neon edge: the picture's outlines glowing in the palette's two colours over a dark ground
-    If(style.equal(21), () => {
+    styleIf(21, () => {
       const e = vec2(px.mul(2).div(res.x), px.mul(2).div(res.y));
       const ll = (p) => sqrt(lum(at(sceneTex, p).rgb));
       const gx = ll(suv.add(vec2(e.x, 0))).sub(ll(suv.sub(vec2(e.x, 0))));
@@ -548,7 +549,7 @@ export function createLens(parts) {
     });
 
     // infrared: the channels crossed so greens turn pale, the brights bloom white
-    If(style.equal(22), () => {
+    styleIf(22, () => {
       const l = lum(toned);
       const ir = vec3(
         toned.g.mul(1.1).add(toned.r.mul(0.2)),
@@ -559,7 +560,7 @@ export function createLens(parts) {
     });
 
     // tunnel zoom: the picture pulled in toward the lens's centre along every ray
-    If(style.equal(23), () => {
+    styleIf(23, () => {
       const acc = vec3(0, 0, 0).toVar();
       const pull = float(0.22).add(P.pulse.mul(0.12));
       Loop(6, ({ i }) => {
@@ -570,7 +571,7 @@ export function createLens(parts) {
     });
 
     // echo copies: the picture again, three times, each further along a line and fainter
-    If(style.equal(24), () => {
+    styleIf(24, () => {
       const o = vec2(cos(P.rot.mul(0.3)), sin(P.rot.mul(0.3))).mul(float(0.03).add(P.pulse.mul(0.02)));
       const e1 = tcb(toUV(d.x.add(o.x), d.y.add(o.y)));
       const e2 = tcb(toUV(d.x.add(o.x.mul(2)), d.y.add(o.y.mul(2))));
@@ -579,7 +580,7 @@ export function createLens(parts) {
     });
 
     // mosaic: square tiles of the picture's colour with a thin grout
-    If(style.equal(25), () => {
+    styleIf(25, () => {
       const cz = px.mul(14);
       const cid = floor(sp.div(cz));
       const src = tcb(cid.add(0.5).mul(cz).div(res));
@@ -589,14 +590,14 @@ export function createLens(parts) {
     });
 
     // ripple: rings spreading from the lens's centre bend the picture
-    If(style.equal(26), () => {
+    styleIf(26, () => {
       const w = sin(dl.mul(40).sub(P.ph.mul(6))).mul(float(0.006).add(P.pulse.mul(0.006)));
       const dir = d.div(max(dl, 0.001));
       lc.assign(tcb(toUV(d.x.add(dir.x.mul(w)), d.y.add(dir.y.mul(w)))).mul(float(1).add(w.mul(20))));
     });
 
     // emboss: the picture as a relief, lit from a corner, in the palette's light
-    If(style.equal(27), () => {
+    styleIf(27, () => {
       const e = vec2(px.mul(1.5).div(res.x), px.mul(1.5).div(res.y));
       const rel = lum(at(sceneTex, suv.add(e)).rgb).sub(lum(at(sceneTex, suv.sub(e)).rgb));
       const v = clamp(rel.mul(6).add(0.5), 0, 1);
@@ -604,18 +605,22 @@ export function createLens(parts) {
     });
 
     // duotone: the picture in two inks, the palette's dark and light
-    If(style.equal(28), () => {
+    styleIf(28, () => {
       const l = smoothstep(0.1, 0.9, lum(toned).mul(1.2));
       lc.assign(mix(u.colB.mul(0.15), mix(u.colA, white, 0.5), l));
     });
 
     // swirl: the picture wound around the lens's centre, tightest in the middle
-    If(style.equal(29), () => {
+    styleIf(29, () => {
       const ang = float(1).sub(smoothstep(0, max(r.mul(1.8), 0.1), dl)).mul(float(2.5).add(P.pulse));
       const ca = cos(ang);
       const sa2 = sin(ang);
       lc.assign(tcb(toUV(ca.mul(d.x).sub(sa2.mul(d.y)), sa2.mul(d.x).add(ca.mul(d.y)))));
     });
+
+    // the look lenses (tsl/lens-looks.js): colour split, datamosh, VHS and prism
+    const lookFrame = { toned, lc, suv, sp, P, sdv, asp, sgn, yy, d, dl, tcb, wrap }; // 0.44.0 5.3 hook
+    for (const name of LOOKS) styleIf(STYLES.indexOf(name), () => looks[name](lookFrame)); // 0.44.0 5.3 hook
 
     });
 

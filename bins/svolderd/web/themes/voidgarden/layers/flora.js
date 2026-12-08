@@ -582,6 +582,13 @@ export const floraLayer = (ctx) => {
     };
   };
   const farSets = [makeFar(false), makeFar(true)];
+  // a second compile after the first draw (scene-wire.js) shows the other plants' meshes and far sprites for it, with no
+  // instance, so the first world that plants one draws what that compile made rather than building it at its first
+  // frame; the first compile does not carry them
+  ctx.plantsWarm = (on) => { // 0.44.0 H6 hook
+    for (const m of meshes) if (m.kind >= 8) m.mesh.visible = on || m.mesh.count > 0; // 0.44.0 H6 hook
+    farSets[1].sprite.visible = on || farSets[1].sprite.count > 0; // 0.44.0 H6 hook
+  }; // 0.44.0 H6 hook
 
   let terrain = null;
   let seeded = 0;

@@ -56,7 +56,7 @@ CASES = """(async () => {
     const draws = {};
     for (const layer of layers.list) {
       draws[layer.name] = 0;
-      layer.object.traverse((o) => { const was = o.onBeforeRender; o.onBeforeRender = function (...a) { draws[layer.name]++; per[o.uuid] = (per[o.uuid] || 0) + 1; return was.apply(this, a); }; });
+      layer.object?.traverse((o) => { const was = o.onBeforeRender; o.onBeforeRender = function (...a) { draws[layer.name]++; per[o.uuid] = (per[o.uuid] || 0) + 1; return was.apply(this, a); }; });
     }
     return draws;
   };
@@ -74,7 +74,7 @@ CASES = """(async () => {
   let d = counted(layers);
   // an update first: the land's terrain cache makes its textures there, and the shaders read them
   layers.update(frame());
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   // the first draw of the chain runs every pass, and compiles the second composite (the full and the lean one are both
   // drawn once at the first render): one render more than a later draw, which must run every other pass again
   layers.update(frame()); const f0 = renders(); layers.draw(); out.firstRenders = renders() - f0; await rest();
@@ -90,7 +90,11 @@ CASES = """(async () => {
   // (built from the switches' own table, so a dead or new switch fails here)
   const named = Object.entries(LAYER_SWITCHES).filter(([word]) => word !== 'nopost').map(([, layer]) => layer);
   out.switchLayers = named; // the cover layer has no switch: its quad exists only while a journey with its own cover runs
-  out.order = ORDER.filter((n) => n !== 'post' && n !== 'cover');
+  // the layers with no switch of this table: the cover, the cave mouth (its mesh draws only in the approach journey's
+  // first half), and the passes over the post chain's picture (cover lens, whip blur, flash, veil: a quad each, no scene
+  // object; whip blur and flash draw only with the live VJ, the veil's own off word is `veil:none`); the atmosphere's is
+  // the word `atmo:none` (the page is opened with it)
+  out.order = ORDER.filter((n) => !['post', 'cover', 'cavemouth', 'coverlens', 'whipblur', 'flash', 'veil', 'atmosphere'].includes(n));
   const sets = [named.slice(0, Math.ceil(named.length / 2)), named.slice(Math.ceil(named.length / 2))];
   const words = (set) => Object.entries(LAYER_SWITCHES).filter(([word, layer]) => set.includes(layer) && word !== 'nopost').map(([word]) => word);
   out.switches = [];
@@ -165,7 +169,7 @@ def cases(b, cell):
           got['twicePeak'] == 2 and all(twice[k] == 2 * once[k] for k in once)
           and got['twiceRenders'] == [got['chainRenders']] * 2,
           {'once': once, 'twice': twice, 'renders': got['twiceRenders'], 'chainRenders': got['chainRenders']})
-    check(f'[{cell}] the switches name every layer but the post chain, each once',
+    check(f'[{cell}] the switches name every layer but the post chain, the cover, the cave mouth and the passes over the picture, each once',
           sorted(got['switchLayers']) == sorted(got['order']), {'switches': got['switchLayers'], 'order': got['order']})
     sw = got['switches']
     check(f'[{cell}] a layer\'s switch draws nothing of it and leaves the others drawn',
@@ -182,7 +186,8 @@ def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = make(cell)
     try:
-        b.goto(f'{d.url}?theme=paper', settle=1.0)
+        # the plain chain: an atmosphere with a post hook draws one more pass, and the scene's own address picks it
+        b.goto(f'{d.url}?theme=paper&vg-debug=atmo:none', settle=1.0)
         b.page(BOOT)
         cases(b, cell)
         found = list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]

@@ -204,7 +204,8 @@ COVER_PAIR = """(async () => {
   image.src = 'api/v1/host/cover?v=' + encodeURIComponent(track.cover);
   await image.decode();
   const canvas = document.createElement('canvas'); canvas.width = canvas.height = 32;
-  const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0, 32, 32);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true }); // as the scene reads it: a GPU canvas scales to other levels
+  ctx.drawImage(image, 0, 0, 32, 32);
   const px = ctx.getImageData(0, 0, 32, 32).data;
   const text = { title: track.headline, artist: track.artist };
   return { want: palette(px, text), cover: fromCover(px), seeded: palette(null, text) };
@@ -341,7 +342,7 @@ def the_composite(b, d, cell, resize=False):
     backdrop, fails here). The river is off (`vg-debug=noriver`): its light pulses (the ripples' thin rings
     reflected beside the hero, 0.41.0 4.1) are drawn finer at a full share than at half, by design, so
     they would count as the hero's own change."""
-    load(b, d, '?theme=voidgarden&vg-debug=noriver')
+    load(b, d, '?theme=voidgarden&vg-debug=noriver,atmo:none,centre:sphere')
     scene_tier(b)
     if resize:
         b.page(SHRINK)

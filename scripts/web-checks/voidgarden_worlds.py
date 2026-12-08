@@ -19,6 +19,14 @@ WebGPU switches); every cell is the software renderer.
                                the world changes in its middle (a reseed with `jump`, then the driver's world
                                is the journey's) and it ends by itself; the webgpu cell runs the climb only;
                                `journey:climb-further` chains (the climb into the sky, then this one)
+  a_still_does_not_depend_on_the_stills_before_it
+                               `world:<kind>` for each of the eight kinds, and `world:tunnel,fill:off`: a still equals
+                               the same still made after other stills (the first after boot included), by an exact
+                               hash of the canvas
+  the_prepare_frame_leaves_the_picture_alone
+                               a world made ahead (`d.prepare`, as the VJ's `vj-prepare` does): the canvas read in the same task
+                               right after the calls is the canvas read before them (nothing cleared or drawn by the compile), its
+                               compile settles, and the picture drawn after it is the picture drawn before
   a_forced_world_is_built_once   `?vg-debug=world:tunnel`: the layers' build count stays still over 40 steps (the scene
                                compares the kind asked, not the forced one it shows)
   the_chain_takes_a_world_hook_and_a_cover
@@ -49,29 +57,30 @@ FRAMES = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); cons
   return out; }})()"""
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
-# the frame statistics of the three seeds, per engine and tier (recorded with `--record` on the base: seeds 7 and 3
+# the frame statistics of the three seeds, per engine and tier (recorded with `--record`: seeds 7 and 3
 # fly the plains form, 8 the offset one; their first worlds are twin rivers, braided delta and crystal gorge country;
-# the firefox rows are recorded on llvmpipe)
+# the centre piece of a still is the section's pick (seeds 7 and 3 show the centre kinds that are not the sphere, seed 8 the
+# land's bars); the firefox rows are recorded on llvmpipe)
 BASE = {
     ('chromium', 'webgl2'): [
-        {'mean': [43.151, 24.833, 10.217], 'luma': 27.672, 'lit': 7512},
-        {'mean': [48.995, 18.463, 11.357], 'luma': 24.441, 'lit': 7517},
-        {'mean': [12.07, 26.964, 7.657], 'luma': 22.403, 'lit': 6674},
+        {'mean': [42.304, 22.648, 10.101], 'luma': 25.921, 'lit': 7289},
+        {'mean': [47.789, 17.099, 8.921], 'luma': 23.033, 'lit': 7443},
+        {'mean': [16.307, 37.681, 10.399], 'luma': 31.167, 'lit': 7524},
     ],
     ('chromium', 'webgpu'): [
-        {'mean': [43.153, 24.886, 10.211], 'luma': 27.71, 'lit': 7509},
-        {'mean': [49.023, 18.487, 11.415], 'luma': 24.469, 'lit': 7516},
-        {'mean': [12.12, 27.017, 7.663], 'luma': 22.453, 'lit': 6674},
+        {'mean': [42.287, 22.637, 10.097], 'luma': 25.909, 'lit': 7286},
+        {'mean': [47.793, 17.102, 8.924], 'luma': 23.036, 'lit': 7443},
+        {'mean': [16.306, 37.68, 10.398], 'luma': 31.166, 'lit': 7524},
     ],
     ('firefox', 'webgl2'): [
-        {'mean': [43.118, 24.793, 10.204], 'luma': 27.636, 'lit': 7509},
-        {'mean': [49.041, 18.48, 11.372], 'luma': 24.464, 'lit': 7529},
-        {'mean': [12.081, 26.976, 7.66], 'luma': 22.415, 'lit': 6672},
+        {'mean': [42.284, 22.62, 10.094], 'luma': 25.896, 'lit': 7286},
+        {'mean': [47.82, 17.108, 8.93], 'luma': 23.047, 'lit': 7452},
+        {'mean': [16.308, 37.698, 10.394], 'luma': 31.179, 'lit': 7526},
     ],
     ('firefox', 'webgpu'): [
-        {'mean': [43.147, 24.858, 10.203], 'luma': 27.688, 'lit': 7509},
-        {'mean': [49.055, 18.486, 11.39], 'luma': 24.473, 'lit': 7528},
-        {'mean': [12.131, 27.027, 7.668], 'luma': 22.462, 'lit': 6672},
+        {'mean': [42.284, 22.62, 10.094], 'luma': 25.897, 'lit': 7287},
+        {'mean': [47.814, 17.105, 8.918], 'luma': 23.043, 'lit': 7451},
+        {'mean': [16.308, 37.698, 10.394], 'luma': 31.179, 'lit': 7526},
     ],
 }
 MEAN_TOL = 0.02
@@ -124,7 +133,7 @@ def ended(recs, word):
 
 
 def ground_frame_equals_base(b, d, cell):
-    check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off', cell))
+    check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
     got = b.page(FRAMES)
     if RECORD:
         print(json.dumps({'engine': vb.engine, 'cell': cell, 'frames': got}))
@@ -145,7 +154,7 @@ def every_world_kind_is_reachable(b, d, cell):
     os.makedirs(OUT, exist_ok=True)
     frames = {}
     for kind in KINDS:
-        ok = start(b, d, f'world:{kind}', cell)
+        ok = start(b, d, f'world:{kind},atmo:none', cell)  # 0.44.0 2.3 hook (a seeded atmosphere would change the mirror's frame)
         world = b.page(f'{DRIVER}.perf().world') if ok else None
         check(f'[{cell}] world:{kind} shows the {kind} world hiding {HIDES.get(kind, [])}',
               bool(world) and world['kind'] == kind and world['off'] == HIDES.get(kind, []), world)
@@ -255,7 +264,7 @@ CHAIN = f"""(async () => {{
 
 
 def the_chain_takes_a_world_hook_and_a_cover(b, d, cell):
-    check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off', cell))
+    check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
     r = b.page(CHAIN)
     check(f'[{cell}] a journey\'s cover is clear at k 0 and 1 (the picture is the plain one)', r['k0'] < 0.5 and r['k1'] < 0.5, r)
     check(f'[{cell}] at k 0.5 the picture is the cover\'s colour (the cloud: about 225 of 255)', r['mid'] > 200, r)
@@ -268,12 +277,83 @@ def the_chain_takes_a_world_hook_and_a_cover(b, d, cell):
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
+PREPARE = f"""(async () => {{
+  const d = {DRIVER};
+  d.freeze(); d.hold(0, 60);
+  await d.still(7, 20);
+  await new Promise((r) => setTimeout(r, 0));
+  const P = d.post();
+  const canvas = document.querySelector('#vg-scene');
+  const W = 160, H = 100;
+  const shot = () => {{ const o = document.createElement('canvas'); o.width = W; o.height = H;
+    const g = o.getContext('2d'); g.drawImage(canvas, 0, 0, W, H); return g.getImageData(0, 0, W, H).data; }};
+  const diff = (a, c) => {{ let s = 0; for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i] - c[i]) + Math.abs(a[i + 1] - c[i + 1]) + Math.abs(a[i + 2] - c[i + 2]); return s / (a.length / 4 * 3); }};
+  const mean = (a) => {{ let s = 0; for (let i = 0; i < a.length; i += 4) s += a[i] + a[i + 1] + a[i + 2]; return s / (a.length / 4 * 3); }};
+  P.render();
+  const before = shot();
+  // the prepare frame: the same task, the canvas read before and right after the calls that make the world ahead
+  const asked = d.prepare('underwater', 5);
+  const during = shot();
+  const out = {{ asked, during: diff(before, during), lit: mean(before) }};
+  const t0 = performance.now();
+  while (d.waiting('underwater', 5) && performance.now() - t0 < 60000) await new Promise((r) => setTimeout(r, 100));
+  out.waited = Math.round(performance.now() - t0); out.settled = !d.waiting('underwater', 5);
+  P.render();
+  out.after = diff(before, shot());
+  d.prepare(null);
+  return out; }})()"""
+
+
+def the_prepare_frame_leaves_the_picture_alone(b, d, cell):
+    check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off', cell))
+    r = b.page(PREPARE)
+    check(f'[{cell}] a world is made ahead', r['asked'] is True, r)
+    check(f'[{cell}] the canvas is as it was right after the calls that make it (nothing cleared or drawn)', r['during'] < 0.5 and r['lit'] > 5, r)
+    check(f'[{cell}] its compile settles', r['settled'], r)
+    check(f'[{cell}] the picture drawn after it is the picture drawn before', r['after'] < 1.5, r)
+    found = vb.logs(b)
+    check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
+STILLS = f"""(async (seeds) => {{
+  const d = {DRIVER};
+  d.freeze(); d.hold(0, 60);
+  const canvas = document.querySelector('#vg-scene');
+  const out = [];
+  for (const seed of seeds) {{
+    await d.still(seed, 20);
+    await new Promise((r) => setTimeout(r, 0));
+    d.post().render();
+    const o = document.createElement('canvas'); o.width = 160; o.height = 90;
+    const g = o.getContext('2d'); g.drawImage(canvas, 0, 0, 160, 90);
+    const px = g.getImageData(0, 0, 160, 90).data;
+    let h = 0; for (let i = 0; i < px.length; i++) h = (Math.imul(h, 31) + px[i]) | 0;
+    out.push(h);
+  }}
+  return out; }})"""
+
+
+def a_still_does_not_depend_on_the_stills_before_it(b, d, cell):
+    # a world's pick (the tunnel's style under fill:off) reads the eased colour pair: a still sets its own first; the
+    # beacons stand on the world's flight line and ground, which the world's build sets after the layers' build
+    for words in [f'world:{kind}' for kind in KINDS] + ['world:tunnel,fill:off']:
+        check(f'[{cell}] {words}: the scene is on the {cell} tier and drew', start(b, d, words, cell))
+        seeds = [3, 7, 5, 11, 2]
+        forward = b.page(f'{STILLS}({json.dumps(seeds)})')
+        back = b.page(f'{STILLS}({json.dumps(seeds[::-1])})')[::-1]
+        check(f'[{cell}] {words}: each still equals the same still made after other stills (the first after boot included)',
+              forward == back, {'seeds': seeds, 'forward': forward, 'back': back})
+        found = vb.logs(b)
+        check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
 def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
     b = vb.make(cell)
     try:
         for step in (ground_frame_equals_base, every_world_kind_is_reachable, a_forced_world_is_built_once,
-                     the_chain_takes_a_world_hook_and_a_cover, every_journey_changes_the_world):
+                     the_chain_takes_a_world_hook_and_a_cover, the_prepare_frame_leaves_the_picture_alone,
+                     every_journey_changes_the_world, a_still_does_not_depend_on_the_stills_before_it):
             if RECORD and step is not ground_frame_equals_base:
                 continue
             if ONLY is None or ONLY == step.__name__:

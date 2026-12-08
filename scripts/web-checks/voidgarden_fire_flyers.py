@@ -59,7 +59,7 @@ CASES = """(async () => {
   const rest = () => new Promise((r) => setTimeout(r, 0));
   const layers = createLayers(gpu, { seed: 7 });
   layers.update(frame(3, 0));
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return x.getImageData(0, 0, W, H).data; };
   const diff = (a, b) => { let s = 0; for (let i = 0; i < a.length; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   const ob = layers.list.find((l) => l.name === 'objects');

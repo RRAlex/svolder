@@ -16,7 +16,7 @@ import {
   WATER, WATER_WORDS, waterIndexOf, waterRowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
 import {
-  LATHE, SINK, lathe, ribbons, treesAround,
+  LATHE, SINK, floraLayer, lathe, ribbons, treesAround,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora.js';
 import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
@@ -265,6 +265,43 @@ ok('the plants past the trees: their own far sprites and near meshes show only w
   assert.ok(/mesh\.visible = kind < 8/.test(src), 'a plant mesh starts hidden');
   assert.ok(/m\.kind >= 8\) m\.mesh\.visible = n > 0/.test(src), 'visible while it has instances');
   assert.ok(/set\.sprite\.visible = n > 0/.test(src), 'the far plants show while they have instances');
+});
+
+ok('the plants past the trees stay out of the first compile and are shown for a second one (ctx.plantsWarm), then hidden unless planted', () => {
+  // stand-ins for the GPU side (a TSL node, a buffer) that read as 0
+  const quiet = () => new Proxy(function standIn() {}, {
+    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
+    apply: () => quiet(),
+    construct: () => quiet(),
+  });
+  const own = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
+  class Mesh { constructor() { this.visible = true; this.count = 0; } }
+  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
+  const far = [];
+  const warms = [];
+  const ctx = {
+    T: own({ Mesh, Group }), S: quiet(), lib: quiet(), u: quiet(),
+    sprites: { make: () => { const s = { visible: true, count: 0, material: quiet() }; far.push(s); return s; } },
+    skyWarm: (on) => warms.push(on),
+  };
+  const layer = floraLayer(ctx);
+  const plants = layer.object.children.filter((o) => o instanceof Mesh && !o.visible);
+  const trees = layer.object.children.filter((o) => o instanceof Mesh && o.visible);
+  assert.equal(plants.length, 6, 'the plants\' meshes start hidden (mushroom, lightpost, cactus turned; kelp, cable, cactus ribbons)');
+  assert.equal(far.length, 2, 'the trees\' and the plants\' far sprites');
+  assert.deepEqual([far[0].visible, far[1].visible], [true, false]);
+  ctx.skyWarm(true);
+  assert.deepEqual(warms, [true], 'the sky\'s own warm still runs');
+  assert.ok(plants.every((m) => !m.visible) && !far[1].visible, 'the first compile shows no plant mesh and not the plants\' far sprite');
+  ctx.skyWarm(false);
+  assert.deepEqual(warms, [true, false]);
+  ctx.plantsWarm(true);
+  assert.ok(plants.every((m) => m.visible) && far[1].visible, 'the second compile sees every plant mesh and the plants\' far sprite');
+  assert.ok(trees.every((m) => m.visible), 'and the trees as they were');
+  plants[0].count = 12;
+  ctx.plantsWarm(false);
+  assert.ok(plants[0].visible, 'a plant planted meanwhile stays shown');
+  assert.ok(plants.slice(1).every((m) => !m.visible) && !far[1].visible, 'the others are hidden again, as before the compile');
 });
 
 console.log(`${n} passed`);

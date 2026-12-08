@@ -172,7 +172,7 @@ def cell_of(cell):
 
 
 def ready(b, d, cell):
-    load(b, d)
+    load(b, d, '?theme=voidgarden&vg-debug=atmo:none')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
     poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)

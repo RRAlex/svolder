@@ -22,7 +22,10 @@ import { ASKED } from '../debug.js';
 import {
   EFFECTS, createMix, createPost, eventsOf, grooveOf, levelsOf,
 } from '../tsl/post.js';
-import { createLens } from './lens.js';
+import { createLens, prepareAhead } from './lens.js'; // 0.44.0 5.2b hook
+import { moshFx } from './lens-looks.js'; // 0.44.0 5.3 hook
+import { planOfLevels } from '../tsl/lens-plans.js'; // 0.44.0 1.2 hook
+import { createGlyphFeed } from './glyph-lens.js'; // 0.44.0 5.2 hook
 
 /** The accents a section draws from, in turn (a drop draws two). */
 export const FAMILIES = Object.freeze({
@@ -138,11 +141,15 @@ export const postLayer = (ctx) => {
   } = ctx;
   const object = new T.Group();
   const post = createPost({
-    T, S, lib, u, scene, camera, renderer: gpu.renderer,
+    T, S, lib, u, scene, camera, renderer: gpu.renderer, atlas: ctx.atlas, // 0.44.0 5.2 hook
   });
+  gpu.drawTargets = () => (object.visible ? post.sceneTargets : null);
   ctx.held = post.held; // 0.43.0 3.5 hook (the objects layer's TV sets read the held frame)
+  ctx.chainTextures = { get bloom() { return post.bloomTexture; } }; // 0.44.0 5.1 hook (the overlay passes read the bloom)
+  Object.defineProperties(ctx.chainTextures, { prev: { get: () => post.prevTexture }, exposure: { get: () => post.uniforms.exposure }, historyOn: { get: () => post.historyOn } }); // 0.44.0 5.6 hook (the blur pass: the scene pass's copy, the exposure, whether it is kept)
   const accents = createAccents();
   const lens = createLens();
+  ctx.lensState = lens.state; // 0.44.0 1.5 hook (the cover lens sits in slot 1's shape)
   const mix = createMix();
   const sphere = { x: 0.5, y: 0.5, r: 0.12 };
   const spot = new T.Vector3();
@@ -151,6 +158,9 @@ export const postLayer = (ctx) => {
     section: 'build', bpm: 120, energy: 0.5, flat: 0.2, flux: 0, entered: false, bar: false,
     calm: false, mute: false, kick: 0, sphere: null, vj: null, events: null, rung: 3,
   };
+  const lensPlan = new Int8Array(3); // 0.44.0 1.2 hook
+  const glyphFeed = createGlyphFeed(); // 0.44.0 5.2 hook
+  const glyphIn = { live: false, level: 1, events: null, title: null, artist: null }; // 0.44.0 5.2 hook
   const seen = { peak: 0 };
   const signal = { vhs: 0, block: 0, sort: 0 };
   let off = new Set();
@@ -163,8 +173,12 @@ export const postLayer = (ctx) => {
   // the world's post hook (worlds/index.js `ctx.world.post`): the runtime tells the chain after a world's build
   ctx.chain = { // 0.43.0 2.1 hook
     applyWorld: () => post.setWorld(ctx.world?.post ?? null),
+    warmWorld: (hook) => post.warmWorld(hook), // 0.44.0 1.4 hook
+    releaseWorld: () => post.releaseWorld(), // 0.44.0 1.4 hook
     /** The lenses the last frame drew at once (slot 1 and the extra slots with a strength). */
     get lenses() { return post.lensesDrawn; },
+    get coldTakes() { return post.coldTakes; }, // 0.44.0 G1c hook
+    get bloomIds() { return post.bloomIds; }, // 0.44.0 G1c hook
   };
 
   return {
@@ -182,6 +196,7 @@ export const postLayer = (ctx) => {
     build(seed = 0) {
       accents.reset();
       lens.reset(seed);
+      glyphFeed.step(0, { live: false }); // 0.44.0 5.2 hook
       if (ASKED?.force) lens.force(ASKED.force.style, ASKED.force.shape, ASKED.force.pure);
       lens.want(ASKED?.lenses ?? 0); // 0.43.0 3.2 hook
       mix.reset();
@@ -251,6 +266,14 @@ export const postLayer = (ctx) => {
       lensIn.events = events; // 0.43.0 1.7 hook
       lensIn.rung = budget?.lenses ?? 3;
       lens.step(dt, lensIn);
+      // 0.44.0 5.2 hook: the text lens's live feed (title and artist letters, the snare's slip, the drop's sweep): a frame with no VJ (a still) carries none; a moment that stops time (dt 0) holds them
+      glyphIn.live = frame.vj != null; // 0.44.0 5.2 hook
+      glyphIn.level = frame.vj?.level ?? 1; // 0.44.0 5.2 hook
+      glyphIn.events = events; // 0.44.0 5.2 hook
+      glyphIn.title = frame.track?.headline ?? null; // 0.44.0 5.2 hook
+      glyphIn.artist = frame.track?.artist ?? null; // 0.44.0 5.2 hook
+      glyphFeed.step(dt, glyphIn); // 0.44.0 5.2 hook
+      post.uniforms.lens.glyph.set(glyphFeed.state, glyphFeed.text); // 0.44.0 5.2 hook
       levels = levelsOf({
         u: rig,
         groove,
@@ -275,7 +298,12 @@ export const postLayer = (ctx) => {
       post.setDrift(budget?.drift ?? 1);
       post.setVj(frame.vj ?? null, frame, ctx.beacons); // 0.43.0 1.4 hook
       post.update(levels, accents.seed);
+      // 0.44.0 1.2 hook: the lens composite of the lenses drawn now is built and compiled from their pick on
+      planOfLevels(levels, lensPlan); // 0.44.0 1.2 hook
+      if (lensPlan[0] >= 0 || lensPlan[1] >= 0 || lensPlan[2] >= 0) post.prepareLens(lensPlan); // 0.44.0 1.2 hook
+      prepareAhead(post, lens.next, budget, off); // 0.44.0 5.2b hook
       post.setHistory(Boolean(budget?.grit ?? true) && !off.has('mosh'));
+      post.uniforms.lens.looks.fx.value = moshFx(budget, off) ? 1 : 0; // 0.44.0 5.3 hook (datamosh reads the kept picture, as the chain keeps it)
       post.setBloom2(Boolean(budget?.bloom2 ?? true) && !off.has('halation'));
 
     },
@@ -287,6 +315,7 @@ export const postLayer = (ctx) => {
     dispose() {
       ctx.render = null;
       ctx.chain = null; // 0.43.0 2.1 hook
+      gpu.drawTargets = null;
       post.dispose();
     },
   };

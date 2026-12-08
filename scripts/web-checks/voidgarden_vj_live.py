@@ -33,8 +33,8 @@ from voidgarden_base import DRIVER, check, load, poll
 CELLS = ([a for a in sys.argv[2:] if a in ('webgl2', 'webgpu', 'webgl2,webgpu')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = sys.argv[sys.argv.index('--only') + 1] if '--only' in sys.argv else None
 
-MOMENTS = ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift']
-HITS = ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze']
+MOMENTS = ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']  # 0.44.0 5.6 hook
+HITS = ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']  # 0.44.0 5.4 and 5.6 hooks
 WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift']
 PARTS = ['build', 'drop', 'groove', 'break', 'newtrack']
 # the longest a session waits for all its forced words to show and clear (s)
@@ -166,6 +166,8 @@ def combined(b, d, cell):
 def sessions(b, d, cell):
     # every moment, with a hit and a part forced beside it (the hits and the parts each appear in turn); the
     # drift moment also has the portal warp, which comes after it (the two are never in force together)
+    paired = set()
+    shown = set()  # the hits that showed in some session (0.44.0 5.4 hook)
     for i, moment in enumerate(MOMENTS):
         hit = HITS[i % len(HITS)]
         part = PARTS[i % len(PARTS)]
@@ -174,11 +176,24 @@ def sessions(b, d, cell):
         if moment == 'drift':
             words = f'moment:drift,warp:portal,part:{part}'
             want = [('m', 'drift'), ('w', 'portal'), ('part', part)]
+        else:
+            paired.add(hit)
         records = session(b, d, cell, words, want)
         judge(cell, words, records, want)
+        shown |= {r['h'] for r in records if r['h']}
         both = [i for i, r in enumerate(records) if r['m'] and (r['w'] or (r['dr'] and r['m'] != 'drift'))]
         check(f'[{cell}] {words}: never a moment with a warp, nor with a drift it did not start (steps {both[:3]})',
               not both, both[:3])
+    # every hit the moments' rows did not reach (the drift row drops its hit, and there are more hits than moments), one on its own
+    for i, hit in enumerate(h for h in HITS if h not in paired):  # 0.44.0 5.4 hook
+        part = PARTS[i % len(PARTS)]
+        words = f'hit:{hit},part:{part}'
+        want = [('h', hit), ('part', part)]
+        records = session(b, d, cell, words, want)
+        judge(cell, words, records, want)
+        shown |= {r['h'] for r in records if r['h']}
+    missing = [h for h in HITS if h not in shown]  # a later list change cannot drop a word silently
+    check(f'[{cell}] every_forced_word_fires_on_a_downbeat_and_ends: every hit of the list was forced and showed (missing {missing})', not missing, missing)
     # every warp but the portal, the title once with the first (the first also has a bullet before it)
     for i, warp in enumerate(['streaks', 'fold', 'flash', 'drift']):
         words = f'warp:{warp}' + (',moment:bullet,title' if i == 0 else '')
@@ -196,7 +211,9 @@ def switch_theme(b, d, cell):
     for what, words, ready in (
             ('a conductor-started drift', 'warp:drift', f'{VJ} && {VJ}.drift'),
             ('a freeze hit', 'hit:freeze', f'{VJ} && {VJ}.hit === "freeze"')):
-        start(b, d, words, cell)
+        # no atmosphere: noir's pass (a world hook the chain takes with the visit) rebuilds the chain, which frees the drift's
+        # field target once more than this check counts
+        start(b, d, f'{words},world:ground,atmo:none', cell)
         mid = bool(poll(lambda: b.page(ready), WAIT, 0.05))
         check(f'[{cell}] {what} is on', mid, b.page(VJ))
         held = b.page(HELD)

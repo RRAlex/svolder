@@ -31,6 +31,8 @@
 //                                       `stages`), for a check's expression (scene part)
 //   textures() -> number | null         the renderer's texture count (`info.memory`, scene part)
 //   layerCtx() -> object | null         the layers' context (its `world` hooks and `chain`), for a check
+//   prepare(kind, seed) -> boolean      makes a world ahead as the VJ's `vj-prepare` does; waiting(kind, seed) -> boolean
+//                                       whether that world is still compiling
 
 /** The driver objects of the mounted parts, in the order they were bound; empty while unmounted. */
 let bound = [];
@@ -78,4 +80,6 @@ export const driver = {
   post: () => first('post', [], null, null), // 0.43.0 1.1 hook
   textures: () => first('textures', [], null, null), // 0.43.0 1.1 hook
   layerCtx: () => first('layerCtx', [], null, null), // 0.43.0 2.1 hook
+  prepare: (kind, seed) => first('prepare', [kind, seed], null, false), // 0.44.0 1.4 hook
+  waiting: (kind, seed) => first('waiting', [kind, seed], null, false), // 0.44.0 1.4 hook
 };

@@ -1,10 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The scene's hero layer: the sculpture the music deforms and morphs, hung over the river. Its
-// factory is handed the scene's context (`ctx`: the vendored namespaces `T` and `S`, the shared
-// `lib` and `sprites`, the capability bag `caps`, the uniform block `u`, the audio buffers, the
-// `scene`, `camera` and `terrain`) and returns `{ name, group, object, build(seed), update(frame),
-// dispose() }`.
+// The centre piece's kind `sphere` (the layer that hosts the kinds is layers/centre-host.js): the
+// sculpture the music deforms and morphs, hung over the river. Its factory is handed the scene's
+// context (`ctx`: the vendored namespaces `T` and `S`, the shared `lib` and `sprites`, the
+// capability bag `caps`, the uniform block `u`, the audio buffers, the `scene`, `camera` and
+// `terrain`) and returns the kind `{ name, group, object, build(ctx, seed), update(ctx, frame),
+// dispose(ctx), record(out), probe(), state() }`.
 //
 // Fourteen forms: a lattice planet and a noise icosphere (wireframes with a halo), ten forms made
 // of particles that follow the spectrum (sphere, torus, cube, helix, spiral, octahedron, ringed
@@ -14,8 +15,8 @@
 // bar bends the other way, the snare folds spikes, the hats shimmer, and a burst scatters the
 // particles and lets them reform. The particle forms are stateful: each particle's offset from
 // its form and its velocity live in compute buffers (a damped spring, stepped by a compute pass
-// on both tiers) and the burst is an impulse into that state. The hero's placement, its groove
-// `ctx.hero` is published each frame: `{ t, sdt, at: { x, y, z, size }, pos, hs, form, swarm, kick,
+// on both tiers) and the burst is an impulse into that state. `record(out)` writes what the host
+// publishes each frame as `ctx.hero`: `{ t, sdt, at: { x, y, z, size }, pos, hs, form, swarm, kick,
 // lift, px, foc }` (`at` is where the beacons' sparks leave from; `sdt` the rig's step in seconds).
 // The hero's placement, its groove
 // and its form schedule are pure (`createHeroState`, `createHeroPlan`), driven by the director's
@@ -25,7 +26,7 @@
 // takes them with the song's own appetite and so decides the form changes too; an explore morph is
 // always taken. The wires are drawn in the palette's hues over a darker body (see `wireColour`).
 //
-//   heroLayer(ctx)                the layer
+//   sphereKind(ctx)               the centre kind `sphere`
 //   FORMS, SCULPTS                the fourteen hero forms and the sculpture's fifteen
 //   createHeroPlan(seed)          the form schedule: `state`, `onMorph()`, `onSection()`, `to(f)`,
 //                                 `sculpt(k)`, `step(sdt)`, `settle()`
@@ -944,7 +945,7 @@ export function heroInstrument({ T, S, lib, u, h, bandC, spec, fog }) {
   scope.renderOrder = 4;
   return { ring, scope, ribbon };
 }
-export const heroLayer = (ctx) => {
+export const sphereKind = (ctx) => {
   const { T, S, lib, sprites, caps, u } = ctx;
   const { float, vec2, vec3, vec4, sin, cos, mix, clamp: sclamp, select, length, normalize } = S;
   const object = new T.Group();
@@ -1672,16 +1673,21 @@ export const heroLayer = (ctx) => {
     form: 0, weights: [1, 0, 0, 0], morphs: 0, bursts: 0, counts: { eq: 0, sculpt: 0 },
     stage: 'seed', kids: 0,
   };
+  // what `record` writes: the last frame's numbers (`pos` is the placement's own array)
+  const pub = {
+    t: 0, sdt: 0, size: 0, pos: [0, 0, 0], hs: 0, form: 0, swarm: 0, kick: 0, lift: 0,
+    px: 1, foc: 1,
+  };
 
   return {
-    name: 'hero',
+    name: 'sphere',
     group: 'base',
     object,
     /** What a test reads: the live state and the buffers. */
     probe: () => ({
       h, eqBufs, scBufs, eqPass, scPass, NEQ, NSC, get state() { return state; },
     }),
-    build(seed) {
+    build(_ctx, seed) {
       seeded = seed;
       state = createHeroState(seed);
       const eq = eqTables(NEQ, seed);
@@ -1692,7 +1698,7 @@ export const heroLayer = (ctx) => {
       counts0 = null;
       placed.shown = null;
     },
-    update(frame) {
+    update(_ctx, frame) {
       const { cam, camera } = frame;
       const uu = frame.u;
       const dt = Math.max(0, frame.dt || 0);
@@ -1851,14 +1857,40 @@ export const heroLayer = (ctx) => {
       info.stage = lf.stage;
       info.kids = lf.kidMix > 0.01 ? Math.min(lf.n, shown) : 0;
       info.counts = { eq: drawn.eq, sculpt: drawn.sculpt };
-      ctx.hero = {
-        t: frame.t, sdt, at: { x: live.pos[0], y: live.pos[1], z: live.pos[2], size: live.hs },
-        pos: live.pos, hs: live.hs * lf.body, form: plan.form, swarm: plan.gly,
-        kick: live.swarmKick, lift: live.lift, px: h.px.value, foc: h.foc.value,
-      };
+      pub.t = frame.t;
+      pub.sdt = sdt;
+      pub.size = live.hs;
+      pub.pos[0] = live.pos[0];
+      pub.pos[1] = live.pos[1];
+      pub.pos[2] = live.pos[2];
+      pub.hs = live.hs * lf.body;
+      pub.form = plan.form;
+      pub.swarm = plan.gly;
+      pub.kick = live.swarmKick;
+      pub.lift = live.lift;
+      pub.px = h.px.value;
+      pub.foc = h.foc.value;
+    },
+    record(out) {
+      out.t = pub.t;
+      out.sdt = pub.sdt;
+      out.at.x = pub.pos[0];
+      out.at.y = pub.pos[1];
+      out.at.z = pub.pos[2];
+      out.at.size = pub.size;
+      out.pos[0] = pub.pos[0];
+      out.pos[1] = pub.pos[1];
+      out.pos[2] = pub.pos[2];
+      out.hs = pub.hs;
+      out.form = pub.form;
+      out.swarm = pub.swarm;
+      out.kick = pub.kick;
+      out.lift = pub.lift;
+      out.px = pub.px;
+      out.foc = pub.foc;
     },
     state: () => ({ ...info, seed: seeded, counts: counts0 ? info.counts : null }),
-    dispose() {
+    dispose(_ctx) {
       const { ring, scope } = instrument;
       for (const o of [lattice, ico, halo, kids, eqSprite, scSprite, ring, scope]) {
         o.material.dispose();

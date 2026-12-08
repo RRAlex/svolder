@@ -16,10 +16,27 @@
 //                             in aspect-corrected units, so a turn is a turn): `{ d, x, y }`, `d` the signed
 //                             distance of the point from the line (positive on the lower side, the side that is
 //                             drawn as it is), `x, y` the point reflected across it
-//   createMirrorHook(S, parts, rich)
-//                             `(texture) => node`; `parts` is `{ h, roll, aspect, time, tint }` (uniform nodes);
-//                             `rich` adds a ripple that grows away from the line, a fade and a tint to the
-//                             reflection and a glint along the line; plain is the reflection and a thin line
+//   FORMS                     the mirror's forms, in the order of the fill's surfaces: `horizon` (the picture about the
+//                             horizon, as above), `side` (about a vertical line through the middle, the left half the
+//                             right's reflection), `four` (about both lines, three reflected quarters) and `kaleido`
+//                             (six slices round the middle, each the mirror of its neighbour, turning)
+//   SLICES                    the kaleido's slices
+//   foldPoint(form, x, y, h, roll, aspect, turn, into)
+//                             the JS twin of a form's fold, for the tests: where the picture is read for the point (x, y)
+//                             (`x`, `y` the screen's, y down): `{ x, y, dist, refl, read, line }`: the read point (screen
+//                             coordinates), how far the point is into a reflected part (0 where the picture is as drawn),
+//                             whether it is reflected (0 or 1: the shade of a reflection), whether the picture is read at the
+//                             point (`read`: the reflected parts, and every part of the kaleido) and its distance from the nearest fold line. `roll` turns
+//                             every form like the true horizon; `turn` turns the kaleido's slices
+//   FOLDS                     the forms in TSL: `{ [form]: (S, p, parts) -> { x, y, dist, refl, line } }`, `p` the point's
+//                             aspect-corrected, centred `{ x, y }` nodes (the same numbers as `foldPoint`'s)
+//   createMirrorHook(S, parts)
+//                             `(texture) => node`; `parts` is `{ h, roll, aspect, time, tint, rich }` (uniform nodes);
+//                             with `{ formA, formB, blend, turn }` too the hook draws the form `formA` (an index into
+//                             `FORMS`) morphing into `formB` by `blend` (0 to 1), one texture read in all, and without
+//                             them the horizon alone; `rich` (0 or 1) adds a ripple that grows away from the fold, a fade
+//                             and a tint to the reflection and a glint along the fold lines; at 0 it is the reflection
+//                             and a thin line
 
 const RAD = Math.PI / 180;
 
@@ -49,35 +66,184 @@ export function mirrorSide(x, y, h, roll, aspect, into = { d: 0, x: 0, y: 0 }) {
   return into;
 }
 
-export function createMirrorHook(S, parts, rich) {
+export const FORMS = Object.freeze(['horizon', 'side', 'four', 'kaleido']);
+export const SLICES = 6;
+
+const PI = Math.PI;
+const SLICE = (2 * PI) / SLICES;
+
+export function foldPoint(form, x, y, h, roll, aspect, turn, into = {
+  x: 0, y: 0, dist: 0, refl: 0, line: 0, read: 0,
+}) {
+  const px = (x - 0.5) * aspect;
+  const py = y - 0.5;
+  const s = Math.sin(roll);
+  const c = Math.cos(roll);
+  let qx = px;
+  let qy = py;
+  let dist = 0;
+  let refl = 0;
+  let line = 0;
+  if (form === 'kaleido') {
+    const r = Math.hypot(px, py);
+    const a = Math.atan2(py, px) - (roll + turn);
+    const m = a - 2 * SLICE * Math.floor(a / (2 * SLICE));
+    const f = Math.abs(m - SLICE);
+    const theta = PI / 2 + (f - SLICE / 2);
+    const rs = (r / Math.hypot(aspect / 2, 0.5)) * 0.5 * Math.min(1, 2 * aspect);
+    qx = rs * Math.cos(theta);
+    qy = rs * Math.sin(theta);
+    refl = m >= SLICE ? 1 : 0;
+    dist = r * 0.4;
+    line = Math.min(f, SLICE - f) * r;
+  } else if (form === 'side') {
+    const d = px * c + py * s;
+    if (d <= 0) {
+      qx = px - 2 * d * c;
+      qy = py - 2 * d * s;
+      refl = 1;
+      dist = -d;
+    }
+    line = Math.abs(d);
+  } else if (form === 'four') {
+    const d1 = px * c + py * s;
+    const d2 = -px * s + py * c - (h - 0.5);
+    const m1 = Math.min(d1, 0);
+    const m2 = Math.min(d2, 0);
+    qx = px - 2 * m1 * c + 2 * m2 * s;
+    qy = py - 2 * m1 * s - 2 * m2 * c;
+    refl = d1 <= 0 || d2 <= 0 ? 1 : 0;
+    dist = -m1 - m2;
+    line = Math.min(Math.abs(d1), Math.abs(d2));
+  } else {
+    const d = -px * s + py * c - (h - 0.5);
+    if (d <= 0) {
+      qx = px + 2 * d * s;
+      qy = py - 2 * d * c;
+      refl = 1;
+      dist = -d;
+    }
+    line = Math.abs(d);
+  }
+  into.x = qx / aspect + 0.5;
+  into.y = qy + 0.5;
+  into.dist = dist;
+  into.refl = refl;
+  into.read = form === 'kaleido' ? 1 : refl;
+  into.line = line;
+  return into;
+}
+
+/** The forms in TSL, the same maths as `foldPoint`'s. `p` is `{ x, y }` (nodes: the point in aspect-corrected centred
+ * coordinates); `parts` the hook's uniforms (`h`, `roll`, `aspect`, `turn`). Each form answers where the picture is
+ * read (`x`, `y` in the same units as `p`), how far into a reflected part the point is, whether it is reflected and
+ * its distance from the nearest fold line. */
+export const FOLDS = {
+  horizon(S, p, parts) {
+    const { sin, cos, step, min } = S;
+    const nx = sin(parts.roll).negate();
+    const ny = cos(parts.roll);
+    const d = p.x.mul(nx).add(p.y.mul(ny)).sub(parts.h.sub(0.5));
+    const m = min(d, 0);
+    return {
+      x: p.x.sub(m.mul(2).mul(nx)),
+      y: p.y.sub(m.mul(2).mul(ny)),
+      dist: m.negate(),
+      refl: step(d, 0),
+      line: S.abs(d),
+    };
+  },
+  side(S, p, parts) {
+    const { sin, cos, step, min } = S;
+    const nx = cos(parts.roll);
+    const ny = sin(parts.roll);
+    const d = p.x.mul(nx).add(p.y.mul(ny));
+    const m = min(d, 0);
+    return {
+      x: p.x.sub(m.mul(2).mul(nx)),
+      y: p.y.sub(m.mul(2).mul(ny)),
+      dist: m.negate(),
+      refl: step(d, 0),
+      line: S.abs(d),
+    };
+  },
+  four(S, p, parts) {
+    const { sin, cos, step, min, max, abs } = S;
+    const sr = sin(parts.roll);
+    const cr = cos(parts.roll);
+    const d1 = p.x.mul(cr).add(p.y.mul(sr));
+    const d2 = p.y.mul(cr).sub(p.x.mul(sr)).sub(parts.h.sub(0.5));
+    const m1 = min(d1, 0);
+    const m2 = min(d2, 0);
+    return {
+      x: p.x.sub(m1.mul(2).mul(cr)).add(m2.mul(2).mul(sr)),
+      y: p.y.sub(m1.mul(2).mul(sr)).sub(m2.mul(2).mul(cr)),
+      dist: m1.add(m2).negate(),
+      refl: max(step(d1, 0), step(d2, 0)),
+      line: min(abs(d1), abs(d2)),
+    };
+  },
+  kaleido(S, p, parts) {
+    const {
+      sin, cos, atan, floor, abs, min, sqrt, step, float,
+    } = S;
+    const r = sqrt(p.x.mul(p.x).add(p.y.mul(p.y)).add(1e-12));
+    const a = atan(p.y, p.x).sub(parts.roll.add(parts.turn));
+    const m = a.sub(floor(a.div(2 * SLICE)).mul(2 * SLICE));
+    const f = abs(m.sub(SLICE));
+    const theta = f.add(PI / 2 - SLICE / 2);
+    const rs = r.div(sqrt(parts.aspect.mul(parts.aspect).mul(0.25).add(0.25))).mul(0.5).mul(min(float(1), parts.aspect.mul(2)));
+    return {
+      x: rs.mul(cos(theta)),
+      y: rs.mul(sin(theta)),
+      dist: r.mul(0.4),
+      refl: step(float(SLICE), m),
+      read: float(1),
+      line: min(f, float(SLICE).sub(f)).mul(r),
+    };
+  },
+};
+
+/** A fold's `read` (1 where the picture is read at the fold's point, else as drawn): its `refl` unless it says. */
+const withRead = (f) => (f.read ? f : { ...f, read: f.refl });
+
+export function createMirrorHook(S, parts) {
   const {
-    vec2, vec3, vec4, float, mix, sin, cos, exp, abs, step, clamp, screenUV,
+    vec2, vec3, vec4, float, mix, sin, exp, abs, clamp, screenUV,
   } = S;
-  const { h, roll, aspect, time, tint } = parts;
+  const { time, tint, rich, aspect } = parts;
+  const forms = parts.formA !== undefined;
   return (tex) => {
     const uv = screenUV;
-    const px = uv.x.sub(0.5).mul(aspect);
-    const py = uv.y.sub(0.5);
-    const n = vec2(sin(roll).negate(), cos(roll));
-    const d = px.mul(n.x).add(py.mul(n.y)).sub(h.sub(0.5));
-    const rx = px.sub(d.mul(2).mul(n.x));
-    const ry = py.sub(d.mul(2).mul(n.y));
-    let ruv = vec2(rx.div(aspect).add(0.5), ry.add(0.5));
-    const above = step(d, 0);
-    if (rich) {
-      const away = clamp(d.negate().mul(2.2), 0, 1);
-      ruv = ruv.add(vec2(sin(d.mul(70).add(time.mul(1.6))).mul(0.0045), 0).mul(away));
-    }
-    const at = mix(uv, clamp(ruv, 0.001, 0.999), above);
-    let colour = tex.sample(at).rgb;
-    if (rich) {
-      const fade = float(1).sub(clamp(d.negate().mul(1.1), 0, 1).mul(0.45));
-      colour = mix(colour, colour.mul(tint).mul(1.25), above.mul(0.55)).mul(mix(float(1), fade, above));
+    const p = { x: uv.x.sub(0.5).mul(aspect), y: uv.y.sub(0.5) };
+    let fold;
+    if (forms) {
+      // each form's fold, the pair on show picked by index (a uniform: a new form never compiles) and morphed by `blend`
+      const folds = FORMS.map((name) => withRead(FOLDS[name](S, p, parts)));
+      const pick = (index, key) => folds.reduce(
+        (sum, f, i) => sum.add(f[key].mul(float(1).sub(clamp(abs(index.sub(i)), 0, 1)))),
+        float(0),
+      );
+      fold = {};
+      for (const key of ['x', 'y', 'dist', 'refl', 'read', 'line']) {
+        fold[key] = mix(pick(parts.formA, key), pick(parts.formB, key), parts.blend);
+      }
     } else {
-      colour = colour.mul(mix(float(1), float(0.9), above));
+      fold = withRead(FOLDS.horizon(S, p, parts));
     }
-    const line = exp(abs(d).mul(rich ? -70 : -140)).mul(rich ? 0.5 : 0.25);
+    const away = clamp(fold.dist.mul(2.2), 0, 1);
+    const ruv = vec2(
+      fold.x.div(aspect).add(0.5).add(sin(fold.dist.mul(-70).add(time.mul(1.6))).mul(0.0045).mul(away).mul(rich)),
+      fold.y.add(0.5),
+    );
+    const above = fold.refl;
+    const at = mix(uv, clamp(ruv, 0.001, 0.999), fold.read);
+    const seen = tex.sample(at).rgb;
+    const fade = float(1).sub(clamp(fold.dist.mul(1.1), 0, 1).mul(0.45));
+    const lit = mix(seen, seen.mul(tint).mul(1.25), above.mul(0.55)).mul(mix(float(1), fade, above));
+    const dim = seen.mul(mix(float(1), float(0.9), above));
+    const colour = mix(dim, lit, rich);
+    const line = exp(abs(fold.line).mul(mix(float(-140), float(-70), rich))).mul(mix(float(0.25), float(0.5), rich));
     return vec4(colour.add(vec3(tint).mul(line)), 1);
   };
 }
-

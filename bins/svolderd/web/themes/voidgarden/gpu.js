@@ -17,6 +17,10 @@
 //                               render(scene, camera), compile(scene, camera), target(w, h),
 //                               read(scene, camera, target),
 //                               gpuMs(), timer, dispose() }`
+//   inLine(renderer, run)       run a compile once the ones queued before it settled (one at a time: the renderer keeps its
+//                               compile state in one slot)
+//   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
+//                               at once when no compile is queued, else after the queued compiles settled
 //   keepPolled(renderer)        Firefox's WebGPU device polled (empty submits) while it draws, until
 //                               the device is lost: its frames otherwise wait for its 100 ms poll
 //   disposeAfterFrames(gpu, win)  let `gpu` go three display frames from now (polling kept meanwhile)
@@ -228,6 +232,90 @@ export function createQueryTimer(gl) {
   };
 }
 
+/** The compiles of a renderer, one at a time: `compileAsync` keeps its state in one slot of the renderer, so two running
+ * at once corrupt each other (a node build then throws). */
+const lines = new WeakMap(); // 0.44.0 1.4 hook
+
+/** The compiles queued or running on a renderer: what `afterCompiles` waits for. */
+const waiting = new WeakMap();
+/** The renderers disposed: what waited for a compile is let go with them. */
+const gone = new WeakSet();
+
+/** Run `free` (a target's or a pass's dispose) at once when no compile of `renderer` is queued or running, else when the
+ * line has settled: WebGPU makes a compile's pipelines after it began, from the depth texture of the target it was started
+ * on, and a texture disposed in between gives a pipeline with no depth format (`createRenderPipelineAsync` rejects it). */
+export function afterCompiles(renderer, free) {
+  if (!(waiting.get(renderer) > 0)) {
+    free();
+    return;
+  }
+  const idle = () => {
+    if (waiting.get(renderer) > 0) lines.get(renderer).then(idle);
+    else if (!gone.has(renderer)) free();
+  };
+  lines.get(renderer).then(idle);
+}
+
+/** The longest a compile may hold the line, ms: one that never settles (a device lost mid-link) lets the next go. */
+const LINE_CAP_MS = 15000; // 0.44.0 1.4 hook
+let warned = false;
+
+/** Run `run` (which starts a compile and returns its promise) once the compiles queued before it have settled (or held
+ * the line `LINE_CAP_MS`); a promise of its result. */
+export function inLine(renderer, run, capMs = LINE_CAP_MS) { // 0.44.0 1.4 hook
+  const last = lines.get(renderer) ?? Promise.resolve();
+  let release = null;
+  lines.set(renderer, new Promise((resolve) => { release = resolve; }));
+  waiting.set(renderer, (waiting.get(renderer) ?? 0) + 1);
+  let counted = true;
+  const finished = () => {
+    if (counted) waiting.set(renderer, waiting.get(renderer) - 1);
+    counted = false;
+  };
+  return last.then(() => {
+    const timer = setTimeout(() => {
+      if (!warned) {
+        warned = true;
+        console.info(`a compile did not settle in ${capMs} ms: the next goes on`);
+      }
+      finished();
+      release();
+    }, capMs);
+    const running = Promise.resolve().then(run);
+    const done = () => {
+      clearTimeout(timer);
+      finished();
+      release();
+    };
+    running.then(done, done);
+    return running;
+  });
+}
+
+/** Compile `scene` once for each of `targets` (`{ target, mask }`: where a draw goes and the camera's layers it draws), one after
+ * the other (a compile keeps its state in one slot of the renderer): the renderer's target and the camera's layers are set while
+ * the compile starts, which is when it reads them, and put back at once. */
+async function compileInto(renderer, scene, camera, targets, still) {
+  for (const { target, mask } of targets) {
+    // the chain may be gone between two passes: its target is not compiled into then
+    if (still && !still().some((t) => t?.target === target)) continue;
+    const previous = renderer.getRenderTarget();
+    const layers = camera.layers.mask;
+    renderer.setRenderTarget(target);
+    if (mask !== undefined) camera.layers.mask = mask;
+    let running;
+    try {
+      running = renderer.compileAsync(scene, camera);
+    } finally {
+      renderer.setRenderTarget(previous);
+      camera.layers.mask = layers;
+    }
+    await running;
+    // three leaves the renderer on the compile's own target when its last work item ends
+    if (renderer.getRenderTarget() === target) renderer.setRenderTarget(previous);
+  }
+}
+
 /** What names the GPU: the WebGPU adapter's vendor, architecture and device, or the GL renderer's
  * (the unmasked strings where the browser gives them); empty when nothing says. */
 export function deviceOf(adapter, gl) {
@@ -289,7 +377,15 @@ export async function createGpu({
   renderer.setPixelRatio(1);
   let resolving = false;
 
-  return {
+  // the canvas pipelines are keyed by the working colour space: a composite draws inside RenderPipeline.render (working space)
+  // but a compile ahead builds its key after it (output space), so the draw would make a second pipeline for the same programs
+  const utils = tier === 'webgpu' ? renderer.backend.utils : null;
+  if (utils?.getCurrentColorSpace && T.ColorManagement?.workingColorSpace) {
+    const colourSpace = utils.getCurrentColorSpace.bind(utils);
+    utils.getCurrentColorSpace = (context) => (context.textures === null ? T.ColorManagement.workingColorSpace : colourSpace(context));
+  }
+
+  const gpu = {
     T,
     S,
     tier,
@@ -307,9 +403,17 @@ export async function createGpu({
       renderer.render(scene, camera);
     },
 
-    /** Compile every material `camera` sees in `scene`, without drawing: a promise. */
+    /** The render targets the scene is drawn into (a function giving a list of `{ target, mask }`; none: the canvas): WebGPU keys a pipeline by its
+     * target's colour format, depth and samples, so a compile runs against each of them. */
+    drawTargets: null,
+
+    /** Compile every material `camera` sees in `scene`, without drawing, against the targets the scene is drawn into: a promise. */
     compile(scene, camera) {
-      return renderer.compileAsync(scene, camera);
+      return inLine(renderer, () => { // 0.44.0 1.4 hook
+        const targets = tier === 'webgpu' ? (gpu.drawTargets?.() ?? []).filter((t) => t?.target) : [];
+        if (targets.length === 0) return renderer.compileAsync(scene, camera);
+        return compileInto(renderer, scene, camera, targets, () => gpu.drawTargets?.() ?? []);
+      });
     },
 
     /** A render target of `width` by `height` for a small readback. */
@@ -344,8 +448,13 @@ export async function createGpu({
     },
 
     dispose() {
-      unpoll();
-      renderer.dispose();
+      // a compile in flight finishes first (the renderer's dispose destroys the textures and buffers its pipelines are made from)
+      afterCompiles(renderer, () => {
+        unpoll();
+        gone.add(renderer);
+        renderer.dispose();
+      });
     },
   };
+  return gpu;
 }

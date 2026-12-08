@@ -341,4 +341,164 @@ ok('the beacons code stays pure: no Math.random, Date.now or performance.now', (
   }
 });
 
+// ------------------------------------------------------------------ the layer under the real layers
+// The real layers (layers.js) on a stand-in GPU: the world's build runs after the layers' and sets the
+// flight line and the ground (the grid's and the data's squash) on `ctx.terrain`, which the placement reads.
+const VG = '../../../bins/svolderd/web/themes/voidgarden/';
+const T = await import(`${VG}vendor/three.webgpu.js`);
+const S = await import(`${VG}vendor/three.tsl.js`);
+const { createLayers } = await import(`${VG}layers.js`);
+const { createRig } = await import(`${VG}motion.js`);
+const { createDirector } = await import(`${VG}director.js`);
+const { Features } = await import(`${VG}features.js`);
+const { WORLD_KINDS } = await import(`${VG}worlds/index.js`);
+const { createV } = await import(`${VG}vj/state.js`);
+
+const standIn = () => ({
+  T, S, tier: 'webgl2',
+  caps: { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 },
+  renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) },
+  render() {},
+});
+const beaconsOf = (layers) => layers.list.find((l) => l.name === 'beacons');
+/** One frame at `seed` and `t` s as a still makes it (scene-wire.js `frameFor`): the layers built with no kind, a
+ * rig from rest stepped 30 a second over the terrain, one update. The members placed and the camera. */
+function stillOf(layers, seed, t = 20) {
+  const rig = createRig({ seed });
+  const director = createDirector();
+  director.state.seed = seed;
+  const features = new Features().values;
+  layers.build(seed);
+  for (let i = 0; i < Math.round(t * 30); i++) {
+    rig.step(1 / 30, {
+      motion: 'full', features, cues: {}, director: director.state, events: [], aspect: 16 / 9, terrain: layers.ctx.terrain,
+    });
+  }
+  layers.update({
+    t, dt: 0, cam: rig.cam, u: { ...rig.u, colRate: 1 }, budget: { q: 1, wfx: true }, palette: null, seed,
+    events: [], director: director.state, section: director.state.section, cues: {},
+  });
+  return { members: JSON.stringify(beaconsOf(layers).state.members), cam: rig.cam };
+}
+/** The clusters of `seed` at the camera `cam` on the world on show (its flight line and ground on `ctx.terrain`). */
+const onShow = (layers, seed, cam) => {
+  const kinds = beaconsOf(layers).state.kinds;
+  return JSON.stringify(placeBeacons({
+    seed, cells: cellsAt(cam.z), terrain: layers.ctx.terrain, kinds, near: { z: -BEACON.near, kind: kinds[0] },
+  }));
+};
+
+ok('a still places the beacons on the world on show whatever was built before it (every world kind)', () => {
+  for (const kind of WORLD_KINDS) {
+    const world = kind === 'ground' ? null : kind;
+    const fresh = {};
+    for (const seed of [5, 7]) {
+      const layers = createLayers(standIn(), { seed, world });
+      fresh[seed] = stillOf(layers, seed).members;
+      layers.dispose();
+    }
+    const layers = createLayers(standIn(), { seed: 1, world });
+    const hidden = layers.hiddenByWorld.includes('beacons');
+    for (const seed of [5, 7, 7, 5]) {
+      const got = stillOf(layers, seed);
+      assert.equal(got.members, fresh[seed], `${kind}: seed ${seed}'s still equals a fresh one's`);
+      // a world that hides the beacons does not update them: none is placed
+      if (!hidden) assert.equal(got.members, onShow(layers, seed, got.cam), `${kind}: seed ${seed} on the world's flight line and ground`);
+    }
+    layers.dispose();
+  }
+});
+
+ok('the live scene places the beacons on the new world\'s line, and a new track that keeps the set\'s world 0 follows it (a new track out of the grid)', () => {
+  const layers = createLayers(standIn(), { seed: 3, kind: 'grid' });
+  const rig = createRig({ seed: 3 });
+  const director = createDirector();
+  director.state.seed = 3;
+  const features = new Features().values;
+  const frame = (seed) => ({
+    t: 10, dt: 1 / 30, cam: rig.cam, u: { ...rig.u }, budget: { q: 1, wfx: true }, palette: null, seed,
+    events: [], director: director.state, section: director.state.section, cues: {},
+  });
+  for (let i = 0; i < 300; i++) {
+    rig.step(1 / 30, {
+      motion: 'full', features, cues: {}, director: director.state, events: [], aspect: 16 / 9, terrain: layers.ctx.terrain,
+    });
+  }
+  layers.update(frame(3));
+  assert.equal(JSON.stringify(beaconsOf(layers).state.members), onShow(layers, 3, rig.cam), 'the grid\'s flight line and ground');
+  const gridLine = onShow(layers, 4, rig.cam);
+  // a new track: its first world is the ground, world 0 of its set as the grid's was; the flight goes on in the same cell
+  director.state.seed = 4;
+  layers.build(4, 'ground');
+  layers.update(frame(4));
+  const ground = onShow(layers, 4, rig.cam);
+  assert.notEqual(ground, gridLine, 'the two worlds place seed 4 apart (the case can tell them)');
+  assert.equal(JSON.stringify(beaconsOf(layers).state.members), ground, 'the ground\'s flight line, not the grid\'s');
+  layers.dispose();
+});
+
+ok('the beacons stand on the ground as a dissolve into the grid and a glyph rise into the data ease it, at every step to the end', () => {
+  for (const [kind, journey] of [['grid', 'dissolve'], ['data', 'glyph-rise']]) {
+    const layers = createLayers(standIn(), { seed: 4, kind });
+    const rig = createRig({ seed: 4 });
+    const director = createDirector();
+    director.state.seed = 4;
+    const features = new Features().values;
+    for (let i = 0; i < 300; i++) {
+      rig.step(1 / 30, {
+        motion: 'full', features, cues: {}, director: director.state, events: [], aspect: 16 / 9, terrain: layers.ctx.terrain,
+      });
+    }
+    const V = createV();
+    let worst = 0;
+    let before = null;
+    for (let k = 0.5; k < 1.0001; k += 0.01) {
+      Object.assign(V.journey, { kind: journey, k, reverse: false });
+      layers.update({
+        t: 10, dt: 1 / 30, cam: rig.cam, u: { ...rig.u }, budget: { q: 1, wfx: true }, palette: null, seed: 4,
+        events: [], director: director.state, section: director.state.section, cues: {}, vj: V,
+      });
+      const have = beaconsOf(layers).state.members;
+      const want = JSON.parse(onShow(layers, 4, rig.cam));
+      assert.equal(have.length, want.length, `${kind} k ${k}: the same members`);
+      let sum = 0;
+      for (let i = 0; i < have.length; i++) sum += Math.abs(have[i].y - want[i].y);
+      worst = Math.max(worst, sum / have.length);
+      // the places are the settled ground's, so the clusters stay put while the ground eases (a step under a unit sideways), and the heights follow it in fine stairs
+      if (before) {
+        for (let i = 0; i < have.length; i++) {
+          const sideways = Math.hypot(have[i].x - before[i].x, have[i].z - before[i].z);
+          assert.ok(sideways < 1, `${kind} k ${k}: member ${i} moved ${sideways} sideways`);
+          assert.ok(Math.abs(have[i].y - before[i].y) < 1, `${kind} k ${k}: member ${i} jumped ${have[i].y - before[i].y} high`);
+        }
+      }
+      before = have.map((m) => ({ x: m.x, z: m.z, y: m.y }));
+      // the land's own slow drift moves the ground a hair a frame: the end is the ground's own to a fifth of a unit (the data's terraces widen it)
+      if (k > 0.999) for (let i = 0; i < have.length; i++) assert.ok(Math.abs(have[i].y - want[i].y) < 0.2, `${kind}: at the journey's end the ground's own ${i} ${have[i].y} ${want[i].y}`);
+    }
+    // the unflattened ground is 8 to 15 units off the finished one; a step of the ease is far under it
+    assert.ok(worst < 1.5, `${kind}: the beacons follow the ground (mean height error ${worst})`);
+    layers.dispose();
+  }
+});
+
+ok('a still after a live world of another kind (the page\'s real order) places the beacons as a fresh still does', () => {
+  const fresh = createLayers(standIn(), { seed: 5 });
+  const want = stillOf(fresh, 5).members;
+  fresh.dispose();
+  for (const kind of ['space', 'grid', 'data']) {
+    const layers = createLayers(standIn(), { seed: 1 });
+    layers.build(1, kind);
+    const rig = createRig({ seed: 1 });
+    const director = createDirector();
+    director.state.seed = 1;
+    layers.update({
+      t: 1, dt: 1 / 30, cam: rig.cam, u: { ...rig.u }, budget: { q: 1, wfx: true }, palette: null, seed: 1,
+      events: [], director: director.state, section: director.state.section, cues: {},
+    });
+    assert.equal(stillOf(layers, 5).members, want, `a still after a live ${kind} equals a fresh one`);
+    layers.dispose();
+  }
+});
+
 console.log(`${n} cases`);

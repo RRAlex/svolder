@@ -62,7 +62,7 @@ CASES = """(async (shots) => {
   const draw = async (vj, loud) => { layers.update(frame(vj, loud)); layers.draw(); const g = grab(); await new Promise((r) => setTimeout(r, 0)); return g; };
   const vOf = (kind, age, dur, level = 1, as = 'hit') => { const V = createV(); V.level = level;
     V[as].kind = kind; V[as].age = age; V[as].dur = dur; V[as].k = level >= 1 ? 1 : 0.5; V[as].seed = 3; return V; };
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   for (let i = 0; i < 3; i++) { await draw(null); await new Promise((r) => setTimeout(r, 150)); }
   const none = await draw(null); const again = await draw(null);
   const base0 = stats(none.px);

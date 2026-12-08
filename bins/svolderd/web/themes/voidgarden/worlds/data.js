@@ -6,12 +6,12 @@
 // journey, dispose }`, one made for each mount).
 //
 //   the land       its height is a fraction (`relief`, 0.35 to 0.6 by seed) in stepped terraces, scaled by the rise
-//                  (0 flat to 1 whole); the land's colour hook lays the glyph field over the dark lit ground: a cell
-//                  of `cell` units shows one character of the marks layer's atlas (`ctx.atlas`, the signed-distance
-//                  letters it made once: this world makes no atlas of its own), the character and the glow moving
-//                  by a style the seed picks (`DATA_STYLES`: rain, streams of glyphs running toward the camera;
-//                  ledger, rows of words scrolling sideways; static, cells flickering on and off)
-//   the streams    the land's glyph field is code, not single letters: a few sparse streams (`STREAM`: a lane `lane` units wide, a
+//                  (0 flat to 1 whole); the land's colour hook lays one of the fill's surfaces over the dark lit ground
+//                  (`fill.surfaces`, worlds/fill/data.js: rain, ledger and static streams of code, the land shaded in text, a
+//                  memory dump, circuit traces), two at a time blended along the flight by the fill kit: a cell of `cell` units
+//                  shows one character of the marks layer's atlas (`ctx.atlas`, the signed-distance letters it made once: this
+//                  world makes no atlas of its own). `data:<surface>` keeps one; the set pieces and life are the fill's
+//   the streams    the code surfaces are a few sparse streams (`STREAM`: a lane `lane` units wide, a
 //                  segment `seg` long along the flight, the chance `present` that a segment holds one), each of a size of
 //                  its own (`STREAM.sizes` times the cell), lines of characters of ragged length scrolling toward the camera
 //                  like a terminal's output, coloured by token (keywords the palette's first colour, numbers a third turned
@@ -32,7 +32,10 @@
 import { hashStr, mulberry } from '../rng.js';
 import { frameLevel } from '../layers/marks.js';
 import { ATLAS } from '../layers/marks-plan.js';
-import { codeCell, hash21, inkOf } from '../tsl/code-text.js';
+import { codeCell, inkOf } from '../tsl/code-text.js';
+import { STREAM } from '../tsl/data.js';
+import fill from './fill/data.js'; // 0.44.0 4.5 hook
+import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.5 hook
 
 export const DATA_STYLES = Object.freeze(['rain', 'ledger', 'static']);
 
@@ -42,11 +45,7 @@ export const COLUMNS = Object.freeze({
   count: 22, range: 260, lane: 7, spread: 38, cell: 0.8, width: Object.freeze([2.6, 3.4]), height: Object.freeze([22, 34]),
 });
 
-/** The land's streams: the lane's width and a segment's length along the flight (units), the chance a segment holds a
- * stream, the cell sizes (times the data space's `cell`) and the scroll speed (cells a second). */
-export const STREAM = Object.freeze({
-  lane: 14, seg: 110, present: 0.3, sizes: Object.freeze([0.3, 0.5, 0.95]), speed: Object.freeze([0.8, 2.6]),
-});
+export { STREAM };
 
 /** The numbers of the land. */
 export const DATA = Object.freeze({
@@ -175,7 +174,6 @@ export const createData = () => {
     if (st.U) return st.U;
     const { S } = ctx;
     st.U = {
-      style: S.uniform(0),
       relief: S.uniform(0.45),
       cell: S.uniform(1.8),
       rise: S.uniform(1),
@@ -205,53 +203,33 @@ export const createData = () => {
     return placed;
   };
 
-  const colour = (col) => {
+  /** The land's colour with the pair (a, b) of the fill's surfaces on it: the surfaces blended where the run changes (the kit's
+   * edge), shaded by the distance, the land's height and the music, laid over the dark ground as the world rises. */
+  const paint = (col, a, b) => {
     if (!st.stash) return col;
     const { S, u, lib } = st.ctx;
     const U = st.U;
-    const lat = st.ctx.land.nodes.lattice;
     const {
-      float, vec2, vec4, floor, fract, mix, mod, pow, select, step, length, smoothstep, clamp, cameraPosition,
+      float, vec4, mix, smoothstep, length, cameraPosition,
     } = S;
-    const p = st.stash.xz;
-    const dist = length(st.stash.sub(cameraPosition));
-    // the streams: a lane's segment holds one (sparsely), at a size of its own
-    const laneId = floor(p.x.div(STREAM.lane));
-    const offset = hash21(S, laneId, float(3.3)).mul(STREAM.seg);
-    const segId = floor(p.y.add(offset).div(STREAM.seg));
-    const key = hash21(S, laneId.add(segId.mul(7.7)), float(1.9));
-    const present = step(key, STREAM.present);
-    const sizeClass = floor(hash21(S, laneId, segId.add(5)).mul(3));
-    const size = select(sizeClass.lessThan(0.5), float(STREAM.sizes[0]), select(sizeClass.lessThan(1.5), float(STREAM.sizes[1]),
-      float(STREAM.sizes[2]))).mul(U.cell);
-    const q = vec2(p.x.sub(laneId.mul(STREAM.lane)).div(size), p.y.div(size));
-    // the ledger style slides the lines sideways, the static style rolls the characters, the rain scrolls the lines (all of them scroll)
-    const speed = hash21(S, laneId.add(segId), float(8.8)).mul(STREAM.speed[1] - STREAM.speed[0]).add(STREAM.speed[0]);
-    const roll = q.y.sub(U.flow.mul(speed).mul(select(U.style.lessThan(1.5), float(1), float(0.4))));
-    const rowId = floor(roll).add(laneId.mul(131)).add(segId.mul(17));
-    // the ledger style slides each line sideways its own way (wrapping inside the lane)
-    const dir = hash21(S, rowId, float(313)).sub(0.5).mul(2);
-    const qx = q.x.sub(select(U.style.equal(1), U.flow.mul(0.9).mul(dir), float(0)));
-    const id = vec2(mod(floor(qx), floor(float(STREAM.lane).div(size))), rowId);
-    const f = vec2(fract(qx), float(1).sub(fract(roll)));
-    const tick = floor(U.flow.mul(select(U.style.greaterThan(1.5), float(1.6), float(0.25))).add(hash21(S, id.x, id.y).mul(30)));
-    const soft = clamp(dist.mul(0.004), 0, 0.3);
-    const g = codeCell(S, st.ctx.atlas, id, f, select(U.style.greaterThan(1.5), tick, float(0)), soft);
-    const tone = inkOf(S, g.kind, cols());
-    // the styles' own light: rain a bright head with the lines behind it fading, ledger words that are lit or dark, static cells on and off
-    const head = fract(U.flow.mul(0.2).mul(speed).add(key).sub(rowId.div(20)));
-    const rainLit = pow(float(1).sub(head), float(3)).mul(0.9).add(0.1);
-    const ledgerLit = step(0.28, hash21(S, floor(id.x.div(5)).add(laneId.mul(7)), rowId)).mul(0.85).add(0.15);
-    const staticLit = step(0.55, hash21(S, id.x.add(tick.mul(7)), rowId)).mul(0.9).add(0.1);
-    const lit = select(U.style.lessThan(0.5), rainLit, select(U.style.lessThan(1.5), ledgerLit, staticLit));
+    // shared nodes are made variables first: a node used in several `If` branches is generated again in each
+    const dist = length(st.stash.sub(cameraPosition)).toVar();
+    const land = col.rgb.toVar();
+    const ink0 = blendSurfaces(st.ctx, fill, { a, b }, {
+      p: st.stash.xz, zc: st.stash.z, dist, y: st.stash.y, land, U, cols: cols(),
+    });
     const far = float(1).sub(smoothstep(40, 150, dist));
     const peak = smoothstep(0, 6, st.stash.y).mul(0.4).add(0.6);
-    const panel = u.colB.mul(0.02).mul(present);
-    const ink = tone.mul(g.cover).mul(lit).mul(present).mul(far).mul(peak).mul(u.bass.mul(0.5).add(u.high.mul(0.3)).add(1.2)).add(panel.mul(far));
+    const ink = ink0.mul(far).mul(peak).mul(u.bass.mul(0.5).add(u.high.mul(0.3)).add(1.2));
     const lit2 = lib ? lib.frost(ink, u.frost).mul(u.fade) : ink;
-    const ground = col.rgb.mul(mix(float(0.12), float(1), smoothstep(120, 320, dist)));
-    return vec4(mix(col.rgb, ground.add(lit2), U.rise), col.a);
+    const ground = land.mul(mix(float(0.12), float(1), smoothstep(120, 320, dist)));
+    return vec4(mix(land, ground.add(lit2), U.rise), col.a);
   };
+
+  /** The colour hook of the pair (a, b): one function for each pair, made once (the kit keeps the last few). */
+  const pairColour = (a, b) => st.ctx.fill.hookFor(`data:${a}:${b}`, () => (col) => paint(col, a, b));
+  // a context with no fill kit shows the first surface alone, by one hook made once
+  const plain = (col) => paint(col, 0, 0);
 
   /** The columns: one instanced draw of `COLUMNS.count` glass cubes placed by the camera's depth. Each face is see-through
    * (the far faces show through the near ones: additive light, no depth write), its code scrolling up, its edges lit, a
@@ -279,6 +257,7 @@ export const createData = () => {
     material.transparent = true;
     material.depthWrite = false;
     material.side = T.DoubleSide;
+    material.forceSinglePass = true;
     material.blending = T.AdditiveBlending;
     const place = vec3(x.add(positionGeometry.x.mul(width)), y0.add(positionGeometry.y.add(0.5).mul(height)),
       z.add(positionGeometry.z.mul(width)));
@@ -336,9 +315,10 @@ export const createData = () => {
     name: 'data',
     off: Object.freeze(['flora']),
     journey: Object.freeze({ from: 'ground', kind: 'glyph-rise' }),
+    fill, // 0.44.0 4.5 hook
     flight: () => dataLine(st.look),
     /** For the checks: the uniforms' values. */
-    probe: () => ({ flow, rise: st.U.rise.value, style: st.U.style.value, cursor: shown }),
+    probe: () => ({ flow, rise: st.U.rise.value, style: DATA_STYLES.indexOf(st.look.style), cursor: shown }),
 
     build(ctx, seed) {
       st.ctx = ctx;
@@ -346,7 +326,6 @@ export const createData = () => {
       const asked = askedData(globalThis.location?.search);
       st.look = asked ? { ...look, style: asked } : look;
       const U = uniforms(ctx);
-      U.style.value = DATA_STYLES.indexOf(st.look.style);
       U.relief.value = st.look.relief;
       U.cell.value = st.look.cell;
       U.amp.value = st.look.amp;
@@ -365,9 +344,20 @@ export const createData = () => {
         st.height = was;
         st.squashed = (x, z, oct) => dataHeight(was(x, z, oct), relief, st.rise);
         mirror.height = st.squashed;
+        // the beacons choose their places by the settled ground (ease 1), so they keep them while the ground eases
+        st.ranked = (x, z, oct) => dataHeight(was(x, z, oct), relief, 1);
+        mirror.rankHeight = st.ranked;
+        mirror.groundEase = 1;
       }
       ctx.world.vertex = vertex;
-      ctx.world.colour = colour;
+      // the visit starts on the fill's first pair (a forced surface twice); the kit then wires the next pairs
+      if (ctx.fill?.initialPair) { // 0.44.0 4.5 hook
+        const first = ctx.fill.initialPair('data', seed); // 0.44.0 4.5 hook
+        ctx.world.colour = pairColour(first.a, first.b);
+        ctx.world.fillWire = { colour: pairColour }; // 0.44.0 4.5 hook
+      } else {
+        ctx.world.colour = plain;
+      }
       if (ctx.atlas && ctx.land?.nodes?.lattice) makeColumns(ctx);
     },
 
@@ -384,6 +374,7 @@ export const createData = () => {
       U.flow.value = flow;
       st.rise = riseOf(frame.vj?.journey);
       U.rise.value = st.rise;
+      if (st.mirror) st.mirror.groundEase = st.rise; // the beacons stand on the ground as it eases
       // the cursor block: a blink on each beat event (a steady half-lit one with no motion: Still, a pause, a mute)
       const still = level === 0 || Boolean(frame.cues?.mute) || Boolean(frame.cues?.pause);
       cursor *= Math.exp(-dt * 6);
@@ -398,9 +389,12 @@ export const createData = () => {
 
     dispose(ctx) {
       if (st.mirror && st.mirror.height === st.squashed) st.mirror.height = st.height;
+      if (st.mirror && st.mirror.rankHeight === st.ranked) st.mirror.rankHeight = null;
+      if (st.mirror) st.mirror.groundEase = 1;
       st.mirror = null;
       st.height = null;
       st.squashed = null;
+      st.ranked = null;
       st.stash = null;
       if (st.mesh) {
         (ctx ?? st.ctx).scene.remove(st.mesh);

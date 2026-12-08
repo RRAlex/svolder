@@ -9,10 +9,11 @@
 //                  GPU) and on the terrain's `height` (the camera, the beacons, the hero and the plan layers read
 //                  it), so the flight stays above the ground it sees; the dissolve's live mix eases both the same
 //                  way (1 at build, so a still shows the finished grid)
-//   the lines      the land's colour hook draws a lattice of a style the seed picks (`GRID_STYLES`: square,
-//                  diamond, triangle, nodes) over the dark lit ground, every `major` cells a brighter line, the
-//                  colour the palette's two, the near one at the camera and the far one at the horizon; the
-//                  ground fades to the land's own fog colour toward the horizon, so no band shows there
+//   the lines      the land's colour hook draws a lattice over the dark lit ground, every `major` cells a brighter line, the
+//                  colour the palette's two, the near one at the camera and the far one at the horizon; the lattice is the
+//                  fill's surface on show (worlds/fill/grid.js: square, diamond, triangle, nodes, hex, polar, scanline, a run
+//                  of a few bars each with a blend, tsl/grid.js); the ground fades to the land's own fog colour toward
+//                  the horizon, so no band shows there
 //   the morph      each kick (a beat event of the director) sends a ring out from the camera along the ground: the
 //                  lines brighten in it and the ground swells, the downbeat the more; a slow swell of the bass
 //                  rolls under the flight. Calm halves it, Still and prefers-reduced-motion stop it
@@ -25,13 +26,16 @@
 //                  near and far colours are the scheme's turned toward the palette, the horizon one backdrop quad of its own
 //                  (tsl/horizon.js) that exists only while the world shows. `grid:<scheme>` and `horizon:<name>` force them
 // Pure parts (`gridOf`, `gridHeight`, `gridLine`, `dissolveMix`, `pulseOf`, `moveDissolve`) and the words
-// (`grid:<style>`, `askedGrid`) have no GPU. y convention: the hooks work in world space (y up, the camera looks
-// toward -z); nothing here reads `screenUV`. Nothing a frame allocates: the uniforms are written in place.
+// (`grid:<style>`, `askedGrid`: the four styles of the world with no fill) have no GPU. y convention: the hooks work in world
+// space (y up, the camera looks toward -z); nothing here reads `screenUV`. Nothing a frame allocates: the uniforms are written in place.
 
 import { hashStr, mulberry } from '../rng.js';
 import { frameLevel } from '../layers/marks.js';
 import { HORIZON, horizonMaterial } from '../tsl/horizon.js';
-import { colourUniform } from '../tsl/code-text.js';
+import { GRID_SURFACES } from '../tsl/grid.js';
+import fill, { gridInk } from './fill/grid.js'; // 0.44.0 4.4 hook
+import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.4 hook
+import { surfaceNames } from './fill.js'; // 0.44.0 4.4 hook
 import {
   GRID_HORIZONS, GRID_SCHEMES, askedWord, gridLook, isWord, linearOf, palOf, pickOf,
 } from './looks.js';
@@ -109,12 +113,16 @@ export function moveDissolve(pose, k) {
   pose.lookY -= 2.6 * b;
 }
 
-/** The grid words: `grid:<style>` keeps one style (a name of `GRID_STYLES`), for the stills and the look runs. */
+/** The grid words: `grid:<name>` shows one lattice (the fill's surface word, `surfaceNames('grid')`; under `fill:off` only a name of
+ * `GRID_STYLES` keeps one style), `grid:<scheme>` a colour scheme, `horizon:<name>` a horizon. */
 export const isGridWord = (w) => (w.startsWith('grid:') && (GRID_STYLES.includes(w.slice(5)) || SCHEME_NAMES.includes(w.slice(5))))
   || isWord(w, 'horizon:', GRID_HORIZONS);
 
-/** The style the address asks for (the `vg-debug` words of `search`), or null. */
+/** The style the address asks for (the `vg-debug` words of `search`), or null (it is read when the fill is off). */
 export const askedGrid = (search) => askedWord(search, 'grid:', GRID_STYLES);
+
+/** Whether the address switches the fill off (`fill:off`: the world shows the seed's one style). */
+const fillOff = () => /(^|[,=])fill:off(,|&|$)/.test(new URLSearchParams(globalThis.location?.search ?? '').get('vg-debug') ?? ''); // 0.44.0 4.4 hook
 
 export const createGrid = () => {
   // what a mount keeps: the context built with, the seed's grid, the uniforms (made once, the hooks read them),
@@ -129,8 +137,13 @@ export const createGrid = () => {
   const pulse = {
     x: 0, z: 0, r: 0, s: 0, age: 9,
   };
+  // whether the fill's pairs colour the ground (else the seed's one style does), and the hook of each style (made once)
+  const shown = { fill: false };
+  const plains = {};
   let flow = 0;
   let fx = null;
+  // the horizon of the last build made on a stage: `{ seed, horizon }`
+  let staged = null;
   let lastTime = null;
 
   /** The uniforms, made on the first build of the mount. */
@@ -138,7 +151,6 @@ export const createGrid = () => {
     if (st.U) return st.U;
     const { T, S } = ctx;
     st.U = {
-      style: S.uniform(0),
       relief: S.uniform(0.15),
       cell: S.uniform(3),
       major: S.uniform(5),
@@ -146,9 +158,8 @@ export const createGrid = () => {
       flow: S.uniform(0),
       amp: S.uniform(0),
       pulse: S.uniform(new T.Vector4(0, 0, 0, 0)),
-      near: colourUniform(S, [1, 0.3, 0.8]),
-      far: colourUniform(S, [0.2, 0.8, 1]),
-      sun: colourUniform(S, [1, 0.6, 0.4]),
+      centre: S.uniform(new T.Vector2(0, 0)),
+      ...gridInk(ctx),
     };
     return st.U;
   };
@@ -173,42 +184,34 @@ export const createGrid = () => {
     return placed;
   };
 
-  // the land's colour with the lattice drawn over it
-  const colour = (col) => {
+  // the land's colour with a lattice drawn over it: `surface(ctx, uvw)` is the ink of the lines of one pixel (tsl/grid.js)
+  const colourOf = (surface) => (col) => {
     if (!st.stash) return col;
     const { S, u, lib } = st.ctx;
     const U = st.U;
     const {
-      float, vec2, vec4, abs, fract, max, mix, length, smoothstep, select, exp, cameraPosition,
+      float, mix, length, smoothstep, exp, cameraPosition,
     } = S;
     const p = st.stash.xz;
     const dist = length(st.stash.sub(cameraPosition));
-    const q = p.div(U.cell);
     // a line's half width in cells: about a pixel at any distance
     const w = dist.mul(0.0011).add(0.012).div(U.cell);
-    const lines = (a, width) => float(1).sub(smoothstep(0, width, abs(fract(a.add(0.5)).sub(0.5))));
-    const square = max(lines(q.x, w), lines(q.y, w));
-    const r = vec2(q.x.add(q.y), q.x.sub(q.y)).mul(0.7071);
-    const diamond = max(lines(r.x, w), lines(r.y, w));
-    const b = q.x.mul(-0.5).add(q.y.mul(0.866));
-    const c = q.x.mul(-0.5).sub(q.y.mul(0.866));
-    const triangle = max(lines(q.x, w), max(lines(b, w), lines(c, w)));
-    const f = fract(q.add(0.5)).sub(0.5);
-    const nodes = max(float(1).sub(smoothstep(0.09, w.mul(2).add(0.1), length(f))), square.mul(0.3));
-    const minor = select(U.style.lessThan(0.5), square, select(U.style.lessThan(1.5), diamond,
-      select(U.style.lessThan(2.5), triangle, nodes)));
-    const qm = q.div(U.major);
-    const wm = w.div(U.major);
-    const major = max(lines(qm.x, wm), lines(qm.y, wm));
     const hit = exp(length(p.sub(U.pulse.xy)).sub(U.pulse.z).div(GRID.pulseWidth).pow(2).negate())
       .mul(U.pulse.w);
-    const bright = max(minor.mul(0.5), major).mul(float(1).add(hit.mul(3)));
-    const far = float(1).sub(smoothstep(60, 300, dist));
     const tone = mix(U.near.node, U.far.node, smoothstep(10, 160, dist)).mul(u.high.mul(0.7).add(u.bass.mul(0.3)).add(0.9));
-    const ink = lib ? lib.frost(tone.mul(bright).mul(far), u.frost).mul(u.fade) : tone.mul(bright).mul(far);
+    // the shared nodes are made once, before the blend's branches use them
+    const lit = surface(st.ctx, {
+      zc: p.y, p, q: p.div(U.cell).toVar(), w: w.toVar(), dist, tone: tone.toVar(), centre: U.centre, cell: U.cell, major: U.major, hit: hit.toVar(),
+    });
+    const far = float(1).sub(smoothstep(60, 300, dist));
+    const ink = lib ? lib.frost(lit.mul(far), u.frost).mul(u.fade) : lit.mul(far);
     const ground = col.rgb.mul(mix(float(0.16), float(1), smoothstep(120, 320, dist)));
-    return vec4(mix(col.rgb, ground.add(ink), U.mix), col.a);
+    return S.vec4(mix(col.rgb, ground.add(ink), U.mix), col.a);
   };
+  // the hooks: one per style for a world with no fill (the land takes a hook by identity), and one per fill pair
+  const plainFor = (style) => (plains[style] ??= colourOf(GRID_SURFACES[style]));
+  const pairColour = (ctx, a, b) => ctx.fill.hookFor(`grid:${a}:${b}`, // 0.44.0 4.4 hook
+    () => colourOf((cc, uvw) => blendSurfaces(cc, fill, { a, b }, uvw)));
 
   /** The scheme and horizon of a new visit: the address's words, else the picks from the seed and the track's palette now (the uniform
    * block's eased pair), made at the build so the horizon's quad exists with the world. */
@@ -258,6 +261,7 @@ export const createGrid = () => {
     name: 'grid',
     off: Object.freeze(['flora']),
     journey: Object.freeze({ from: 'ground', kind: 'dissolve' }),
+    fill, // 0.44.0 4.4 hook
     flight: () => gridLine(st.look),
     /** For the checks: the uniforms' values and the ring in hand. */
     probe: () => ({
@@ -265,7 +269,7 @@ export const createGrid = () => {
       amp: st.U.amp.value,
       mix: st.U.mix.value,
       pulse: st.U.pulse.value,
-      style: st.U.style.value,
+      surface: shown.fill ? (surfaceNames('grid')[st.ctx.fill.surface.a] ?? null) : st.look.style,
       scheme: SCHEME_NAMES[visit.scheme] ?? null,
       horizon: GRID_HORIZONS[visit.horizon] ?? null,
       quad: Boolean(visit.mesh),
@@ -278,7 +282,6 @@ export const createGrid = () => {
       const asked = askedGrid(globalThis.location?.search);
       st.look = asked ? { ...look, style: asked } : look;
       const U = uniforms(ctx);
-      U.style.value = GRID_STYLES.indexOf(st.look.style);
       U.relief.value = st.look.relief;
       U.cell.value = st.look.cell;
       U.major.value = st.look.major;
@@ -296,6 +299,13 @@ export const createGrid = () => {
       visit.key0 = '';
       visit.key1 = '';
       choose(palOf(null, ctx.u));
+      // the world made ahead is built on a stage (its world kind `prepared`): its horizon is what the compile made ahead holds, so the
+      // build of that seed that follows shows it (the pick reads the eased pair, which moves between the two)
+      if (ctx.world?.kind === 'prepared') staged = { seed: st.seed, horizon: visit.horizon };
+      else if (staged !== null) {
+        if (staged.seed === st.seed) visit.horizon = staged.horizon;
+        staged = null;
+      }
       if (GRID_HORIZONS[visit.horizon] !== 'none') makeHorizon(ctx, GRID_HORIZONS[visit.horizon]);
       // the camera, the beacons and the hero stand on the ground the land shows, at the dissolve's live mix
       const mirror = ctx.land?.mirror ?? null;
@@ -306,9 +316,20 @@ export const createGrid = () => {
         st.height = was;
         st.squashed = (x, z, oct) => gridHeight(was(x, z, oct), relief, st.mix);
         mirror.height = st.squashed;
+        // the beacons choose their places by the settled ground (ease 1), so they keep them while the ground eases
+        st.ranked = (x, z, oct) => gridHeight(was(x, z, oct), relief, 1);
+        mirror.rankHeight = st.ranked;
+        mirror.groundEase = 1;
       }
       ctx.world.vertex = vertex;
-      ctx.world.colour = colour;
+      shown.fill = Boolean(ctx.fill?.uniforms && fill) && !fillOff(); // 0.44.0 4.4 hook (the fill's schedule picks the lattices along the flight)
+      if (shown.fill) {
+        const first = ctx.fill.initialPair('grid', seed);
+        ctx.world.colour = pairColour(ctx, first.a, first.b);
+        ctx.world.fillWire = { colour: (a, b) => pairColour(ctx, a, b) };
+      } else {
+        ctx.world.colour = plainFor(st.look.style);
+      }
     },
 
     update(ctx, frame) {
@@ -326,9 +347,15 @@ export const createGrid = () => {
       U.flow.value = flow;
       st.mix = dissolveMix(frame.vj?.journey);
       U.mix.value = st.mix;
+      if (st.mirror) st.mirror.groundEase = st.mix; // the beacons stand on the ground as it eases
       U.amp.value = fx ? level : 0;
+      // the polar rings circle the centre piece (the camera's way ahead while none shows)
+      const hero = ctx.hero;
+      if (hero && hero.hs > 0) U.centre.value.set(hero.pos[0], hero.pos[2]);
+      else U.centre.value.set(frame.cam?.x ?? 0, (frame.cam?.z ?? 0) - 40);
       if (fx && level > 0 && !stilled && frame.events) {
-        for (const e of frame.events) {
+        for (let i = 0; i < frame.events.length; i++) {
+          const e = frame.events[i];
           if (e.type !== 'beat') continue;
           pulse.x = frame.cam?.x ?? 0;
           pulse.z = frame.cam?.z ?? 0;
@@ -344,10 +371,14 @@ export const createGrid = () => {
     },
 
     dispose(ctx) {
+      if (ctx?.world?.kind === 'prepared' && ctx.taken !== true) staged = null;
       if (st.mirror && st.mirror.height === st.squashed) st.mirror.height = st.height;
+      if (st.mirror && st.mirror.rankHeight === st.ranked) st.mirror.rankHeight = null;
+      if (st.mirror) st.mirror.groundEase = 1;
       st.mirror = null;
       st.height = null;
       st.squashed = null;
+      st.ranked = null;
       st.stash = null;
       if (visit.mesh) {
         (ctx ?? st.ctx).scene.remove(visit.mesh);

@@ -67,7 +67,7 @@ function fakes() {
       makeLayers: (_, options = {}) => {
         const layers = {
           seed: options.seed ?? 0,
-          ctx: { audio: { set() {} } },
+          ctx: { audio: { set() {} }, u: { baseA: { set() {} }, baseB: { set() {} } } },
           update: (frame) => log.updates.push(frame),
           draw: () => { log.draws++; },
           refit() {},
@@ -246,10 +246,11 @@ await ok('the_lens_and_the_strips_read_the_pictures_uv', async () => {
   // inside the lens and the strips the picture is read at the uv they are handed (`vuv` once the VJ's
   // stages warp it), never at `screenUV`, which is only their default
   const body = lens.slice(lens.indexOf('function apply('));
-  assert.match(body, /function apply\(toned, amount, suv = screenUV, slot = null\)/);
+  assert.match(body, /function apply\(toned, amount, suv = screenUV, slot = null, style0 = null\)/);
   assert.match(body, /function strips\(toned, amount, suv = screenUV\)/);
   assert.equal(body.replace(/suv = screenUV/g, '').includes('screenUV'), false, 'no screenUV in the lens or the strips');
   assert.match(post, /lens\.apply\(toned, amount, vuv, slot\)/);
+  assert.match(readFileSync(new URL(`${THEME}/tsl/lens-plans.js`, import.meta.url), 'utf8'), /lens\.apply\(toned, amount, vuv, slot, style\)/);
   assert.match(post, /lens\.strips\(toned, st\.barcode, vuv\)/);
 });
 
@@ -296,13 +297,13 @@ await ok('names_are_frozen_and_disjoint', async () => {
   assert.equal('CATEGORIES' in state, false, 'the categories are in vj/categories.js');
   assert.equal(/^import /m.test(readFileSync(new URL(`${THEME}/vj/state.js`, import.meta.url), 'utf8')), false, 'state.js is a leaf: it imports nothing');
   assert.deepEqual(PARTS, ['build', 'drop', 'groove', 'break', 'newtrack']);
-  assert.deepEqual(MOMENTS, ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift']);
-  assert.deepEqual(HITS, ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze']);
+  assert.deepEqual(MOMENTS, ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']);
+  assert.deepEqual(HITS, ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']);
   assert.deepEqual(WARPS, ['streaks', 'portal', 'fold', 'flash', 'drift']);
-  assert.deepEqual(JERKY, ['stutter', 'strobe', 'freeze', 'tear', 'shatter']);
+  assert.deepEqual(JERKY, ['stutter', 'strobe', 'freeze', 'tear', 'shatter', 'strobe-run', 'roll']);
   assert.deepEqual(HEAVY, ['shatter', 'screens', 'planet', 'wire']);
   assert.deepEqual(RARE, { moment: ['planet', 'screens'], warp: ['portal'], hit: ['plug'], object: ['eclipsehole'] });
-  assert.deepEqual(Object.keys(CATEGORIES), ['shot', 'lens', 'object', 'river', 'light', 'moment', 'hit', 'warp']);
+  assert.deepEqual(Object.keys(CATEGORIES), ['shot', 'lens', 'object', 'river', 'light', 'moment', 'hit', 'warp', 'veil']);
   assert.equal(CATEGORIES.moment, MOMENTS);
   for (const list of [PARTS, MOMENTS, HITS, WARPS, JERKY, HEAVY, EVENTS, ...Object.values(RARE), ...Object.values(CATEGORIES)]) {
     assert.ok(Object.isFrozen(list), 'every list is frozen');

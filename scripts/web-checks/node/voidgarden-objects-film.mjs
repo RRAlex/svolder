@@ -292,10 +292,14 @@ ok('the tower has four faces of screens, each streaming on its own, and a glass 
     for (let q = 0; q < per; q++) if (g.probe.phase[q] === g.probe.phase[f * per + q]) same++;
     assert.ok(same < per * 0.2, `face ${f} streams as face 0 (${same} of ${per})`);
   }
-  assert.equal(g.probe.tower.capMesh.visible, true, 'the glass top shows');
-  assert.equal(g.probe.tower.capMesh.geometry.type, 'CylinderGeometry');
-  assert.equal(g.probe.tower.capMesh.geometry.parameters.radialSegments, 4, 'a four-sided top');
-  assert.ok(g.probe.tower.capMesh.material.transparent && g.probe.tower.capMesh.material.opacityNode, 'translucent');
+  const top = g.probe.tower.topMesh;
+  assert.equal(top.visible, true, 'the glass top shows');
+  assert.equal(top.geometry.type, 'PlaneGeometry', 'a flat pane, not a roof or a frustum');
+  const ys = top.geometry.attributes.position.array.filter((_, i) => i % 3 === 1);
+  assert.ok(ys.every((y) => Math.abs(y - ys[0]) < 1e-6), 'the pane is level');
+  assert.ok(top.material.transparent && top.material.opacityNode, 'translucent');
+  assert.equal(top.material.depthWrite, false, 'clear: it writes no depth');
+  assert.equal(g.probe.tower.capMesh, undefined, 'no geometric ceiling is left');
   g.layers.dispose();
 });
 

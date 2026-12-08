@@ -6,6 +6,7 @@ The pixel cases are the mean absolute difference of two 400 x 250 readbacks (0 t
 never a frame rate. A cell is one engine at one tier (as voidgarden_fx.py).
   each_film_kind_draws        every kind kept in view (`obj:<name>` through the plan) changes the picture against the
                               objects layer switched off, and the shaders compile (no console warning or error)
+  the_tower_top_is_clear_glass the tower's top is one flat pane: looked at from the foot of the tower the sky shows through it
   the_wall_is_drawn           the bike's wall mesh is visible, the tower's screens and characters have instances
   the_tvs_show_the_scene      the TV sets ask the post chain for a copy of the held frame, get it, and have four sets
                               with a screen that is not black
@@ -56,7 +57,7 @@ CASES = """(async () => {
   const rest = () => new Promise((r) => setTimeout(r, 0));
   const layers = createLayers(gpu, { seed: 7 });
   layers.update(frame());
-  await gpu.renderer.compileAsync(layers.ctx.scene, layers.ctx.camera);
+  await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return x; };
   const diff = (a, b) => { const A = a.getImageData(0, 0, W, H).data, B = b.getImageData(0, 0, W, H).data; let s = 0;
     for (let i = 0; i < A.length; i += 4) s += Math.abs(A[i] - B[i]) + Math.abs(A[i + 1] - B[i + 1]) + Math.abs(A[i + 2] - B[i + 2]); return s / (W * H * 3); };
@@ -83,11 +84,26 @@ CASES = """(async () => {
       cam.x = mx - (m.side ?? 1) * FILM_DIST * 0.4; cam.z = z + FILM_DIST; cam.y = my + 22; cam.fov = FILM_FOV;
       withIt = await step();
     }
+    // the tower's glass top is clear: looked at from the foot of the tower, straight up, the middle of the picture (the pane)
+    // shows the sky (it changes with the sky layer) and hardly changes with the tower's own layer off
+    let top = null;
+    if (kind === 'tower') {
+      const m = plan.anchorOf('tower');
+      const topY = (m.y ?? 0) + film.probe().towerRows * 3.2;
+      Object.assign(cam, { x: m.x + 0.2, y: (m.y ?? 0) + 1, z: m.z + 0.4, lookX: m.x, lookY: topY, lookZ: m.z, fov: 60 });
+      for (let i = 0; i < 6; i++) await step();
+      const a = await step();
+      layers.setOff(['sky']); const noSky = await step(); layers.setOff([]);
+      layers.setOff(['objects']); const noTower = await step(); layers.setOff([]);
+      const mid = (x, y) => x > W * 0.4 && x < W * 0.6 && y > H * 0.4 && y < H * 0.6;
+      top = { sky: diff(a, noSky, mid), tower: diff(a, noTower, mid), mesh: film.probe().tower.topMesh.geometry.type,
+        png: a.canvas.toDataURL('image/png') };
+    }
     layers.setOff(['objects']); const without = await step(); layers.setOff([]);
     const p = film.probe();
     out.kinds[kind] = {
       diff: diff(withIt, without), lights: ob.probe().shown.lights, wall: p.wallVisible, cols: p.towerCols, rows: p.towerRows,
-      panels: p.towerPanels, tvs: p.tvShown, png: withIt.canvas.toDataURL('image/png'),
+      panels: p.towerPanels, tvs: p.tvShown, top, png: withIt.canvas.toDataURL('image/png'),
     };
     if (kind === 'tvs') {
       const held = layers.ctx.held;
@@ -177,6 +193,11 @@ def cases(b, cell):
           k['tower']['cols'] in (3, 4) and 5 <= k['tower']['rows'] <= 9
           and k['tower']['panels'] == 4 * k['tower']['cols'] * k['tower']['rows'],
           k['tower'])
+    top = k['tower']['top']
+    check(f'[{cell}] the_tower_top_is_clear_glass: a flat pane, the sky shows through it ({top["sky"]:.2f} with the sky layer, {top["tower"]:.2f} against the tower off)',
+          top['mesh'] == 'PlaneGeometry' and top['sky'] > 0.3 and top['tower'] < 10, top)
+    with open(f'{SHOTS}/{engine}-{cell}-tower-top.png', 'wb') as f:
+        f.write(base64.b64decode(top['png'].split(',', 1)[1]))
     check(f'[{cell}] the_tvs_show_the_scene: four sets with a held frame behind them ({got["tvHeld"]["size"]})',
           k['tvs']['tvs'] == 4 and got['tvHeld']['size'][0] > 8 and got['tvNode'], [k['tvs'], got['tvHeld']])
 

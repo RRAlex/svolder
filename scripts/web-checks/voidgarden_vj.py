@@ -38,27 +38,28 @@ CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'
 RECORD = '--record' in sys.argv
 
 # the mean colour (0-255 per channel) of the three stills of GRAB on the chain before the VJ's stages,
-# per engine and tier (recorded with `--record` on the base: SwiftShader, 1280x800, the top step)
+# per engine and tier (recorded with `--record`: SwiftShader, 1280x800, the top step; seeds 7 and 3 show a centre kind
+# other than the sphere, seed 8 shows the land's bars)
 BASE = {
     ('chromium', 'webgl2'): [
-        [94.553, 63.071, 35.798],
-        [101.404, 54.416, 32.742],
-        [36.502, 66.551, 26.600],
+        [93.137, 60.760, 35.365],
+        [100.723, 52.637, 29.207],
+        [44.052, 76.566, 32.795],
     ],
     ('chromium', 'webgpu'): [
-        [94.942, 63.486, 36.188],
-        [101.780, 54.821, 33.164],
-        [36.901, 66.939, 26.985],
+        [93.513, 61.149, 35.756],
+        [101.096, 53.024, 29.600],
+        [44.430, 76.940, 33.177],
     ],
     ('firefox', 'webgl2'): [
-        [94.510, 63.039, 35.777],
-        [101.333, 54.372, 32.708],
-        [36.481, 66.519, 26.583],
+        [93.124, 60.750, 35.357],
+        [100.685, 52.609, 29.183],
+        [44.043, 76.557, 32.790],
     ],
     ('firefox', 'webgpu'): [
-        [94.510, 63.040, 35.778],
-        [101.333, 54.373, 32.709],
-        [36.482, 66.519, 26.582],
+        [93.126, 60.754, 35.358],
+        [100.683, 52.606, 29.178],
+        [44.042, 76.557, 32.790],
     ],
 }
 TOLERANCE = 0.5
@@ -88,7 +89,7 @@ LEFT = """({ id: __core.theme.id, disposed: window.__held ? window.__held.dispos
 VJ = f'{DRIVER}.perf().vj'
 WORDS = '?theme=voidgarden&vg-debug=warp:drift,hit:freeze'
 # the VJ off: V is never stepped, so it stays neutral (the stills carry no `vj` either way)
-VJ_OFF = '?theme=voidgarden&vg-debug=vj:off'
+VJ_OFF = '?theme=voidgarden&vg-debug=vj:off,atmo:none'
 # V as of the first draw after a mount (null before it): the first step's. The scene may start in a build, so
 # the drain is the first step's smoothing (well under 0.05), never an old V's (up to 0.25)
 FIRST_VJ = f'(() => {{ const p = {DRIVER}.perf(); return p && p.draws >= 1 ? p.vj : null; }})()'

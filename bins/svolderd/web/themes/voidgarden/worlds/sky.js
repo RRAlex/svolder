@@ -21,12 +21,20 @@
 //                             the camera's move of the journey `climb` (vj/journey.js `MOVES.climb`): a lift with
 //                             the gaze rising, nothing at either end
 //   createSky()               the module (worlds/index.js); `look()` says the numbers of this seed's sea
+//
+// The sea's look along the flight is the fill's surfaces (worlds/fill/sky.js, tsl/sky.js): one shader holds the four, the
+// pair on show is the kit's uniforms, so the pair's change is a number. A cloud canyon lifts walls along the flight line
+// (the vertex stage: the lane keeps `CANYON.half` clear on each side of the land's own flight line) and sinks the lane's floor.
 
 import { hashStr, mulberry } from '../rng.js';
 import { addBody, createField, removeBody } from './field.js';
+import fill from './fill/sky.js'; // 0.44.0 4.6 hook
+import {
+  CANYON, SEA_GREY, SURFACES, blendPair, canyonShareAt, canyonWallAt, flashOf, pairShares, rimColour,
+} from '../tsl/sky.js'; // 0.44.0 4.6 hook
 
 export const SEA = Object.freeze({
-  follow: 0.8, cap: 9, puff: 3, lift: 11, reach: 330, grid: 144, snap: 8, warp: 2.1, grey: 0.6,
+  follow: 0.8, cap: 9, puff: 3, lift: 11, reach: 330, grid: 144, snap: 8, warp: 2.1, grey: SEA_GREY,
 });
 
 /** `rgb` pulled `k` of the way to its own grey (the Rec. 601 luma): the sea's sky and ambient terms use `SEA.grey`, so the cloud
@@ -34,6 +42,20 @@ export const SEA = Object.freeze({
 export const greyOf = ([r, g, b], k) => {
   const l = 0.299 * r + 0.587 * g + 0.114 * b;
   return [r + (l - r) * k, g + (l - g) * k, b + (l - b) * k];
+};
+
+/** The sea shows `SEE` units past the end of the next run (`edge2`): beyond that it is the rim colour, so the change of surface
+ * after it (the kit offers three surfaces: the run on show, the next and the one after) is never in view. `SEE` is under the
+ * shortest run (128), so what lies up to `edge2 + SEE` is the third surface alone. It eases to a new end at `EASE` a second (a share that does not depend on the frame rate), outward at no more than `REVEAL` a second. */
+export const SEE = 100;
+export const EASE = 2.5;
+const NO_REACH = 1e5;
+/** The sea's end grows no faster than `REVEAL` units a second (a new run far ahead shows its sea as a front that moves in, whose
+ * rim is `40` units wide, never one frame's step across it). */
+export const REVEAL = 50;
+export const reachEase = (now, target, dt) => {
+  const next = now + (target - now) * (1 - Math.exp(-dt * EASE));
+  return target > now ? Math.min(next, now + REVEAL * dt) : next;
 };
 
 export const seaLevel = (h, puff) => SEA.cap * (1 - Math.exp((-SEA.follow * Math.max(h, 0)) / SEA.cap)) + SEA.puff * puff;
@@ -64,6 +86,12 @@ export const createSky = () => {
   let read = false;
   let look = null;
   let centre = null;
+  let pairU = null;
+  // the kit's surfaces on show as plain numbers (read from `pairU` by `floorAt`)
+  const canyonNow = {
+    a: 0, b: 0, c: 0, edge: 1e12, edge2: 1e12,
+  };
+  let reachU = null;
   /** Puffs of cloud in the air (once, at the world's first frame, with `wfx` on): soft billboards in a wide box round
    * the camera, none close enough to blot the view. */
   const makeExtras = (ctx) => {
@@ -80,17 +108,40 @@ export const createSky = () => {
   };
   return Object.freeze({
     name: 'sky',
+    fill, // 0.44.0 4.6 hook
     off: Object.freeze(['land', 'river', 'flora']),
     journey: Object.freeze({ from: 'ground', kind: 'climb' }),
-    flight: (terrain) => ({
-      flightX: (z) => (terrain.ground?.flightX ?? terrain.riverX)(z), // 0.43.0 2.2a hook: the ground's line
-      flightY: (z) => SEA.lift + 1.2 * Math.sin(z / 90),
-      // the sea's top at a place (the journey camera stays over it while a climb moves it)
-      floorAt: (x, z) => seaLevel(terrain.height(x, z, 3), 1),
-    }),
+    flight: (terrain) => {
+      const lane = (z) => (terrain.ground?.flightX ?? terrain.riverX)(z);
+      return {
+        flightX: lane, // 0.43.0 2.2a hook: the ground's line
+        flightY: (z) => SEA.lift + 1.2 * Math.sin(z / 90),
+        // the sea's top at a place (the journey camera stays over it while a climb moves it, and the pieces of the fill stand on
+        // it): the swell, with the canyon's lane sunk and its walls raised where the surfaces on show hold a canyon (the walls
+        // by their mean height)
+        floorAt: (x, z) => {
+          const sea = seaLevel(terrain.height(x, z, 3), 1);
+          let canyon = 0;
+          if (pairU) {
+            canyonNow.a = pairU.a.value;
+            canyonNow.b = pairU.b.value;
+            canyonNow.c = pairU.c.value;
+            canyonNow.edge = pairU.edge.value;
+            canyonNow.edge2 = pairU.edge2.value;
+            canyon = canyonShareAt(canyonNow, z);
+          }
+          if (canyon <= 0) return sea;
+          const wall = canyonWallAt(x - lane(z));
+          return sea * (1 - canyon * (1 - wall) * CANYON.floor) + canyon * wall * CANYON.height;
+        },
+      };
+    },
 
     /** The numbers of the seed's sea (for the checks and the readout). */
     look: () => look,
+
+    /** The distance along the flight the sea shows to now (for the checks). */
+    reach: () => (reachU ? reachU.value : null),
 
     build(ctx, seed) {
       const { T, S, lib, u } = ctx;
@@ -102,7 +153,7 @@ export const createSky = () => {
       };
       const {
         Fn, float, vec2, vec3, vec4, max, normalize, dot, mix, pow, exp, length, sign, abs,
-        positionGeometry, positionWorld, cameraPosition, uniform,
+        positionGeometry, positionWorld, cameraPosition, uniform, varying,
       } = S;
       const lumaW = vec3(0.299, 0.587, 0.114);
       const greyed = (c) => mix(vec3(dot(c, lumaW)), c, 1 - SEA.grey);
@@ -122,34 +173,55 @@ export const createSky = () => {
       const lo = lib.vn(vec3(x.mul(0.055).mul(uScale), u.time.mul(0.03), z.mul(0.055).mul(uScale)));
       const hi = lib.vn(vec3(x.mul(0.17).mul(uScale).add(9.2), u.time.mul(0.05), z.mul(0.17).mul(uScale)));
       const puff = lo.mul(0.65).add(hi.mul(0.35)).mul(soft);
-      const y = float(SEA.cap).mul(float(1).sub(exp(max(hLow(x, z), 0).mul(-SEA.follow / SEA.cap)))).add(puff.mul(SEA.puff).mul(uAmp));
+      // the fill's surfaces on show (the kit's uniforms: this run's `a` before `edge`, the next run's `b` up to `edge2`, `c` after it); a world
+      // without the kit, or with no fill, shows the cloud sea
+      const pair = ctx.fill?.uniforms?.() ?? null;
+      pairU = pair;
+      // where the sea ends along the flight (world |z|): far past the rim with no fill, the next run's end plus `SEE` with one
+      reachU = uniform(NO_REACH);
+      const shown = float(1).sub(sh.sst(reachU.sub(40), reachU, abs(z)));
+      const lane = (zz) => (ctx.land.nodes.groundX ? ctx.land.nodes.groundX(zz) : float(0));
+      const isOn = (idx, i) => float(1).sub(S.step(0.5, abs(idx.sub(i))));
+      let canyon = float(0);
+      let wallK = float(0);
+      if (pair) {
+        // the canyon's share along the flight (the surface on show at the pixel's z), blended like the colour
+        const { wa, wb, wc } = pairShares(S, pair, z);
+        const at = SURFACES.indexOf('cloudcanyon');
+        canyon = wa.mul(isOn(pair.a, at)).add(wb.mul(isOn(pair.b, at))).add(wc.mul(isOn(pair.c, at))).mul(shown);
+        wallK = sh.sst(CANYON.half, CANYON.half + CANYON.wall, abs(x.sub(lane(z))));
+      }
+      const wallAmount = canyon.mul(wallK);
+      const swell = float(SEA.cap).mul(float(1).sub(exp(max(hLow(x, z), 0).mul(-SEA.follow / SEA.cap)))).add(puff.mul(SEA.puff).mul(uAmp));
+      const wallTop = lo.mul(0.4).add(0.8);
+      const y = swell.mul(float(1).sub(canyon.mul(float(1).sub(wallK)).mul(CANYON.floor))).add(wallAmount.mul(CANYON.height).mul(wallTop));
+      const wall = varying(wallAmount, 'skyWall');
       const placed = vec3(x, y, z);
+      const flash = flashOf(ctx);
+      const surfaceFns = Object.values(fill.surfaces);
       const material = new T.MeshBasicNodeMaterial();
       material.side = T.DoubleSide;
       material.positionNode = placed;
       material.colorNode = Fn(() => {
         const p = positionWorld;
-        const V = p.sub(cameraPosition);
-        const dist = length(V);
-        const vd = V.div(dist);
+        const V = p.sub(cameraPosition).toVar();
+        const dist = length(V).toVar();
+        const vd = V.div(dist).toVar();
         const t = u.time;
         const a = sh.nd2(p.xz.mul(0.05).mul(uScale).add(vec2(t.mul(0.012).mul(uDrift), 0)));
         const b = sh.nd2(p.xz.mul(0.14).mul(uScale).add(vec2(5.2, t.mul(-0.02))));
-        const nrm = normalize(vec3(a.y.mul(0.6).add(b.y.mul(0.4)).mul(-2.4), 1, a.z.mul(0.6).add(b.z.mul(0.4)).mul(-2.4)));
-        const wrap = dot(nrm, env.sunDir).mul(0.5).add(0.5);
-        const dif = wrap.mul(wrap);
-        const body0 = a.x.mul(0.6).add(b.x.mul(0.4));
-        const alb = mix(vec3(1, 1, 1), env.albT, mix(float(0.08), float(0.22), uWarm));
-        const ao = mix(float(0.62), float(1), sh.sst(-1, 12, p.y)).mul(body0.mul(0.3).add(0.85));
-        const sun = env.sunC.mul(env.sunI);
-        const sky = greyed(env.zenC.mul(0.9).add(env.horC.mul(0.5)));
-        const col = alb.mul(sun.mul(dif).mul(1.5).add(greyed(env.ambC).mul(nrm.y.mul(0.4).add(0.7)).mul(1.6)).add(sky.mul(1.4)))
-          .mul(ao)
-          .add(alb.mul(sun).mul(pow(max(dot(vd, env.sunDir), 0), 5)).mul(0.45))
-          .mul(u.loud.mul(0.25).add(1)).toVar();
-        col.assign(sh.fog(col, V, dist, p.y, float(0)));
-        col.assign(mix(col, sh.fogCol(vd).mul(1.3).add(sun.mul(0.03)), sh.sst(SEA.reach * 0.7, SEA.reach * 1.05, dist)));
-        return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
+        const slope = vec2(a.y.mul(0.6).add(b.y.mul(0.4)), a.z.mul(0.6).add(b.z.mul(0.4))).toVar();
+        const nrm = normalize(vec3(slope.x.mul(-2.4), 1, slope.y.mul(-2.4))).toVar();
+        const body0 = a.x.mul(0.6).add(b.x.mul(0.4)).toVar();
+        const alb = mix(vec3(1, 1, 1), env.albT, mix(float(0.08), float(0.22), uWarm)).toVar();
+        const sun = env.sunC.mul(env.sunI).toVar();
+        const sky = greyed(env.zenC.mul(0.9).add(env.horC.mul(0.5))).toVar();
+        const w = {
+          p, V, dist, vd, nrm, slope, body0, alb, wall, sun, sky, amb: greyed(env.ambC).toVar(), flash, rim: SEA.reach,
+        };
+        const col = pair ? blendPair(ctx, w, pair, surfaceFns) : surfaceFns[0](ctx, w);
+        const hidden = mix(col, rimColour(ctx, vd), sh.sst(reachU.sub(40), reachU, abs(p.z)));
+        return vec4(lib.frost(hidden, u.frost).mul(u.fade), 1);
       })();
       const geometry = new T.PlaneGeometry(2, 2, SEA.grid, SEA.grid);
       geometry.rotateX(-Math.PI / 2);
@@ -163,6 +235,15 @@ export const createSky = () => {
     update(ctx, f) {
       ctx.land.sync(f);
       centre.value.set(Math.round(f.cam.x / SEA.snap) * SEA.snap, Math.round(f.cam.z / SEA.snap) * SEA.snap);
+      // a visit with no fill built shows the cloud sea, whatever the last world pair was
+      if (pairU && !ctx.fill.live) {
+        pairU.a.value = 0;
+        pairU.b.value = 0;
+        pairU.c.value = 0;
+        reachU.value = NO_REACH;
+      } else if (pairU) {
+        reachU.value = reachU.value >= NO_REACH ? pairU.edge2.value + SEE : reachEase(reachU.value, pairU.edge2.value + SEE, Math.min(f.dt ?? 0, 0.25));
+      }
       if (read) return;
       read = true;
       if (f.wfx) makeExtras(ctx);
@@ -173,6 +254,8 @@ export const createSky = () => {
       if (extras) removeBody(ctx, extras.object);
       body = null;
       extras = null;
+      pairU = null;
+      reachU = null;
     },
   });
 };

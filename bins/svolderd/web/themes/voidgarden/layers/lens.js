@@ -20,6 +20,8 @@
 //                                  `{ style, shape, pure, r }` or null for none
 //   rankLenses(input)              the styles in the seeded order of a pick (first: `pickLens`'s), and
 //                                  `lensOfStyle(input)` the lens of one of them: the VJ's fresh-first pick
+//   prepareAhead(post, next, budget, off)  hands the chain the plan of the next pick while a lens can be drawn
+//   lensPlanKey(plan)              a number per set of styles drawn at once (a style per slot, -1: none)
 //   IKEDA_PURE_ALPHA, STRIPS_ALPHA the most opaque the pure black-and-white Ikeda and the side strips get
 //   stayBars(style, section, u)    how many bars a lens of a style runs, `u` 0 to 1 the pick's draw
 //   lensCount(input)               the most lenses a section of this music shows at once (1 to 3)
@@ -27,11 +29,15 @@
 //   createMotion(), seedMotion(m, rnd), stepMotion(m, dt, input)
 //                                  a lens's motion: the beat's size bounce, the energy's faster drift
 //                                  and turn, an accent's hop (seeded per pick; the motion level scales it)
-//   createLens()                   `{ state, slots, reset(seed), want(n), force(style, shape),
+//   createLens()                   `{ state, slots, next, reset(seed), want(n), force(style, shape),
 //                                  step(dt, input) }`: the director; `state` (slot 1) and `slots`
-//                                  (slots 2 and 3, two records) are what the shader reads
+//                                  (slots 2 and 3, two records) are what the shader reads; `next` is the
+//                                  plan of the styles the lenses will draw when the next pick starts (a
+//                                  style's number per slot, -1 none; all -1 while no pick is a bar away),
+//                                  made on the bar before from the pick's own functions
 
 import { hashStr, mulberry } from '../rng.js';
+import { LOOKS } from './lens-looks.js'; // 0.44.0 5.3 hook
 
 /** The styles: the number of each is its place (the shader's `lensStyle`). */
 export const STYLES = Object.freeze([
@@ -39,7 +45,29 @@ export const STYLES = Object.freeze([
   'posterize', 'toon', 'halftone', 'fisheye', 'shatter',
   'trails', 'liquid', 'melt', 'rain', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo', 'mosaic',
   'ripple', 'emboss', 'duotone', 'swirl',
+  ...LOOKS, // 0.44.0 5.3 hook (colorsplit, datamosh, vhs, prism)
 ]);
+
+/**
+ * A number for the lenses drawn at once: a style's number per slot (`STYLES`), -1 for a slot not drawn. Equal sets
+ * give equal numbers and no two sets share one for up to 63 styles (the post chain keys its lens composites by it).
+ */
+export function lensPlanKey(plan) {
+  let key = 0;
+  for (let i = 0; i < plan.length; i++) key = key * 64 + plan[i] + 1;
+  return key;
+}
+
+/**
+ * Hand `post` the plan of the next pick (`next`, a style per slot) to build and compile, only while a lens can be drawn
+ * (not at the budget's grit step, not with the lens switched off: the chain then draws none) and only until the plan
+ * is compiled, so a frame asks at most once more after it is ready.
+ */
+export function prepareAhead(post, next, budget, off) {
+  if (next[0] < 0 && next[1] < 0 && next[2] < 0) return;
+  if (budget?.grit === false || off.has('lens') || post.lensReady(next)) return;
+  post.prepareLens(next);
+}
 
 /** The most opaque the harsh pure black-and-white Ikeda and the side strips' barcode may be, whatever
  * the amount (a look run: only these are too much when opaque). The tinted Ikeda stays at 0.88. */
@@ -185,6 +213,10 @@ function styleWeights(section, noisy, energy) {
     emboss: 0.5 + 0.4 * soft,
     duotone: 0.6 + 0.4 * soft,
     swirl: 0.5 + 0.7 * soft,
+    colorsplit: 0.5 + 0.8 * energy, // 0.44.0 5.3 hook
+    datamosh: 0.4 + 0.8 * energy * noisy + 0.3 * drop, // 0.44.0 5.3 hook
+    vhs: 0.5 + 0.5 * soft + 0.2 * noisy, // 0.44.0 5.3 hook
+    prism: 0.5 + 0.7 * soft, // 0.44.0 5.3 hook
   };
   return STYLES.map((name) => w[name]);
 }
@@ -454,12 +486,28 @@ export function createLens() {
 
   const shownByExtra = (name) => extras.some((x) => (x.state.on || x.state.amt > 0) && x.state.name === name);
 
-  /** `pick` unless an extra slot shows its style, then the next style of the pick's order that none shows. */
-  function clearOfExtras(pick, args) {
-    if (!pick || !shownByExtra(pick.style)) return pick;
-    const taken = styleNames();
-    const style = rankLenses(args).find((x) => !taken.includes(x));
-    return style ? lensOfStyle({ ...args, style }) : pick;
+  /** The lens slot 1 starts for `args`: the pick, the one a count asked for, the VJ's fresh style, cleared of the
+   * styles `taken` (names) shows (`extrasShow(name)`: whether an extra slot shows it). Nothing is kept: the step's pick
+   * and `predict` both ask it. */
+  function slotOnePick(args, vj, taken, extrasShow) {
+    let from = args; // what the pick came from (the count's fallback draws from another section and number)
+    let pick = pickLens(args);
+    // a count asked for keeps the first lens on too
+    for (let tries = 1; !pick && run.want && tries < 12; tries++) {
+      const alt = { ...args, section: 'drop', index: args.index + tries };
+      pick = pickLens(alt);
+      if (pick) from = alt;
+    }
+    if (pick && vj) {
+      const ranked = rankLenses(from);
+      const style = ranked.length ? vj.fresh('lens', ranked) : pick.style;
+      if (style !== pick.style) pick = lensOfStyle({ ...from, style });
+    }
+    if (pick && extrasShow(pick.style)) {
+      const style = rankLenses(from).find((x) => !taken.includes(x));
+      if (style) pick = lensOfStyle({ ...from, style });
+    }
+    return pick;
   }
 
   /** Start the extra slot `x` on a lens (a pick, never per frame). */
@@ -508,6 +556,58 @@ export function createLens() {
     }
   }
 
+  // the plan of the next pick, and the names of the styles on at that bar (scratch of `predict`)
+  const next = new Int8Array(3).fill(-1);
+  const gone = [null, null, null];
+  /** Whether a slot's lens is still drawn after the envelope has fallen by `fade` (the envelope's own floor). */
+  const shownAt = (st, fade) => st.on || st.amt * fade >= 0.003;
+  const shownAhead = (name) => gone[1] === name || gone[2] === name;
+
+  /**
+   * Write `next`: when a slot starts a lens at the coming bar, the styles every slot then draws (a running lens
+   * keeps its style, one that rests draws none); else all -1. It asks the pick's own functions, in the step's
+   * order, with the music as it is now and the styles on after this bar (the ones running or still fading at the
+   * bar, `wait` seconds on). Made on a bar's start
+   * and on a section's entry, never per frame. A section that begins on the pick's own bar, the music's drift
+   * across the bar and the VJ's own choice may change the pick: that bar then draws what it always did.
+   */
+  function predict(energy, vj, live, wait) {
+    next.fill(-1);
+    if (!live || run.forced || run.section === null) return;
+    const slotOn = state.on;
+    const fade = Math.exp(-7 * wait); // the envelope's fall to the coming bar
+    gone[0] = shownAt(state, fade) ? state.name : null;
+    gone[1] = shownAt(extras[0].state, fade) ? extras[0].state.name : null;
+    gone[2] = shownAt(extras[1].state, fade) ? extras[1].state.name : null;
+    let any = false;
+    next[0] = shownAt(state, fade) ? state.style : -1;
+    if (slotOn ? run.bars <= 1 && run.want > 0 : run.rest <= 1) {
+      const pick = slotOnePick({
+        seed: run.seed, index: run.index + (slotOn ? 1 : 0), section: run.section, noisy: run.noisy, energy,
+      }, vj, gone, shownAhead);
+      if (pick) {
+        next[0] = STYLES.indexOf(pick.style);
+        gone[0] = pick.style;
+        any = true;
+      }
+    }
+    for (let k = 0; k < 2; k++) {
+      const x = extras[k];
+      const st = x.state;
+      next[x.slot] = shownAt(st, fade) ? st.style : -1;
+      const starts = st.on ? x.bars <= 1 && run.want > 0 : x.rest <= 1;
+      if (starts && (run.want || run.count) > x.slot && x.slot < run.rung) {
+        const pick = pickExtraLens({
+          seed: run.seed, slot: x.slot, index: x.index, section: run.section, noisy: run.noisy, energy, avoid: gone,
+        });
+        next[x.slot] = STYLES.indexOf(pick.style);
+        gone[x.slot] = pick.style;
+        any = true;
+      }
+    }
+    if (!any) next.fill(-1);
+  }
+
   /** The envelope of a slot: up in a tenth of a second, down in a third. */
   function envelope(st, live, dt) {
     const goal = live ? 1 : 0;
@@ -517,6 +617,7 @@ export function createLens() {
 
   return {
     state,
+    next,
     /** A seed's start: nothing carried over. */
     reset(seed = 0) {
       Object.assign(run, {
@@ -524,6 +625,7 @@ export function createLens() {
       });
       Object.assign(state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
       run.count = 1;
+      next.fill(-1);
       for (const x of extras) {
         Object.assign(x, { bars: 0, rest: 0, index: 0, age: 0 });
         Object.assign(x.state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
@@ -547,6 +649,7 @@ export function createLens() {
      * choose again. */
     force(style, shape, pure = false, anchor = null) {
       const was = run.forced;
+      next.fill(-1);
       run.forced = style || shape ? { style: style ?? 'ikeda', shape: shape ?? 'ring' } : null;
       if (was && !run.forced) {
         // released: the lens runs out in a bar or two, then the music chooses
@@ -586,8 +689,10 @@ export function createLens() {
       run.since += dt;
       const barNow = bar || run.since > barS * 1.25;
       if (barNow) run.since = 0;
+      let began = false;
       if (!run.forced) {
         if (entered || run.section === null) {
+          began = entered; // a seed's first step (no section yet) predicts nothing: its first pick comes on the first bar
           run.section = section;
           run.index++;
           state.on = false;
@@ -617,16 +722,7 @@ export function createLens() {
             const args = {
               seed: run.seed, index: run.index, section: run.section, noisy: run.noisy, energy,
             };
-            let pick = pickLens(args);
-            // a count asked for keeps the first lens on too
-            for (let tries = 1; !pick && run.want && tries < 12; tries++) {
-              pick = pickLens({ ...args, section: 'drop', index: run.index + tries });
-            }
-            if (pick && vj) {
-              const style = vj.fresh('lens', rankLenses(args));
-              if (style !== pick.style) pick = lensOfStyle({ ...args, style });
-            }
-            pick = clearOfExtras(pick, args);
+            const pick = slotOnePick(args, vj, styleNames(), shownByExtra);
             if (pick && vj) vj.seen('lens', pick.style);
             if (pick) {
               const rnd = rngFor('lens-run');
@@ -645,7 +741,10 @@ export function createLens() {
         if (run.forced) run.count = run.want || 1;
         if (barNow) stepExtras(run.section ?? section, energy);
       }
+      if (barNow || began) predict(energy, vj, !calm && !mute, Math.max(0, barS - run.since));
+      else if (calm || mute) next.fill(-1);
       // the VJ's swap: the style it names, with its own shape, until the lens's next pick
+      let swapped = false;
       if (vj && events && !run.forced) {
         for (const e of events) {
           if (e.type !== 'vj-swap' || e.cat !== 'lens' || !STYLES.includes(e.item)) continue;
@@ -656,8 +755,11 @@ export function createLens() {
           setPick(pick, rngFor('lens-run'), rngFor('lens-motion'));
           run.bars = pick.shape === 'full' ? 1 : stayBars(pick.style, run.section ?? section, rngFor('lens-run')());
           run.rest = 0;
+          swapped = true;
         }
       }
+      // a swap changes what runs and when the next pick comes: the plan is made again
+      if (swapped) predict(energy, vj, !calm && !mute, Math.max(0, barS - run.since));
       const live = !calm && !mute;
       envelope(state, state.on && live, dt);
       // the motion: Full 1, Calm 0.5, Still and reduced motion 0 (the V's level)

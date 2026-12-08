@@ -1028,5 +1028,21 @@ ok('a_slow_hover_at_the_60_floor_does_not_walk_down_from_60_every_two_minutes', 
   assert.ok(walks.length <= 4, `${walks.length} walks from 60 in an hour`);
 });
 
+ok('the lenses at once: a backdrop at half size or lower never carries three, at every step of every ladder', () => {
+  for (const [w, h, density, coarse] of [[1920, 1080, 1, false], [1920, 1080, 2, false], [390, 844, 3, true]]) {
+    const b = createBudget({ coarse });
+    b.size(w, h, density);
+    let low = 0;
+    for (let step = 0; step <= b.steps; step++) {
+      b.hold(step, step > quietOf(baseScale(w, h, density)) ? 30 : 60);
+      if (b.back <= 0.5 + 1e-6) {
+        low++;
+        assert.ok(b.lenses <= 2, `step ${step} of ${w}x${h}@${density}: back ${b.back} reports ${b.lenses} lenses`);
+      }
+    }
+    if (!coarse) assert.ok(low > 0, `${w}x${h}@${density}: some steps have the backdrop at half size or lower`);
+  }
+});
+
 console.log(`voidgarden-budget: ${n} ok`);
 process.exit(0);

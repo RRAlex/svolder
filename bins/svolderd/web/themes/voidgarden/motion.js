@@ -362,6 +362,18 @@ const REVERSE_YAW = 165;
 const REVERSE_HOLD_S = 1;
 const REVERSE_BACK_S = 1.6;
 
+/** The whip: the share of a live shot change (one the music's energy asks for) that waits for the next downbeat and turns on it,
+ * and the most it waits (seconds, the shot's change is made without the turn after that). */
+export const WHIP_SHARE = 0.35;
+export const WHIP_WAIT_S = 3;
+
+/** The race's build into a drop (a live VJ): the share the speed gains and the share it cruises below its top speed uncharged, the degrees the lens opens by and the seconds of a
+ * pending drop the charge is full at (a pending drop is the director's warning). */
+export const RACE_SPEED = 0.3;
+export const RACE_CRUISE = 0.3;
+export const RACE_FOV = 12;
+export const RACE_PENDING_S = 3.5;
+
 /** The narrowest field of view the camera ever has (degrees). */
 const FOV_MIN = 14;
 
@@ -441,6 +453,8 @@ export function createRig({ seed = 0, force = null } = {}) {
     flux: 0,
     cent: 0.4, flat: 0.2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0,
     static: 0, tear: 0, tearY: 0, fade: 1, calm: 0, colRate: 0, volume: 0.5, flood: 0,
+    // the blur pass's inputs (layers/whipblur.js): the whip's turn rate, signed (1 at its start) and the race's charge
+    whip: 0, race: 0,
   };
   const cam = {
     x: 0, y: 6, z: 0, lookX: 0, lookY: 3.6, lookZ: -34, fov: 55, roll: 0, aspect: 1.6, dist: 1,
@@ -462,11 +476,12 @@ export function createRig({ seed = 0, force = null } = {}) {
   const base = { x: 0, y: 0, z: 0, lx: 0, ly: 0, lz: 0 };
   // the shots: the one in force, its music and its eased values, the cut's kick
   const cur = {
-    alt: 6, v: 1, fov: 55, side: 0, push: 0, yaw: 0, pitch: 0, roll: 0, hand: 0, hy: 0, hp: 0, hr: 0,
+    alt: 6, v: 1, fov: 55, side: 0, push: 0, yaw: 0, pitch: 0, roll: 0, hand: 0, hy: 0, hp: 0, hr: 0, charge: 0,
   };
   // `journeyed`: the last step ran a journey; `owed`: a VJ swap's shot held while a journey runs
   const shot = {
     sh: null, n: 0, energy: 0, phase: 0, section: '', count: 0, peaks: 0, journeyed: false, owed: null, vertDone: true,
+    plan: false, wait: 0, rolling: false, // the whip planned for this shot's change, its wait for a downbeat, the roll hit's barrel in force
   };
   const kick = { kind: null, dir: 1, age: 99, yaw: 0, pitch: 0, fov: 0, roll: 0 };
   // the lens: its share of the wide (a drop) and of the telephoto (a break) band, the breathe on a strong beat, the
@@ -544,7 +559,7 @@ export function createRig({ seed = 0, force = null } = {}) {
 
   /** Start a cut: a whip-pan, a snap to top-down or a field-of-view punch, drawn from its start. */
   function cutNow(cut, tube = false) {
-    if (!cut || (tube && !TUBE_CUTS.includes(cut.kind))) return;
+    if (!cut || shot.rolling || (tube && !TUBE_CUTS.includes(cut.kind))) return;
     kick.kind = cut.kind;
     kick.dir = cut.dir;
     kick.age = 0;
@@ -559,6 +574,8 @@ export function createRig({ seed = 0, force = null } = {}) {
     shot.section = section;
     shot.count = count;
     shot.vertDone = !(shot.sh.vert <= 1);
+    shot.plan = mulberry(hashStr(`whip:${seeded}:${shot.n}`))() < WHIP_SHARE;
+    shot.wait = 0;
   }
 
   /** The slalom's side target: a weave over the shot's phase, leaning to the lower ground ahead (the lower of the two
@@ -586,6 +603,9 @@ export function createRig({ seed = 0, force = null } = {}) {
     const first = shot.sh === null;
     const tube = input.terrain?.tube ?? null;
     const changed = !first && (section !== shot.section || count !== shot.count);
+    const full0 = (input.motion ?? 'full') === 'full';
+    let downbeat = false;
+    if (input.events) for (const e of input.events) if (e.type === 'beat' && e.beat % 4 === 0) downbeat = true;
     // the song's part: the VJ's build, drop or break, else the section's name (a groove or a new track changes nothing)
     const part = vj?.part === 'build' || vj?.part === 'drop' || vj?.part === 'break' ? vj.part : section;
     const rush = part === 'drop' || part === 'build';
@@ -596,7 +616,30 @@ export function createRig({ seed = 0, force = null } = {}) {
     shot.journeyed = journeying;
     // inside a tube only the shots that look down it apply: one that does not gives way at once
     const wrong = tube !== null && !first && !force?.shot && !TUBE_SHOTS.includes(shot.sh.name);
-    if (first || (!journeying && (changed || wrong || shot.energy >= shot.sh.until))) {
+    // the roll hit: its barrel turn starts with the hit and the seeded barrel cut stays quiet while it runs
+    // a running conductor sets `part`; a neutral V (vj:off) and level 0 (reduced motion) fly the seeded path
+    const vjLive = vj !== null && vj.part !== null && full0 && (vj.level ?? 1) > 0;
+    const rolling = vj !== null && full0 && (vj.level ?? 1) > 0 && vj.hit?.kind === 'roll';
+    if (rolling && !shot.rolling) {
+      kick.kind = 'barrel';
+      kick.dir = vj.hit.seed % 2 === 0 ? 1 : -1;
+      kick.age = 0;
+    }
+    shot.rolling = rolling;
+    // a live shot change the music asks for may wait for a downbeat and turn on it (a whip)
+    const energyDue = !first && shot.energy >= shot.sh.until;
+    let whipNow = false;
+    let holding = false;
+    if (energyDue && !journeying && !changed && !wrong && vjLive && tube === null && !force?.shot && !force?.cut) {
+      if (shot.plan) {
+        if (downbeat) whipNow = true;
+        else {
+          shot.wait += sdt;
+          holding = shot.wait < WHIP_WAIT_S;
+        }
+      }
+    }
+    if (first || (!journeying && !holding && (changed || wrong || energyDue))) {
       const prev = shot.sh?.name ?? null;
       let name;
       if (SHOTS.includes(force?.shot)) name = force.shot;
@@ -615,8 +658,13 @@ export function createRig({ seed = 0, force = null } = {}) {
       } else name = pickShot({ seed: seeded, song, section, count, n: shot.n, prev, loud, rush });
       startShot(name, section, count);
       if (!first && !landed) {
-        if (changed && section === 'drop') cutNow(cutOf({ seed: seeded, song, count, force: !!force?.cut, only: force?.cut }), tube !== null);
+        if (changed && section === 'drop') {
+          // the drop's change lands wherever the director's timer ends, so a live VJ's whip is the planned one on a downbeat, not this
+          const cut = cutOf({ seed: seeded, song, count, force: !!force?.cut, only: force?.cut });
+          if (!(vjLive && !force?.cut && cut?.kind === 'whip')) cutNow(cut, tube !== null);
+        }
         else if (force?.cut) cutNow(cutOf({ seed: seeded, song, count: 1e3 + shot.n, force: true, only: force.cut }), tube !== null);
+        else if (whipNow) cutNow({ kind: 'whip', dir: mulberry(hashStr(`whipdir:${seeded}:${shot.n}`))() < 0.5 ? -1 : 1 }, false);
       }
     }
     // the VJ's swap: the shot it names, held until the next pick (and while a journey runs, until it lands)
@@ -639,8 +687,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     const kw = weaving ? ease(sdt, 2) : k;
     // the race's speed ramp is the whole of it on a drop, less elsewhere
     const ramp = 1 + sh.ramp * (part === 'drop' ? 1 : 0.45) * ps;
+    // a race's charge into a drop: the build's tension or the pending drop's approach (a live VJ at Full only)
+    const pend = d?.pending === 'drop' && Number.isFinite(d.pendingFor) ? clamp(d.pendingFor / RACE_PENDING_S) : 0;
+    const charge = vjLive && sh.name === 'race' ? Math.max(buildTension(vj), pend) : 0;
+    cur.charge += (charge - cur.charge) * ease(sdt, 2.5);
+    // a live race cruises below its top speed and builds up to it as the charge fills
+    const racing = vjLive && sh.name === 'race' ? 1 - RACE_CRUISE * (1 - cur.charge) : 1;
     cur.alt += (lerp(sh.alt, sh.alt2, ps) - cur.alt) * k;
-    cur.v += (clamp(sh.v * ramp * song.pace, SPEED_MIN, SPEED_MAX) - cur.v) * k;
+    cur.v += (clamp(sh.v * ramp * song.pace * (1 + RACE_SPEED * cur.charge), SPEED_MIN, SPEED_MAX) * racing - cur.v) * k;
     cur.fov += (lerp(sh.fov, sh.fov2, ps) - cur.fov) * k;
     cur.side += (sh.side + (weaving ? slalomSide(sh, input.terrain ?? FLAT) : 0) - cur.side) * kw;
     cur.push += (sh.push * ps - cur.push) * k;
@@ -685,9 +739,13 @@ export function createRig({ seed = 0, force = null } = {}) {
     if (input.motion !== undefined && input.motion !== 'full') kick.kind = null;
     kick.age += sdt;
     kick.yaw = 0; kick.pitch = 0; kick.fov = 0; kick.roll = 0;
+    u.whip = 0;
     if (kick.kind !== null) {
       const a = kick.age;
-      if (kick.kind === 'whip') kick.yaw = kick.dir * 95 * Math.exp(-a * 5);
+      if (kick.kind === 'whip') {
+        kick.yaw = kick.dir * 95 * Math.exp(-a * 5);
+        u.whip = kick.dir * Math.exp(-a * 5);
+      }
       else if (kick.kind === 'topdown') {
         const q = clamp((a - 0.4) / 2);
         kick.pitch = 82 * (1 - q * q * (3 - 2 * q));
@@ -725,7 +783,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     fl.t += sdt;
     const loud = f.loud ?? 0.35;
     // a build's tension: slower, and the lens pushing in
-    const tension = buildTension(input.vj);
+    const tension = buildTension(input.vj) * (1 - cur.charge);
     const vt = (5 + 11 * loud) * lerp(fly.v, cur.v, lvl) * (calm ? 0.5 : 1) * (1 - BUILD_SLOW * tension);
     fl.v += (vt - fl.v) * ease(dt, 0.6);
     fl.s += fl.v * sdt;
@@ -820,7 +878,8 @@ export function createRig({ seed = 0, force = null } = {}) {
     // Motion level's share
     const sh0 = shot.sh;
     const fb = lerp(fly.fov, cur.fov, lvl);
-    const lensT = fb + ((sh0.wide - fb) * lens.wide + (sh0.tele - fb) * lens.tele) * lvl;
+    const lensT = fb + ((sh0.wide - fb) * lens.wide + (sh0.tele - fb) * lens.tele + RACE_FOV * cur.charge) * lvl;
+    u.race = cur.charge * lvl;
     fovE += (lensT * (tall ? 1.25 : 1) * (1 - BUILD_PUSH * tension) - fovE) * ease(dt, 0.8);
     cam.fov = clamp(fovE + (kick.fov * lvl + 5 * shakeA + lens.breath) * (tall ? 1.25 : 1), FOV_MIN, FOV_MAX);
     cam.aspect = aspect;

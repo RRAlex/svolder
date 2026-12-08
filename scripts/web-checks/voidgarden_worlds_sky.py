@@ -39,7 +39,7 @@ FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
   return out; }})()"""
 COUNT = f"""(() => {DRIVER}.layerCtx().scene.children.length)()"""
 def start(b, d, words, cell):
-    load(b, d, f'?theme=voidgarden&vg-debug={words}')
+    load(b, d, f'?theme=voidgarden&vg-debug={words},atmo:none')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
 

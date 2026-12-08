@@ -21,7 +21,11 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 | `features.js`, `cues.js`, `director.js`, `history.js`, `palette.js` | what the scene reads: the features, the cues, the conductor, the 18 s history, the cover's colours |
 | `vj/*.js` | the live VJ over the scene (its post stages are in `tsl/*.js`) ([web-voidgarden-vj.md](web-voidgarden-vj.md)) |
 | `worlds/*.js` | the worlds the scene shows one at a time: the ground and seven others, their seams ([web-voidgarden-worlds.md](web-voidgarden-worlds.md)) |
+| `worlds/fill.js`, `worlds/fill-kit.js`, `worlds/fill/*.js` | the fill kit of the non-ground worlds: the surface schedule, the set-piece placer, the kit that draws them and its life modules ([web-voidgarden-fill.md](web-voidgarden-fill.md)) |
+| `layers/atmosphere*.js`, `layers/atmo/*.js` | the atmosphere over whichever world shows: storm, noir and the rest ([web-voidgarden-atmospheres.md](web-voidgarden-atmospheres.md)) |
+| `layers/veil*.js`, `tsl/veil.js` | the veils (a soft film over the picture, about one section in three) and the effects' registered names: flash patterns, camera moves ([web-voidgarden-effects.md](web-voidgarden-effects.md)) |
 | `hero-life.js` | the hero's life: the stages, the song's appetite for each, the children's orbits |
+| `layers/centre.js`, `layers/centre-host.js` | the centre piece's seam: which kind a section shows (the hero is the kind `sphere`), the swap and the warm-up, the `ctx.hero` record ([web-voidgarden-centre.md](web-voidgarden-centre.md)) |
 | `scope.js`, `scope-fixture.js` | the hero's oscilloscope: the sample window triggered, held and eased, the afterglow, the five placements, the director's pick; the recorded window stills draw |
 | `motion.js`, `layers.js`, `layers/*.js`, `tsl/*.js` | the camera's flight and the rig, the layers in order, the shader nodes |
 | `dash-wire.js`, `hud-wire.js`, `panel-wire.js`, `hud.js`, `draw/*.js` | the controls, the HUD and the audio panel: rules (pure) and drawing (DOM and 2D canvas) |
@@ -151,6 +155,11 @@ mirror are pure; `ctx.land.direct` shades from the terrain per fragment and is t
 whoever adds a context-lost restore calls `ctx.land.cache.reset()`. The river reads its bed's depth
 from the cache and the land's vertices take their height from it. The land takes its octave count by
 distance, fewer far away, so there is no seam at a ring's edge, and is drawn near rows first.
+While the next world's land is made ahead (`ctx.land.warmWorld(hooks, seed)`), the cache keeps a second set of
+targets (another 20 MB, counted in `stats().bytes`) and fills it from the new seed's terrain at the camera's depth
+on the new ground line, the coarsest level first and the shown squares only; at the world's change the sets swap
+(no clear, the shading's texture nodes follow), and a level the set left unfinished fills a few tiles a frame
+under the coarser level that is shown. A world that hides the land makes no set.
 
 **Flora.** Seven kinds of tree (pine, cypress, broadleaf, bare, palm, crystal, willow), rock spires
 and far trees as sprites, placed on the CPU through the mirror in three grids (near 72 by 72 cells of 2
@@ -209,7 +218,7 @@ motes (separation, cohesion, alignment), on WebGL2 there is none and they fly on
 **A compute pass on WebGL2 may name at most four storage buffers** (each is a transform-feedback
 output); a fifth makes the pass write nothing and say nothing, so every pass is split to stay within it.
 
-**Post.** `tsl/post.js` is a chain: bloom with a second octave, anamorphic streaks, a chromatic split,
+**Post.** `tsl/post.js` is a chain (its nine shared bloom passes are wired once, by the first build of any composite: later builds of a spare or a lens plan never remake their pipelines): bloom with a second octave, anamorphic streaks, a chromatic split,
 grain, VHS bleed, datamosh, pixel sort, the lens, a 1-bit grade, barrel and heat haze. The
 accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. The chain
 draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it. A big
@@ -217,7 +226,7 @@ graph costs even where its branches are skipped, so the composite is built twice
 lean one with only what a picture at rest draws (barrel, chromatic split, light, tone, the drain and the
 cover (a mix each), vignette, grain, dither; its fragment shader 4 % of the full one's). A latch draws the
 full one from the first render in which any moment, hit, drift, lens, accent, haze, tear, 1-bit grade,
-black hole or world hook has a strength over `REST_EPS`, and the lean one again after `REST_RENDERS` (30)
+or black hole has a strength over `REST_EPS` (a world's post hook is under both composites and forces neither), and the lean one again after `REST_RENDERS` (30)
 renders at rest; both are compiled at the first render, and at rest they are the same arithmetic, so a
 swap shows nothing.
 
