@@ -239,7 +239,7 @@ def visit_writer(b, probe, d, rig):
                                                     'refused-name')}
     expected |= {'devices/d-Second/dimmed', 'devices/d-Second/remove-ask', 'devices/add/warning',
                  'devices/add/scan', 'devices/add/pick', 'eq-library/autoeq/empty', 'eq-library/autoeq/preview',
-                 'eq-library/autoeq', 'eq-library/upload', 'eq-library/saved', 'sound/loudness', 'sound/crossfeed'}
+                 'eq-library/autoeq', 'eq-library/upload', 'eq-library/saved', 'sound/loudness', 'sound/crossfeed', 'sound/tube'}
     probe = Tracker(probe, expected)
     b.page(BODY)
     probe('page')
@@ -298,10 +298,10 @@ def visit_writer(b, probe, d, rig):
                 time.sleep(0.4)
                 probe('eq-library/autoeq/preview')
         shut(b, 'sound')
-    # the other pages of the EQ library tab, and the Loudness and Crossfeed tabs
+    # the other pages of the EQ library tab, and the Loudness, Crossfeed and Tube tabs
     for page, label in (('autoeq', 'eq-library/autoeq'), ('upload', 'eq-library/upload'),
                         ('saved', 'eq-library/saved'), ('loudness', 'sound/loudness'),
-                        ('crossfeed', 'sound/crossfeed')):
+                        ('crossfeed', 'sound/crossfeed'), ('tube', 'sound/tube')):
         if open_to(b, 'sound', page, probe, label):
             shut(b, 'sound')
     probe.done('writer')

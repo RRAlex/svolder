@@ -45,16 +45,17 @@ a secret the owner has replaced.
 
 ## The tools
 
-`Tools` (`bins/svolderd/src/mcp/tools.rs`) offers twenty-one, listed in `TOOLS`: `list_devices`,
+`Tools` (`bins/svolderd/src/mcp/tools.rs`) offers twenty-two, listed in `TOOLS`: `list_devices`,
 `get_state`, `get_link_history`, `list_presets`, `get_host` and `list_scenes` read; `set_control`,
 `load_preset`, `mute`, `identify`, `set_host_volume`, `host_mute`, `set_host_eq`,
-`set_host_crossfeed`, `set_host_loudness`, `set_host_speakers`, `set_host_bypass`, `load_scene`,
-`save_scene`, `rename_scene` and `delete_scene` write. `get_host`, `set_host_volume`, `host_mute`,
-`set_host_eq`, `set_host_crossfeed`, `set_host_loudness`, `set_host_speakers` and
-`set_host_bypass` are the computer's (`bins/svolderd/src/mcp/tools/host.rs`): a percent from 0 to
-100 becomes dB as `60 * log10(percent / 100)`, the floors hold it under `host:volume`, and a
-rise past `MAX_RISE_DB` asks as the device's
-does; a volume not read yet counts as 1 %. An unmute always asks, as the device's does.
+`set_host_crossfeed`, `set_host_loudness`, `set_host_speakers`, `set_host_bypass`,
+`set_host_tube`, `load_scene`, `save_scene`, `rename_scene` and `delete_scene` write. `get_host`,
+`set_host_volume`, `host_mute`, `set_host_eq`, `set_host_crossfeed`, `set_host_loudness`,
+`set_host_speakers`, `set_host_bypass` and `set_host_tube` are the computer's
+(`bins/svolderd/src/mcp/tools/host.rs`): a percent from 0 to 100 becomes dB as
+`60 * log10(percent / 100)`, the floors hold it under `host:volume`, and a rise past `MAX_RISE_DB`
+asks as the device's does; a volume not read yet counts as 1 %. An unmute always asks, as the
+device's does.
 `max_volume_db` does not cover the computer, whose cap is 100 %. The floors see only this server's
 own computer writes and reads. A preset another device plays too asks, and repeats with `confirm`.
 The write tools are not listed while `[mcp] writes` is off, and a call to one is refused naming the
@@ -66,9 +67,32 @@ it cannot raise the level. `get_host` also reads the loudness (the view without 
 `set_host_loudness {on?, strength_pct?, reference_pct?, reference?: "now"}` sends one
 `HostEqOp::Loudness`. It never asks either, since loudness only cuts; it refuses `reference_pct`
 together with `reference: "now"`, and a refusal of the controller is a tool error the model reads.
-`set_host_bypass {on}` sends one `HostEqOp::Bypass` and never asks: the preamp falls first and a
-rise climbs at a fixed pace, so it cannot make the output suddenly louder; it answers with the
-`bypass` and `levels` that `get_host` also carries.
+`set_host_bypass {on, confirm}` sends one `HostEqOp::Bypass`. Turning it on never asks: the preamp
+falls first. Turning it off asks only when `held.tube` is set and the held tube's low-level rise is
+over 6 dB (what plays during a bypass counts as nothing); `confirm` answers that question for a
+client that cannot ask. The other stages' rise climbs at a fixed pace, so it cannot make the output
+suddenly louder. It answers with the `bypass` and `levels` that `get_host` also carries.
+`set_host_tube` takes the front knobs by the plugin's port-table names, read from
+`svolder_ipc::host::tube_knob_names` (its words and `check_tube_knob` are the one source with the
+CLI); the raw constants stay with the CLI and `host-eq.toml`. Before the first send the whole call
+is played on the stage's settings as they stand, in the order it will go out (voicing, reset,
+preset, knobs, tube, number or roll, drive, `on` last), with `tube_op`, the controller's own
+mapping, so every word and range is judged against the voicing the call ends on and a voicing given
+beside a voicing preset that leads to another is refused naming both. The parts then go as one
+per-field `HostEqOp::Tube` change each. If the host refuses one after others went out, the answer
+names what was applied, what was refused and the stage's state now; the applied parts stay, as the
+CLI's verbs one by one would leave them. It asks, by the same question and `confirm` as the volume,
+when the settings the call leaves make quiet passages more than 6 dB (the volume rule's step) louder
+against loud ones and more than 0.5 dB more than what plays now (0 with the stage off; a tube the
+bypass holds counts as playing, unless the call itself turns it on, which plays it from silence).
+The rise is measured, not looked up: `svolder_host::eq::tube::low_level_rise_db` plays the settings
+on the real `svolder_tube::Stage` (a -60 against a -12 dBFS 997 Hz sine, noise and drift 0, no
+offset, settled) on a blocking thread, one measurement at a time, about 0.15 s in release. Peaks
+never rise, since the stage holds them under the chain's ceiling. Lowering, turning off and a change
+that stays within 6 dB never ask; a staircase above 6 dB asks at each rising step. A rise that
+cannot be measured asks too. An ignored test in `crates/svolder-host/src/eq/tube/tests.rs` prints
+the worst rise per voicing. `get_host` carries the tube
+view with its `note` and `levels.tube_db`, the knobs under the names `set_host_tube` takes.
 `get_host` also carries `path` (the untouched-path verdict, judged against the DACs it knows, or the
 computer's side alone for another sink) and `config` (the PipeWire config check), both from
 `svolder-ipc`'s judges, read once per call within a second
@@ -89,12 +113,14 @@ daemon's words. Each ask is a state the client repeats with an answer: `load_sce
 daemon's both-sides question (one preset on a device and on the computer) and, before any request,
 for a built-in band of a connected Loki-type part raised more than 6 dB over its lowest level of the
 last minute (the existing `level_guard` floors, reused; the floors reset only for a part answered
-`done`); a plain recall asks nothing. `save_scene` of a taken name is refused unless `replace:
-true`, which asks once; `delete_scene` asks once; `rename_scene` asks nothing. A client that cannot
-ask answers each question with its own argument: `confirm_both_sides` for the daemon's question and
-`confirm` for the band question, and one never answers the other. The result of `load_scene` carries
-each part's outcome (`who`, `status`, `notes`) in the daemon's words. With `writes` off only
-`list_scenes` is listed. No volume, gain, mute or power is saved or recalled.
+`done`), and for a tube stage the scene leaves on whose low-level rise (`low_level_rise_db`, as
+`set_host_tube` measures it) is over 6 dB and 0.5 dB over what plays now, a rise that cannot be
+measured asking too; a plain recall asks nothing. `save_scene` of a taken name is refused unless
+`replace: true`, which asks once; `delete_scene` asks once; `rename_scene` asks nothing. A client
+that cannot ask answers each question with its own argument: `confirm_both_sides` for the daemon's
+question and `confirm` for the band and tube questions, and one never answers the other. The result
+of `load_scene` carries each part's outcome (`who`, `status`, `notes`) in the daemon's words. With
+`writes` off only `list_scenes` is listed. No volume, gain, mute or power is saved or recalled.
 
 `list_presets` and `load_preset` branch on the device: one with a tone control lists and recalls its
 tone-control presets, and one with presets of its own and none of that (a Loki Max, see

@@ -85,6 +85,7 @@ async fn announced(host: &Host, commands: bool) -> Vec<(String, String)> {
         switch: Arc::new(RecordingSwitch {
             loudnesses: Default::default(),
             bypasses: Default::default(),
+            tubes: Default::default(),
             calls: Default::default(),
             crossfeeds: Default::default(),
             speakers: Default::default(),

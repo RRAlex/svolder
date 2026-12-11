@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::config::scenes::{DeviceNow, SceneState, on};
-use svolder_host::eq::{ComputerPart, CrossfeedSettings, LoudnessSettings};
+use svolder_host::eq::{ComputerPart, CrossfeedSettings, LoudnessSettings, TubeSettings};
 use svolder_profiles::scene::DevicePart;
 use svolder_profiles::scene::held_controls;
 use svolder_profiles::tone::apo::{FilterKind, SourceFilter};
@@ -42,6 +42,8 @@ fn computer() -> ComputerPart {
         crossfeed: Some(CrossfeedSettings::default()),
         speakers_on: false,
         speakers: Some("room-a".into()),
+        tube_on: false,
+        tube: None,
     }
 }
 
@@ -443,6 +445,137 @@ fn every_field_round_trips() {
     assert!(text.contains("edited_from = \"bs2b default\""), "{text}");
 }
 
+/// Settings that are not the stock ones in any part of them: a voicing's knobs, another
+/// voicing's, the load, an imperfection, the drive.
+#[allow(clippy::field_reassign_with_default)]
+fn tuned_tube() -> TubeSettings {
+    let mut tube = TubeSettings::default();
+    tube.voicing = svolder_host::eq::tube::TubeVoicing::Set;
+    tube.per_voicing[2].amount_db = 12.5;
+    tube.per_voicing[0].warmth = 0.375;
+    tube.per_voicing[3].tube = 1;
+    tube.per_voicing[1].number = 4242;
+    tube.load.rating_ohm = 32.0;
+    tube.imperfections.noise = 0.3;
+    tube.drive_follows_volume = true;
+    tube
+}
+
+/// The tube stage's switch and every setting survive a write and a load to the bit, and the text
+/// is a table of its own, its sub-tables tables of their own.
+#[test]
+fn the_tube_stage_round_trips_to_the_bit() {
+    let (_dir, path) = file_with(&Config::template());
+    let mut s = scene("valves");
+    let c = s.computer.as_mut().unwrap();
+    c.tube_on = true;
+    c.tube = Some(tuned_tube());
+    Config::add_scene(&path, &s).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("tube_on = true\n"), "{text}");
+    assert!(
+        text.contains("\n[scene.computer.tube]\nvoicing = 2\n"),
+        "{text}"
+    );
+    let scene_text = &text[text.find("[[scene]]").unwrap()..];
+    for name in ["amount = 12.5", "zload = 32.0", "\nnoise = 0.3"] {
+        assert!(scene_text.contains(name), "{name} in {scene_text}");
+    }
+    for old in ["amount_db", "rating_ohm", "sag_att_ms", "bias_offset"] {
+        assert!(!scene_text.contains(old), "{old} in {scene_text}");
+    }
+    for line in scene_text.lines() {
+        assert!(line.len() <= 120, "{} characters: {line}", line.len());
+    }
+    let got = Config::load_from(&path).unwrap().scenes;
+    assert_eq!(got, vec![s], "{text}");
+    assert_eq!(got[0].computer.as_ref().unwrap().tube, Some(tuned_tube()));
+}
+
+/// A scene saved before the stage existed has no tube keys: it reads as "tube unchanged".
+#[test]
+fn a_scene_without_tube_keys_reads_as_the_tube_unchanged() {
+    let text = "[[scene]]\nname = \"Old\"\n[scene.computer]\neq_on = true\nname = \"x\"\npreamp = 0\nfilter = []\ncrossfeed_on = true\ncrossfeed = {}\n";
+    let config = Config::parse(text).unwrap();
+    let part = config.scenes[0].computer.as_ref().unwrap();
+    assert_eq!(part.tube, None);
+    assert!(!part.tube_on);
+    // Written again it still says nothing of the stage.
+    let (_dir, path) = file_with(&Config::template());
+    Config::add_scene(&path, &config.scenes[0]).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("tube"), "{text}");
+    assert_eq!(Config::load_from(&path).unwrap().scenes, config.scenes);
+}
+
+/// A tube table that cannot be used is refused naming the scene and the table.
+#[test]
+fn a_bad_tube_table_names_itself() {
+    let base = |tube: &str| {
+        format!(
+            "[[scene]]\nname = \"Desk\"\n[scene.computer]\neq_on = true\nname = \"x\"\npreamp = 0\nfilter = []\ntube = {tube}\n"
+        )
+    };
+    for (tube, words) in [
+        ("{ sparkle = 1 }", "computer tube: unknown key \"sparkle\""),
+        (
+            "{ voicing = 7 }",
+            "computer tube: voicing must be a number from 0 to 3",
+        ),
+        (
+            "{ set = { zout = 9999.0 } }",
+            "computer tube: set: zout 9999 is not in 16 to 38",
+        ),
+        ("3", "computer tube must be a table"),
+        (
+            "{ otl = { amout_db = 9.0 } }",
+            "computer tube otl: unknown key \"amout_db\"",
+        ),
+        (
+            "{ otl = { amount_db = 9.0 } }",
+            "computer tube otl: unknown key \"amount_db\"",
+        ),
+        (
+            "{ load = { rating_ohm = 9.0 } }",
+            "computer tube load: unknown key \"rating_ohm\"",
+        ),
+        (
+            "{ load = { rating = 9.0 } }",
+            "computer tube load: unknown key \"rating\"",
+        ),
+        (
+            "{ imperfections = { hum = 1.0 } }",
+            "computer tube imperfections: unknown key \"hum\"",
+        ),
+        (
+            "{ push_pull = { zap = 1 } }",
+            "computer tube push_pull: unknown key \"zap\"",
+        ),
+        (
+            "{ drive_follows_volume = \"yes\" }",
+            "computer tube: drive_follows_volume must be true or false",
+        ),
+    ] {
+        let got = parse_err(&base(tube));
+        assert!(
+            got.contains("scene \"Desk\"") && got.contains(words),
+            "{tube}: {got}"
+        );
+    }
+}
+
+/// `tube_on` with no `tube` table is refused, as crossfeed's same case is.
+#[test]
+fn tube_on_without_a_tube_table_is_refused_naming_the_scene() {
+    let text = "[[scene]]\nname = \"Desk\"\n[scene.computer]\neq_on = true\nname = \"x\"\npreamp = 0\nfilter = []\ntube_on = true\n";
+    let got = parse_err(text);
+    assert!(
+        got.contains("scene \"Desk\"")
+            && got.contains("tube_on is true and there is no tube table"),
+        "{got}"
+    );
+}
+
 /// The comments on the block being renamed or updated stay with it.
 #[test]
 fn the_edited_blocks_own_comments_survive() {
@@ -584,6 +717,8 @@ mod judging {
             crossfeed: None,
             speakers_on: false,
             speakers: None,
+            tube_on: false,
+            tube: None,
         }
     }
 

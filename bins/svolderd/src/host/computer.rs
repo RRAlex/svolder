@@ -170,7 +170,7 @@ impl Computer {
                     svolder_ipc::config::host_eq_paths(),
                     svolder_ipc::checks::live::in_container(),
                 ));
-                let control = EqControl::new(
+                let mut control = EqControl::new(
                     host,
                     Box::new(session),
                     Keep::File(svolder_ipc::config::host_eq_state_path()),
@@ -180,6 +180,7 @@ impl Computer {
                         "host: ignoring the kept computer EQ settings: {why}"
                     ));
                 }
+                log_unknown_tube_keys(&mut control);
                 match speakers {
                     Some(store) => control.with_speakers(store),
                     None => control,
@@ -322,9 +323,9 @@ impl Computer {
         control.sync_running().await;
     }
 
-    /// Stop the computer's controls gracefully: the crossfeed turns off (and a chain that ran for
-    /// it alone is removed), and the loudness stage is sent flat with its chain kept, before the
-    /// controller goes.
+    /// Stop the computer's controls gracefully: the crossfeed and the tube turn off (and a chain
+    /// that ran for them alone is removed), and the loudness stage is sent flat with its chain
+    /// kept, before the controller goes.
     pub(crate) async fn shutdown(&self) {
         if let Ok(control) = self.control() {
             control.lock().await.shutdown().await;
@@ -438,6 +439,7 @@ impl Computer {
             control.tick().await;
             if ticks.is_multiple_of(RELOAD_EVERY) {
                 control.reload_if_changed();
+                log_unknown_tube_keys(&mut control);
             }
         }
     }
@@ -568,3 +570,20 @@ fn flattened_note(why: String, devices: &[String], name: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Say in the log, once for each read of the file, the `[tube]` keys the settings ignore, naming
+/// the file read (the state file, or the settings file when there is no state file).
+fn log_unknown_tube_keys(control: &mut EqControl) {
+    let file = control.tube_unknown_keys_file().map_or_else(
+        svolder_ipc::config::host_eq_state_path,
+        std::path::Path::to_path_buf,
+    );
+    let keys = control.take_tube_unknown_keys();
+    if !keys.is_empty() {
+        crate::log::warn(&format!(
+            "host: ignoring unknown [tube] keys in {}: {}",
+            file.display(),
+            keys.join(", ")
+        ));
+    }
+}

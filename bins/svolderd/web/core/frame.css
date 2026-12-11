@@ -1002,6 +1002,24 @@
   outline: 2px solid var(--frame-accent); outline-offset: -2px;
 }
 .fp-pills { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0 10px; }
+/* the computer EQ's points: one line each, one grid for the column words and every row,
+   fields as wide as their values */
+.fp-point {
+  display: grid; align-items: center; justify-content: start; column-gap: 4px; margin: 0 0 4px;
+  grid-template-columns:
+    2ch minmax(0, 7.5ch) minmax(0, 9.5ch) minmax(0, 8.5ch) minmax(0, 6.5ch) 2.4em;
+  font: 400 13px var(--frame-font);
+  font-variant-numeric: tabular-nums;
+}
+.fp-point-head { margin: 8px 0 2px; color: var(--frame-dim); font-weight: 500; }
+.fp-point-head > span {
+  min-width: 0; padding: 0 4px; overflow: hidden; text-overflow: clip; white-space: nowrap;
+}
+.fp-point-head > span:nth-child(n+3) { text-align: end; }
+.fp-pn { color: var(--frame-dim); text-align: end; }
+.fp-point .fi-input { min-width: 0; width: 100%; padding: 0 4px; font: inherit; text-align: end; }
+.fp-point select.fi-input { text-align: start; padding: 0 2px; }
+.fp-point .fi-btn { min-width: 0; width: 100%; padding: 0; text-align: center; }
 .fp-pill {
   min-height: 36px; padding: 0 14px; border-radius: 999px; background: none; cursor: pointer;
   border: 1px solid var(--frame-dim); color: var(--frame-dim); font: 500 13px var(--frame-font);
@@ -1106,6 +1124,47 @@
 .fpl-off input[type="range"]::-webkit-slider-thumb { background: var(--frame-surface); border-color: var(--frame-dim); }
 .fpl-off input[type="range"]::-moz-range-thumb { background: var(--frame-surface); border-color: var(--frame-dim); }
 .fpl .fi-btn[aria-disabled="true"], .fpl .fi-btn:disabled { opacity: 1; color: var(--frame-dim); }
+/* the Tube tab of the Sound popup (popups/tube/draw.js): the sliders are the
+   Loudness tab's, with the three words under Amount, the drive switch, the tube number, the folds
+   and the muted strokes while the stage is off */
+.fpt .fpl-row { grid-template-columns: minmax(76px, 92px) minmax(0, 1fr) 64px; }
+.fpt-scale {
+  display: grid; grid-template-columns: minmax(76px, 92px) minmax(0, 1fr) 64px; gap: 10px;
+  margin-top: -10px; color: var(--frame-dim); font: 400 12px var(--frame-font);
+}
+.fpt-scale div { position: relative; height: 16px; }
+.fpt-scale b { position: absolute; white-space: nowrap; font-weight: 400; }
+.fpt-start { left: 0; }
+.fpt-end { right: 0; }
+.fpt-mid { left: 0; transform: translateX(-50%); }
+.fpt-follow {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 4px 12px;
+}
+.fpt-roll { display: flex; align-items: center; gap: 8px; }
+.fpt-no {
+  flex: 0 0 auto; width: calc(5ch + 28px); min-width: 0; padding: 0 12px; color: var(--frame-ink);
+  font-variant-numeric: tabular-nums;
+}
+.fpt-status { color: var(--frame-warn); }
+.fpt-off .fpx-same { stroke: var(--frame-faint); }
+.fpt-bloom {
+  display: flex; align-items: center; min-height: var(--frame-tap); color: var(--frame-ink);
+  font-variant-numeric: tabular-nums;
+}
+.fpt-fold > .fpe-group-name small {
+  margin-left: auto; color: var(--frame-dim); font: 400 12.5px var(--frame-font); text-align: right;
+}
+.fpt-body { display: grid; gap: 12px; padding: 4px 0 12px; }
+.fpt-body > * { margin: 0; }
+.fpt-off .fpl-val, .fpt-off .fpt-no { color: var(--frame-dim); }
+.fpt-off input[type="range"]::-webkit-slider-thumb {
+  background: var(--frame-surface); border-color: var(--frame-dim);
+}
+.fpt-off input[type="range"]::-moz-range-thumb {
+  background: var(--frame-surface); border-color: var(--frame-dim);
+}
+.fpt .fi-btn:not(.fpx-custom) { border-color: var(--frame-dim); }
 /* the Virtual speakers tab of the Sound popup (popups/speakers): three views side by side from
    1200 px and one at a time (chips) below, the two choices, the response, the sets, an own file */
 .fp-box:has(.fps) { width: min(1200px, 100%); }
@@ -1239,6 +1298,13 @@
    shows its list or its page, never both */
 @media (max-width: 719px) {
   .fps-kinds { grid-template-columns: 1fr; }
+  /* the Tube tab's three words under Amount: the track is narrower than they are, so smaller
+     type and the middle one in two lines over its place */
+  .fpt-scale { font-size: 11px; }
+  .fpt-scale div { height: 30px; }
+  .fpt-scale .fpt-mid {
+    width: min-content; text-align: center; white-space: normal; line-height: 1.15;
+  }
   .toasts { left: 50%; right: auto; transform: translateX(-50%); align-items: center; }
   .fp { padding: 0; }
   .fp-box { width: 100%; height: 100%; border: 0; border-radius: 0; }

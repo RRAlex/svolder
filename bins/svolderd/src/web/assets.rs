@@ -323,6 +323,16 @@ const FILES: &[Entry] = &[
         include_bytes!("../../web/core/popups/crossfeed/wire.js"),
     ),
     (
+        "core/popups/tube/draw.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../web/core/popups/tube/draw.js"),
+    ),
+    (
+        "core/popups/tube/wire.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../web/core/popups/tube/wire.js"),
+    ),
+    (
         "core/popups/speakers/draw.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../web/core/popups/speakers/draw.js"),

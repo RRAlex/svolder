@@ -26,12 +26,12 @@ After the sixteenth EQ slot each channel holds two first-order `bq_raw` sections
 shelf) and `ld2` (the high shelf), named `lld1`, `lld2`, `rld1`, `rld2` in the graph:
 
 ```text
-C16 --> Cld1 --> Cld2 --> the crossfeed stage (or out)
+C16 --> Cld1 --> Cld2 --> the crossfeed stage --> (speakers) --> (tube) --> out
 ```
 
 The crossfeed stage, and the virtual speakers after it, take `Cld2`'s output, after the sixteenth
-slot. The order is the filter chain's: EQ, loudness, crossfeed, virtual speakers. Every stage is
-linear and time-invariant, so the order changes headroom only, and loudness adds none. It is not
+slot. The order is the filter chain's: EQ, loudness, crossfeed, virtual speakers, tube. Every stage
+is linear and time-invariant, so the order changes headroom only, and loudness adds none. It is not
 exclusive with crossfeed or the speakers.
 
 The configuration on disk always holds the two sections as the identity

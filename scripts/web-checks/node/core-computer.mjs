@@ -16,6 +16,10 @@ import { createActions } from '../../../bins/svolderd/web/core/actions.js';
 import {
   addedAt, createComputer, createPending, FLAT_POINT, HAND, idAt, indexOfId, POINT_TYPES,
 } from '../../../bins/svolderd/web/core/computer.js';
+import { stripHtml } from '../../../bins/svolderd/web/themes/signal/draw/computer.js';
+import { stripLine } from '../../../bins/svolderd/web/themes/ember/draw/computer.js';
+import { chainLine } from '../../../bins/svolderd/web/themes/paper/draw/computer.js';
+import { eqLine } from '../../../bins/svolderd/web/themes/nightdrive/hud.js';
 import { createAsk } from '../../../bins/svolderd/web/core/ask.js';
 import { createModals } from '../../../bins/svolderd/web/core/modal.js';
 import { computerTargetsOf } from '../../../bins/svolderd/web/core/contract.js';
@@ -691,10 +695,74 @@ await ok('levelsOf_gives_the_stages_the_total_and_the_daemons_words', async () =
   assert.equal(bare.computer.levelsOf(bare.store.page()), null);
 });
 
+const withTube = (on, tubeDb, over = {}) => withChain({
+  levels: { ...LEVELS, tube_db: tubeDb, total_db: LEVELS.total_db + tubeDb },
+  tube: { on },
+  ...over,
+});
+
+await ok('levelsOf_has_a_tube_stop_with_its_level_while_the_chain_holds_the_stage_on_or_off', async () => {
+  for (const on of [true, false]) {
+    const r = rig({ computer: withTube(on, -4.5) });
+    const levels = r.computer.levelsOf(r.store.page());
+    assert.deepEqual(levels.stages.map((x) => x.key), ['eq', 'loudness', 'space', 'tube']);
+    const tube = levels.stages[3];
+    assert.deepEqual([tube.name, tube.on, tube.shows, tube.level, tube.text], ['Tube', on, true, -4.5, '−4.5'],
+      'the level is paid whether the colour plays or not');
+    assert.equal(levels.total, -19.3, "the daemon's total already holds it");
+  }
+  const free = rig({ computer: withTube(true, 0) });
+  assert.deepEqual(free.computer.levelsOf(free.store.page()).stages.map((x) => x.key), ['eq', 'loudness', 'space'],
+    'no stop before the chain holds the stage');
+  const none = rig({ computer: withChain() });
+  assert.deepEqual(none.computer.levelsOf(none.store.page()).stages.map((x) => x.key), ['eq', 'loudness', 'space']);
+});
+
+await ok('the_bypass_counts_a_playing_tube_as_a_stage', async () => {
+  const idle = { on: false, speakers: { on: false }, loudness: { on: false } };
+  const quiet = rig({ computer: withTube(false, -4.5, idle) });
+  assert.equal(quiet.computer.bypassOf(quiet.store.page()).can, false, 'a held tube that is off plays nothing');
+  const playing = rig({ computer: withTube(true, -4.5, idle) });
+  assert.equal(playing.computer.bypassOf(playing.store.page()).can, true, 'the tube alone is something to bypass');
+});
+
+await ok('every_front_says_the_tube_stop_and_its_level_the_way_its_strip_does', async () => {
+  const r = rig({ computer: withTube(false, -4.5) });
+  const levels = r.computer.levelsOf(r.store.page());
+  const words = (markup) => markup.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  const signal = stripHtml(levels);
+  assert.match(signal, /data-stage="tube"/);
+  assert.ok(words(signal).includes('Tube −4.5'), words(signal));
+  assert.ok(!words(signal).includes('Tube off'), 'held and off still pays its level');
+  const ember = stripLine(levels, false);
+  assert.match(ember, /data-stage="tube"/);
+  assert.ok(words(ember).includes('Tube −4.5 dB'), words(ember));
+  const paper = chainLine(r.store.page(), { computer: r.computer }, false);
+  assert.match(paper, /data-stage="tube"/);
+  assert.ok(words(paper).includes('tube −4.5'), words(paper));
+  const night = eqLine(r.store.page(), { side: 'computer', eq: { on: true, verified: true, preset: null } }, levels);
+  assert.ok(night.levels.some((l) => l.text === 'TUBE −4.5' && l.stage === 'tube'), JSON.stringify(night.levels));
+  // a tube that is on says the same, and one the chain does not hold says nothing
+  const on = rig({ computer: withTube(true, -4.5) });
+  assert.ok(words(stripHtml(on.computer.levelsOf(on.store.page()))).includes('Tube −4.5'));
+  const none = rig({ computer: withChain() });
+  assert.ok(!stripHtml(none.computer.levelsOf(none.store.page())).includes('tube'));
+});
+
+await ok('a_tube_word_opens_the_tube_tab_in_every_theme_that_has_a_strip', async () => {
+  const at = (file, pattern) => assert.match(
+    readFileSync(new URL(`../../../bins/svolderd/web/themes/${file}`, import.meta.url), 'utf8'), pattern, file,
+  );
+  at('signal/computer-wire.js', /tube: TUBE/);
+  at('ember/computer.js', /stage === 'tube'\) return TUBE/);
+  at('paper/computer-wire.js', /stage === 'tube'\) return TUBE/);
+  at('nightdrive/hud-wire.js', /tube: TUBE/);
+});
+
 await ok('bypassOf_says_on_can_and_the_held_stages_and_setBypass_round_trips', async () => {
   const r = rig({ computer: withChain() });
   assert.deepEqual(r.computer.bypassOf(r.store.page()), {
-    on: false, can: true, held: { eq: false, loudness: false, crossfeed: false, speakers: false },
+    on: false, can: true, held: { eq: false, loudness: false, crossfeed: false, speakers: false, tube: false },
   });
   assert.equal(rig().computer.bypassOf(rig().store.page()), null, 'no bypass offered by a host without one');
   // nothing plays and nothing is held: nothing to bypass
@@ -711,14 +779,14 @@ await ok('bypassOf_says_on_can_and_the_held_stages_and_setBypass_round_trips', a
   slow.state.host = {
     track: null, route: null,
     computer: withChain({ on: false, speakers: { on: false }, loudness: { on: false },
-      bypass: { on: true, held: { eq: true, loudness: true, crossfeed: false, speakers: true } } }),
+      bypass: { on: true, held: { eq: true, loudness: true, crossfeed: false, speakers: true, tube: true } } }),
   };
   release();
   await done;
   await flush();
   const after = slow.computer.bypassOf(slow.store.page());
   assert.deepEqual(after, {
-    on: true, can: true, held: { eq: true, loudness: true, crossfeed: false, speakers: true },
+    on: true, can: true, held: { eq: true, loudness: true, crossfeed: false, speakers: true, tube: true },
   });
   assert.equal(slow.pending.get('bypass'), null, 'the hold went once the model said it');
   // the other order: the answer comes, the page reads the model that still says off (held

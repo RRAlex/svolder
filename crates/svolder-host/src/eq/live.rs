@@ -29,6 +29,12 @@
 //! cannot be opened leaves the chain alive and silent, so whoever writes a path has checked the
 //! file first.
 //!
+//! After the speakers' stage (or the crossfeed's, without it) a chain may hold the tube node, one
+//! stereo `ladspa` node (`tube`, the `svolder_tube` plugin) that is last in the chain: every
+//! control port is written in the config, `on` as 0, and every later change is a `set-param`
+//! ([`tube_params`]). The node is in the config only once the tube was first switched on
+//! ([`render_live_conf_with_tube`]).
+//!
 //! [`props_of`] reads the node, the rate, the values the chain holds and the sink it plays into
 //! out of `pw-dump`; [`output_sink`] reads the real output sink.
 
@@ -39,6 +45,8 @@ use std::path::Path;
 use serde_json::Value;
 use svolder_profiles::tone::apo::{Correction, FilterKind, SourceFilter};
 use svolder_profiles::tone::response::coefficients;
+
+use svolder_tube::ports::{self, CONTROL_INS};
 
 use super::crossfeed::{DELAY_BUFFER_S, Stage};
 use super::points::Points;
@@ -315,6 +323,26 @@ pub fn render_live_conf_with(
     render_live_conf_full(points, preamp_db, target, route, rate_hz, stage, None)
 }
 
+/// `path` as the config names a file: absolute and free of what would end the config's string
+/// early (a quote, a backslash, a control character).
+fn config_path(path: &Path) -> Result<String, String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| format!("{}: the path is not text", path.display()))?;
+    if !path.is_absolute() {
+        return Err(format!("{text}: the path is not absolute"));
+    }
+    if text
+        .chars()
+        .any(|c| c == '"' || c == '\\' || c.is_control())
+    {
+        return Err(format!(
+            "{text:?}: the path holds a character the config cannot take"
+        ));
+    }
+    Ok(text.to_string())
+}
+
 /// The virtual speakers' stage as the config holds it: the WAV the four convolvers read and
 /// whether the mixers play the convolved sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,22 +360,8 @@ impl SpeakersGraph {
     /// started with it (see [`speakers`](super::speakers)). The path must be absolute and free of what
     /// would end the config's string early (a quote, a backslash, a control character).
     pub fn new(wav: &Path, on: bool) -> Result<SpeakersGraph, String> {
-        let text = wav
-            .to_str()
-            .ok_or_else(|| format!("{}: the path is not text", wav.display()))?;
-        if !wav.is_absolute() {
-            return Err(format!("{text}: the path is not absolute"));
-        }
-        if text
-            .chars()
-            .any(|c| c == '"' || c == '\\' || c.is_control())
-        {
-            return Err(format!(
-                "{text:?}: the path holds a character the config cannot take"
-            ));
-        }
         Ok(SpeakersGraph {
-            wav: text.to_string(),
+            wav: config_path(wav)?,
             on,
         })
     }
@@ -430,6 +444,27 @@ pub fn render_live_conf_full(
     stage: &Stage,
     speakers: Option<&SpeakersGraph>,
 ) -> String {
+    render_live_conf_with_tube(
+        points, preamp_db, target, route, rate_hz, stage, speakers, None,
+    )
+}
+
+/// [`render_live_conf_full`] with the tube node last in the graph when `tube` is given: it takes
+/// what the chain's last stage outputs and its outputs are the graph's.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one parameter per part of the chain the config is written for"
+)]
+pub fn render_live_conf_with_tube(
+    points: &Points,
+    preamp_db: f64,
+    target: &str,
+    route: Route,
+    rate_hz: u32,
+    stage: &Stage,
+    speakers: Option<&SpeakersGraph>,
+    tube: Option<&TubeGraph>,
+) -> String {
     let in_slot = |slot: u8| {
         points
             .slots
@@ -479,13 +514,21 @@ pub fn render_live_conf_full(
     for (channel, other) in [('l', 'r'), ('r', 'l')] {
         links.push_str(&stage_links(channel, other));
     }
-    let outputs = match speakers {
+    let (last_l, last_r) = match speakers {
         Some(graph) => {
             nodes.push_str(&speakers_nodes(graph));
             links.push_str(&speakers_links());
-            "[ \"lvs:Out\" \"rvs:Out\" ]"
+            ("lvs:Out", "rvs:Out")
         }
-        None => "[ \"lmix:Out\" \"rmix:Out\" ]",
+        None => ("lmix:Out", "rmix:Out"),
+    };
+    let outputs = match tube {
+        Some(graph) => {
+            nodes.push_str(&tube_node(graph));
+            links.push_str(&tube_links(last_l, last_r));
+            "[ \"tube:out_l\" \"tube:out_r\" ]".to_string()
+        }
+        None => format!("[ \"{last_l}\" \"{last_r}\" ]"),
     };
     let graph = format!(
         "                nodes = [\n{nodes}                ]\n\
@@ -494,6 +537,89 @@ pub fn render_live_conf_full(
          \x20               outputs = {outputs}\n"
     );
     conf_frame(&graph, target, route)
+}
+
+/// The name of the tube node, which prefixes its ports in a `set-param`.
+pub const TUBE_NODE: &str = "tube";
+
+/// The tube stage as the config holds it: the plugin file the node loads and the value of every
+/// control port (`on` is 0 in a config: a chain that starts again plays the stage off).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TubeGraph {
+    /// The absolute path of the plugin's shared object.
+    plugin: String,
+    /// The control inputs' values, in port order.
+    controls: [f32; CONTROL_INS],
+}
+
+impl TubeGraph {
+    /// A node loading `plugin` with `controls`. The path must be absolute and free of what would
+    /// end the config's string early, as the speakers' WAV's must be; `on` is written as 0
+    /// whatever `controls` say.
+    pub fn new(plugin: &Path, controls: &[f32; CONTROL_INS]) -> Result<TubeGraph, String> {
+        let mut controls = *controls;
+        controls[0] = 0.0;
+        Ok(TubeGraph {
+            plugin: config_path(plugin)?,
+            controls,
+        })
+    }
+}
+
+/// A plugin port's value as the config and a `set-param` write it: the shortest text of the
+/// `f32`, read back as a number.
+pub fn port_value(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}
+
+/// The tube node, as the config writes it: every control port set explicitly (the plugin's
+/// default hints cannot carry most defaults).
+fn tube_node(graph: &TubeGraph) -> String {
+    let mut controls = String::new();
+    for (i, value) in graph.controls.iter().enumerate() {
+        let _ = write!(
+            controls,
+            " \"{}\" = {}",
+            ports::control(i).name,
+            num(port_value(*value))
+        );
+    }
+    format!(
+        "                    {{ type = ladspa name = {TUBE_NODE} plugin = \"{}\" label = svolder_tube control = {{{controls} }} }}\n",
+        graph.plugin
+    )
+}
+
+/// The links from the chain's last stage into the tube node.
+fn tube_links(last_l: &str, last_r: &str) -> String {
+    let mut out = String::new();
+    for (from, to) in [(last_l, "in_l"), (last_r, "in_r")] {
+        let _ = writeln!(
+            out,
+            "                    {{ output = \"{from}\" input = \"{TUBE_NODE}:{to}\" }}"
+        );
+    }
+    out
+}
+
+/// The parameters that set the tube node, in one `set-param`: every control port whose value in
+/// `values` differs from `previous` (all of them when there is none). The names are the plugin's
+/// own (`tube:amount`).
+pub fn tube_params(
+    values: &[f32; CONTROL_INS],
+    previous: Option<&[f32; CONTROL_INS]>,
+) -> Vec<(String, f64)> {
+    values
+        .iter()
+        .enumerate()
+        .filter(|(i, value)| previous.is_none_or(|before| before[*i].to_bits() != value.to_bits()))
+        .map(|(i, value)| {
+            (
+                format!("{TUBE_NODE}:{}", ports::control(i).name),
+                port_value(*value),
+            )
+        })
+        .collect()
 }
 
 /// The parameters that put `filter` (or, for `None`, a transparent filter) in `slot` (1 to 16)
@@ -641,6 +767,15 @@ impl LiveNode {
             .all(|(name, _)| self.params.contains_key(name))
     }
 
+    /// Whether the node has the tube node's controls: its config held the node, which is only so
+    /// once the tube was first switched on.
+    pub fn has_tube_controls(&self) -> bool {
+        (0..CONTROL_INS).all(|i| {
+            self.params
+                .contains_key(&format!("{TUBE_NODE}:{}", ports::control(i).name))
+        })
+    }
+
     /// Whether the node has the virtual speakers' controls (every port [`speakers_params`]
     /// lists): its config held the stage, which is only so while a set is chosen.
     pub fn has_speakers_controls(&self) -> bool {
@@ -724,7 +859,11 @@ pub fn props_of(dump: &str) -> Option<LiveNode> {
     {
         let pairs = props["params"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         for pair in pairs.as_chunks::<2>().0 {
-            if let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_f64())
+            // PipeWire dumps a toggle port (the tube's `on`) as a bool.
+            let value = pair[1]
+                .as_f64()
+                .or_else(|| pair[1].as_bool().map(f64::from));
+            if let (Some(name), Some(value)) = (pair[0].as_str(), value)
                 && name.contains(':')
             {
                 params.insert(name.to_string(), value);

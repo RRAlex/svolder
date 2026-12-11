@@ -38,6 +38,9 @@ async fn over_file(dir: &Dir) -> (EqControl, FakeChain, FakeParams) {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     };
@@ -322,6 +325,7 @@ async fn reference_now_uses_the_last_look_only_while_a_chain_runs() {
     let level = crate::route::SinkLevel {
         linear: 0.125,
         muted: false,
+        node: 1.0,
     };
     let now = LoudnessEdit {
         reference_now: true,

@@ -3,6 +3,8 @@
 
 //! The computer's EQ as a family of requests: `Request::HostEq { op }`.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// One change of the computer's EQ, as a `host_eq` request carries it. Point indexes count from
@@ -197,10 +199,75 @@ pub enum HostEqOp {
         /// whether the bypass is on
         on: bool,
     },
+    /// Change the tube stage: switch it, change a knob, play a voicing, apply a preset, roll a new
+    /// tube or put the voicing's knobs back. A daemon from before the stage does not know the op
+    /// and refuses it in words, and its `EqView.tube` is the stock view whether or not it has the
+    /// stage, so a front tells the two apart by the refusal. A change that cannot be made (a word
+    /// that names no voicing, preset or tube, a name that is no knob, a value outside the plugin's
+    /// range) is refused in words and leaves everything as it was; the daemon answers an
+    /// acknowledgement and the sender reads the result from the view.
+    Tube {
+        /// what to change
+        change: TubeChange,
+    },
     /// Save the points as a preset of the user's, under a name
     SaveAs {
         /// the new preset's name
         name: String,
+    },
+}
+
+/// One change of the tube stage, as `HostEqOp::Tube` carries it. A change names one thing and the
+/// daemon applies it to the settings it holds, so two fronts that change different things both
+/// land. The words are the ones the
+/// command line and the other fronts use: a voicing is `otl`, `hybrid`, `set` or `push-pull`, a
+/// preset is `modern-otl`, `classic-otl`, `300-dynamic`, `32-dynamic` or `planar`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TubeChange {
+    /// Switch the colour on with the settings as they stand
+    On,
+    /// Switch it off
+    Off,
+    /// Play another voicing, which keeps its own knobs
+    Voicing {
+        /// the voicing's word
+        word: String,
+    },
+    /// Apply a preset: a voicing's or the load's
+    Preset {
+        /// the preset's word
+        word: String,
+    },
+    /// Roll a new tube: a new number in the current voicing
+    Roll,
+    /// Put the current voicing's knobs back at their stock values
+    Reset,
+    /// Change one or several knobs, by the plugin's port-table names: the current voicing's own
+    /// (`amount`, `even`, `warmth`, `sag`, `zout`, `tube`, `number`), the load's (`zload`,
+    /// `res_hz`, `peak`), the imperfections' (`grid`, `heat`, `mismatch`, `drift`, `noise`) and the
+    /// raw constants (`t_sag_att`, `t_sag_rel`, `t_grid`, `t_heat`, `t_bias`). Every value is a
+    /// number inside its range (`zout` inside its voicing's, a whole number where the knob is
+    /// one) or the whole change is refused; what it does not name stays as it is.
+    Knobs {
+        /// the knobs' names and their new values
+        values: BTreeMap<String, f64>,
+    },
+    /// Choose the tube the current voicing plays: one of its types' names (`6N1P`, `6922`,
+    /// `12AU7` for OTL; the daemon refuses another with the voicing's list) or the index 0 to 2
+    TubeType {
+        /// the type's name or its index
+        word: String,
+    },
+    /// Set the tube number of the current voicing, 0 to 65535
+    Number {
+        /// the number
+        n: u32,
+    },
+    /// Whether the colour follows the computer's volume as well as the music's level
+    DriveFollowsVolume {
+        /// whether it follows
+        on: bool,
     },
 }
 
@@ -285,5 +352,68 @@ mod tests {
             r#"{"op":"loudness","on":true,"reference_now":true,"done":false}"#
         );
         assert_eq!(serde_json::from_str::<HostEqOp>(&text).unwrap(), op);
+    }
+
+    /// Every tube change is one op on the wire, in the words the other fronts use, and comes back
+    /// whole; none of them carries the whole settings.
+    #[test]
+    fn every_tube_change_round_trips_in_its_words() {
+        let cases = [
+            (TubeChange::On, r#"{"op":"tube","change":{"kind":"on"}}"#),
+            (TubeChange::Off, r#"{"op":"tube","change":{"kind":"off"}}"#),
+            (
+                TubeChange::Voicing {
+                    word: "push-pull".into(),
+                },
+                r#"{"op":"tube","change":{"kind":"voicing","word":"push-pull"}}"#,
+            ),
+            (
+                TubeChange::Preset {
+                    word: "300-dynamic".into(),
+                },
+                r#"{"op":"tube","change":{"kind":"preset","word":"300-dynamic"}}"#,
+            ),
+            (
+                TubeChange::Knobs {
+                    values: BTreeMap::from([
+                        ("amount".to_string(), 6.0),
+                        ("zout".to_string(), 500.0),
+                    ]),
+                },
+                r#"{"op":"tube","change":{"kind":"knobs","values":{"amount":6.0,"zout":500.0}}}"#,
+            ),
+            (
+                TubeChange::TubeType {
+                    word: "6922".into(),
+                },
+                r#"{"op":"tube","change":{"kind":"tube_type","word":"6922"}}"#,
+            ),
+            (
+                TubeChange::Number { n: 4242 },
+                r#"{"op":"tube","change":{"kind":"number","n":4242}}"#,
+            ),
+            (
+                TubeChange::DriveFollowsVolume { on: true },
+                r#"{"op":"tube","change":{"kind":"drive_follows_volume","on":true}}"#,
+            ),
+            (
+                TubeChange::Roll,
+                r#"{"op":"tube","change":{"kind":"roll"}}"#,
+            ),
+            (
+                TubeChange::Reset,
+                r#"{"op":"tube","change":{"kind":"reset"}}"#,
+            ),
+        ];
+        for (change, text) in cases {
+            let op = HostEqOp::Tube { change };
+            assert_eq!(serde_json::to_string(&op).unwrap(), text);
+            assert_eq!(serde_json::from_str::<HostEqOp>(text).unwrap(), op);
+        }
+        let whole = r#"{"op":"tube","change":{"kind":"set","settings":{}}}"#;
+        assert!(
+            serde_json::from_str::<HostEqOp>(whole).is_err(),
+            "the whole settings are not a change"
+        );
     }
 }

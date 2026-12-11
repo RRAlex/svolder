@@ -9,8 +9,12 @@ use super::*;
 async fn get_host_reads_volume_eq_and_player() {
     let fleet = computer_fleet(20);
     let reply = run(&fleet, None, call("get_host", json!({})), false).await;
+    // The tube stage's own fields are read in tube.rs.
+    let mut got = structured(&reply);
+    assert!(got["tube"].is_object(), "{got}");
+    got["tube"] = Value::Null;
     assert_eq!(
-        structured(&reply),
+        got,
         json!({
             "volume": {"percent": 20, "muted": false, "sink": "Speakers"},
             "eq": {
@@ -18,6 +22,7 @@ async fn get_host_reads_volume_eq_and_player() {
                 "points": [{"type": "PK", "frequency_hz": 1000.0, "gain_db": -3.0, "q": 1.0}]
             },
             "crossfeed": null,
+            "tube": null,
             "speakers": null,
             "loudness": null,
             "bypass": null,

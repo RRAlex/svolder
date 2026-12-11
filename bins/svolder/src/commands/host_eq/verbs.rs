@@ -83,6 +83,7 @@ pub async fn host_apply(g: &Globals<'_>, target: &str, sink: Option<&str>, yes: 
                 crossfeed: None,
                 speakers: None,
                 identity: None,
+                tube: None,
             };
             apply(request).await.map(Some)
         }

@@ -568,6 +568,14 @@ fn the_computer_switch_flips_with_the_bypass_arguments() {
     case.host = Some(other);
     assert!(switch(&case).on);
 
+    // The tube stage alone plays: the switch is on, and turning it off is the bypass.
+    let mut tube = host(Some(route(44_100, 44_100)), false);
+    tube.eq.as_mut().unwrap().tube.on = true;
+    case.host = Some(tube);
+    let tube_on = switch(&case);
+    assert!(tube_on.on);
+    assert_eq!(tube_on.args, ["host", "bypass", "on"]);
+
     // The bypass holds a set: the switch is off and turning it on is the bypass's end.
     let mut held = host(Some(route(44_100, 44_100)), false);
     let eq = held.eq.as_mut().unwrap();

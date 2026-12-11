@@ -64,15 +64,21 @@ impl EqControl {
         self.xf_on || self.owed.as_ref().is_some_and(|owed| owed.plays)
     }
 
-    /// What the stage takes off the preamp ([`config_stage_cost_db`]: the stage worked out at the
-    /// rate last looked at, played at any usual rate, since the sink may have moved since and a
-    /// line may still carry it), and never less than the stage the last line put on the node costs
-    /// at the rate it was worked out at; 0 when no stage plays. The newest answer for the
+    /// What the stages take off the preamp: the crossfeed's ([`config_stage_cost_db`]: the stage
+    /// worked out at the rate last looked at, played at any usual rate, since the sink may have
+    /// moved since and a line may still carry it, and never less than the stage the last line put
+    /// on the node costs at the rate it was worked out at) plus the tube node's headroom while
+    /// the chain's config holds the node; 0 when neither plays. The newest answer for the
     /// settings is kept: the view asks for it on every tick.
     pub(super) fn stage_gain(&self) -> f64 {
         if self.legacy {
             return 0.0;
         }
+        self.tube_reserve() + self.crossfeed_gain()
+    }
+
+    /// [`EqControl::stage_gain`] of the crossfeed alone.
+    pub(super) fn crossfeed_gain(&self) -> f64 {
         // The stage the last line put on the node, worked out at the rate of that line: it plays
         // until a line carries another, whatever the rate or the settings say since.
         let sent = self
@@ -167,6 +173,7 @@ impl EqControl {
             return;
         };
         self.check_speakers_output(&now);
+        self.check_tube_output(&now);
         if !self.xf_on {
             return;
         }
@@ -189,6 +196,7 @@ impl EqControl {
     /// later (a stop tries at once).
     pub(super) async fn finish_reset(&mut self) {
         self.finish_stage_reset().await;
+        self.tube_finish().await;
         // A config that holds convolvers for speakers that are off is written without them.
         self.rewrite_speakers_conf().await;
     }
@@ -282,9 +290,9 @@ impl EqControl {
         }
     }
 
-    /// Stop gracefully: the crossfeed and the virtual speakers turn off (and a chain that ran for
-    /// them alone is removed), so that a stop leaves no stage in the path; the loudness stage is
-    /// sent flat, its chain kept.
+    /// Stop gracefully: the crossfeed, the virtual speakers and the tube turn off (and a chain that
+    /// ran for them alone is removed), so that a stop leaves no stage in the path; the loudness
+    /// stage is sent flat, its chain kept.
     /// The daemon's stop and a TUI with no daemon at its quit call it.
     pub async fn shutdown(&mut self) {
         // A pass-through chain kept for a stream goes with the stop.
@@ -308,6 +316,10 @@ impl EqControl {
                 true,
             );
         }
+        if self.tb.on {
+            self.tube_reset("tube turned off: svolder stopped".to_string(), true);
+        }
+        self.tb.owed_tried = None;
         // The loudness stage goes flat at once; its settings stay, and so does a chain that runs
         // for it (the next owner finds it and follows the volume).
         self.ld_stop_now();

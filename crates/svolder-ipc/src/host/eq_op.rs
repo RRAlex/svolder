@@ -14,6 +14,7 @@ use svolder_host::eq::{
 };
 use svolder_profiles::tone::apo::SourceFilter;
 
+use super::tube_change::tube_op;
 use crate::HostEqOp;
 
 /// Carry out `op` on `control`. A `Preset` or `SaveAs` is not the controller's: the caller
@@ -103,6 +104,12 @@ pub async fn run_eq_op(control: &mut EqControl, op: HostEqOp) -> Result<(), EqFa
                 .await
         }
         HostEqOp::Bypass { on } => control.bypass(on).await,
+        HostEqOp::Tube { change } => {
+            // Read, change and hand back under the one `&mut`: no other front's change lands
+            // between the read and the write.
+            let current = control.view().tube.settings;
+            control.tube(tube_op(change, &current)?).await.map(|_| ())
+        }
         HostEqOp::Preset { .. } | HostEqOp::SaveAs { .. } => Err(EqFailure {
             what: "this request is not a change of the controller's".to_string(),
             next: "Recall a preset through the daemon".to_string(),

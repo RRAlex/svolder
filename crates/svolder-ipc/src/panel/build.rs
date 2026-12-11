@@ -292,7 +292,8 @@ fn computer_switch(eq: &svolder_host::eq::EqView) -> Option<PanelSwitch> {
     let plays = eq.on
         || eq.loudness.as_ref().is_some_and(|stage| stage.on)
         || eq.crossfeed.as_ref().is_some_and(|stage| stage.on)
-        || eq.speakers.as_ref().is_some_and(|stage| stage.on);
+        || eq.speakers.as_ref().is_some_and(|stage| stage.on)
+        || eq.tube.on;
     let args: &[&str] = match (bypass.on, plays) {
         (true, _) => &["host", "bypass", "off"],
         (false, true) => &["host", "bypass", "on"],

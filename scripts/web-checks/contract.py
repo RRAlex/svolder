@@ -68,12 +68,12 @@ CORE_ACTIONS = ['applySetting', 'autoEqImport', 'autoEqPreview', 'autoEqSearch',
                 'setVolume', 'showDevice', 'signInPrompt', 'signOut', 'stopClimb', 'walk']
 CORE_ACTIONS_COMPUTER = ['addNext', 'addPoint', 'cell', 'crossfeedAsked', 'current', 'deletePreset',
                          'loudnessAsked', 'nudge', 'onCrossfeedRefusal', 'onLoudnessRefusal',
-                         'onSpeakersRefusal', 'recallPreset', 'removePoint',
+                         'onSpeakersRefusal', 'onTubeRefusal', 'recallPreset', 'removePoint',
                          'renamePreset', 'resyncSpeakers', 'savePreset', 'setBypass',
                          'setComputerLoudness', 'setCrossfeed', 'setMode', 'setMute',
-                         'setPoint', 'setSpeakers', 'setVolume', 'speakersAsked', 'speakersCatalogue',
-                         'speakersFetch', 'speakersForget', 'speakersImport', 'step', 'stepPoint',
-                         'toggleMute']
+                         'setPoint', 'setSpeakers', 'setTube', 'setVolume', 'speakersAsked',
+                         'speakersCatalogue', 'speakersFetch', 'speakersForget', 'speakersImport',
+                         'step', 'stepPoint', 'toggleMute', 'tubeAsked']
 # the hand `core.eq.points` makes, the table `core.eq.table` makes, the flow of a typed cell and
 # the computer's view of a page that has the computer's side
 CORE_HAND = ['active', 'begin', 'blur', 'burst', 'canGrab', 'cancel', 'destroy', 'down', 'dropTap',

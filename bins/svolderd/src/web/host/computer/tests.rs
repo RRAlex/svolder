@@ -13,11 +13,12 @@ use crate::web::test_support::{
 };
 
 /// Every route of the computer, with a body each would accept.
-const ROUTES: [(&str, &str); 11] = [
+const ROUTES: [(&str, &str); 12] = [
     ("/api/v1/host/volume", r#"{"pct":40}"#),
     ("/api/v1/host/mute", r#"{"muted":true}"#),
     ("/api/v1/host/eq", r#"{"on":true}"#),
     ("/api/v1/host/crossfeed", r#"{"on":true}"#),
+    ("/api/v1/host/tube", r#"{"kind":"on"}"#),
     ("/api/v1/host/speakers", r#"{"on":true}"#),
     ("/api/v1/host/loudness", r#"{"on":true}"#),
     ("/api/v1/host/bypass", r#"{"on":true}"#),
@@ -76,6 +77,7 @@ async fn every_computer_route_needs_a_signed_writer() {
         !eq.crossfeed.expect("the crossfeed").on,
         "nor the crossfeed"
     );
+    assert!(!eq.tube.on, "nor the tube stage");
     assert_eq!(eq.points.len(), 1, "nor a point added");
     daemon.stop().await;
 }
@@ -436,6 +438,83 @@ async fn the_crossfeed_route_changes_the_computers_crossfeed() {
     )
     .await;
     assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    daemon.stop().await;
+}
+
+/// The tube route takes one wire change at a time: a knob, a voicing, a roll; a value out of its
+/// range, a word that names nothing and a knob that is none are 409s in the daemon's words (and
+/// leave everything as it was), and a body that is no change is a 400.
+#[tokio::test]
+async fn the_tube_route_changes_one_thing_at_a_time() {
+    let daemon = fake_daemon_playing("gungnir2-v2", "dac").await;
+    let web = web_over(&daemon);
+    let tube = |daemon: &FakeDaemon| {
+        let fleet = Arc::clone(&daemon.fleet);
+        async move {
+            match fleet.request(Request::Host).await {
+                Response::Host(view) => view.eq.expect("eq").tube,
+                other => panic!("no host view: {other:?}"),
+            }
+        }
+    };
+    let reply = call(
+        &web,
+        post(
+            "/api/v1/host/tube",
+            r#"{"kind":"knobs","values":{"amount":6,"even":30}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!(json(&reply.body), serde_json::json!({ "ok": true }));
+    let now = tube(&daemon).await;
+    assert_eq!(now.settings.knobs().amount_db, 6.0);
+    assert_eq!(now.settings.knobs().even, 30.0);
+    assert!(!now.on, "a knob does not switch it on");
+
+    let reply = call(
+        &web,
+        post("/api/v1/host/tube", r#"{"kind":"voicing","word":"set"}"#),
+    )
+    .await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let now = tube(&daemon).await;
+    assert_eq!(now.settings.voicing.index(), 2);
+    assert_eq!(
+        now.settings.per_voicing[0].amount_db, 6.0,
+        "OTL keeps its knobs"
+    );
+
+    let was = tube(&daemon).await.settings.knobs().number;
+    let reply = call(&web, post("/api/v1/host/tube", r#"{"kind":"roll"}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_ne!(tube(&daemon).await.settings.knobs().number, was);
+
+    let before = tube(&daemon).await;
+    for body in [
+        r#"{"kind":"knobs","values":{"amount":99}}"#,
+        r#"{"kind":"knobs","values":{"nonsense":1}}"#,
+        r#"{"kind":"knobs","values":{}}"#,
+        r#"{"kind":"voicing","word":"nonsense"}"#,
+        r#"{"kind":"preset","word":"nonsense"}"#,
+    ] {
+        let reply = call(&web, post("/api/v1/host/tube", body)).await;
+        assert_eq!(reply.status, Code::CONFLICT, "{body}: {}", reply.body);
+        assert!(json(&reply.body)["error"].is_string(), "{}", reply.body);
+    }
+    assert_eq!(
+        tube(&daemon).await.settings,
+        before.settings,
+        "a refusal changes nothing"
+    );
+    for body in [
+        "{}",
+        r#"{"kind":"nonsense"}"#,
+        r#"{"kind":"number","n":"x"}"#,
+    ] {
+        let reply = call(&web, post("/api/v1/host/tube", body)).await;
+        assert_eq!(reply.status, Code::BAD_REQUEST, "{body}: {}", reply.body);
+    }
     daemon.stop().await;
 }
 

@@ -59,7 +59,7 @@ export function computerVolume(volume, inert) {
  * speakers −7.0`), or its name and `off`. */
 const stageWords = (stage) => {
   const kind = stage.kind && CHAIN.space[stage.kind] ? ` ${CHAIN.space[stage.kind]}` : '';
-  return stage.on ? `${stage.name}${kind} ${stage.text}` : `${stage.name} ${CHAIN.off}`;
+  return stage.shows ? `${stage.name}${kind} ${stage.text}` : `${stage.name} ${CHAIN.off}`;
 };
 
 /** The strip's inside: a word for each stage (a button that opens the Sound popup at its tab; plain

@@ -4,7 +4,7 @@
 
 # Writes what combines the two architectures' packages in target/dist: PKGBUILD (both tarballs'
 # checksums in it), SHA256SUMS (every release asset but itself, written last) and
-# RELEASE-NOTES.md (packaging/release-notes.md.in with the version's section of CHANGELOG.md, and the older untagged ones, at its @CHANGELOG@ line).
+# RELEASE-NOTES.md (packaging/release-notes.md.in with the version's section of CHANGELOG.md, and the older ones that have no release, at its @CHANGELOG@ line).
 # `make packages` runs it on the host, from the repository root, with the version as its argument.
 set -eu
 
@@ -22,7 +22,7 @@ for f in ${assets% PKGBUILD}; do
   }
 done
 
-# The changelog text: the version's section and the older ones no tag covers (release-notes.sh).
+# The changelog text: the version's section and the older ones that have no release (release-notes.sh).
 # Checked before anything is written, so a failed run leaves target/dist as it was.
 section=$(bash packaging/release-notes.sh "$version")
 

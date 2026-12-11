@@ -301,6 +301,10 @@
   "ratio": 1.749,
   "need": 3.0
  },
+ "ember.dark|sound|input#popup-sound-tb-number|edge": {
+  "ratio": 1.749,
+  "need": 3.0
+ },
  "nightdrive.dark|blank|button#nd-sheet|text": {
   "ratio": 2.746,
   "need": 4.5

@@ -75,6 +75,21 @@ over a dusk sky, the live spectrum as cyan mountains and a floor of lit cells ro
 volume −26.1 dB as a large neon number under the device line and the EQ gains, and under the scene
 the strip with − Mute +, the input, the track, the transport and Device">
 
+### Void Garden
+
+Void Garden is the web UI's visualizer theme (`?theme=voidgarden`, dark only, needs WebGL2 or
+WebGPU): a scene that moves with the music that is playing, in eight worlds, with the controls kept
+to two corners that fade away. These two stills are single frames with the controls hidden: the
+ground world and the data world.
+
+<img src="docs/images/voidgarden-ground-three.webp" width="49%" alt="Void Garden, the ground world on a
+desktop with the controls hidden: a violet dusk sky with stars and a pink sun over a dark ridge of
+spires and cones, a wide blue ring of light in the middle of the scene and a glowing ribbon running
+down from it to the lower right"> <img src="docs/images/voidgarden-data-cubes.webp" width="49%"
+alt="Void Garden, the data world on a desktop with the controls hidden: tall translucent amber and
+green columns filled with falling letters and digits rising from a black floor, thin white streaks
+of light falling past them and a thin orange line running up the middle">
+
 ### Terminal
 
 <img src="docs/images/dac.webp" width="49%" alt="The device screen of a Gungnir 2: its controls
@@ -210,7 +225,7 @@ src="docs/images/gnome-indicator-changed.webp" width="49%" alt="The same indicat
 - [Device verbs](docs/usage/cli.md) and [Equaliser and presets](docs/usage/eq.md): the CLI.
 - [The terminal UI](docs/usage/tui.md): every screen and key, themes, effects and the mouse.
 - [The web UI](docs/usage/web-ui.md): turning it on, signing in, a phone, its limits, its themes
-  (Ember, Paper, Signal and Night drive), the theme menu and Arrange.
+  (Ember, Paper, Signal, Night drive and Void Garden), the theme menu and Arrange.
 - [MQTT and Home Assistant](docs/usage/mqtt.md) and [The MCP server](docs/usage/mcp.md).
 - [The GNOME indicator](docs/usage/gnome-shell.md): the top-bar extension, its glyphs and install.
 - [The daemon](docs/usage/daemon.md), [the configuration file](docs/usage/config.md) and

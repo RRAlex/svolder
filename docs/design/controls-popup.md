@@ -98,11 +98,13 @@ under `core/popups/controls/` is requested before the popup is first opened.
 actions faked and recorded (each tap calls the right action naming the device; the asks; the flip
 writes nothing; a guest's tap and a refused write say their words; Escape and Back; a change of the
 shown device; a stepper that goes on from the step asked; a model change that waits for an ask) and
-the driver. `node/core-path-words.mjs` holds `core/path-words.js`, the pure module that names
-what the path says about the sound (the stages of the filter chain, the computer's flag, the DAC's
-own stage), which Night drive's top line reads. `popups.py` has a row for the popup in `POPUPS` for
-the cases every popup shares, in the four themes at 1280 px and 390 px. Its extra pass reaches every target of the
-fake DAC through the driver and reads what the fake daemon holds after each write (its own model, not what
-left the page), then a volume step the loop did not set; and in every theme, on This computer with three
-points, the pane does not scroll sideways and every point field lies inside it at 1280 px and 390 px (a point
-is a wrapping `fi-form` row, never a table).
+the driver. `node/core-path-words.mjs` holds `core/path-words.js`, the pure module that names what
+the path says about the sound (the stages of the filter chain, the computer's flag, the DAC's own
+stage), which Night drive's top line reads. `popups.py` has a row for the popup in `POPUPS` for the
+cases every popup shares, in the four themes at 1280 px and 390 px. Its extra pass reaches every
+target of the fake DAC through the driver and reads what the fake daemon holds after each write (its
+own model, not what left the page), then a volume step the loop did not set; and in every theme, on
+This computer with three points, at 360, 720 and 1200 px, the pane and the list do not scroll
+sideways, each point is one `fp-point` grid line whose last control ends inside the list, the column
+words sit once above (aria-hidden, the fields named by their aria-labels) over their fields, and the
+`×` is centred in its button.

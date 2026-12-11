@@ -8,7 +8,10 @@ use svolder_ipc::{PartOutcome, PartRow, PartStatus, SceneOp, SceneRow, ScenesVie
 use svolder_profiles::scene::DevicePart;
 
 use super::presets::{bands, db_of};
+use super::tube::{held_tube, playing, set_corner};
 use super::*;
+use svolder_host::eq::ComputerPart;
+use svolder_host::eq::tube::{TubeSettings, TubeView};
 
 const UNIT: &str = "0102030405060708";
 
@@ -730,4 +733,218 @@ async fn list_scenes_while_the_daemon_is_stopping_says_so() {
         "{}",
         error_words(&answer)
     );
+}
+
+/// A scene whose computer part leaves the tube as `tube_on` with `stage`'s settings.
+fn tube_scene(name: &str, tube_on: bool, stage: fn(&mut TubeSettings)) -> Scene {
+    let mut settings = TubeSettings::default();
+    stage(&mut settings);
+    Scene {
+        computer: Some(ComputerPart {
+            eq_on: false,
+            name: "custom".into(),
+            origin: None,
+            preamp_db: 0.0,
+            filters: Vec::new(),
+            loudness: None,
+            crossfeed_on: false,
+            crossfeed: None,
+            speakers_on: false,
+            speakers: None,
+            tube_on,
+            tube: Some(settings),
+        }),
+        ..plain_scene(name)
+    }
+}
+
+fn corner(settings: &mut TubeSettings) {
+    set_corner(settings, 3.0, 100.0, 100.0);
+}
+
+#[tokio::test]
+async fn a_scene_that_leaves_a_loud_tube_on_asks_as_set_host_tube_does() {
+    let (_, rise) = {
+        let mut s = TubeSettings::default();
+        corner(&mut s);
+        (
+            (),
+            svolder_host::eq::tube::low_level_rise_db(&s, 0).unwrap(),
+        )
+    };
+    assert!(
+        rise > 6.3,
+        "the stage's tuning moved: the corner rises {rise:.2} dB"
+    );
+    let fleet = scripted("lokimax", &bands([15; 6]));
+    with_scenes(&fleet, vec![tube_scene("Warm", true, corner)]);
+    // Off now: the scene turns a stage on that rises over 6 dB.
+    let reply = run(&fleet, None, recall("warm", false), false).await;
+    assert!(is_error(&reply));
+    let words = error_words(&reply);
+    assert!(
+        words.contains("recalling this scene")
+            && words.contains("quiet passages")
+            && words.contains("repeat this call with"),
+        "{words}"
+    );
+    assert!(ops(&fleet).is_empty(), "nothing is recalled before the yes");
+    let reply = run(&fleet, None, recall("warm", false), true).await;
+    assert!(asks(&reply));
+    assert!(ops(&fleet).is_empty());
+    // The confirm path goes through.
+    let reply = run(&fleet, None, recall("warm", true), false).await;
+    assert!(went(&reply), "{}", error_words(&reply));
+    assert_eq!(ops(&fleet).len(), 1);
+    // A yes through the client's own question goes through, a no does not.
+    let reply = run(&fleet, None, recall("warm", false), true).await;
+    let CallToolResponse::InputRequired(asked) = &reply else {
+        panic!("not a question: {reply:?}");
+    };
+    let state = asked.request_state.clone().unwrap();
+    let sent = ops(&fleet).len();
+    let no = run(
+        &fleet,
+        None,
+        answered(
+            recall("warm", false),
+            &state,
+            json!({"action": "decline", "content": {}}),
+        ),
+        true,
+    )
+    .await;
+    assert!(!went(&no));
+    assert_eq!(ops(&fleet).len(), sent);
+    let yes = run(
+        &fleet,
+        None,
+        answered(recall("warm", false), &state, yes()),
+        true,
+    )
+    .await;
+    assert!(went(&yes), "{}", error_words(&yes));
+    assert_eq!(ops(&fleet).len(), sent + 1);
+}
+
+#[tokio::test]
+async fn a_scene_does_not_ask_for_a_tube_it_leaves_calm_off_alone_or_already_as_loud() {
+    // (the scene, what plays now): stock Hybrid on, off, no word of the tube, the same corner
+    // already playing, and a step above 6 dB under the margin.
+    type Case = (&'static str, Scene, Option<fn(&mut TubeSettings)>);
+    let cases: [Case; 5] = [
+        ("stock hybrid", tube_scene("S", true, |_| {}), None),
+        ("tube off", tube_scene("S", false, corner), None),
+        (
+            "no word of the tube",
+            {
+                let mut scene = tube_scene("S", true, corner);
+                scene.computer.as_mut().unwrap().tube = None;
+                scene
+            },
+            None,
+        ),
+        (
+            "already as loud",
+            tube_scene("S", true, corner),
+            Some(corner),
+        ),
+        (
+            "under the margin",
+            tube_scene("S", true, corner),
+            Some(|s| set_corner(s, 2.9, 100.0, 100.0)),
+        ),
+    ];
+    for (name, scene, playing_now) in cases {
+        let fleet = scripted("lokimax", &bands([15; 6]));
+        with_scenes(&fleet, vec![scene]);
+        if let Some(stage) = playing_now {
+            *fleet.host.lock().unwrap() = computer_view();
+            playing(&fleet, true, stage);
+        }
+        for can_ask in [false, true] {
+            let reply = run(&fleet, None, recall("s", false), can_ask).await;
+            assert!(went(&reply), "{name}: {}", error_words(&reply));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_scene_whose_tube_cannot_be_measured_asks() {
+    use crate::mcp::tools::host::{Cause, Played, rise_question};
+    let mut settings = TubeSettings::default();
+    corner(&mut settings);
+    let before = TubeView::default();
+    let after = Played { settings, on: true };
+    let none: fn(&TubeSettings) -> Option<f32> = |_| None;
+    let ask = rise_question(&before, &after, Cause::Scene, none).await;
+    let ask = ask.expect("an unknown rise asks");
+    assert!(
+        ask.message.contains("could not be measured"),
+        "{}",
+        ask.message
+    );
+    assert!(
+        ask.state.starts_with("host_scene_tube|unmeasured"),
+        "{}",
+        ask.state
+    );
+}
+
+#[tokio::test]
+async fn a_scene_that_brings_back_a_tube_the_bypass_holds_asks_from_silence() {
+    let fleet = scripted("lokimax", &bands([15; 6]));
+    with_scenes(&fleet, vec![tube_scene("Warm", true, corner)]);
+    *fleet.host.lock().unwrap() = computer_view();
+    // The held stage is the very corner the scene sets: were it playing, the scene would change
+    // nothing and ask nothing; held, it comes back from the bypass's silence.
+    held_tube(&fleet, corner);
+    let reply = run(&fleet, None, recall("warm", false), false).await;
+    assert!(is_error(&reply), "{reply:?}");
+    assert!(
+        error_words(&reply).contains("recalling this scene"),
+        "{}",
+        error_words(&reply)
+    );
+    assert!(ops(&fleet).is_empty());
+}
+
+#[tokio::test]
+async fn a_scene_that_raises_a_band_and_brings_a_loud_tube_asks_both_in_one_question() {
+    let fleet = scripted("lokimax", &bands([15; 6]));
+    let mut scene = loki_scene("Movie", &[("band1", 28), ("band2", 15)]);
+    scene.computer = tube_scene("Movie", true, corner).computer;
+    with_scenes(&fleet, vec![scene]);
+    *fleet.host.lock().unwrap() = computer_view();
+    // A client that cannot ask is told both questions at once; its confirm sends one recall.
+    let reply = run(&fleet, None, recall("Movie", false), false).await;
+    let words = error_words(&reply);
+    assert!(
+        words.contains("raising 20 Hz") && words.contains("recalling this scene"),
+        "{words}"
+    );
+    assert!(ops(&fleet).is_empty());
+    let reply = run(&fleet, None, recall("Movie", true), false).await;
+    assert!(went(&reply), "{}", error_words(&reply));
+    assert_eq!(ops(&fleet).len(), 1);
+    // A client that can ask is put one question whose state holds the tube's too.
+    let fleet_ask = scripted("lokimax", &bands([15; 6]));
+    let mut scene = loki_scene("Movie", &[("band1", 28), ("band2", 15)]);
+    scene.computer = tube_scene("Movie", true, corner).computer;
+    with_scenes(&fleet_ask, vec![scene]);
+    *fleet_ask.host.lock().unwrap() = computer_view();
+    let state = state_of(run(&fleet_ask, None, recall("Movie", false), true).await);
+    assert!(
+        state.contains("amp.band1=10.4@0.0") && state.contains("host_scene_tube"),
+        "{state}"
+    );
+    let answer = run(
+        &fleet_ask,
+        None,
+        answered(recall("Movie", false), &state, yes()),
+        true,
+    )
+    .await;
+    assert!(went(&answer), "{answer:?}");
+    assert_eq!(ops(&fleet_ask).len(), 1);
 }

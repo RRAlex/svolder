@@ -4,7 +4,8 @@
 //! The computer's EQ over MQTT: one ON/OFF switch and one read-only preset sensor, and the
 //! crossfeed's switch and preset select ([`crossfeed`]), the virtual speakers' switch and set
 //! select ([`speakers`]), the loudness's switch and strength number ([`loudness`]) and the scenes'
-//! select and text ([`scenes`]), all under a Home Assistant device of their own, named by the
+//! select and text ([`scenes`]) and the tube stage's switch, voicing select and drive number
+//! ([`tube`]), all under a Home Assistant device of their own, named by the
 //! computer's host name. Nothing else of the
 //! computer is exposed: no volume, no mute, no points.
 //!
@@ -27,6 +28,7 @@ pub mod loudness;
 pub mod path;
 pub mod scenes;
 pub mod speakers;
+pub mod tube;
 
 /// The unit the computer's topics sat under before they were per computer.
 const LEGACY_UNIT: &str = "computer";
@@ -104,6 +106,7 @@ pub const CUSTOM: &str = svolder_profiles::tone::preset::CUSTOM;
 pub fn topics_of(computer: &Computer, discovery_prefix: &str, commands: bool) -> Vec<String> {
     let mut all = earlier_topics_of(computer, discovery_prefix, commands);
     all.extend(bypass::topics_of(computer, discovery_prefix, commands));
+    all.extend(tube::topics_of(computer, discovery_prefix, commands));
     all
 }
 
@@ -230,9 +233,10 @@ pub fn entries(
 
 /// Every entry the computer announces for `eq`: [`entries`] with the crossfeed's and the
 /// speakers' views the controller serves, then, when it serves loudness, the loudness switch and
-/// strength number ([`loudness`]), then the path sensor and the config problem sensor ([`path`]),
-/// which are read-only whatever `commands` says, then, while the view carries them, the bypass
-/// switch and the level sensors ([`bypass`]).
+/// strength number ([`loudness`]), then, when the controller has started, the tube stage's
+/// switch, voicing select and drive number ([`tube`]), then the path sensor and the config
+/// problem sensor ([`path`]), which are read-only whatever `commands` says, then, while the view
+/// carries them, the bypass switch and the level sensors ([`bypass`]).
 pub fn entries_of(
     computer: &Computer,
     base_topic: &str,
@@ -259,6 +263,14 @@ pub fn entries_of(
             discovery_prefix,
             commands,
             view,
+        ));
+    }
+    if eq.unavailable.is_none() {
+        all.extend(tube::entries(
+            computer,
+            base_topic,
+            discovery_prefix,
+            commands,
         ));
     }
     all.extend(path::entries(computer, base_topic, discovery_prefix));

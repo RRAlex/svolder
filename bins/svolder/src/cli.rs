@@ -717,6 +717,19 @@ pub(crate) enum HostCommand {
         #[command(subcommand)]
         command: Option<HostCrossfeedCommand>,
     },
+    /// Add the warmth of a tube output stage to what the computer plays, through the daemon
+    ///
+    /// With no verb, print the tube stage: whether it plays, the voicing, its knobs, the load,
+    /// the imperfections, the level change the load makes, the headroom it keeps and its latency.
+    /// A value outside its range is refused, with the range; nothing is held to it silently.
+    /// Without a daemon only the bare command works, from the saved settings.
+    Tube {
+        /// Print the tube stage as the daemon sends it, as one JSON object
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        command: Option<HostTubeCommand>,
+    },
     /// Give the bass and the treble back at a low volume, through the daemon
     ///
     /// With no verb, print the loudness: whether it is on, the strength, the reference and, once
@@ -886,6 +899,60 @@ pub(crate) enum HostCrossfeedCommand {
         /// Milliseconds (`0.5` or `0.5ms`; never below the model's own lag), or `own`
         #[arg(allow_hyphen_values = true)]
         value: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HostTubeCommand {
+    /// Turn the tube stage on, with the settings it has
+    On,
+    /// Turn the tube stage off
+    Off,
+    /// Play a voicing, which keeps the knobs it was tuned with
+    Voicing {
+        /// `otl`, `hybrid`, `set` or `push-pull`
+        word: String,
+    },
+    /// Choose which tube type the voicing plays, by its name
+    ///
+    /// The three types are the current voicing's own (OTL: 6N1P, 6922, 12AU7); any other word is
+    /// refused with that voicing's list. The index 0 to 2 (0 is the stock one) is read too. Not
+    /// the tube number: that is `number`.
+    Tube {
+        /// The type's name, or its index 0 to 2
+        #[arg(allow_hyphen_values = true)]
+        kind: String,
+    },
+    /// Set knobs, each as `name=value`; every pair is checked before any is sent
+    ///
+    /// The knobs are amount (dB), even, warmth, sag, zout (ohm), tube, number, zload, res_hz,
+    /// peak, grid, heat, mismatch, drift, noise, and the raw constants t_sag_att, t_sag_rel,
+    /// t_grid, t_heat and t_bias. A value outside its range is refused with the range; zout has
+    /// the range of the voicing that plays.
+    Set {
+        /// One or more `name=value`
+        #[arg(required = true, num_args = 1.., value_name = "NAME=VALUE")]
+        pairs: Vec<String>,
+    },
+    /// Apply a preset: `modern-otl`, `classic-otl`, `300-dynamic`, `32-dynamic` or `planar`
+    Preset {
+        /// The preset's word
+        name: String,
+    },
+    /// Roll a new tube: a new tube number in the current voicing
+    Roll,
+    /// Set the tube number of the current voicing, 0 to 65535
+    Number {
+        /// The number
+        #[arg(allow_hyphen_values = true)]
+        n: String,
+    },
+    /// Put the current voicing's knobs back at their stock values
+    Reset,
+    /// Let the colour follow the computer's volume as well as the music's level
+    DriveFollowsVolume {
+        /// `on` or `off`
+        state: String,
     },
 }
 

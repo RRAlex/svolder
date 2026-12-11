@@ -3,7 +3,7 @@
 
 //! Reading the `[[scene]]` blocks: each key checked, every error naming the scene.
 
-use svolder_host::eq::{ComputerPart, CrossfeedSettings, LoudnessSettings};
+use svolder_host::eq::{ComputerPart, CrossfeedSettings, LoudnessSettings, TubeSettings};
 use svolder_profiles::EqMode;
 use svolder_profiles::scene::DevicePart;
 use svolder_profiles::tone::apo::{self, Correction, FilterKind, SourceFilter};
@@ -18,7 +18,7 @@ use super::Scene;
 pub(super) const SCENE_KEYS: [&str; 3] = ["name", "computer", "device"];
 
 /// The keys of a scene's `computer` table.
-pub(super) const COMPUTER_KEYS: [&str; 10] = [
+pub(super) const COMPUTER_KEYS: [&str; 12] = [
     "eq_on",
     "name",
     "origin",
@@ -29,6 +29,8 @@ pub(super) const COMPUTER_KEYS: [&str; 10] = [
     "crossfeed",
     "speakers_on",
     "speakers",
+    "tube_on",
+    "tube",
 ];
 
 /// The keys of the computer's `loudness` table.
@@ -266,6 +268,16 @@ fn read_computer(
         None => None,
         Some(value) => Some(read_crossfeed(err, value)?),
     };
+    let tube = match table.get("tube") {
+        None => None,
+        Some(value) => Some(read_tube(err, value)?),
+    };
+    let tube_on = flag(err, table, "tube_on", false, at)?;
+    if tube_on && tube.is_none() {
+        return Err(err(format!(
+            "{at}tube_on is true and there is no tube table (the part turns the tube on and holds no tube settings)"
+        )));
+    }
     Ok(ComputerPart {
         eq_on,
         name,
@@ -277,6 +289,8 @@ fn read_computer(
         crossfeed,
         speakers_on: flag(err, table, "speakers_on", false, at)?,
         speakers: text(err, table, "speakers", at)?,
+        tube_on,
+        tube,
     })
 }
 
@@ -317,6 +331,47 @@ fn read_crossfeed(
                 crate::error::without_value(why.message())
             ))
         })
+}
+
+/// The computer's `tube` table: read as the state file reads it, then held to the plugin's ranges.
+fn read_tube(
+    err: &dyn Fn(String) -> ConfigError,
+    value: &toml::Value,
+) -> Result<TubeSettings, ConfigError> {
+    let at = "computer tube: ";
+    let table = table_of(err, value, "computer tube")?;
+    unknown_key(err, table, &svolder_host::eq::tube::TABLE_KEYS, at)?;
+    flag(err, table, "drive_follows_volume", false, at)?;
+    for (name, known) in [
+        ("load", &svolder_host::eq::tube::LOAD_KEYS[..]),
+        (
+            "imperfections",
+            &svolder_host::eq::tube::IMPERFECTION_KEYS[..],
+        ),
+        ("otl", &svolder_host::eq::tube::KNOB_KEYS[..]),
+        ("hybrid", &svolder_host::eq::tube::KNOB_KEYS[..]),
+        ("set", &svolder_host::eq::tube::KNOB_KEYS[..]),
+        ("push_pull", &svolder_host::eq::tube::KNOB_KEYS[..]),
+    ] {
+        if let Some(sub) = table.get(name) {
+            let what = format!("computer tube {name}");
+            let sub = table_of(err, sub, &what)?;
+            unknown_key(err, sub, known, &format!("{what}: "))?;
+        }
+    }
+    let settings = value.clone().try_into::<TubeSettings>().map_err(|why| {
+        err(format!(
+            "{at}{}",
+            crate::error::without_value(why.message())
+        ))
+    })?;
+    if settings.voicing_unreadable {
+        return Err(err(format!("{at}voicing must be a number from 0 to 3")));
+    }
+    match settings.problem() {
+        Some(why) => Err(err(format!("{at}{why}"))),
+        None => Ok(settings),
+    }
 }
 
 /// One entry of a `filter` array, counted from 1 in the words.

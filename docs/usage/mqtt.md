@@ -412,8 +412,9 @@ not have, or of a save is logged and dropped, and so is a command on the topic o
 
 One more Home Assistant device per computer, named by its host name (`reframe` below, from
 `/proc/sys/kernel/hostname`, or `localhost` when that is empty), carries the computer's EQ,
-loudness, crossfeed and virtual speakers, and two read-only sensors of what its path does to the
-sound (below); nothing else of the computer: no volume, no mute and no points. Its identifier is
+loudness, crossfeed, tube stage and virtual speakers, and two read-only sensors of what its path
+does to the sound (below); nothing else of the computer: no volume, no mute and no points. Its
+identifier is
 `svolder_computer_H` with `H` the host name as above (lower case, every other sign `_`: `my-desk`
 is `my_desk`), its manufacturer `svolder` and its model `Computer`, and every DAC and amp a daemon
 serves is a device `via_device` of its computer's. The computer's topics start `svolder/computer_H`,
@@ -441,6 +442,9 @@ table below uses `reframe` for the host name.
 | `sensor.reframe_chain_level`, `sensor.reframe_eq_level`, `sensor.reframe_space_level` | `B/computer_reframe/computer_level_chain/state`, `.../computer_level_eq/state`, `.../computer_level_space/state` | the whole chain's level, the EQ's share and the space stage's, in dB with one decimal (`state_class: measurement`); each is published only when its text changes, and at most once a second (the last value always lands); read-only whatever `commands` says; the Chain level sensor also has attributes on `B/computer_reframe/computer_level_chain/attributes` (`words`, the daemon's words for the chain, empty with no chain; `passthrough`; `untouched`) |
 | `switch.reframe_crossfeed` | `B/computer_reframe/computer_crossfeed/state` (`ON`/`OFF`) and `.../set` | [crossfeed](eq.md#crossfeed) on or off; a `binary_sensor` while `commands` is off |
 | `select.reframe_crossfeed_preset` | `B/computer_reframe/computer_crossfeed_preset/state` and `.../set` | the model and preset; a `sensor` while `commands` is off |
+| `switch.reframe_tube` | `B/computer_reframe/computer_tube/state` (`ON`/`OFF`) and `.../set` | the [tube stage](eq.md#tube-stage) on or off; a `binary_sensor` while `commands` is off |
+| `select.reframe_tube_voicing` | `B/computer_reframe/computer_tube_voicing/state` and `.../set` | the voicing: `OTL`, `Hybrid`, `SET` or `Push-pull`; a `sensor` while `commands` is off |
+| `number.reframe_tube_amount` | `B/computer_reframe/computer_tube_amount/state` and `.../set` | the voicing's drive in dB, -20 to 30 in steps of 1 (the plugin's own range), a slider; a `sensor` while `commands` is off |
 | `switch.reframe_virtual_speakers` | `B/computer_reframe/computer_speakers/state` (`ON`/`OFF`) and `.../set` | [virtual speakers](eq.md#virtual-speakers) on or off; a `binary_sensor` while `commands` is off |
 | `select.reframe_virtual_speakers_set` | `B/computer_reframe/computer_speakers_set/state` and `.../set`, attributes on `.../attributes` | the fetched set; a `sensor` while `commands` is off |
 | `select.reframe_scene` | `B/computer_reframe/scene/state`, `.../set` and attributes on `.../attributes` | the svolder scene that is on, or `custom`; choosing a scene recalls it; a `sensor` while `commands` is off |
@@ -492,6 +496,17 @@ available as the computer's other entities. When crossfeed cannot be changed (th
 `unavailable` reason: a chain from an older svolder, a held curve) or the daemon refuses a change,
 the entities stay online and the command is dropped with a log line naming the reason. A retained
 command is never acted on.
+
+The tube stage's three entities are announced while the computer's EQ controller runs, as the
+crossfeed's are; with the controller unavailable they are not announced. The voicing and the drive
+are told while the stage is off too, as what it plays when turned on, the drive as the shortest
+text of the number (`2.3`, not `2.299999952316284`). A voicing the select does not list and a drive
+that is not a number are dropped with a log line; a drive outside -20 to 30 reaches the daemon,
+which refuses it in words (nothing is clamped), and a refusal is logged. Every command is one
+per-field change, so it never undoes what another front set. A retained command is never acted on.
+The other knobs, the load and the imperfections have no entity: they are the other fronts'. Home
+Assistant is your own hand: unlike an assistant over MCP, it is never asked a question before it
+raises the drive.
 
 The virtual speakers' two entities are announced only while the daemon serves the speakers. The
 select's options are the fetched sets, each as `<label> · With room · BRIR` or `<label> · No room ·
@@ -547,17 +562,19 @@ these attributes (its section "One page per computer").
 ### The connection
 
 The daemon connects when it starts and whenever the connection drops, waiting 2 s after a failure
-and doubling the wait each time up to 60 s; the first connect and every reconnect publish `online`,
-every discovery config and every device's state and availability again, then subscribe to the
-command topics if commands are on. `svolder daemon status` names where it stands, on the line after
-the daemon's own: `mqtt: off`; `mqtt: connecting to HOST:PORT` while an attempt is under way, and
-`mqtt: connecting to HOST:PORT (retry in N s)` while it waits between attempts; `mqtt: not connected
-to HOST:PORT: WHY (retry in N s)` once an attempt has failed in a way with words (the login refused,
-nothing answering, a TLS port); or `mqtt: connected to HOST:PORT (read-only)` or `(commands on)`
-(see ["daemon status"](daemon.md#daemon-status)). A broker that answers the connect with "bad user
-name or password" or "not authorized" is a refused login; one that does not answer at all, or whose
-name does not resolve, is not reachable; and one that accepts the connection and drops it on port
-8883 is a TLS listener spoken to in plain text.
+and doubling the wait each time up to 60 s; the first connect and every reconnect subscribe to the
+command topics if commands are on and to the discovery topic, and, once the broker has answered
+every subscription (at most 10 s; the log warns of each one that stays unanswered), publish
+`online`, every discovery config and every device's state and availability again. `svolder daemon
+status` names where it stands, on the line after the daemon's own: `mqtt: off`; `mqtt: connecting to
+HOST:PORT` while an attempt is under way, and `mqtt: connecting to HOST:PORT (retry in N s)` while
+it waits between attempts; `mqtt: not connected to HOST:PORT: WHY (retry in N s)` once an attempt
+has failed in a way with words (the login refused, nothing answering, a TLS port); or `mqtt:
+connected to HOST:PORT (read-only)` or `(commands on)` (see ["daemon
+status"](daemon.md#daemon-status)). A broker that answers the connect with "bad user name or
+password" or "not authorized" is a refused login; one that does not answer at all, or whose name
+does not resolve, is not reachable; and one that accepts the connection and drops it on port 8883 is
+a TLS listener spoken to in plain text.
 
 The daemon's log names the broker and the client id once, as the MQTT client starts — `mqtt:
 connecting to HOST:PORT as ID, read-only` or `taking commands` — then says `mqtt: connected to

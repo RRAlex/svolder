@@ -81,7 +81,7 @@ function notes(t) {
 /** The words of a stage on the chain line: its name and, while it plays, its level. */
 function stageText(stage) {
   const name = stage.key === 'eq' ? 'EQ' : stage.name.toLowerCase();
-  if (!stage.on) return `${name} off`;
+  if (!stage.shows) return `${name} off`;
   return `${name}${stage.key === 'space' && stage.kind !== 'off' ? ` ${stage.kind}` : ''} ${stage.text}`;
 }
 

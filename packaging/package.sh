@@ -188,7 +188,8 @@ srcname=$name-$version
 srcdir=$work/$srcname
 mkdir -p "$srcdir/.cargo"
 tar -xf "$archive" -C "$work"
-cargo vendor --locked --offline --manifest-path "$srcdir/Cargo.toml" "$srcdir/vendor" \
+cargo vendor --locked --offline --manifest-path "$srcdir/Cargo.toml" \
+  --sync "$srcdir/crates/svolder-tube-ladspa/Cargo.toml" "$srcdir/vendor" \
   | sed -e "s|$(pwd)/||" -e "s|$srcdir/||" > "$srcdir/.cargo/config.toml"
 pack "$srcname" "$dist/$srcname-source.tar.gz"
 

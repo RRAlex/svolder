@@ -194,17 +194,17 @@ impl ComputerLink {
     }
 
     /// Leave the computer as a quit should: the loop's own controller stops ticking, then turns
-    /// the crossfeed and the virtual speakers off (a chain that ran for them alone is removed) and
-    /// sends the loudness stage flat, so quitting leaves no stage in the sound's path. Nothing
-    /// when the loop has no controller of its own: a daemon's is the daemon's to stop.
+    /// the crossfeed, the virtual speakers and the tube off (a chain that ran for them alone is
+    /// removed) and sends the loudness stage flat, so quitting leaves no stage in the sound's path.
+    /// Nothing when the loop has no controller of its own: a daemon's is the daemon's to stop.
     pub(in crate::tui) async fn shutdown(&mut self) {
         let Some(control) = self.control.take() else {
             return;
         };
-        // The quit lets what waits run, except crossfeed, speakers, loudness and bypass changes (one asked
-        // a moment before the quit must not turn it on again after the shutdown): the user's last
-        // EQ edit is applied or kept. A change that is running is not cancelled, and neither is a
-        // tick: the shutdown takes the lock after them.
+        // The quit lets what waits run, except crossfeed, speakers, tube, loudness and bypass
+        // changes (one asked a moment before the quit must not turn it on again after the
+        // shutdown): the user's last EQ edit is applied or kept. A change that is running is not
+        // cancelled, and neither is a tick: the shutdown takes the lock after them.
         self.quitting
             .store(true, std::sync::atomic::Ordering::SeqCst);
         if let Some(queue) = self.queue.clone() {
@@ -466,6 +466,7 @@ async fn run(
                 | HostEqOp::Speakers { .. }
                 | HostEqOp::Loudness { .. }
                 | HostEqOp::Bypass { .. }
+                | HostEqOp::Tube { .. }
         )
     {
         return None;

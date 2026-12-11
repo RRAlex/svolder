@@ -52,7 +52,7 @@ use super::live::{
 use super::loudness::LoudnessView;
 use super::manage::{
     ApplyRequest, CONFIG_STAGE_RATES, Chain, EqFailure, STAGE_RATE_MAX_HZ, SpeakersConf,
-    check_playable, config_stage_cost_db, played_preamp,
+    check_playable, config_stage_cost_db, played_preamp, tube_reserve_db,
 };
 use super::points::{Change, Points};
 use super::session::Params;
@@ -187,6 +187,10 @@ pub struct EqView {
     /// none.
     #[serde(default)]
     pub loads: u64,
+    /// The tube stage: its settings and whether it plays. Always there from a controller; a peer
+    /// from before the stage sends the stock view.
+    #[serde(default)]
+    pub tube: crate::eq::TubeView,
     /// The crossfeed, when the controller serves it: its settings, ranges and models. `None`
     /// from a controller or a peer that has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +304,12 @@ pub struct EqControl {
     /// Why the settings file kept beside the state was ignored at start, for a caller that logs
     /// it ([`EqControl::settings_unread`]).
     settings_unread: Option<String>,
+    /// The keys of the `[tube]` table the settings do not read, as found at the last read of the
+    /// file and not yet taken ([`EqControl::take_tube_unknown_keys`]).
+    tube_unknown_keys: Vec<String>,
+    /// The file `tube_unknown_keys` came from: the state file, or the settings file kept beside
+    /// it when there is no state file.
+    tube_unknown_file: Option<PathBuf>,
     /// The chain that plays is one an older svolder built (it has no preamp control), so
     /// nothing is sent to it.
     legacy: bool,
@@ -486,6 +496,8 @@ pub struct EqControl {
     sp: vs::Speakers,
     /// The loudness's settings (see the module `ld`).
     ld: ld::Loudness,
+    /// The tube stage (see the module `tube`).
+    tb: tube::Tube,
 }
 
 /// A crossfeed reset whose part on the chain is still to be done: the state, the view and the
@@ -651,7 +663,10 @@ impl EqControl {
             gain_cache: Mutex::new(None),
             sp: vs::Speakers::default(),
             ld: ld::Loudness::default(),
+            tb: tube::Tube::default(),
             settings_unread: None,
+            tube_unknown_keys: Vec::new(),
+            tube_unknown_file: None,
         };
         if let Some(state) = state {
             control.adopt(state);
@@ -669,6 +684,15 @@ impl EqControl {
             control.note = Some(format!("the kept settings were ignored: {why}"));
             control.settings_unread = Some(why);
         }
+        if let Keep::File(path) = &control.keep {
+            let file = if path.exists() {
+                path.clone()
+            } else {
+                super::HostEqSettings::path(path)
+            };
+            control.tube_unknown_keys = HostEqState::unknown_tube_keys(&file);
+            control.tube_unknown_file = Some(file);
+        }
         control.publish();
         control
     }
@@ -677,6 +701,20 @@ impl EqControl {
     /// `None` when it was fine or absent. The daemon logs it once.
     pub fn settings_unread(&self) -> Option<&str> {
         self.settings_unread.as_deref()
+    }
+
+    /// The file the keys of [`EqControl::take_tube_unknown_keys`] were read from: the state file,
+    /// or the settings file kept beside it when there was no state file at the start.
+    pub fn tube_unknown_keys_file(&self) -> Option<&std::path::Path> {
+        self.tube_unknown_file.as_deref()
+    }
+
+    /// The keys of the `[tube]` table that the settings do not read (dotted paths below the
+    /// table, such as `otl.amount_db`), as found at the last read of the file (the start, or a
+    /// reload after the file changed); their values are not used. Taking them empties the list,
+    /// so a caller that logs says each read once.
+    pub fn take_tube_unknown_keys(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tube_unknown_keys)
     }
 
     /// Take the settings kept while no state existed: the three tables, and nothing of a chain
@@ -695,6 +733,7 @@ impl EqControl {
             self.ld.settings.on = false;
             self.ld.kept = true;
         }
+        self.adopt_tube_settings(settings.tube);
     }
 
     /// Take `state` as what the chain is.
@@ -708,6 +747,7 @@ impl EqControl {
         self.adopt_loudness(&state);
         self.adopt_crossfeed(&state);
         self.adopt_speakers(&state);
+        self.adopt_tube(&state);
         // The bypass holds on only while nothing plays: a state with a stage on (at start, or
         // changed from outside) ends it.
         self.bypass = state.bypass.filter(|_| !self.any_stage_on());
@@ -723,7 +763,8 @@ impl EqControl {
             .flat_map(|settings| {
                 CONFIG_STAGE_RATES.map(|rate| config_stage_cost_db(settings, rate))
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, f64::max)
+            + self.tube_reserve();
         let held_xf = state.crossfeed_loaded.clone().or(on_disk);
         self.set_confs(
             Some(self.points.correction(self.stated)),
@@ -1050,14 +1091,17 @@ impl EqControl {
         if !self.slots_change(rate, node) {
             return None;
         }
-        let cost_before = self
-            .stage_sent
-            .as_ref()
-            .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at));
-        let cost_after = match self.xf_on {
-            true => config_stage_cost_db(&self.xf, rate),
-            false => 0.0,
-        };
+        let reserve = self.tube_reserve();
+        let cost_before = reserve
+            + self
+                .stage_sent
+                .as_ref()
+                .map_or(0.0, |(settings, at)| config_stage_cost_db(settings, *at));
+        let cost_after = reserve
+            + match self.xf_on {
+                true => config_stage_cost_db(&self.xf, rate),
+                false => 0.0,
+            };
         if cost_after >= cost_before - 1e-9 {
             return None;
         }
@@ -1146,13 +1190,17 @@ impl EqControl {
             max: SLOTS as u8,
             running_unknown: self.unknown,
             loads: self.loads,
+            tube: self.tube_view(),
             crossfeed: Some(self.crossfeed_view()),
             speakers: speakers.clone(),
             loudness: Some(self.loudness_view()),
             levels: Some(self.levels(speakers.as_ref())),
             bypass: Some(BypassView {
                 on: self.bypass.is_some(),
-                held: self.bypass.unwrap_or_default(),
+                held: HeldStages {
+                    tube: self.bypass.is_some() && self.tb.held,
+                    ..self.bypass.unwrap_or_default()
+                },
             }),
         }
     }
@@ -1189,6 +1237,7 @@ impl EqControl {
             crossfeed: self.stage_in_conf().then(|| self.xf.clone()),
             speakers: self.speakers_conf(),
             identity: self.identity_preamp(),
+            tube: self.tube_conf(),
         }
     }
 
@@ -1274,7 +1323,8 @@ impl EqControl {
         let stage_db = match state.crossfeed_on {
             true => config_stage_cost_db(&self.xf, self.known_rate.unwrap_or(CONFIG_RATE_HZ)),
             false => 0.0,
-        };
+        } + tube_reserve_db(state.tube_loaded);
+        let identity = identity.map(|db| db - tube_reserve_db(state.tube_loaded));
         self.set_confs(
             Some(match (self.flat, identity) {
                 // The config holds the identity slots and no EQ preamp.
@@ -1295,6 +1345,7 @@ impl EqControl {
         // holds it: the stage that is on is sent to it.
         self.xf_ports = true;
         self.speakers_applied(conf.as_ref());
+        self.tube_applied(&state);
         self.stage_dirty = (self.xf_on && !state.crossfeed_on) || (self.sp.on && !self.sp.conf_on);
         self.force_conf = false;
         self.base = Some(state);
@@ -1365,14 +1416,17 @@ impl EqControl {
                 },
             };
             let holds_stage = request.crossfeed.is_some();
+            let holds_tube = request.tube.is_some();
             let speakers = request.speakers.clone();
             if self.chain.keep_conf(request).await.is_ok() {
+                // The headroom is in the kept config only when the node was written.
+                let holds_tube = holds_tube && !self.chain.kept_without_tube();
                 self.speakers_kept(speakers.as_ref());
                 self.kept = Some(written);
                 self.kept_stage_db = match holds_stage {
                     true => config_stage_cost_db(&self.xf, rate),
                     false => 0.0,
-                };
+                } + tube_reserve_db(holds_tube);
                 self.kept_xf = holds_stage.then(|| self.xf.clone());
                 self.xf_conf = holds_stage;
             }
@@ -1412,6 +1466,9 @@ impl EqControl {
                 speakers_loaded: self.sp.loaded.clone(),
                 loudness: self.ld.kept.then_some(self.ld.settings),
                 bypass: self.bypass,
+                tube: self.tb.kept.then_some(self.tb.settings),
+                tube_on: self.tb.on,
+                tube_loaded: self.tb.loaded,
                 ..base.clone()
             };
             state
@@ -1431,6 +1488,7 @@ impl EqControl {
                 crossfeed: self.xf_kept.then(|| self.xf.clone()),
                 speakers: self.sp.chosen.clone(),
                 loudness: self.ld.kept.then_some(self.ld.settings),
+                tube: self.tb.kept.then_some(self.tb.settings),
             }
             .save(path)
             .map_err(|e| refusal(e, "Check that the directory can be written to"))?;
@@ -1561,6 +1619,7 @@ impl EqControl {
                 Some("virtual speakers turned off: the computer EQ chain was removed".into());
         }
         self.speakers_gone();
+        self.tube_gone();
         self.runs = false;
         self.flat = false;
         self.xf_on = false;
@@ -1615,6 +1674,7 @@ impl EqControl {
                     self.xf_on = false;
                     self.xf_for = None;
                     self.speakers_gone();
+                    self.tube_gone();
                     self.ld_gone();
                     off = true;
                 }
@@ -2241,6 +2301,25 @@ impl EqControl {
             }
             self.speakers_restarted();
         }
+        // A chain that started again plays its config, which holds the tube node off. A new rate
+        // builds the graph again but the node keeps the controls it was given, so the line that
+        // turns the stage off is owed.
+        if restarted || rate_changed {
+            self.tube_rebuilt();
+        }
+        if restarted {
+            self.tube_reset(
+                "tube turned off: the computer EQ chain restarted".to_string(),
+                false,
+            );
+        } else if rate_changed {
+            let rate = node.rate_hz.unwrap_or_default();
+            // The node still plays what was sent to it before the new rate.
+            self.tube_reset(
+                format!("tube turned off: the sample rate changed to {rate} Hz"),
+                true,
+            );
+        }
         if node.rate_hz.is_some() {
             self.known_rate = node.rate_hz;
         }
@@ -2682,6 +2761,7 @@ impl EqControl {
         // The climb's step first: a step of the loudness's glide marks every slot due too.
         self.climb_step();
         self.ld_follow();
+        self.tube_step().await;
         if self.resend_at.is_some_and(|at| self.ticks >= at) {
             // Everything goes once more, with the latest values (so never above what the points
             // and the stage need now), the stage too when a send since carried it.
@@ -2762,6 +2842,8 @@ impl EqControl {
         self.stamp = now;
         match HostEqState::load(path) {
             Ok(Some(state)) => {
+                self.tube_unknown_keys = HostEqState::unknown_tube_keys(path);
+                self.tube_unknown_file = Some(path.clone());
                 self.adopt(state);
                 self.resend = true;
                 self.loads += 1;
@@ -2834,6 +2916,9 @@ fn points_of(filters: Vec<SourceFilter>) -> Points {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     })
@@ -2848,6 +2933,9 @@ mod climb;
 mod exit;
 mod ld;
 mod scene;
+#[cfg(test)]
+pub(crate) use scene::{TUBE_LEFT_OFF, TUBE_LEFT_ON};
+mod tube;
 mod vs;
 mod xf;
 

@@ -4,22 +4,35 @@
 //! The computer's part of a scene in [`EqControl`]: captured as a value, and recalled as one
 //! change.
 //!
-//! A recall checks every stage first (the curve, crossfeed, loudness, the virtual speakers and
-//! the choice between the last two), and a refusal refuses the whole part in words before
-//! anything changes. Then it sets every stage's state together and makes ONE change to the
+//! A recall checks every stage first (the curve, crossfeed, loudness, the virtual speakers, the
+//! choice between the last two, and the tube stage), and a refusal refuses the whole part in words
+//! before anything changes. Then it sets every stage's state together and makes ONE change to the
 //! chain: a single apply when the chain has to be built or rebuilt (none runs, live updates are
-//! off, the speakers' set changes, a stage is missing from the chain, a config holds a stage
-//! that goes off), else a single live line carrying the slots, the preamp and the stages. No
-//! flat chain is made and removed in between. The preamp cap and the level held for a stream
-//! (0.36.11) are those of a preset load: a curve that needs more preamp than the running chain
-//! allows goes live at the cap while a stream plays, and the chain is applied again once it has
-//! been idle. Crossfeed's cost is in the preamp before the stage plays, and loudness is
-//! cut-only, so the computer never plays above unity at any instant of a recall.
+//! off, the speakers' set changes, a stage is missing from the chain, a config holds a stage that
+//! goes off), else a single live line carrying the slots, the preamp and the stages. No flat chain
+//! is made and removed in between. The preamp cap and the level held for a stream (0.36.11) are
+//! those of a preset load: a curve that needs more preamp than the running chain allows goes live
+//! at the cap while a stream plays, and the chain is applied again once it has been idle.
+//! Crossfeed's cost is in the preamp before the stage plays, and loudness is cut-only, so the
+//! computer never plays above unity at any instant of a recall.
+//!
+//! The tube stage is put back last: its settings go in with the others, a chain built for the part
+//! holds the node when the part turns the stage on, and the stage's own switch-on (the first
+//! switch-on path of [`EqControl::tube`]) follows the change. A part with no tube settings (a
+//! scene saved before the stage existed) leaves the stage as it is, on or off. A stage that
+//! cannot start (the plugin does not load) leaves the rest of the recall in place and says so in
+//! the notes, as a manual switch-on does.
 
 use super::vs::unusable;
 use super::*;
 use crate::eq::loudness::{LoudnessChange, LoudnessSettings};
 use crate::eq::scene::ComputerPart;
+use crate::eq::tube::TubeSettings;
+
+/// The note a recall opens with when the tube stage it meant to turn on stayed off.
+pub(crate) const TUBE_LEFT_OFF: &str = "tube stage left off";
+/// The note a recall opens with when the tube stage it meant to turn off stayed on.
+pub(crate) const TUBE_LEFT_ON: &str = "tube stage left on";
 
 /// What a recall did, in words for the caller.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,6 +47,10 @@ struct Plan {
     points: Points,
     crossfeed: CrossfeedSettings,
     loudness: LoudnessSettings,
+    /// The tube settings the part holds, checked; `None` leaves the stage's as they are.
+    tube: Option<TubeSettings>,
+    /// The stage plays once the recall is done: the part's say, else what plays now.
+    tube_plays: bool,
     chosen: Option<String>,
     /// What the checks left as it was, said in the answer.
     notes: Vec<String>,
@@ -66,6 +83,10 @@ struct Before {
     ld_kept: bool,
     ld_note: Option<String>,
     ld_down: bool,
+    tube: TubeSettings,
+    tube_on: bool,
+    tube_note: Option<String>,
+    tube_kept: bool,
     stage_hold: Option<f64>,
     lift: bool,
     played_at: u64,
@@ -86,6 +107,8 @@ impl EqControl {
             crossfeed: Some(self.xf.clone()),
             speakers_on: self.sp.on,
             speakers: self.sp.chosen.clone(),
+            tube_on: self.tb.on,
+            tube: Some(self.tb.settings),
         }
     }
 
@@ -113,7 +136,11 @@ impl EqControl {
         let plan = self.recall_checked(&part).await?;
         let before = self.recall_set(&part, &plan);
         let mut notes = plan.notes.clone();
+        let asked = self.tb.asked;
+        let adds_node = plan.tube_plays && !self.tb.on && !self.tb.loaded;
+        self.tb.asked |= adds_node;
         let result = self.recall_change(&part, &plan, &before, &mut notes).await;
+        self.tb.asked = asked;
         match result {
             Ok(()) => {
                 // A stage the part turns on that is not on (a chain that restarted under the
@@ -125,6 +152,8 @@ impl EqControl {
                         }),
                     );
                 }
+                self.recall_tube(&plan, &before, adds_node, &mut notes)
+                    .await;
                 if part.speakers_on && !self.sp.on {
                     notes.push(self.sp.note.clone().unwrap_or_else(|| {
                         "virtual speakers turned off: they did not stay on".to_string()
@@ -192,7 +221,27 @@ impl EqControl {
             && !self.legacy
             && !self.held
             && self.unavailable.is_none();
-        let chain = part.eq_on || part.crossfeed_on || part.speakers_on || loudness_plays;
+        // The tube stage: the settings held to the plugin's ranges, and a stage that is to be
+        // switched on checked like a switch-on.
+        let tube = part.tube;
+        if let Some(why) = tube.as_ref().and_then(TubeSettings::problem) {
+            return Err(refusal(
+                format!("the tube settings cannot be used: {why}"),
+                "Save the scene again",
+            ));
+        }
+        let tube_plays = match tube {
+            Some(_) => part.tube_on,
+            None => self.tb.on,
+        };
+        if tube_plays
+            && !self.tb.on
+            && let Some(failure) = self.tube_refusal().await
+        {
+            return Err(failure);
+        }
+        let chain =
+            part.eq_on || part.crossfeed_on || part.speakers_on || loudness_plays || tube_plays;
         if chain && let Some(failure) = self.chain.unavailable() {
             return Err(failure);
         }
@@ -272,6 +321,8 @@ impl EqControl {
             points: points_of(correction.filters.clone()),
             crossfeed,
             loudness,
+            tube,
+            tube_plays,
             chosen,
             notes,
             chain,
@@ -303,6 +354,10 @@ impl EqControl {
             ld_kept: self.ld.kept,
             ld_note: self.ld.note.take(),
             ld_down: self.ld.down,
+            tube: self.tb.settings,
+            tube_on: self.tb.on,
+            tube_note: self.tb.note.clone(),
+            tube_kept: self.tb.kept,
             stage_hold: self.stage_hold,
             lift: self.lift,
             played_at: self.played_at,
@@ -313,6 +368,12 @@ impl EqControl {
         self.xf_on = part.crossfeed_on;
         self.sp.on = part.speakers_on;
         self.ld.kept |= part.loudness.is_some();
+        if let Some(settings) = plan.tube {
+            self.tb.settings = settings;
+            self.tb.kept = true;
+            self.tb.dirty = self.tb.on;
+            self.tb.save_at = Some(self.ticks + tube::SAVE_QUIET_TICKS);
+        }
         if plan.loudness_plays {
             self.ld.down = false;
         }
@@ -433,7 +494,52 @@ impl EqControl {
         if part.crossfeed_on && !self.has_ports().await {
             return true;
         }
+        if plan.tube_plays && !self.tb.on && !self.tb.loaded {
+            return true;
+        }
         plan.loudness_plays && !self.has_loudness_ports().await
+    }
+
+    /// Put the tube stage's switch where the part says, after the chain change: on with the node
+    /// the change built, off by a line to the node. A change that asked for the node and fell
+    /// back without it is not tried again (a manual switch-on tries once). A stage that does not
+    /// start is left off, and a chain this recall built for it alone goes.
+    async fn recall_tube(
+        &mut self,
+        plan: &Plan,
+        before: &Before,
+        adds_node: bool,
+        notes: &mut Vec<String>,
+    ) {
+        let left = if plan.tube_plays {
+            TUBE_LEFT_OFF
+        } else {
+            TUBE_LEFT_ON
+        };
+        let result = match (plan.tube_plays, self.tb.on) {
+            (true, false) if adds_node && !self.tb.loaded => {
+                let why = (self.tb.note.clone())
+                    .unwrap_or_else(|| "the tube stage could not be loaded".to_string());
+                Err(refusal(why, "The computer EQ plays without it"))
+            }
+            (true, false) => self.tube_switch(true).await,
+            (false, true) => self.tube_switch(false).await,
+            (false, false) => {
+                if before.tube_on {
+                    // The change took the chain, and the stage with it, down: the part asked for
+                    // that, so the view says nothing, as a switch-off does.
+                    self.tb.note = before.tube_note.clone();
+                }
+                return;
+            }
+            _ => return,
+        };
+        if let Err(failure) = result {
+            notes.push(format!("{left}: {}", failure.what));
+            if !before.runs && self.runs && self.flat && !self.keeps_chain() {
+                let _ = self.turn_off().await;
+            }
+        }
     }
 
     /// A chain was just built: the output the stages were turned on for is read, and the stage
@@ -498,6 +604,8 @@ impl EqControl {
         self.ld.kept = before.ld_kept;
         self.ld.note = before.ld_note;
         self.ld.down = before.ld_down;
+        self.tb.settings = before.tube;
+        self.tb.kept = before.tube_kept;
         (self.stage_hold, self.lift, self.played_at) =
             (before.stage_hold, before.lift, before.played_at);
         self.pin();

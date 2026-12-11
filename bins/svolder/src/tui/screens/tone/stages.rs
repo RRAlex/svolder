@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The computer side's stages: the strip of four stops under the Response block and the one
+//! The computer side's stages: the strip of five stops under the Response block and the one
 //! panel under it that stands in place of the Points pane.
 //!
-//! The strip is one row: `EQ`, `Loudness`, `Space` and `Bypass`, each with a `●` while it is on
-//! and a `○` while it is off and its level where it has one, the open stop in reverse video, and
-//! the total at the end. The panel shows the open stage: the Points table, the Loudness rows,
-//! the Space rows or the Bypass rows. While the keys are in it its border is heavy and drawn in
-//! the role of the frame the keys are in, and its bottom border lists its keys. The window's
-//! last row stays blank (the toast's row), so the panel never touches it.
+//! The strip is one row: `EQ`, `Loudness`, `Space`, `Tube` and `Bypass`, each with a `●` while it
+//! is on and a `○` while it is off and its level where it has one, the open stop in reverse video,
+//! and the total at the end. The panel shows the open stage: the Points table, the Loudness rows,
+//! the Space rows, the Tube rows or the Bypass rows. While the keys are in it its border is heavy
+//! and drawn in the role of the frame the keys are in, and its bottom border lists its keys. The
+//! window's last row stays blank (the toast's row), so the panel never touches it.
 //!
 //! Every number and word is the view's: levels come from [`EqView::levels`]
 //! (`svolder_host::eq::ChainLevels`), so nothing here works a level out.
@@ -25,7 +25,7 @@ use svolder_host::eq::{EqView, SpeakersView};
 
 use crate::tui::app::crossfeed::{self as xf_words, LineRow};
 use crate::tui::app::speakers as words;
-use crate::tui::app::{App, Ld, Space, Stage, ToneRow, Xf};
+use crate::tui::app::{App, Ld, Space, Stage, ToneRow, TubeRow, Xf};
 use crate::tui::layout_tier::Tier;
 use crate::tui::mouse::{Hit, HitMap};
 use crate::tui::screens::device::{self, row_style};
@@ -43,11 +43,13 @@ const INNER_TALL: u16 = 13;
 /// Rows from 48: the 16 points and their column titles.
 const INNER_TALLEST: u16 = 17;
 /// The columns of a row's label, the blank after it included.
-const LABEL: usize = 11;
+pub(super) const LABEL: usize = 11;
 /// Columns of the side box the curves go in, from 120 columns.
-const SIDE_WIDTH: u16 = 40;
+pub(super) const SIDE_WIDTH: u16 = 40;
 /// The fewest rows the side box needs: its borders, the key line and a few of the chart.
-const SIDE_MIN_HEIGHT: u16 = 7;
+pub(super) const SIDE_MIN_HEIGHT: u16 = 7;
+/// Columns under which the strip's Space stop drops its mode word.
+const NARROW_STRIP: u16 = 100;
 /// The strip's separator below the wide tier, and in it.
 const SEP: &str = " \u{2502} ";
 const SEP_WIDE: &str = "  \u{2502}  ";
@@ -63,7 +65,7 @@ pub(super) fn panel_height(height: u16) -> u16 {
 
 /// A row put together: its line, the places in it a click lands on, and what a click anywhere on
 /// it is.
-type Row = (Line<'static>, Vec<(usize, usize, Hit)>, Option<Hit>);
+pub(super) type Row = (Line<'static>, Vec<(usize, usize, Hit)>, Option<Hit>);
 
 /// A `−7.8` or `+7.8` level word with a true minus; no sign for zero.
 fn level(db: f64) -> String {
@@ -75,14 +77,14 @@ fn level(db: f64) -> String {
 }
 
 /// What one stop of the strip says: its name, the dot, and the level where it has one.
-fn stop_text(app: &App, stage: Stage, wide: bool) -> String {
+fn stop_text(app: &App, stage: Stage, (wide, narrow, units): (bool, bool, bool)) -> String {
     let on = app.stage_on(stage);
     let dot = match on {
         true => "\u{25cf}",
         false => "\u{25cb}",
     };
     let levels = app.computer_eq().and_then(|eq| eq.levels.as_ref());
-    let unit = match wide {
+    let unit = match units {
         true => " dB",
         false => "",
     };
@@ -96,40 +98,158 @@ fn stop_text(app: &App, stage: Stage, wide: bool) -> String {
             .map(|view| format!(" {:.0} %", view.strength_pct))
             .unwrap_or_default(),
         (Stage::Space, true) => {
-            let word = match (app.space_now(), wide) {
-                (Space::Speakers, true) => "virtual speakers",
-                (Space::Speakers, false) => "speakers",
-                _ => "crossfeed",
+            // Under 100 columns the strip has no room for the mode's word (the panel's title
+            // names it).
+            let word = match (app.space_now(), wide, narrow) {
+                (_, _, true) => String::new(),
+                (Space::Speakers, true, _) => " virtual speakers".to_string(),
+                (Space::Speakers, false, _) => " speakers".to_string(),
+                _ => " crossfeed".to_string(),
             };
             let db = levels
                 .map(|levels| format!(" {}{unit}", level(levels.space_db)))
                 .unwrap_or_default();
-            format!(" {word}{db}")
+            format!("{word}{db}")
         }
-        (Stage::Bypass, true) => String::new(),
+        (Stage::Tube | Stage::Bypass, true) => String::new(),
+    };
+    // The tube's level is the headroom it holds while it is loaded, on or off.
+    let more = match (stage, levels) {
+        (Stage::Tube, Some(levels)) if levels.tube_db != 0.0 => {
+            format!(" {}{unit}", level(levels.tube_db))
+        }
+        _ => more,
     };
     format!("{} {dot}{more}", stage.label())
 }
 
-/// The strip's tail: the total, in the words the view makes at 120 columns and a short form
-/// below, except that an untouched or climbing chain keeps the daemon's words at any width.
-fn total_text(app: &App, wide: bool) -> String {
+/// The strip's tails, longest first: the total in the words the view makes at 120 columns and
+/// the short forms below. An untouched or climbing chain keeps the daemon's words, which have no
+/// shorter form.
+fn total_texts(app: &App, wide: bool) -> Vec<String> {
     let Some(levels) = app.computer_eq().and_then(|eq| eq.levels.as_ref()) else {
-        return String::new();
+        return Vec::new();
     };
     if levels.words.is_empty() {
-        return String::new();
+        return Vec::new();
     }
-    // The words are short when the chain is untouched or climbing, so they fit below 120 columns
-    // too.
-    if wide || levels.untouched || levels.climb_to_db.is_some() {
-        return levels.words.clone();
+    if levels.untouched || levels.climb_to_db.is_some() {
+        return vec![levels.words.clone()];
     }
-    let all = format!("all {} dB", db_word(levels.total_db));
-    match levels.passthrough {
-        true => format!("pass-through \u{b7} {all}"),
-        false => all,
+    let word = db_word(levels.total_db);
+    let lead = match levels.passthrough {
+        true => "pass-through \u{b7} ",
+        false => "",
+    };
+    let mut tails = Vec::new();
+    if wide {
+        tails.push(levels.words.clone());
     }
+    tails.push(format!("{lead}all {word} dB"));
+    tails.push(format!("{lead}all {word}"));
+    tails
+}
+
+/// What the strip is made of at one step of shortening.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// The tail's index in [`total_texts`], or none.
+    tail: Option<usize>,
+    units: bool,
+    space_word: bool,
+}
+
+/// The strip's line: the stops, then the longest tail that leaves the whole line within `width`.
+/// The steps: shorter tails, the stops' units off, the Space word off, no total.
+fn strip_line(
+    app: &App,
+    wide: bool,
+    (width, narrow): (usize, bool),
+    styles: (Style, Style),
+) -> (Line<'static>, Vec<(usize, usize, Stage)>) {
+    let tails = total_texts(app, wide);
+    let mut steps: Vec<Fit> = Vec::new();
+    for at in 0..tails.len() {
+        steps.push(Fit {
+            tail: Some(at),
+            units: wide,
+            space_word: !narrow,
+        });
+    }
+    for space_word in [!narrow, false] {
+        if let Some(last) = tails.len().checked_sub(1) {
+            steps.push(Fit {
+                tail: Some(last),
+                units: false,
+                space_word,
+            });
+        }
+    }
+    steps.push(Fit {
+        tail: None,
+        units: false,
+        space_word: false,
+    });
+    let mut built = None;
+    for step in steps {
+        let line = lay_out(
+            app,
+            wide,
+            step.tail.map(|at| tails[at].as_str()),
+            (step.units, step.space_word),
+            styles,
+        );
+        let fits = widgets::text::cells(&line.0.to_string()) <= width;
+        built = Some(line);
+        if fits {
+            break;
+        }
+    }
+    built.unwrap_or_default()
+}
+
+/// The strip laid out at one step: its line and where each stop sits.
+fn lay_out(
+    app: &App,
+    wide: bool,
+    total: Option<&str>,
+    (units, space_word): (bool, bool),
+    styles: (Style, Style),
+) -> (Line<'static>, Vec<(usize, usize, Stage)>) {
+    let open = app.open_stage();
+    let on_strip = matches!(app.tone.row, ToneRow::Strip(_));
+    let sep = match wide {
+        true => SEP_WIDE,
+        false => SEP,
+    };
+    let (dim, _) = styles;
+    let plain = Style::default();
+    let mut spans = vec![Span::raw(" ")];
+    let mut col = 1usize;
+    let mut spots: Vec<(usize, usize, Stage)> = Vec::new();
+    for (at, stage) in app.stages().into_iter().enumerate() {
+        if at > 0 {
+            spans.push(Span::styled(sep, dim));
+            col += widgets::text::cells(sep);
+        }
+        let text = stop_text(app, stage, (wide, !space_word, units));
+        let width = widgets::text::cells(&text);
+        // The open stop is reversed: bold and boxed in the selected role while the keys are on
+        // the strip, plain reverse video while they are in its panel.
+        let style = match (stage == open, on_strip) {
+            (true, true) => styles.1,
+            (true, false) => plain.add_modifier(Modifier::REVERSED),
+            (false, _) => plain,
+        };
+        spots.push((col, width, stage));
+        spans.push(Span::styled(text, style));
+        col += width;
+    }
+    if let Some(total) = total {
+        spans.push(Span::styled(sep, dim));
+        spans.push(Span::styled(total.to_string(), dim));
+    }
+    (Line::from(spans), spots)
 }
 
 /// Draw the strip into `area` (one row) and push its stops' hits.
@@ -141,41 +261,9 @@ pub(super) fn draw_strip(
     hits: &mut HitMap,
 ) {
     let wide = Tier::of(frame.area()).wide;
-    let open = app.open_stage();
-    let on_strip = matches!(app.tone.row, ToneRow::Strip(_));
-    let sep = match wide {
-        true => SEP_WIDE,
-        false => SEP,
-    };
-    let dim = theme.style(Role::Dim);
-    let plain = Style::default();
-    let mut spans = vec![Span::raw(" ")];
-    let mut col = 1usize;
-    let mut spots: Vec<(usize, usize, Stage)> = Vec::new();
-    for (at, stage) in app.stages().into_iter().enumerate() {
-        if at > 0 {
-            spans.push(Span::styled(sep, dim));
-            col += widgets::text::cells(sep);
-        }
-        let text = stop_text(app, stage, wide);
-        let width = widgets::text::cells(&text);
-        // The open stop is reversed: bold and boxed in the selected role while the keys are on the
-        // strip, plain reverse video while they are in its panel.
-        let style = match (stage == open, on_strip) {
-            (true, true) => theme.style(Role::Selected),
-            (true, false) => plain.add_modifier(Modifier::REVERSED),
-            (false, _) => plain,
-        };
-        spots.push((col, width, stage));
-        spans.push(Span::styled(text, style));
-        col += width;
-    }
-    let total = total_text(app, wide);
-    if !total.is_empty() {
-        spans.push(Span::styled(sep, dim));
-        spans.push(Span::styled(total, dim));
-    }
-    let line = Line::from(spans);
+    let narrow = frame.area().width < NARROW_STRIP;
+    let styles = (theme.style(Role::Dim), theme.style(Role::Selected));
+    let (line, spots) = strip_line(app, wide, (usize::from(area.width), narrow), styles);
     frame.render_widget(Paragraph::new(line), area);
     for (at, width, stage) in spots {
         let cell = Rect {
@@ -190,7 +278,7 @@ pub(super) fn draw_strip(
 
 /// The keys a panel lists on its bottom border, `droppable` ones last: they go first where the
 /// line is too long.
-fn keys_line(core: &[&str], droppable: &[&str], room: usize) -> String {
+pub(super) fn keys_line(core: &[&str], droppable: &[&str], room: usize) -> String {
     let mut all: Vec<&str> = core.to_vec();
     let mut extra: Vec<&str> = droppable.to_vec();
     loop {
@@ -237,6 +325,7 @@ pub(super) fn draw_panel(
         Stage::Eq => eq_titles(app, inner, wide),
         Stage::Loudness => loudness_titles(wide),
         Stage::Space => space_titles(app, wide),
+        Stage::Tube => super::tube::tube_titles(app, inner, wide),
         Stage::Bypass => (
             "Bypass".to_string(),
             String::new(),
@@ -258,6 +347,7 @@ pub(super) fn draw_panel(
         Stage::Eq => draw_points(frame, inner, app, (theme, tier), hits),
         Stage::Loudness => draw_loudness(frame, inner, app, theme, wide, hits),
         Stage::Space => draw_space(frame, inner, app, (theme, tier), hits),
+        Stage::Tube => super::tube::draw_tube(frame, inner, app, (theme, tier), hits),
         Stage::Bypass => draw_bypass(frame, inner, app, theme, wide, hits),
     }
 }
@@ -429,7 +519,7 @@ fn draw_points(
 }
 
 /// Pad `label` to the label column; a label as wide as the column keeps two blanks after it.
-fn label_text(label: &str) -> String {
+pub(super) fn label_text(label: &str) -> String {
     match widgets::text::cells(label) {
         n if n >= LABEL => format!("{label}  "),
         _ => format!("{label:<LABEL$}"),
@@ -438,7 +528,7 @@ fn label_text(label: &str) -> String {
 
 /// The rows of a panel, drawn one under the other from the top of `inner`, each with the hit of
 /// the row as a whole under the hits of its parts.
-fn put_rows(frame: &mut Frame, inner: Rect, rows: Vec<Row>, hits: &mut HitMap) {
+pub(super) fn put_rows(frame: &mut Frame, inner: Rect, rows: Vec<Row>, hits: &mut HitMap) {
     for (at, (line, spots, hit)) in rows.into_iter().enumerate() {
         let y = inner.y + u16::try_from(at).unwrap_or(0);
         if y >= inner.bottom() {
@@ -469,7 +559,12 @@ fn put_rows(frame: &mut Frame, inner: Rect, rows: Vec<Row>, hits: &mut HitMap) {
 }
 
 /// A row with the cursor and the label (`head` where focused), whose value the caller adds.
-fn start(app: &App, theme: &Theme, row: ToneRow, label: &str) -> (Built, bool, [Style; 3]) {
+pub(super) fn start(
+    app: &App,
+    theme: &Theme,
+    row: ToneRow,
+    label: &str,
+) -> (Built, bool, [Style; 3]) {
     let focused = app.tone.row == row;
     let (head, lit, other) = switch::styles(theme, Style::default(), focused);
     let mut built = Built::new();
@@ -486,7 +581,7 @@ fn start(app: &App, theme: &Theme, row: ToneRow, label: &str) -> (Built, bool, [
 }
 
 /// `‹ value ›` with a click on each arrow and on the value.
-fn stepped(
+pub(super) fn stepped(
     built: &mut Built,
     theme: &Theme,
     value: &str,
@@ -500,21 +595,26 @@ fn stepped(
 }
 
 /// The edit line's text: `[37] %  Enter writes · Esc cancels`, or why the last key was refused.
-fn edit_text(line: &crate::tui::app::XfLine) -> String {
+pub(super) fn edit_text(line: &crate::tui::app::XfLine) -> String {
     let tail = match &line.refusal {
         Some(why) => why.clone(),
         None => "Enter writes \u{b7} Esc cancels".to_string(),
     };
-    format!("[{}] {}  {tail}", line.text, line.row.unit())
+    let unit = line.row.unit();
+    match (line.row, unit.is_empty()) {
+        (LineRow::Tube(TubeRow::Tubes), _) => format!("no. [{}]  {tail}", line.text),
+        (_, true) => format!("[{}]  {tail}", line.text),
+        _ => format!("[{}] {unit}  {tail}", line.text),
+    }
 }
 
 /// The open edit line for `row`, if there is one.
-fn line_of(app: &App, row: LineRow) -> Option<&crate::tui::app::XfLine> {
+pub(super) fn line_of(app: &App, row: LineRow) -> Option<&crate::tui::app::XfLine> {
     app.tone.xf_line.as_ref().filter(|line| line.row == row)
 }
 
 /// A row that says one thing, dim, as the panels' `Now` and `Level` rows do.
-fn fact_row(app: &App, theme: &Theme, label: &str, text: &str, width: usize) -> Row {
+pub(super) fn fact_row(app: &App, theme: &Theme, label: &str, text: &str, width: usize) -> Row {
     let mut built = Built::new();
     built.put(label_text(label), theme.style(Role::Dim), None);
     built.put(
@@ -1008,16 +1108,23 @@ fn speakers_rows(
 }
 
 /// What the bypass holds or would turn off, in words: `EQ Bass · Loudness 60 % · Space virtual
-/// speakers`.
+/// speakers · Tube`.
 fn stages_words(eq: &EqView, held: Option<&svolder_host::eq::HeldStages>) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let (has_eq, has_ld, has_xf, has_sp) = match held {
-        Some(held) => (held.eq, held.loudness, held.crossfeed, held.speakers),
+    let (has_eq, has_ld, has_xf, has_sp, has_tube) = match held {
+        Some(held) => (
+            held.eq,
+            held.loudness,
+            held.crossfeed,
+            held.speakers,
+            held.tube,
+        ),
         None => (
             eq.on,
             eq.loudness.as_ref().is_some_and(|view| view.on),
             eq.crossfeed.as_ref().is_some_and(|view| view.on),
             eq.speakers.as_ref().is_some_and(|view| view.on),
+            eq.tube.on,
         ),
     };
     if has_eq {
@@ -1036,6 +1143,9 @@ fn stages_words(eq: &EqView, held: Option<&svolder_host::eq::HeldStages>) -> Str
         parts.push("Space virtual speakers".to_string());
     } else if has_xf {
         parts.push("Space crossfeed".to_string());
+    }
+    if has_tube {
+        parts.push(Stage::Tube.label().to_string());
     }
     match parts.is_empty() {
         true => "nothing".to_string(),

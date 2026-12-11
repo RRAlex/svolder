@@ -9,7 +9,7 @@ use svolder_profiles::tone::apo::SourceFilter;
 use super::control::{EqView, kind_word};
 use super::crossfeed::held;
 use super::points::Points;
-use super::{CrossfeedSettings, CrossfeedView, LoudnessSettings};
+use super::{CrossfeedSettings, CrossfeedView, LoudnessSettings, TubeSettings};
 
 /// How far two values may differ and still be the same setting: the files and the wire keep
 /// every number as it was set, so only a rounding on the way may separate them.
@@ -38,6 +38,11 @@ pub struct ComputerPart {
     pub speakers_on: bool,
     /// The id of the virtual-speakers set, kept while they are off.
     pub speakers: Option<String>,
+    /// Whether the tube stage plays.
+    pub tube_on: bool,
+    /// The tube stage's settings (every voicing's knobs, the load, the imperfections), kept while
+    /// it is off; `None` says nothing of the tube: a recall leaves it as it is, on or off.
+    pub tube: Option<TubeSettings>,
 }
 
 impl ComputerPart {
@@ -51,6 +56,7 @@ impl ComputerPart {
             && self.crossfeed_matches(view)
             && self.speakers_match(view)
             && self.loudness_matches(view)
+            && self.tube_matches(view)
     }
 
     fn eq_matches(&self, view: &EqView) -> bool {
@@ -112,6 +118,21 @@ impl ComputerPart {
                 .speakers
                 .as_ref()
                 .is_some_and(|speakers| speakers.set == self.speakers)
+    }
+
+    /// A part that holds no tube settings says nothing of the tube. Otherwise the stage's on
+    /// switch and, while it is on, the voicing that plays, its knobs, the load, the
+    /// imperfections and whether the drive follows the volume.
+    fn tube_matches(&self, view: &EqView) -> bool {
+        let Some(settings) = &self.tube else {
+            return true;
+        };
+        if self.tube_on != view.tube.on {
+            return false;
+        }
+        !self.tube_on
+            || (settings.ports(true) == view.tube.settings.ports(true)
+                && settings.drive_follows_volume == view.tube.settings.drive_follows_volume)
     }
 
     fn loudness_matches(&self, view: &EqView) -> bool {

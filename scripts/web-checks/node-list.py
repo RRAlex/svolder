@@ -34,7 +34,7 @@ HELPERS = {
     'voidgarden-rig': "the recorded and hand-made frames, for Void Garden's feed harnesses",
 }
 # voidgarden_*.py files that are no check: the shared helpers and the stills/shots tools.
-VG_HELPERS = {'voidgarden_base', 'voidgarden_measure', 'voidgarden_shots', 'voidgarden_land_stills'}
+VG_HELPERS = {'voidgarden_base', 'voidgarden_measure', 'voidgarden_shots', 'voidgarden_readme', 'voidgarden_land_stills'}
 # The words of a `browser_checks=( ... )` list, and what follows its closing `)` on that line.
 BROWSER = re.compile(r'^\s*browser_checks=\((.*?)\)([^\n]*)', re.S | re.M)
 # The list is the words between `for name in` and `; do` of the loop that fills `node_entries`.

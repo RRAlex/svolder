@@ -17,6 +17,8 @@ pub struct EqPaths {
     pub unit_dir: PathBuf,
     /// Where the autostart entry goes.
     pub autostart_dir: PathBuf,
+    /// Where the tube stage's plugin file is written.
+    pub plugins_dir: PathBuf,
     /// The process manager's pid file, `None` where the private runtime directory cannot be
     /// used.
     pub pid_file: Option<PathBuf>,

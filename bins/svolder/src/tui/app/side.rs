@@ -276,12 +276,21 @@ impl App {
             }
             self.tone.xf_note = note;
         }
+        // The tube stage's note, likewise.
+        let note = self.tube().and_then(|view| view.note.clone());
+        if note != self.tone.tube_note {
+            if let Some(why) = note.clone() {
+                self.notify(why);
+            }
+            self.tone.tube_note = note;
+        }
         self.note_speakers_view();
         self.unfold_focus();
         // A stage the view no longer has gives the keys back to the mode row.
         let gone = match self.tone.row {
             ToneRow::Ld(_) => !self.ld_shown(),
             ToneRow::Bypass => self.bypass_view().is_none(),
+            ToneRow::Tube(_) => !self.tube_shown(),
             ToneRow::Strip(stage) => !self.stages().contains(&stage),
             _ => false,
         };
@@ -408,7 +417,8 @@ impl App {
                 | ToneRow::Crossfeed(_)
                 | ToneRow::Ld(_)
                 | ToneRow::Strip(_)
-                | ToneRow::Bypass,
+                | ToneRow::Bypass
+                | ToneRow::Tube(_),
             ) => ToneRow::Band,
             (_, row) => row,
         };

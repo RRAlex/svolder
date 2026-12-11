@@ -56,6 +56,8 @@ fn eq_part(filters: Vec<SourceFilter>, preamp_db: f64) -> ComputerPart {
         crossfeed: None,
         speakers_on: false,
         speakers: None,
+        tube_on: false,
+        tube: None,
     }
 }
 

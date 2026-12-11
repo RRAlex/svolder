@@ -26,6 +26,8 @@ mod path;
 mod row;
 mod sample;
 mod setup;
+mod tube_change;
+mod tube_words;
 mod views;
 
 pub use eq_op::run_eq_op;
@@ -39,4 +41,13 @@ pub use path::{
 pub use row::{EndToEnd, PathRow, RowHop, RowLabel, RowWord, Tone, path_row};
 pub(crate) use sample::khz;
 pub use setup::{SETUP_LIMIT, SetupCheck, SetupLine, SetupOutcome, SetupSummary, setup_check};
+pub use tube_change::{
+    TUBE_PRESET_WORDS, TUBE_VOICING_WORDS, check_tube_knob, tube_front_knob_names, tube_knob,
+    tube_knob_names, tube_op, tube_preset, tube_type_index, tube_type_label, tube_type_name,
+    tube_type_words, tube_voicing, tube_voicing_label, tube_voicing_word,
+};
+pub use tube_words::{
+    TUBE_KNOB_WORDS, TubeKnobWords, TubePlaces, tube_imperfections_words, tube_knob_words,
+    tube_load_presets, tube_preset_label, tube_voicing_preset_label, tube_voicing_presets,
+};
 pub use views::{CaptureKind, CaptureView, FrameView, HostView, HostVolume, PlayingView};

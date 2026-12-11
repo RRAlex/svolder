@@ -41,6 +41,9 @@
 //!   listed says so, as the links of a playing stream follow the chain's sink.
 //! - The command line applies in the order the real one does: the config is written, the old
 //!   node is stopped, the new one is started, 300 ms pass, then the state file is written.
+//! - The tube node, when a config holds it, plays up to `RESERVE_DB` over its input while its `on`
+//!   port is up (a flat gain at the worst case, last in the chain after the speakers); a new node
+//!   starts it off (the config writes `on` 0), a change of rate keeps whatever the node was given.
 //! - The loudness stage's two sections per channel are in every config, as the identity; a change
 //!   of rate, a rebuild and a restart put them back to it, as they do the slots. The computer's
 //!   volume and mute are the world's: a look reads them with the node, and a write made through
@@ -63,7 +66,9 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use svolder_profiles::tone::apo::{self, Correction, FilterKind, SourceFilter};
 
-use super::control::{CrossfeedEdit, Edit, EqControl, Keep, LoudnessEdit};
+use super::control::{
+    CrossfeedEdit, Edit, EqControl, Keep, LoudnessEdit, TUBE_LEFT_OFF, TUBE_LEFT_ON,
+};
 use super::crossfeed::{CrossfeedSettings, Model as CrossfeedModel};
 use super::live::{LiveNode, NodeKey, SLOTS, crossfeed_params, loudness_params};
 use super::loudness;
@@ -73,8 +78,10 @@ use super::manage::{
 };
 use super::scene::ComputerPart;
 use super::session::{Link, Session};
+use super::tube::{TubeOp, TubeSettings};
 use super::{HostEqState, Manager, Route};
 use crate::route::SinkLevel;
+use svolder_tube::params::Voicing;
 
 /// The sink's rates a sequence moves among: those of DACs up to 384 kHz.
 const RATES: [u32; 8] = [
@@ -124,6 +131,10 @@ const SETS: [&str; 2] = ["set-a", "set-b"];
 /// The gain of each of a set's four paths (an impulse each): a set is scaled so that its worst
 /// case, the two paths into one ear in phase, is -0.1 dB, as the catalogue's are.
 const SET_PATH_GAIN: f64 = 0.494_276_547_328_469_4;
+
+/// The level of each of the lab's sets, in dB: what the controller gives back on the first line
+/// that carries the preamp onto a node.
+const SET_LEVEL_DB: f64 = -6.9;
 
 /// The ports of a `bq_raw`, in the order the config lists them.
 const PORTS: [&str; 6] = ["b0", "b1", "b2", "a0", "a1", "a2"];
@@ -193,6 +204,8 @@ struct Conf {
     /// The loudness stage's ports, as `ld1:b0` (the same on both channels); empty in a config
     /// that has none (a test's own), which the node holds as the identity.
     ld: Vec<(String, f64)>,
+    /// The config holds the tube node (off).
+    tube: bool,
 }
 
 /// `text`'s number after `key`.
@@ -209,6 +222,7 @@ fn parse_conf(text: &str) -> Conf {
         slots: vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; SLOTS],
         stage: Vec::new(),
         ld: Vec::new(),
+        tube: text.contains("type = ladspa name = tube "),
     };
     for node in text.split("{ type = builtin").skip(1) {
         let name = node
@@ -294,7 +308,20 @@ impl Node {
             let name = format!("{channel}pre:Mult");
             node.ports.insert(name.clone(), held_value(&name, conf.pre));
         }
+        node.load_tube();
         node
+    }
+
+    /// The tube node, when the config has it, starts off: a graph built from its config has every
+    /// control at the config's value (a real graph lists all of them), and the config writes `on`
+    /// as 0.
+    fn load_tube(&mut self) {
+        if self.started_from.tube {
+            for index in 0..svolder_tube::ports::CONTROL_INS {
+                let name = format!("tube:{}", svolder_tube::ports::control(index).name);
+                self.ports.insert(name, 0.0);
+            }
+        }
     }
 
     /// Every slot and every port of the stages (crossfeed, loudness) takes the config's values
@@ -454,9 +481,10 @@ struct World {
     /// preset load or apply, a scene recall, a stage or the EQ turned on, and the lines that
     /// follow them (see [`exempts`]).
     rise_ok_until_ms: u64,
-    /// The node a line has landed on (its id and serial): the first line a node takes that turns
-    /// the speakers' mixers wet gives back what the config's dry mixers play over the wet ones
-    /// (the config's preamp is lower by the set's level), a dip and a rise the rule leaves out.
+    /// The node the first line carrying the preamp has landed on (its id and serial): that line,
+    /// when it turns the speakers' mixers wet, gives back what the config's dry mixers play over
+    /// the wet ones (the config's preamp is lower by the set's level): a dip, and a rise that
+    /// [`level_step`] caps at the set's level plus [`LEVEL_RISE_DB`].
     first_line_of: Option<(u32, u64)>,
 }
 
@@ -477,20 +505,37 @@ fn level_of(node: &Node) -> f64 {
 }
 
 /// The rule that the level never rises by more than [`LEVEL_RISE_DB`] between two states of one
-/// node. `last` holds the level seen before; a node that is another one starts afresh.
+/// node. `last` holds the level seen before; a node that is another one starts afresh. `exempt`
+/// lets any rise through. `first_line` marks the first line that carries the preamp onto the node
+/// while it turns the speakers' mixers wet: it gives back the set's level, so a rise of at most
+/// the set's level plus [`LEVEL_RISE_DB`] passes and a bigger one is a jump.
 fn level_step(
     last: &mut Option<(u32, u64, f64)>,
     node: &Node,
     exempt: bool,
+    first_line: bool,
     at: &str,
 ) -> Option<String> {
     let now = level_of(node);
     let before = last.replace((node.id, node.serial, now));
     let (id, serial, was) = before?;
-    ((id, serial) == (node.id, node.serial) && !exempt && now - was > LEVEL_RISE_DB).then(|| {
+    if (id, serial) != (node.id, node.serial) || exempt {
+        return None;
+    }
+    let rise = now - was;
+    if first_line {
+        let allowed = SET_LEVEL_DB.abs() + LEVEL_RISE_DB;
+        return (rise > allowed).then(|| {
+            format!(
+                "node {id} jumps {rise:+.3} dB in the level it plays at ({was:+.3} to {now:+.3} dB) {at}: the first line that carries the preamp may raise it by the set's level {:.1} dB plus {LEVEL_RISE_DB:.2} dB, and went {:.3} dB over",
+                SET_LEVEL_DB.abs(),
+                rise - allowed
+            )
+        });
+    }
+    (rise > LEVEL_RISE_DB).then(|| {
         format!(
-            "node {id} jumps {:+.3} dB in the level it plays at ({was:+.3} to {now:+.3} dB) {at}",
-            now - was
+            "node {id} jumps {rise:+.3} dB in the level it plays at ({was:+.3} to {now:+.3} dB) {at}"
         )
     })
 }
@@ -517,6 +562,8 @@ fn exempts(event: &Event) -> bool {
         Event::Crossfeed { on, .. } => *on != Some(false),
         Event::Speakers { on, .. } => *on != Some(false),
         Event::Bypass(on) => !*on,
+        // The tube's events too: its headroom is paid before the switch-on, so none lifts the
+        // level.
         _ => false,
     }
 }
@@ -682,6 +729,7 @@ impl World {
     /// What `Host::apply` does up to the start of the chain: the checks, the preamp and the
     /// config it will write. `rate_hz` is what the caller knows of the sink's rate.
     fn stage_apply(mut request: ApplyRequest) -> Result<(HostEqState, Conf), EqFailure> {
+        put_plugin(&mut request);
         let held = checked_request(&mut request, Manager::Child)?;
         let text = conf_text(
             &held,
@@ -714,6 +762,9 @@ impl World {
                 .as_ref()
                 .map(|speakers| speakers.id.clone()),
             crossfeed_loaded: None,
+            tube: request.tube.as_ref().map(|conf| conf.settings),
+            tube_on: false,
+            tube_loaded: request.tube.is_some(),
             loudness: None,
             bypass: None,
         };
@@ -764,7 +815,13 @@ impl World {
         let repair = lands && std::mem::take(&mut self.repair_owed);
         self.repair_owed |= !lands;
         let rate = self.sink_rate;
+        // The first line that carries the preamp: a line without it (the tube's switch, the
+        // crossfeed's bypass) leaves the config's dry mixers where they are, so it is not the
+        // first.
         let first_line = lands
+            && params
+                .iter()
+                .any(|(name, _)| port_kind(name) == PORT_PREAMP)
             && self.node.as_ref().is_some_and(|node| {
                 node.id == id
                     && self.first_line_of.replace((node.id, node.serial))
@@ -806,15 +863,13 @@ impl World {
                             && let Some(jump) = level_step(
                                 &mut self.level_last,
                                 node,
-                                self.clock_ms < self.rise_ok_until_ms
-                                    || repair
-                                    || (first_line
-                                        && params.iter().any(|(n, v)| {
-                                            port_kind(n) == PORT_SPEAKERS
-                                                && (n.ends_with(":Gain 2")
-                                                    || n.ends_with(":Gain 3"))
-                                                && *v > 0.0
-                                        })),
+                                self.clock_ms < self.rise_ok_until_ms || repair,
+                                first_line
+                                    && params.iter().any(|(n, v)| {
+                                        port_kind(n) == PORT_SPEAKERS
+                                            && (n.ends_with(":Gain 2") || n.ends_with(":Gain 3"))
+                                            && *v > 0.0
+                                    }),
                                 &format!("part way through a line, after {name}"),
                             )
                         {
@@ -881,11 +936,15 @@ thread_local! {
     static SCENE_ASKED: Cell<usize> = const { Cell::new(0) };
 }
 
+/// The name of the tube node's `on` port, the one port of the node the model tracks.
+const TUBE_ON: &str = "tube:on";
+
 const PORT_PREAMP: u8 = 0;
 const PORT_SLOT: u8 = 1;
 const PORT_LOUDNESS: u8 = 2;
 const PORT_STAGE: u8 = 3;
 const PORT_SPEAKERS: u8 = 4;
+const PORT_TUBE: u8 = 5;
 
 /// The kind of the port `name` (`lpre:Mult`, `l01:b0`, `lld1:b0`, `ldir:b0`, `lvs:Gain 1`).
 fn port_kind(name: &str) -> u8 {
@@ -893,8 +952,46 @@ fn port_kind(name: &str) -> u8 {
         Some("pr") => PORT_PREAMP,
         Some("ld") => PORT_LOUDNESS,
         Some("vs") => PORT_SPEAKERS,
+        Some("ub") => PORT_TUBE,
         Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => PORT_SLOT,
         _ => PORT_STAGE,
+    }
+}
+
+/// The part the model holds a recall to once the controller took it, `None` when the recall said
+/// a stage it turned on was turned off again (a chain that restarted under it): it said so, so it
+/// is not held to the part. A recall that left the tube stage off or on says so in a note that
+/// starts with [`TUBE_LEFT_OFF`] or [`TUBE_LEFT_ON`] and is held to the part with `tube_on` false
+/// or true. A sink rate the controller has not looked at yet (`rate_unlooked`) turns the tube off
+/// at the look (a new rate builds the graph again with the node off), so a part that turns it on
+/// is held to the rule with the stage off there.
+pub(crate) fn held_part(
+    part: &ComputerPart,
+    notes: &[String],
+    rate_unlooked: bool,
+) -> Option<ComputerPart> {
+    let mut held = part.clone();
+    if rate_unlooked {
+        held.tube_on = false;
+    }
+    for note in notes {
+        if note.starts_with(TUBE_LEFT_OFF) {
+            held.tube_on = false;
+        } else if note.starts_with(TUBE_LEFT_ON) {
+            held.tube_on = true;
+        } else if note.contains("turned off") {
+            return None;
+        }
+    }
+    Some(held)
+}
+
+/// The most the tube stage adds to what passes, in dB: the stage is modelled as a flat gain of at
+/// most the reserve (its worst case) while it plays, and nothing while it is in bypass or absent.
+fn tube_db(node: &Node) -> f64 {
+    match node.ports.get(TUBE_ON) {
+        Some(on) if *on > 0.5 => f64::from(svolder_tube::presets::RESERVE_DB),
+        _ => 0.0,
     }
 }
 
@@ -911,10 +1008,11 @@ fn boundary_over(node: &Node, rate: u32) -> Option<(f64, String)> {
             let peak = PEAKS.with_borrow_mut(|peaks| peaks.of(&sets, rate));
             let stage = StageGains.of(&stage_values(node, channel), rate);
             let speakers = speakers_db(node, channel);
+            let tube = tube_db(node);
             (
-                peak + stage + speakers + pre_db,
+                peak + stage + speakers + tube + pre_db,
                 format!(
-                    "on {channel}: the slots and the loudness peak {peak:+.3} dB, the crossfeed stage adds up to {stage:+.3} dB and the speakers {speakers:+.3} dB under a preamp of {pre_db:+.3} dB"
+                    "on {channel}: the slots and the loudness peak {peak:+.3} dB, the crossfeed stage adds up to {stage:+.3} dB, the speakers {speakers:+.3} dB and the tube {tube:+.3} dB under a preamp of {pre_db:+.3} dB"
                 ),
             )
         })
@@ -922,6 +1020,14 @@ fn boundary_over(node: &Node, rate: u32) -> Option<(f64, String)> {
             if next.0 > worst.0 { next } else { worst }
         });
     (worst.0 > TOLERANCE_DB).then_some(worst)
+}
+
+/// The plugin file a config that holds the tube node names: the model writes none, and the node
+/// is in the config only when its file was written.
+fn put_plugin(request: &mut ApplyRequest) {
+    if let Some(conf) = request.tube.as_mut() {
+        conf.path = Some(PathBuf::from("/lab/svolder-tube.so"));
+    }
 }
 
 /// The controller's `Chain` over the world.
@@ -940,7 +1046,9 @@ impl Chain for ModelChain {
         }
         let (mut state, conf) = World::stage_apply(request)?;
         // The loudness's settings stay across an apply, as the real host keeps them.
-        state.loudness = world.state().and_then(|previous| previous.loudness);
+        let previous = world.state();
+        state.loudness = previous.as_ref().and_then(|previous| previous.loudness);
+        state.tube = state.tube.or(previous.and_then(|previous| previous.tube));
         if world.fail_start > 0 {
             // The old chain is stopped and the new one does not start.
             world.fail_start -= 1;
@@ -976,7 +1084,8 @@ impl Chain for ModelChain {
         }
     }
 
-    async fn keep_conf(&self, request: ApplyRequest) -> Result<(), EqFailure> {
+    async fn keep_conf(&self, mut request: ApplyRequest) -> Result<(), EqFailure> {
+        put_plugin(&mut request);
         let mut world = world(&self.world);
         if world.fail_keep > 0 {
             world.fail_keep -= 1;
@@ -1090,6 +1199,7 @@ impl Link for ModelLink {
         self.level = Some(SinkLevel {
             linear: world.volume,
             muted: world.muted,
+            node: 1.0,
         });
         let found = world.listed().map(|node| LiveNode {
             id: node.id,
@@ -1449,6 +1559,13 @@ pub enum Event {
     Scene(Box<ComputerPart>),
     /// The bypass goes on or off: every stage off as one change, or brought back.
     Bypass(bool),
+    /// A hand changes the tube stage: on or off, the voicing at that index of the four, and
+    /// whether the drive follows the volume, in this order.
+    Tube {
+        on: Option<bool>,
+        voicing: Option<u8>,
+        follow: Option<bool>,
+    },
 }
 
 fn filter(rng: &mut Rng, hand: bool) -> SourceFilter {
@@ -1634,10 +1751,59 @@ pub fn generate_loudness(seed: u64, len: usize) -> Vec<Event> {
         .collect()
 }
 
+/// The tube profile: the stage's hand (on, off, a voicing of the four, the drive following the
+/// volume) among the EQ, the stages, the volume, the bypass, rate changes, node restarts and
+/// takeovers, with the chain playing. Its own stream of numbers, so no other profile's seeds move.
+pub fn generate_tube(seed: u64, len: usize) -> Vec<Event> {
+    let mut rng = Rng::new(seed ^ 0x7B3E_0A0A_7075_6265);
+    let mut events = vec![Event::Toggle(rng.chance(70)), Event::Playing(true)];
+    events.extend((0..len).map(|_| match rng.below(100) {
+        0..=33 => Event::Tube {
+            on: rng.chance(50).then(|| rng.chance(65)),
+            voicing: rng.chance(40).then(|| rng.below(4) as u8),
+            follow: rng.chance(15).then(|| rng.chance(50)),
+        },
+        34..=45 => Event::Ticks(1 + rng.below(30) as u32),
+        46..=52 => Event::Volume {
+            pct: rng.range(0.0, 100.0),
+            daemon: rng.chance(60),
+        },
+        53..=57 => Event::Crossfeed {
+            on: Some(rng.chance(50)),
+            model: rng.chance(40).then(|| rng.below(4) as usize),
+            amount_pct: None,
+            delay_ms: None,
+            done: true,
+        },
+        58..=62 => Event::Speakers {
+            on: Some(rng.chance(50)),
+            set: rng.chance(50).then(|| rng.below(2) as usize),
+        },
+        63..=68 => Event::Toggle(rng.chance(50)),
+        69..=73 => Event::Bypass(rng.chance(55)),
+        74..=77 => Event::Loudness {
+            on: Some(rng.chance(50)),
+            strength_pct: None,
+            reference_pct: None,
+            reference_now: false,
+            done: true,
+        },
+        78..=81 => Event::Rate(rng.pick(&HIGH_RATES)),
+        82..=84 => Event::NodeRestart,
+        85..=86 => Event::SlotRevert,
+        87..=88 => Event::DaemonRestart,
+        _ => {
+            let roll = rng.below(100);
+            event_for(&mut rng, roll)
+        }
+    }));
+    events
+}
+
 /// The part a scene recall draws: the EQ on or off with a curve, loudness on or off with a
 /// strength and reference, crossfeed on or off with a model, the virtual speakers on or off with
 /// a set (never both stages on at once: a part that asks for both is refused, which the unit
-/// tests hold).
+/// tests hold), the tube stage on, off or unsaid with a voicing.
 fn scene_part(rng: &mut Rng) -> ComputerPart {
     let (filters, preamp_db) = curve(rng);
     let crossfeed_on = rng.chance(35);
@@ -1655,6 +1821,14 @@ fn scene_part(rng: &mut Rng) -> ComputerPart {
         settings
     });
     let speakers = (speakers_on || rng.chance(40)).then(|| SETS[rng.below(2) as usize].to_string());
+    // The tube stage in about one part in five, its voicing and drive option drawn; a part that
+    // holds no tube settings says nothing of the stage.
+    let tube_on = rng.chance(20);
+    let tube = (tube_on || rng.chance(50)).then(|| TubeSettings {
+        voicing: Voicing::from_index(rng.below(4) as u32),
+        drive_follows_volume: rng.chance(30),
+        ..TubeSettings::default()
+    });
     ComputerPart {
         eq_on: rng.chance(70),
         name: "Scene".to_string(),
@@ -1666,6 +1840,8 @@ fn scene_part(rng: &mut Rng) -> ComputerPart {
         crossfeed,
         speakers_on,
         speakers,
+        tube_on: tube_on && tube.is_some(),
+        tube,
     }
 }
 
@@ -1955,7 +2131,7 @@ fn put_sets(path: &std::path::Path) {
             taps: 64,
             taps_ms: 64.0 / 48.0,
             angles: None,
-            loudness_db: -6.9,
+            loudness_db: SET_LEVEL_DB,
             scale_db: -3.0,
             worst_gain_db: -0.1,
             cut: false,
@@ -2111,6 +2287,7 @@ impl Lab {
                         &mut world.level_last,
                         &node,
                         exempt,
+                        false,
                         "after an event or a tick",
                     );
                     world.node = Some(node);
@@ -2131,6 +2308,7 @@ impl Lab {
                     ['l', 'r'].map(|channel| stage_values(node, channel)),
                     ['l', 'r'].map(|channel| speakers_db(node, channel)),
                     ['l', 'r'].map(|channel| loudness_sets(node, channel)),
+                    tube_db(node),
                 )
             });
             (broken, played)
@@ -2144,7 +2322,7 @@ impl Lab {
         if let Some(broken) = broken {
             return fail(broken);
         }
-        let Some((channels, rate, id, stages, speakers, loudness)) = played else {
+        let Some((channels, rate, id, stages, speakers, loudness, tube)) = played else {
             return Ok(());
         };
         for ((((channel, (sets, pre_db)), stage), speakers), loudness) in ['l', 'r']
@@ -2170,10 +2348,10 @@ impl Lab {
             }
             let peak = self.peaks.of(sets, rate);
             let stage = self.stages.of(stage, rate);
-            if peak + stage + speakers + pre_db > TOLERANCE_DB {
+            if peak + stage + speakers + tube + pre_db > TOLERANCE_DB {
                 return fail(format!(
-                    "node {id} plays {:+.3} dB over unity at {rate} Hz on {channel}: the slots peak {peak:+.3} dB, the crossfeed stage adds up to {stage:+.3} dB and the speakers {speakers:+.3} dB under a preamp of {pre_db:+.3} dB",
-                    peak + stage + speakers + pre_db
+                    "node {id} plays {:+.3} dB over unity at {rate} Hz on {channel}: the slots peak {peak:+.3} dB, the crossfeed stage adds up to {stage:+.3} dB, the speakers {speakers:+.3} dB and the tube {tube:+.3} dB under a preamp of {pre_db:+.3} dB",
+                    peak + stage + speakers + tube + pre_db
                 ));
             }
         }
@@ -2259,6 +2437,19 @@ impl Lab {
         Ok(())
     }
 
+    /// Whether `event` is the tube's switch-on while the virtual speakers play: its rebuild starts
+    /// from a config whose preamp is cut by the set's level, which the first line gives back with
+    /// the mixers, as a speakers switch-on does (the lab's sets carry a catalogue level the model's
+    /// level does not count).
+    fn gives_speakers_back(&self, event: &Event) -> bool {
+        matches!(event, Event::Tube { on: Some(true), .. })
+            && self
+                .control
+                .view()
+                .speakers
+                .is_some_and(|speakers| speakers.on)
+    }
+
     /// Run `event`, and the liveness rules once the world has been quiet long enough.
     async fn run(&mut self, event: &Event) -> Result<(), Failure> {
         // Anything but time going by may change what a recall set.
@@ -2266,7 +2457,7 @@ impl Lab {
         if !matches!(event, Event::Ticks(_) | Event::Reload) {
             self.scene = None;
         }
-        self.exempt_event = exempts(event);
+        self.exempt_event = exempts(event) || self.gives_speakers_back(event);
         if self.exempt_event {
             world(&self.shared).rise_ok_until_ms = u64::MAX;
         }
@@ -2337,14 +2528,29 @@ impl Lab {
                 what,
             })
         };
-        if !part.matches(&view) {
+        // A rate the controller had not looked at yet may change after the recall: the look at it
+        // turns the tube stage off, with a note that says so, so the part is not held to the
+        // stage's `on` there.
+        let mut shown = part.clone();
+        if part.tube_on
+            && !view.tube.on
+            && view
+                .tube
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("sample rate changed"))
+        {
+            shown.tube_on = false;
+        }
+        if !shown.matches(&view) {
             return fail(format!(
-                "the recalled part is not what the controller shows: {} (the part says the EQ {}, crossfeed {}, speakers {}, loudness {:?}; the view the EQ {}, crossfeed {}, speakers {}, loudness {})",
+                "the recalled part is not what the controller shows: {} (the part says the EQ {}, crossfeed {}, speakers {}, loudness {:?}, tube {}; the view the EQ {}, crossfeed {}, speakers {}, loudness {}, tube {})",
                 describe(&Event::Scene(Box::new(part.clone()))),
                 if part.eq_on { "on" } else { "off" },
                 if part.crossfeed_on { "on" } else { "off" },
                 if part.speakers_on { "on" } else { "off" },
                 part.loudness.map(|ld| ld.on),
+                if part.tube_on { "on" } else { "off" },
                 if view.on { "on" } else { "off" },
                 if view.crossfeed.as_ref().is_some_and(|xf| xf.on) {
                     "on"
@@ -2357,6 +2563,7 @@ impl Lab {
                     "off"
                 },
                 view.loudness.as_ref().map(|ld| ld.on).unwrap_or(false),
+                if view.tube.on { "on" } else { "off" },
             ));
         }
         if let (true, Some(mix)) = (view.live, mix)
@@ -2761,6 +2968,7 @@ impl Lab {
                     crossfeed: None,
                     speakers: None,
                     identity: None,
+                    tube: None,
                 };
                 // The daemon is not blocked by the command line: it ticks in the wait.
                 let staged = World::stage_apply(request);
@@ -2795,6 +3003,8 @@ impl Lab {
                 }
                 world.sink_rate = *rate;
                 if let Some(node) = world.node.as_mut() {
+                    // The tube node keeps the controls it was given across the rebuild: only
+                    // the controller's `on 0` turns the stage off.
                     node.load_slots();
                 }
             }
@@ -2878,15 +3088,12 @@ impl Lab {
                     .await;
             }
             Event::Scene(part) => {
-                // A recall that says a stage it turned on was turned off again (a chain that
-                // restarted under it) is not held to the rule: it said so.
-                if let Ok(recalled) = self.control.recall((**part).clone()).await
-                    && !recalled
-                        .notes
-                        .iter()
-                        .any(|note| note.contains("turned off"))
-                {
-                    self.scene = Some((**part).clone());
+                if let Ok(recalled) = self.control.recall((**part).clone()).await {
+                    let (sink_rate, looked_rate) = {
+                        let world = world(&self.shared);
+                        (world.sink_rate, world.looked_rate)
+                    };
+                    self.scene = held_part(part, &recalled.notes, sink_rate != looked_rate);
                 }
             }
             Event::Takeover { lost } => {
@@ -2900,6 +3107,30 @@ impl Lab {
             Event::DaemonRestart => self.daemon_restart()?,
             Event::Bypass(on) => {
                 let _ = self.control.bypass(*on).await;
+            }
+            Event::Tube {
+                on,
+                voicing,
+                follow,
+            } => {
+                if let Some(index) = voicing {
+                    let voicing = Voicing::from_index(u32::from(*index));
+                    let _ = self.control.tube(TubeOp::Voicing(voicing)).await;
+                }
+                if let Some(follow) = follow {
+                    let mut settings = self.control.view().tube.settings;
+                    settings.drive_follows_volume = *follow;
+                    let _ = self.control.tube(TubeOp::Set(settings)).await;
+                }
+                match on {
+                    Some(true) => {
+                        let _ = self.control.tube(TubeOp::On).await;
+                    }
+                    Some(false) => {
+                        let _ = self.control.tube(TubeOp::Off).await;
+                    }
+                    None => {}
+                }
             }
         }
         self.check()
@@ -3020,6 +3251,13 @@ pub fn sequence_of_climb(seed: u64) -> (u32, Vec<Event>) {
     (start_rate(seed), generate_climb(seed, len))
 }
 
+/// The events of `seed` from the tube profile ([`generate_tube`]), as the lab runs them.
+pub fn sequence_of_tube(seed: u64) -> (u32, Vec<Event>) {
+    let mut rng = Rng::new(seed ^ 0x7B3E_5E50_0A0A_1234);
+    let len = 20 + rng.below(50) as usize;
+    (start_rate(seed), generate_tube(seed, len))
+}
+
 /// `events` with as many removed as still fail the same way: chunks first, then one by one.
 pub fn shrink(rate: u32, events: &[Event]) -> Vec<Event> {
     let mut events = events.to_vec();
@@ -3101,7 +3339,7 @@ fn describe(event: &Event) -> String {
         ),
         Event::Add(filter) => format!("Add {}", word(filter)),
         Event::Scene(part) => format!(
-            "Scene eq {} preamp {:+.1} [{}] loudness {:?} crossfeed {} {:?} speakers {} {:?}",
+            "Scene eq {} preamp {:+.1} [{}] loudness {:?} crossfeed {} {:?} speakers {} {:?} tube {} {:?}",
             if part.eq_on { "on" } else { "off" },
             part.preamp_db,
             words(&part.filters),
@@ -3110,6 +3348,8 @@ fn describe(event: &Event) -> String {
             part.crossfeed.as_ref().map(|settings| settings.model),
             if part.speakers_on { "on" } else { "off" },
             part.speakers,
+            if part.tube_on { "on" } else { "off" },
+            part.tube.map(|settings| settings.voicing),
         ),
         other => format!("{other:?}"),
     }
@@ -3172,6 +3412,11 @@ pub fn run_scene_seeds(first: u64, runs: u64, ids: Ids) -> Vec<String> {
 /// [`run_seeds`] on the climb profile ([`generate_climb`]).
 pub fn run_climb_seeds(first: u64, runs: u64, ids: Ids) -> Vec<String> {
     run_block(first, runs, sequence_of_climb, ids)
+}
+
+/// [`run_seeds`] on the tube profile ([`generate_tube`]).
+pub fn run_tube_seeds(first: u64, runs: u64, ids: Ids) -> Vec<String> {
+    run_block(first, runs, sequence_of_tube, ids)
 }
 
 fn run_block(

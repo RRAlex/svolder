@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use svolder_host::eq::ComputerPart;
+use svolder_host::eq::{ComputerPart, TubeSettings};
 use svolder_profiles::scene::DevicePart;
 use svolder_profiles::tone::preset::{CUSTOM, NameRefusal, Preset, checked_name, same_name};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
@@ -223,26 +223,70 @@ fn computer_table(part: &ComputerPart) -> Table {
     if let Some(set) = &part.speakers {
         table.insert("speakers", Item::Value(Value::from(set.as_str())));
     }
+    if let Some(tube) = &part.tube {
+        table.insert("tube_on", Item::Value(Value::from(part.tube_on)));
+        table.insert("tube", Item::Table(tube_table(tube)));
+    }
+    table
+}
+
+/// The tube's settings as the `[scene.computer.tube]` table, each of its sub-tables a table of
+/// its own with one key to a line.
+fn tube_table(tube: &TubeSettings) -> Table {
+    let text = toml::to_string(tube).expect("plain settings serialise to TOML");
+    let parsed = text
+        .parse::<DocumentMut>()
+        .expect("what the TOML writer wrote parses");
+    let mut table = sub_table();
+    for (key, item) in parsed.as_table().iter() {
+        match item {
+            Item::Value(found) => {
+                let mut found = found.clone();
+                found.decor_mut().clear();
+                table.insert(key, Item::Value(found));
+            }
+            Item::Table(sub) => {
+                let mut leaf = sub_table();
+                for (name, value) in sub.iter() {
+                    if let Item::Value(found) = value {
+                        let mut found = found.clone();
+                        found.decor_mut().clear();
+                        leaf.insert(name, Item::Value(found));
+                    }
+                }
+                table.insert(key, Item::Table(leaf));
+            }
+            _ => {}
+        }
+    }
     table
 }
 
 /// `value` as an inline table of every key its serde form has, in that order: the settings are
-/// plain scalars, which the reader reads back with the same serde, and a key added to them
-/// later is written without a change here.
+/// scalars and tables of scalars, which the reader reads back with the same serde, and a key
+/// added to them later is written without a change here.
 fn inline_of<T: serde::Serialize>(value: &T) -> Value {
     let text = toml::to_string(value).expect("plain settings serialise to TOML");
     let parsed = text
         .parse::<DocumentMut>()
         .expect("what the TOML writer wrote parses");
+    Value::InlineTable(inline_of_table(parsed.as_table()))
+}
+
+/// A table as an inline one, its sub-tables inline too.
+fn inline_of_table(table: &Table) -> InlineTable {
     let mut inline = InlineTable::new();
-    for (key, item) in parsed.iter() {
-        if let Item::Value(found) = item {
-            let mut found = found.clone();
-            found.decor_mut().clear();
-            inline.insert(key, found);
-        }
+    for (key, item) in table.iter() {
+        let found = match item {
+            Item::Value(found) => found.clone(),
+            Item::Table(sub) => Value::InlineTable(inline_of_table(sub)),
+            _ => continue,
+        };
+        let mut found = found;
+        found.decor_mut().clear();
+        inline.insert(key, found);
     }
-    Value::InlineTable(inline)
+    inline
 }
 
 /// One device's part as a `[[scene.device]]` block, its tone as the `[scene.device.tone]` table

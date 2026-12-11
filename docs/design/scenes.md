@@ -37,11 +37,13 @@ costs nothing.
 
 **The computer part** (one per scene; `ComputerPart` in `crates/svolder-host/src/eq/scene.rs`): the
 EQ on or off with its curve as the controller keeps it (name, origin, the stated preamp and the
-filters), loudness (on, strength, reference), crossfeed (on, with its model, preset and numbers) and
-virtual speakers (on, with the set). The chain's slots, route, manager and target are not sound
-and stay the chain's. The stated preamp is the one the curve asks for, saved even while the level is
-held down for a playing stream. The EQ's own word `custom` names a hand-made curve (lower case, the
-`CUSTOM` constant); anything a user reads shows it as `Custom`.
+filters), loudness (on, strength, reference), crossfeed (on, with its model, preset and numbers),
+virtual speakers (on, with the set) and the tube stage (on, with the whole of its settings: the
+voicing, every voicing's own knobs, the load, the imperfections and the drive option). The chain's
+slots, route, manager and target are not sound and stay the chain's. The stated preamp is the one
+the curve asks for, saved even while the level is held down for a playing stream. The EQ's own word
+`custom` names a hand-made curve (lower case, the `CUSTOM` constant); anything a user reads shows it
+as `Custom`.
 
 **A device part** (one per device connected at save, keyed by unit id; `DevicePart` in
 `crates/svolder-profiles/src/scene.rs`):
@@ -78,7 +80,9 @@ As `[[scene]]` blocks in `config.toml`, beside `[[preset]]`, written by the daem
 `Config::{add,update,rename,remove}_scene` under the file's lock with the comments and other blocks
 kept, and through `edit_then_reload`, so the snapshot, the MQTT client's select options and every
 front end follow the reload. The shape is `[[scene]]` with `name`, then `[scene.computer]` (the EQ's
-`filter` array as a preset's inline array, `loudness` and `crossfeed` inline tables, `speakers`),
+`filter` array as a preset's inline array, `loudness` and `crossfeed` inline tables, `speakers`,
+and for a part that holds tube settings `tube_on` and the `[scene.computer.tube]` table, the state
+file's `[tube]` table with its sub-tables as tables of their own),
 and `[[scene.device]]` with `udid`, `name`, `controls` and `raw_bands` as `{ key, step }` lists and
 `[scene.device.tone]` with the preset's `mode`, `loudness` and `band` array. A key repeated in one
 part, or a tone with raw bands, is refused at load. A scene is the user's own library, not something
@@ -124,6 +128,14 @@ every stage's settings are set together and then there is at most one apply, or 
   stage plays; loudness is cut-only. A crossfeed or speakers-only scene (the EQ off) recalled over
   a hotter chain while a stream plays keeps the held level until the next apply, as turning the EQ
   off does.
+- The tube stage is put back last. Its settings go in with the other stages' (checked against the
+  plugin's ranges first, a value outside them refuses the whole part); a recall that turns the stage
+  on adds the node to the chain it builds when the chain has none yet (the first switch-on path), so
+  no second apply follows, and a recall that turns it off sends the node its off line. A stage that
+  cannot start (the plugin does not load) leaves the rest of the recall in place and says so in the
+  notes, as a manual switch-on does, and a chain that ran for it alone goes again. A scene saved
+  before the stage existed holds no tube settings and leaves the stage as it is, on or off: no key
+  means "unchanged", never "off".
 - Crossfeed and virtual speakers on together are refused. A part the controller cannot take (a
   speakers set that is not fetched, a legacy chain) is refused whole, in words, before anything
   changes. "No filter left hanging" holds: a recall that turns everything off removes the chain, and
@@ -170,14 +182,16 @@ or is refused when no point holds its slot, as after a preset load.
 A scene matches when every part that counts agrees: a device's tone (`matches`) and each held
 control's raw step for a device that is present, and the computer part, compared on what is heard
 (the EQ's points and its stated preamp while it is on, each stage's settings only while it is on;
+for the tube the playing voicing's knobs, the load, the imperfections and the drive option, and
+nothing for a part that holds no tube settings;
 `ComputerPart::matches` against `EqView`, which carries `stated_preamp_db` for it). A part of a
 device that is not connected is not counted, and a scene with no part that counts is never on.
 
 The scenes are ranked: the recalled one first, then the file's order. The first that matches is on.
 `known` is false only while an unread scene ranks above the first match, or while nothing matches
 and one is unread; then `on` is absent and a front end shows "reading..." and never "none".
-Crossfeed and the speakers never stay on across a restart, so a scene with either on reads "no
-scene" after a daemon restart until recalled.
+Crossfeed, the speakers and the tube stage never stay on across a restart, so a scene with any of
+them on reads "no scene" after a daemon restart until recalled.
 
 ## The daemon
 

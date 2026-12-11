@@ -81,15 +81,17 @@ export function gainWords(text) {
 }
 
 /** The words after the EQ line's name, each `{ text, stage?, kind? }` (a `stage` is a word that opens the Sound
- * popup at its tab): the Space stage with its level while it plays, then the total in dB, or the daemon's own words
+ * popup at its tab): the Space stage with its level while it plays, the Tube stage with its level while it is held, then the total in dB, or the daemon's own words
  * while the chain is a pass-through, climbing or untouched (`pass-through −7.6 dB until the music pauses`); empty where the
  * host sent no words for the chain. `levels` is the core's `computer.levelsOf`. */
 function levelWords(levels) {
   if (!levels?.words) return [];
   const space = levels.stages.find((s) => s.key === 'space');
+  const tube = levels.stages.find((s) => s.key === 'tube');
   const total = levels.passthrough || levels.untouched || levels.climbTo !== null ? levels.words : `${levels.totalText} ${HUD.defaultUnit}`;
   return [
     ...(space?.on ? [{ text: `${HUD.space} ${space.text}`, stage: 'space', kind: space.kind }] : []),
+    ...(tube ? [{ text: `${HUD.tube} ${tube.text}`, stage: 'tube' }] : []),
     { text: total },
   ];
 }

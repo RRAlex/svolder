@@ -1064,11 +1064,93 @@ and `flat` (the chain was applied only for crossfeed), and `crossfeed_loaded`, t
 running chain's own configuration holds, if any (it holds one only when a live update failed).
 After a crash or a restart the next start reads them and takes the stage out of the chain, or
 removes the chain, so nothing stays on; until then the level pays for that stage. Settings you
-change while the EQ was never applied and no state file exists (the crossfeed's settings, the
-chosen speakers set and the loudness's settings) are kept in `~/.local/state/svolder/host-eq-settings.toml`
-until a chain is applied, and read back at the next start. That file holds only those settings: no
-curve, target or route, and starting from it applies nothing and turns nothing on (loudness comes
-back off). The first state file carries the same settings and takes the file's place.
+change while the EQ was never applied and no state file exists (the crossfeed's settings, the chosen
+speakers set, the loudness's settings and the tube's) are kept in
+`~/.local/state/svolder/host-eq-settings.toml` until a chain is applied, and read back at the next
+start. That file holds only those settings: no curve, target or route, and starting from it applies
+nothing and turns nothing on (loudness comes back off). The first state file carries the same
+settings and takes the file's place.
+
+## Tube stage
+
+The tube stage adds the colour of a tube output stage to what the computer plays: a few low
+harmonics, a little compression that follows the music, and the way a tube amp's output impedance
+meets a headphone's. It sits last in the computer's chain, after the EQ, the loudness, the crossfeed
+and the virtual speakers, and it is off until you turn it on. A user who never does has no tube node
+in the chain and no added delay. It works from [`svolder host tube`](cli.md#host-tube) and from the
+other surfaces that change the same one setting, kept by the daemon: the web page and the terminal
+screen, an assistant over [MCP](mcp.md) (`set_host_tube`), and [Home Assistant](mqtt.md) (a
+switch, a voicing select and a drive number on the computer's device, and a Tube module on the
+chain card).
+
+### Voicings, tubes and presets
+
+- **Voicing** is the kind of output stage: `otl` (output-transformerless), `hybrid`, `set`
+  (single-ended triode) or `push-pull`. Each voicing keeps its own knobs, so changing voicing and
+  back keeps what you tuned.
+- **Presets** put a starting point in place: `modern-otl` and `classic-otl` (OTL voicings), and the
+  loads `300-dynamic`, `32-dynamic` and `planar`, which set the headphone the stage drives.
+- **Roll** gives the current voicing a new tube number: the number is the seed of the small
+  differences between tubes (mismatch, drift), so the same number always sounds the same.
+
+### The knobs and their ranges
+
+| Knob | Range | What it is |
+|---|---|---|
+| `amount` | -20 to 30 dB | how hard the tube is driven; 0 is the voicing as measured |
+| `even` | 0 to 100 | the share of even harmonics |
+| `warmth` | 0 to 100 | the top softening |
+| `sag` | 0 to 100 | how far the supply gives way under load |
+| `zout` | the voicing's own: OTL 25 to 120, Hybrid 0.1 to 1, SET 16 to 38, Push-pull 2 to 16 ohm | the source's output impedance |
+| `tube` | 0 to 2 | which tube of the voicing (0 is the stock one) |
+| `number` | 0 to 65535 | the tube number |
+| `zload`, `res_hz`, `peak` | 4 to 1000 ohm, 20 to 200 Hz, 1 to 3 | the headphone's rating, resonance and peak impedance (the load) |
+| `grid`, `heat`, `mismatch`, `drift`, `noise` | 0 to 100 | the imperfections, in percent of the realistic figure; `noise` is 0 by default |
+| `t_sag_att`, `t_sag_rel`, `t_grid`, `t_heat`, `t_bias` | 0 to 1000 ms, 0 to 10000 ms, 0 to 10000 ms, 0 to 600 s, -1 to 1 | raw constants for tuning; 0 is the voicing's own. The command line and the state file take them; the screens do not show them |
+
+In the state file the `[tube]` table keeps `voicing`, `drive_follows_volume`, the sub-tables `load`
+(`zload`, `res_hz`, `peak`) and `imperfections` (`grid`, `heat`, `mismatch`, `drift`, `noise`), and
+one sub-table per voicing (`otl`, `hybrid`, `set`, `push_pull`) with `tube`, `amount`, `even`,
+`warmth`, `sag`, `zout`, `number` and the five `t_` constants: the names in the table above, in the
+same units. A key it does not list is not used, and the daemon says so in its log at start and
+at each re-read of the changed file, naming the key and the file; the same key in a scene is
+refused.
+
+A value outside its range is refused with the range, never held to it silently. The **bloom** is the
+level change in dB between the load at its peak impedance and at its rated one; the **reserve** is
+how far under unity the chain plays while the node is in it, so the colour never clips.
+**Drive follows volume** (off by default) lets the colour follow the computer's volume as well as
+the music's level, for those who turn the computer's volume rather than an amp's knob.
+
+The stage keeps its peaks under the chain's ceiling at any Amount, but a high Amount lifts quiet
+passages against loud ones: a -60 dBFS passage can rise by more than 6 dB beyond a -12 dBFS one.
+An assistant over MCP therefore asks you first when a change leaves the stage on with a rise over
+6 dB that is also more than 0.5 dB above what plays now; your own hands (the command line, the
+screens, Home Assistant) never ask.
+
+### On, off, and the chain
+
+Turning it on loads the stage into the running chain once (that adds the node) and then switches it
+without a click or a level jump. If the plugin cannot load, the chain plays without it and the note
+says why. A change of sample rate, of output or a restart of the chain that svolder did not ask for
+turns the stage off with its settings kept; svolder's own rebuilds keep it on. Stopping the daemon
+turns it off first. The bypass turns it off with the other stages and brings it back with them.
+
+Once the node is in the chain it stays there while the chain is loaded, with the stage turned off as
+well: the chain keeps the 4.5 dB reserve and the node's delay (117 samples at 44.1 kHz, 71 at 48
+kHz) until the computer's EQ is turned off. With the EQ off and the tube alone, turning the tube off
+removes the chain and the node; while a stream plays, a pass-through keeps them until about 3
+seconds with no play. The first switch-on rebuilds the chain once to add the node, so a player that
+is playing may pause briefly; later switches are live.
+
+### The saved state
+
+The state file of the computer EQ (`~/.local/state/svolder/host-eq.toml`) keeps the settings under
+`tube` (the voicing by its number from 0 to 3, then a table for the load, one for the imperfections
+and one of knobs for each voicing), and the flags `tube_on` (the stage was last on) and
+`tube_loaded` (the running chain's configuration holds the node). A table or value that is missing
+is the stock one; a value that is not a number in its range is replaced by the stock one with a
+warning, which `svolder host tube` prints as a note.
 
 ## Virtual speakers
 

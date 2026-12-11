@@ -185,7 +185,7 @@ fn a_controller_without_crossfeed_announces_none_and_topics_of_lists_every_entit
             &EqView::default()
         )
         .len(),
-        4
+        7
     );
     for commands in [true, false] {
         let eq = EqView {
@@ -196,11 +196,15 @@ fn a_controller_without_crossfeed_announces_none_and_topics_of_lists_every_entit
             levels: Some(levels(0.0, 0.0, 0.0)),
             ..Default::default()
         };
-        let announced: Vec<String> = entries_of(&desk(), "svolder", "homeassistant", commands, &eq)
-            .into_iter()
-            .map(|e| e.topic)
-            .collect();
-        assert_eq!(topics_of(&desk(), "homeassistant", commands), announced);
+        let mut announced: Vec<String> =
+            entries_of(&desk(), "svolder", "homeassistant", commands, &eq)
+                .into_iter()
+                .map(|e| e.topic)
+                .collect();
+        let mut listed = topics_of(&desk(), "homeassistant", commands);
+        announced.sort();
+        listed.sort();
+        assert_eq!(listed, announced);
     }
     assert!(topics_of(&desk(), "", true).is_empty());
 }
@@ -496,7 +500,7 @@ fn the_loudness_entities_are_a_switch_and_a_number_with_the_views_ranges() {
     };
     let eq = eq_with_loudness(Some(view));
     let all = entries_of(&desk(), "svolder", "homeassistant", true, &eq);
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 9);
     assert_eq!(
         all[2].topic,
         "homeassistant/switch/svolder_computer_reframe/computer_loudness/config"
@@ -573,7 +577,7 @@ fn a_view_without_loudness_announces_none_and_an_empty_prefix_nothing() {
             &eq_with_loudness(None)
         )
         .len(),
-        4
+        7
     );
     assert!(
         entries_of(

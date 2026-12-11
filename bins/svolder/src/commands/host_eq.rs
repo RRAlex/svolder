@@ -50,6 +50,7 @@ pub(crate) async fn run(g: &Globals<'_>, command: HostCommand) -> ExitCode {
         HostCommand::Crossfeed { json, command } => {
             super::host_crossfeed::run(g, json, command).await
         }
+        HostCommand::Tube { json, command } => super::host_tube::run(g, json, command).await,
         HostCommand::Loudness { json, command } => {
             super::host_loudness::run(g, json, command).await
         }

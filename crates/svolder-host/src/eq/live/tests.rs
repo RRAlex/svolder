@@ -1046,3 +1046,31 @@ fn the_speakers_mixers_gains_are_read_back_from_a_dump() {
     assert_eq!(node.params["lvs:Gain 2"], 1.0);
     assert_eq!(node.params["rvs:Gain 3"], 1.0);
 }
+
+// A real PipeWire lists the tube's toggle port `on` as a bool in the node's Props.
+#[test]
+fn the_tubes_toggle_port_reads_as_a_number_when_pipewire_dumps_it_as_a_bool() {
+    let mut pairs = Vec::new();
+    for i in 0..CONTROL_INS {
+        pairs.push(serde_json::json!(format!(
+            "tube:{}",
+            ports::control(i).name
+        )));
+        pairs.push(if i == 0 {
+            serde_json::json!(true)
+        } else {
+            serde_json::json!(0.5)
+        });
+    }
+    let dump = serde_json::json!([{
+        "id": 7,
+        "type": "PipeWire:Interface:Node",
+        "info": {
+            "props": { "node.name": "svolder_eq", "media.class": "Audio/Sink" },
+            "params": { "Props": [{ "params": pairs }] }
+        }
+    }]);
+    let node = props_of(&dump.to_string()).unwrap();
+    assert_eq!(node.params["tube:on"], 1.0);
+    assert!(node.has_tube_controls());
+}

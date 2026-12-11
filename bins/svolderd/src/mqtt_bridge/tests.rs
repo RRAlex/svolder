@@ -14,6 +14,7 @@ use svolder_profiles::{EqMode, tone::preset};
 use svolder_proto::Value;
 
 mod ha_fixtures;
+mod tube;
 
 /// A broker in this process and a client that watches it, for the tests that look at what the
 /// bridge's client sends rather than at what the task holds.
@@ -1422,6 +1423,7 @@ struct RecordingSwitch {
     loudnesses: std::sync::Mutex<Vec<LoudnessCall>>,
     calls: std::sync::Mutex<Vec<bool>>,
     bypasses: std::sync::Mutex<Vec<bool>>,
+    tubes: std::sync::Mutex<Vec<svolder_ipc::TubeChange>>,
     crossfeeds: std::sync::Mutex<Vec<CrossfeedCall>>,
     speakers: std::sync::Mutex<Vec<SpeakersCall>>,
     answer: Result<(), String>,
@@ -1449,12 +1451,26 @@ impl crate::host::EqSwitch for RecordingSwitch {
     }
 
     async fn loudness(&self, on: Option<bool>, strength_pct: Option<f64>) -> Result<(), String> {
+        if strength_pct == Some(1.0) {
+            // A strength of 1 takes its time: the write is still running when the next is asked.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         self.loudnesses.lock().unwrap().push((on, strength_pct));
         self.answer.clone()
     }
 
     async fn bypass(&self, on: bool) -> Result<(), String> {
         self.bypasses.lock().unwrap().push(on);
+        self.answer.clone()
+    }
+
+    async fn tube(&self, change: svolder_ipc::TubeChange) -> Result<(), String> {
+        if matches!(&change, svolder_ipc::TubeChange::Knobs { values } if values.get("amount") == Some(&1.0))
+        {
+            // An amount of 1 takes its time: the write is still running when the next is asked.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        self.tubes.lock().unwrap().push(change);
         self.answer.clone()
     }
 }
@@ -1508,6 +1524,7 @@ async fn with_computer_at(
         loudnesses: std::sync::Mutex::new(Vec::new()),
         calls: std::sync::Mutex::new(Vec::new()),
         bypasses: std::sync::Mutex::new(Vec::new()),
+        tubes: std::sync::Mutex::new(Vec::new()),
         crossfeeds: std::sync::Mutex::new(Vec::new()),
         speakers: std::sync::Mutex::new(Vec::new()),
         answer,
@@ -1598,7 +1615,7 @@ async fn the_computer_publishes_its_state_and_preset_and_follows_the_view() {
     let published = task.computer.as_ref().unwrap();
     assert_eq!(published.state, Some(("ON", "Warm".to_string())));
     assert_eq!(published.available, Some(true));
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
 
     tx.send_replace(computer_view(true, Some("custom"), -3.0));
     task.changed("computer_reframe");
@@ -1616,7 +1633,7 @@ async fn the_computer_publishes_its_state_and_preset_and_follows_the_view() {
         Some(("OFF", String::new()))
     );
 
-    // Unavailable: the entities stay, offline.
+    // Unavailable: the EQ's entities stay, offline; the controller's own are not announced.
     let mut view = computer_view(false, None, 0.0);
     view.eq.as_mut().unwrap().unavailable = Some("computer controls unavailable: x".into());
     tx.send_replace(view);
@@ -1666,7 +1683,7 @@ async fn the_crossfeed_is_announced_and_its_states_follow_the_view() {
     .await;
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 6);
+    assert_eq!(published.configs.len(), 9);
     assert!(published.configs.contains_key(
         "homeassistant/select/svolder_computer_reframe/computer_crossfeed_preset/config"
     ));
@@ -1688,7 +1705,7 @@ async fn the_crossfeed_is_announced_and_its_states_follow_the_view() {
     task.changed("computer_reframe");
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     assert_eq!(published.crossfeed_state, None);
 }
 
@@ -1892,7 +1909,7 @@ async fn a_computer_not_yet_reported_is_not_swept_before_it_is() {
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
     assert!(published.swept);
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     let [switch, preset, binary, crossfeed] = left_over();
     let seen = watcher.collect(Duration::from_millis(700)).await;
     assert!(
@@ -2068,7 +2085,7 @@ async fn the_speakers_are_announced_and_their_states_follow_the_view() {
         with_computer(speakers_computer_view(true, Some("a")), Ok(())).await;
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 6);
+    assert_eq!(published.configs.len(), 9);
     assert!(published.configs.contains_key(
         "homeassistant/select/svolder_computer_reframe/computer_speakers_set/config"
     ));
@@ -2099,7 +2116,7 @@ async fn the_speakers_are_announced_and_their_states_follow_the_view() {
     task.changed("computer_reframe");
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     assert_eq!(published.speakers_state, None);
 }
 
@@ -2346,7 +2363,7 @@ async fn the_loudness_is_announced_and_its_states_follow_the_view() {
     let (mut task, tx, _switch) = with_computer(loudness_computer_view(true, 35.0), Ok(())).await;
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 6);
+    assert_eq!(published.configs.len(), 9);
     assert!(
         published
             .configs
@@ -2370,7 +2387,7 @@ async fn the_loudness_is_announced_and_its_states_follow_the_view() {
     task.changed("computer_reframe");
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     assert_eq!(published.loudness_state, None);
 }
 
@@ -2404,6 +2421,7 @@ async fn loudness_commands_reach_the_controller_as_one_change_each() {
         b"35",
         false,
     );
+    settle(&mut task).await;
     task.message(
         "svolder/computer_reframe/computer_loudness_strength/set",
         b" 37.0 ",
@@ -2422,6 +2440,22 @@ async fn loudness_commands_reach_the_controller_as_one_change_each() {
     // Nothing else of the computer was touched.
     assert!(computer_calls(&switch).is_empty());
     assert!(crossfeed_calls(&switch).is_empty());
+}
+
+#[tokio::test]
+async fn the_last_loudness_strength_asked_is_the_one_applied() {
+    let (mut task, _tx, switch) = with_computer(loudness_computer_view(true, 35.0), Ok(())).await;
+    let key = "svolder/computer_reframe/computer_loudness_strength/set";
+    task.message(key, b"1", false);
+    // The write of 1 is under way (it takes its time) when the next two are asked.
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    task.message(key, b"2", false);
+    task.message(key, b"3", false);
+    settle(&mut task).await;
+    let calls = loudness_calls(&switch);
+    assert_eq!(calls.last(), Some(&(None, Some(3.0))), "{calls:?}");
 }
 
 #[tokio::test]
@@ -2662,6 +2696,7 @@ async fn with_dac_computer_at(
         loudnesses: std::sync::Mutex::new(Vec::new()),
         calls: std::sync::Mutex::new(Vec::new()),
         bypasses: std::sync::Mutex::new(Vec::new()),
+        tubes: std::sync::Mutex::new(Vec::new()),
         crossfeeds: std::sync::Mutex::new(Vec::new()),
         speakers: std::sync::Mutex::new(Vec::new()),
         answer: Ok(()),
@@ -2716,7 +2751,7 @@ async fn an_untouched_path_to_the_dac_reads_untouched_with_a_config_that_is_off(
     );
     assert_eq!(attributes["lines"].as_array().unwrap().len(), 7);
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     assert!(
         published
             .configs
@@ -3535,7 +3570,7 @@ async fn the_bypass_and_levels_are_announced_and_their_states_follow_the_view() 
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
     // The EQ's two, the path's two, the bypass, the three levels.
-    assert_eq!(published.configs.len(), 8);
+    assert_eq!(published.configs.len(), 11);
     assert!(
         published
             .configs
@@ -3565,7 +3600,7 @@ async fn the_bypass_and_levels_are_announced_and_their_states_follow_the_view() 
     task.changed("computer_reframe");
     task.publish_computer();
     let published = task.computer.as_ref().unwrap();
-    assert_eq!(published.configs.len(), 4);
+    assert_eq!(published.configs.len(), 7);
     assert_eq!(
         (&published.bypass_state, &published.levels_state),
         (&None, &None)

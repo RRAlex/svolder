@@ -60,6 +60,8 @@ LICENCE = {'licence_1': 'SPDX-FileCopyrightText: 2026 the svolder authors',
            'licence_2': 'SPDX-License-Identifier: GPL-3.0-or-later'}
 # harness files that every browser check runs through
 HARNESS = (CHECKS + 'common.py',)
+# browser checks that draw files outside the web dir and the checks dir: the Home Assistant cards
+OUTSIDE = {'ha_cards.py': ('contrib/home-assistant/svolder/', 'contrib/home-assistant/svolder.js')}
 # files of the gate itself: no mapping vouches for them, the full gate does
 GATE = tuple(CHECKS + n for n in ('run-all.sh', 'fingerprint.py', 'gate_cache.sh', 'lockwait.sh',
                                   'gate_wait.sh'))
@@ -277,6 +279,9 @@ def touched(root, changed):
             for label in browser:
                 add(label, f)
         direct = [label for label, fs in files.items() if f in fs]
+        for label, script, kind in entries:
+            if kind == 'browser' and f.startswith(OUTSIDE.get(script, '\0')):
+                add(label, f)
         for label in direct:
             add(label, f)
         if f.startswith(WEB):
@@ -504,6 +509,12 @@ entries+=("solo-chromium|solo.py|" "pre|pre.py|")
     assert WEB + 'core/b.js' in scope and WEB + 'themes/nightdrive/n.js' not in scope \
         and WEB + 'themes/paper/style.css' in scope, scope  # style.css: no check loads it
     assert web_scope(root, 'nosuch-chromium') is None
+    # the Home Assistant cards and the entry file the page imports list the card check
+    _write(root, CHECKS + 'run-all.sh', 'browser_checks=(ha_cards)\n')
+    _write(root, CHECKS + 'ha_cards.py', 'import common\n')
+    for f in ('contrib/home-assistant/svolder/cards/chain.js', 'contrib/home-assistant/svolder.js'):
+        got = touched(root, [f])[0]
+        assert sorted(got) == ['ha_cards-chromium', 'ha_cards-firefox'], (f, got)
 
 
 def main(argv):

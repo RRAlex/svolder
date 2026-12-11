@@ -18,7 +18,7 @@ import {
 } from './computer-steps.js';
 import { holdTone } from './keep.js';
 import { REACH, grab } from '../../core/tone-drag.js';
-import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS } from '../../core/popups/listed.js';
+import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 
 /** Draws the parts whose swap waited (live.js's), given to [`installComputer`]. */
 let readWaiting = () => {};
@@ -34,6 +34,7 @@ const core = () => ember.core;
  * (no page), and Space is the virtual speakers' tab while they play, else the crossfeed's. */
 function soundPage(stage) {
   if (stage === 'loudness') return LOUDNESS;
+  if (stage === 'tube') return TUBE;
   if (stage !== 'space') return null;
   return core().computer.levelsOf(core().model.page())?.stages.find((s) => s.key === 'space')?.kind
     === 'speakers' ? SPEAKERS : CROSSFEED;

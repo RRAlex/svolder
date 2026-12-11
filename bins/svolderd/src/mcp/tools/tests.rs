@@ -33,6 +33,7 @@ mod presets;
 mod scenes;
 mod set_control;
 mod speakers;
+mod tube;
 
 /// What runs with the key of a read.
 type ReadHook = Box<dyn Fn(&str) + Send>;
@@ -76,6 +77,8 @@ struct Scripted {
     host: StdMutex<svolder_ipc::host::HostView>,
     host_sent: StdMutex<Vec<Request>>,
     host_error: StdMutex<Option<String>>,
+    // The words the tube stage's `On` is refused with, when set
+    tube_on_refusal: StdMutex<Option<String>>,
     /// The device a preset recall on the computer is refused for, unless it is confirmed.
     played_twice: StdMutex<Option<String>>,
     /// The events `events` hands out, once.
@@ -137,6 +140,7 @@ fn scripted_over(profile: Profile, readings: &[(&str, i64)]) -> Arc<Scripted> {
         host: StdMutex::new(svolder_ipc::host::HostView::default()),
         host_sent: StdMutex::new(Vec::new()),
         host_error: StdMutex::new(None),
+        tube_on_refusal: StdMutex::new(None),
         played_twice: StdMutex::new(None),
         events: StdMutex::new(None),
         on_read: StdMutex::new(None),
@@ -316,6 +320,33 @@ impl Fleet for Scripted {
                         {
                             xf.on = false;
                             xf.note = Some("crossfeed turned off: virtual speakers are on".into());
+                        }
+                    }
+                    // The controller's tube op, through the shared mapping
+                    Request::HostEq {
+                        op: HostEqOp::Tube { change },
+                    } => {
+                        use svolder_host::eq::tube::TubeOp;
+                        let eq = view.eq.get_or_insert_with(Default::default);
+                        let tube = &mut eq.tube;
+                        let op = match svolder_ipc::host::tube_op(change, &tube.settings) {
+                            Ok(op) => op,
+                            Err(refusal) => {
+                                return Response::error(CODE_LINK, refusal.to_string());
+                            }
+                        };
+                        match op {
+                            TubeOp::On => {
+                                if let Some(why) = self.tube_on_refusal.lock().unwrap().clone() {
+                                    return Response::error(CODE_LINK, why);
+                                }
+                                tube.on = true;
+                            }
+                            TubeOp::Off => tube.on = false,
+                            _ => match tube.settings.after(&op, 777) {
+                                Ok(settings) => tube.settings = settings,
+                                Err(why) => return Response::error(CODE_LINK, why.message),
+                            },
                         }
                     }
                     _ => {}

@@ -185,7 +185,8 @@ async fn the_bypass_turns_everything_off_in_one_change_and_off_brings_back_exact
             eq: true,
             loudness: true,
             crossfeed: false,
-            speakers: false
+            speakers: false,
+            tube: false,
         }
     );
     assert_eq!(removes(&chain), 1, "nothing plays: the chain goes once");
@@ -366,7 +367,8 @@ async fn the_held_set_is_saved_and_adopted_at_start() {
             eq: true,
             loudness: true,
             crossfeed: false,
-            speakers: false
+            speakers: false,
+            tube: false,
         })
     );
     let (again, _, _) = rig(Keep::File(dir.state()));
@@ -396,6 +398,9 @@ fn state_with(on: bool, loud: bool, held: crate::eq::HeldStages) -> HostEqState 
         crossfeed: None,
         crossfeed_on: false,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         flat: false,
         speakers: None,
         speakers_on: false,

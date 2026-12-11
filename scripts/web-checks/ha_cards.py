@@ -6,7 +6,9 @@ served from the worktree by a loopback server on a free port. Numbers, not pixel
   the_cards_fit_and_read          every card inside the width; text against its card: main >= 7, secondary >= 3
   touch_targets                   keys, chips, rows and band boxes are at least 30 px high
   faceplate_bands                 the input and preset chips are one column at 400 and two at 800; a dial
-  chain_columns                   the four modules are two across at 400, four at 800, all numbered
+  chain_columns                   the five modules (EQ, Loudness, Crossfeed, Speakers, Tube) are two across at 400, four at 800 (the
+                                  fifth under them) and five at 1000, all numbered; a card without the tube entities has four
+                                  modules that fill the row at 800 and 1000, with no empty column
   chain_bypass                    the chain card's line over the modules says the daemon's words ("plays −14.8 dB in all"); the Bypass key
                                   is one switch.turn_on and one turn_off per press; commands off it is disabled and writes nothing
   tone_mode_chips                 the EQ card's mode chips (flat, eq, loudness) sit above the plot, "eq" marked
@@ -88,8 +90,10 @@ FACE = """(() => { const root = document.getElementById('svolder-faceplate-card'
   return { groups, dial: r(root.querySelector('.dial')), keys: [...root.querySelectorAll('.key')].map(r),
     rows: root.querySelectorAll('.rw:not(.bal)').length, strip: !!root.querySelector('.strip') }; })()"""
 CHAIN = """(() => { const root = document.getElementById('svolder-chain-card').shadowRoot;
-  return [...root.querySelectorAll('.mod')].map((m) => { const b = m.getBoundingClientRect();
-    return { l: b.left, t: b.top, no: m.querySelector('.no').textContent }; }); })()"""
+  const row = root.querySelector('.mods').getBoundingClientRect();
+  return { row: { l: row.left, r: row.right }, mods: [...root.querySelectorAll('.mod')].map((m) => { const b = m.getBoundingClientRect();
+    return { l: b.left, r: b.right, t: b.top, no: m.querySelector('.no').textContent, name: m.querySelector('.nm').textContent,
+      selects: m.querySelectorAll('select').length, ranges: m.querySelectorAll('input[type=range]').length }; }) }; })()"""
 HEAD = """(() => { const root = document.getElementById('svolder-chain-card').shadowRoot;
   const k = root.querySelector('.head [data-bypass]'); if (!k) return null; const b = k.getBoundingClientRect();
   return { total: root.querySelector('.head .total').textContent, key: k.textContent, pressed: k.getAttribute('aria-pressed'),
@@ -180,10 +184,13 @@ for width in (400, 800):
             check(f'faceplate_bands: {tag}: input and preset chips {"stacked" if width == 400 else "side by side"}', ok, g)
             check('  the dial sits beside the keys and the readouts', f['dial']['w'] > 100 and f['keys'][0]['l'] > f['dial']['l'] + f['dial']['w'] - 2
                   and f['rows'] == 4 and f['strip'], f)
-            c = b.page(CHAIN)
+            c = b.page(CHAIN)['mods']
             across = len([x for x in c if abs(x['t'] - c[0]['t']) <= 2])
-            check(f'chain_columns: {tag}: {2 if width == 400 else 4} modules across, numbered 1 to 4',
-                  across == (2 if width == 400 else 4) and [x['no'] for x in c] == ['1', '2', '3', '4'], c)
+            check(f'chain_columns: {tag}: {2 if width == 400 else 4} modules across of the five, numbered 1 to 5',
+                  across == (2 if width == 400 else 4) and [x['no'] for x in c] == ['1', '2', '3', '4', '5']
+                  and [x['name'] for x in c] == ['EQ', 'Loudness', 'Crossfeed', 'Speakers', 'Tube'], c)
+            check(f'  {tag}: the Tube module holds a select and a slider, inside the card',
+                  c[4]['selects'] == 1 and c[4]['ranges'] == 1 and c[4]['r'] <= m['vw'] + 0.5, c[4])
             hd = b.page(HEAD)
             check(f'chain_bypass: {tag}: the total line and the Bypass key sit over the modules, inside the card',
                   hd is not None and hd['total'] == 'plays \u221214.8 dB in all' and hd['key'] == 'Bypass off'
@@ -224,6 +231,14 @@ for width in (400, 800):
           .map((e) => ({ fld: e.dataset.fld, value: e.value, sw: e.scrollWidth, cw: e.clientWidth })))()""")
         check(f'eq_fields: {width} px: 19497 Hz, -20.0 dB and Q 10.00 fit their fields (scrollWidth <= clientWidth)',
               [c['value'] for c in clip] == ['19497', '-20.0', '10.00'] and all(c['sw'] <= c['cw'] for c in clip), clip)
+        # the card without tube entities: four modules, no empty column at this width
+        load(b, 'dark', '&notube=1')
+        row = b.page(CHAIN)
+        c = row['mods']
+        across = len([x for x in c if abs(x['t'] - c[0]['t']) <= 2])
+        check(f'chain_columns: {width} px: a card without the tube entities has four modules, numbered 1 to 4, {2 if width == 400 else 4} across',
+              [x['no'] for x in c] == ['1', '2', '3', '4'] and across == (2 if width == 400 else 4), c)
+        check(f'  {width} px: the four modules fill the row (no empty column)', max(x['r'] for x in c) >= row['row']['r'] - 2, row)
         # one write per gesture, in dark at this width
         load(b, 'dark')
         dial = b.page("(() => { const r = document.getElementById('svolder-faceplate-card').shadowRoot.querySelector('.dial')"
@@ -310,6 +325,19 @@ for width in (400, 800):
             "document.getElementById('svolder-scenes-card').shadowRoot.querySelectorAll('.saver, button').length") == 0)
     finally:
         b.close()
+# a wide card: five modules across with the tube, four filling the row without it
+b = make((1000, 1400))
+try:
+    for extra, want in (('', 5), ('&notube=1', 4)):
+        load(b, 'dark', extra)
+        row = b.page(CHAIN)
+        c = row['mods']
+        across = len([x for x in c if abs(x['t'] - c[0]['t']) <= 2])
+        check(f'chain_columns: 1000 px{" without the tube" if extra else ""}: {want} modules across, numbered 1 to {want}, filling the row',
+              across == want and len(c) == want and [x['no'] for x in c] == [str(i) for i in range(1, want + 1)]
+              and max(x['r'] for x in c) >= row['row']['r'] - 2, row)
+finally:
+    b.close()
 server.shutdown()
 print(f'ha_cards.py {browser}: {passed} passed, {len(fails)} failed in {time.time() - t0:.0f} s')
 sys.exit(1 if fails else 0)

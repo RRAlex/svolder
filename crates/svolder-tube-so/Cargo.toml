@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "svolder-tube-so"
+description = "The tube stage's LADSPA plugin as bytes: builds the shim for the target and embeds it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dev-dependencies]
+# dlopen for the plugin's load test, SHA-256 for the hash check, the port table to check against.
+libc.workspace = true
+ring.workspace = true
+svolder-tube = { path = "../svolder-tube" }

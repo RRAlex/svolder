@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The LADSPA shim around the tube stage: a cdylib with no libc, built by svolder-tube-so's
+# build script. It sits outside the workspace (the root Cargo.toml excludes it) because a no_std
+# cdylib needs panic = "abort" and the workspace's dev profile unwinds.
+
+[package]
+name = "svolder-tube-ladspa"
+description = "The tube stage as a LADSPA plugin: no_std, no libc, one exported symbol"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/RRAlex/svolder"
+publish = false
+rust-version = "1.93"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+svolder-tube = { path = "../svolder-tube" }
+
+[workspace]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true

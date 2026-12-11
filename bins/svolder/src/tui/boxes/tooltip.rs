@@ -22,7 +22,7 @@ use svolder_host::Button;
 use svolder_profiles::{Control, ControlKind};
 
 use crate::format::READINGS_OLD;
-use crate::tui::app::{App, Ld, Pane, Screen, Xf};
+use crate::tui::app::{App, Ld, Pane, Screen, TubeRow, Xf};
 use crate::tui::host::HostRow;
 use crate::tui::keys;
 use crate::tui::mouse::{Hit, HitMap};
@@ -426,6 +426,16 @@ fn text(hit: Hit, app: &App) -> Option<Vec<String>> {
         Hit::Crossfeed(row) | Hit::CrossfeedStep(row, _) => {
             lines(&[row.label(), "← → steps · wheel too · Enter types a number"])
         }
+        Hit::Tube(TubeRow::On) | Hit::TubeStep(TubeRow::On, _) => {
+            lines(&["Tube", "← → or ␣ on/off · Enter opens the Tube panel · T"])
+        }
+        Hit::Tube(TubeRow::Load | TubeRow::Imperfections) => {
+            lines(&["Tube", "a click or Enter opens or closes the group"])
+        }
+        Hit::Tube(row) | Hit::TubeStep(row, _) => lines(&[
+            row.full_label(),
+            "← → steps · wheel too · Enter types a number",
+        ]),
         Hit::LdOn => lines(&[
             "Loudness",
             "a click turns it on or off · it follows the computer's volume",

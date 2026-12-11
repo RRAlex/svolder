@@ -85,6 +85,7 @@ variable needs `make docs-env`, which regenerates that file's table from the bui
 | `make web-checks` | before merging any change to the web page, and whenever a smoke file changed | node, both browsers, over an hour cold (six checks at a time, `WEB_CHECKS_JOBS` sets it); a check whose inputs did not change is reused (`cached`) |
 | `make web-checks-cold` | before a version is tagged for a release build | the same with nothing reused |
 | `make gate` | the slow checks (tests, preamp lab, TUI harness, computer EQ end to end, web checks) in one run, reusing what cannot have changed | what each check needs; ends with a table of seconds |
+| `make tube-release-check` | after a change to the tube stage (`make gate` runs it) | a build, over 3 minutes |
 | `make e2e` | after a change to the transport, the session, the scanner, the daemon's reconnect or the simulator | two Bluetooth controllers; not part of `make check` |
 | `make docs-check-merge` | before a merge to main | `python3` |
 | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` | before a merge, and after editing a doc comment | nothing |

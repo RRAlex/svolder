@@ -279,6 +279,12 @@ def closure(script):
     return sorted(seen)
 
 
+# Files a browser check draws from outside the web dir and this directory (the Home Assistant
+# cards): a change to one is a change to the check's input. A directory is hashed whole.
+OUTSIDE = {'ha_cards.py': ('contrib/home-assistant/svolder', 'contrib/home-assistant/svolder.js',
+                           'scripts/web-checks/ha')}
+
+
 def check(script, engine, base_fp, label=None):
     if not base_fp:
         return ''
@@ -286,6 +292,9 @@ def check(script, engine, base_fp, label=None):
     h.update(f'{base_fp}\n{engine}\n{web_hash(label)}\n'.encode())
     for f in closure(script):
         h.update(os.path.relpath(f, CHECKS_DIR).encode() + b'\0' + h_file(f).encode() + b'\n')
+    for rel in OUTSIDE.get(script, ()):
+        full = os.path.join(ROOT, rel)
+        h.update(rel.encode() + b'\0' + (h_tree(full) if os.path.isdir(full) else h_file(full)).encode() + b'\n')
     return h.hexdigest()
 
 

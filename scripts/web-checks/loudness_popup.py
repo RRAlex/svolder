@@ -150,8 +150,8 @@ def case(b, theme):
     names = b.page(f"{TABS}.map((e) => e.textContent.trim())")
     check(f'the_tabs_are_in_chain_order_and_loudness_is_second {tag}: Sound… opens on the EQ library tab, its '
           'tabs in chain order', opened is True and names == ['EQ library', 'Loudness', 'Crossfeed',
-                                                              'Virtual speakers', 'AutoEq', 'Upload a file',
-                                                              'Saved presets'], names)
+                                                              'Virtual speakers', 'Tube', 'AutoEq',
+                                                              'Upload a file', 'Saved presets'], names)
     tab(b, 'ld')
     shown = [page_of(b), b.page("!!document.getElementById('popup-sound-ld-switch')"),
              b.page("!!document.getElementById('popup-sound-ld-strength')"),
@@ -263,12 +263,12 @@ def case(b, theme):
     by_the_menu(b, 'sound')
     tab(b, 'ld')
     g = geometry(b, tag, 'phone, Loudness', behind)
-    check(f'geometry_at_1280_and_390_per_tab {tag}: phone: every button and row is at least 44 px, the four tabs '
+    check(f'geometry_at_1280_and_390_per_tab {tag}: phone: every button and row is at least 44 px, the five tabs '
           'inside the window', len(g['steps']) == 2 and min(g['steps']) >= 44 and min(g['rows']) >= 44
-          and min(g['tabs']) >= 44 and len(g['tabs']) == 4, [g['steps'], g['rows'], g['tabs']])
+          and min(g['tabs']) >= 44 and len(g['tabs']) == 5, [g['steps'], g['rows'], g['tabs']])
     wide = b.page("(() => { const s = document.querySelector('#popup-sound .fp-tabs');"
                   " return s.scrollWidth > s.clientWidth + 1; })()")
-    check(f'geometry_at_1280_and_390_per_tab {tag}: phone: the four tabs scroll sideways in one line, '
+    check(f'geometry_at_1280_and_390_per_tab {tag}: phone: the five tabs scroll sideways in one line, '
           'except in Signal, which squeezes them', wide is (theme != 'signal'), wide)
     # the arrows move the shown tab and nothing else: the strip does not also scroll by the key's own action
     tab(b, 'eq')

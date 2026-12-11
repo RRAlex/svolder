@@ -89,9 +89,9 @@ config error.
 ### Writes and the volume rule
 
 With `writes = false` the server offers six read tools (`get_host` reads the computer, `list_scenes`
-the scenes) and nothing can change. `writes = true` adds fifteen more: three that change a device,
-`identify`, which only asks the unit to show itself, seven for the computer's volume, mute, EQ,
-loudness, crossfeed, virtual speakers and bypass, and four for scenes.
+the scenes) and nothing can change. `writes = true` adds sixteen more: three that change a device,
+`identify`, which only asks the unit to show itself, eight for the computer's volume, mute, EQ,
+loudness, crossfeed, virtual speakers, bypass and tube stage, and four for scenes.
 The rule below stands between a model and your amplifier. Set `max_volume_db` too:
 `svolder doctor` warns when writes are on without it.
 
@@ -134,12 +134,19 @@ asked again. A client that cannot ask — an older one, or one with no form supp
 error that tells the model to ask you and repeat the call with `"confirm": true`; that flag is
 honoured only for such a client, and never replaces the question for one that can ask.
 
-Scenes ask in four places and nowhere else. `load_scene` asks when the scene would play one preset
-on a device and on the computer at once (the daemon's own question) and when it would set a built-in
+The tube stage asks too: `set_host_tube` asks when a change makes quiet passages much louder
+against loud ones (see its entry), and so do `set_host_bypass` when it ends a bypass that holds a
+loud tube stage and `load_scene` when the scene leaves one on.
+
+Scenes ask in five places and nowhere else. `load_scene` asks when the scene would play one preset
+on a device and on the computer at once (the daemon's own question), when it would set a built-in
 band (a Loki Max's) more than 6 dB above the lowest level the daemon saw for it in the last minute,
-the same floor rule as above; a plain recall asks nothing. `save_scene` over a name that is taken
-needs `replace: true` and asks once, and `delete_scene` asks once. `rename_scene` never asks. No
-scene holds or writes a volume, a gain select, a mute or a power switch.
+the same floor rule as above, and when it leaves the tube stage on with settings that make quiet
+passages more than 6 dB louder against loud ones and more than 0.5 dB more than what plays now (the
+measurement of `set_host_tube`; a scene that says nothing of the tube, or leaves it off, asks
+nothing, and a rise that cannot be measured asks); a plain recall asks nothing. `save_scene` over a
+name that is taken needs `replace: true` and asks once, and `delete_scene` asks once. `rename_scene`
+never asks. No scene holds or writes a volume, a gain select, a mute or a power switch.
 
 What is never exposed, whatever the settings: raw frames and raw writes, the passphrase, firmware
 and anything in the update family, the factory reset, scanning, adding and removing devices, edits
@@ -237,18 +244,28 @@ when one device is configured. Results are structured JSON.
   like the others, so a client with an older list that calls it is refused naming the setting.
 - `get_host` — no arguments; answers `{"volume": {percent, muted, sink} | null, "eq": {on, preset,
   preamp_db, points: [{type, frequency_hz, gain_db, q}]} | null, "player": {title, artist, album,
-  status} | null, "loudness": {…} | null, "crossfeed": {…} | null, "speakers": {…} | null, "bypass":
-  {on, held: {eq, loudness, crossfeed, speakers}} | null, "levels": {eq_db, space_db, total_db,
-  climb_to_db, passthrough, untouched, words} | null, "path": {…} | null, "config": {…} | null}`.
+  status} | null, "loudness": {…} | null, "crossfeed": {…} | null, "tube": {…} | null,
+  "speakers": {…} | null, "bypass": {on, held: {eq, loudness, crossfeed, speakers, tube}} | null,
+  "levels": {eq_db, space_db, total_db, climb_to_db, passthrough, untouched, words, tube_db} | null,
+  "path": {…} | null, "config": {…} | null}`.
   Each is read on its own: `volume` and `player` are null while there is nothing to read, and `eq`
-  is null with `unavailable` saying why when the computer EQ
-  cannot be used. An EQ whose state the daemon could not verify carries `"unverified": true`: `on`
-  is then only what the saved state says. `crossfeed` is the computer's crossfeed beside the EQ:
+  is null with `unavailable` saying why when the computer EQ cannot be used. An EQ whose state the
+  daemon could not verify carries `"unverified": true`: `on` is then only what the saved state
+  says. `crossfeed` is the computer's crossfeed beside the EQ:
   `on`, `model`, `preset` (null for Custom), `edited_from`, `level_pct`, `level_db`, `feed_db`,
   `crossover_hz`, `delay_ms`, `delay_floor_ms`, `delay_own`, `delay_settable`, `output`, `note`,
   `off_reason`, and `unavailable` when it cannot be changed now. It is null while the computer EQ
   cannot be used. The level curves and the table of models are left out (they are plot data;
-  `set_host_crossfeed`'s schema carries the words and ranges). `loudness` is the computer's
+  `set_host_crossfeed`'s schema carries the words and ranges). `tube` is the computer's
+  [tube stage](eq.md#tube-stage): `on`, `loaded` (the chain holds its node), `voicing` (its word)
+  and `voicing_label`, `tube` (the tube's type, `6N1P into 6N6P` where the voicing has an output
+  tube), `tube_index` and `number`, then the knobs under the names `set_host_tube` takes, so a value
+  read is written back by the same name: `amount` (dB), `even`, `warmth`, `sag`, `grid`, `heat`,
+  `mismatch`, `drift` and `noise` (percent), `zout` and `zload` (ohm), `res_hz` (Hz) and `peak` (a
+  multiple of the rating); `drive_follows_volume`, `bloom_db`, `reserve_db`, `latency_samples` and
+  `note` (why it turned itself off or could not load). It is null while the computer EQ cannot be
+  used. `levels.tube_db` is the headroom the tube node holds (negative, or 0 with none).
+  `loudness` is the computer's
   [loudness](eq.md#loudness): `on`, `strength_pct`, `reference_pct`, `volume_pct` (the computer's
   volume as read, null until it has been), `depth_db`, `lift_db`, `mids_db` and `treble_db` (the
   stage's shelf gains), `following` (false while off, muted, unread or unavailable), `note`,
@@ -297,12 +314,16 @@ when one device is configured. Results are structured JSON.
   past a range is held to it, and the ranges are in the tool's schema. It never asks: loudness only
   cuts, so it cannot raise the level. Answers `{"loudness": {…}}`, the object `get_host` carries.
 - `set_host_bypass` (writes) — `on` (required): true turns off every stage that plays (EQ, loudness,
-  crossfeed, virtual speakers) in one change and holds which they were, false brings back exactly
-  those with their settings as they are now. It never asks: the preamp falls first and a rise
-  climbs at a fixed pace, so it cannot make the output suddenly louder. Nothing on and nothing
-  held is refused (`nothing plays on the computer to bypass`). Any stage turned on from another
-  path (a preset, a scene, a switch) ends the bypass. Answers `{"bypass": {…}, "levels": {…}}`,
-  the objects `get_host` carries; `levels.words` is the one sentence for what the chain plays at.
+  crossfeed, virtual speakers, tube) in one change and holds which they were (`held` in the answer
+  names each, the tube as `held.tube`), false brings back exactly those with their settings as they
+  are now. Turning it on never asks: the preamp falls first, so it cannot make the output suddenly
+  louder, and the stages' return climbs at a fixed pace. Turning it off asks (optional `confirm`, as
+  the other questions) only when it brings back a held tube stage whose quiet passages rise more
+  than 6 dB against loud ones, measured as `set_host_tube` does, with what plays during the bypass
+  counted as nothing. Nothing on and nothing held is refused (`nothing plays on the computer to
+  bypass`). Any stage turned on from another path (a preset, a scene, a switch) ends the bypass.
+  Answers `{"bypass": {…}, "levels": {…}}`, the objects `get_host` carries; `levels.words` is the
+  one sentence for what the chain plays at.
 - `set_host_crossfeed` (writes) — the computer's [crossfeed](eq.md#crossfeed). Optional `on`,
   `model` (`bauer`, `linkwitz`, `meier`, `mid-side`), `preset` (a name of the model), `level_pct`,
   `crossover_hz` and `delay_ms` (a number, or the word `"own"` for the model's own lag: a null reads
@@ -312,6 +333,33 @@ when one device is configured. Results are structured JSON.
   first, so it cannot raise the level, but it turns the virtual speakers off. Answers
   `{"crossfeed": {…}, "speakers": {…}}`, the objects `get_host` carries, so the speakers' note shows
   when they went off.
+- `set_host_tube` (writes) — the computer's [tube stage](eq.md#tube-stage). Optional `on`, `voicing`
+  (`otl`, `hybrid`, `set`, `push-pull`), `preset` (`modern-otl`, `classic-otl`, `300-dynamic`,
+  `32-dynamic`, `planar`), `tube` (the voicing's tube type by name, or 0 to 2), `number` (the tube
+  number, 0 to 65535), `roll` (a new tube), `reset` (the knobs of the voicing the call ends on back
+  to stock; refused with a voicing preset), `drive_follows_volume`, the knobs `amount` (dB), `even`,
+  `warmth`, `sag`, `zout` (ohm, inside the voicing's range), `zload`, `res_hz`, `peak`, `grid`,
+  `heat`, `mismatch`, `drift` and `noise`, and `confirm` (below); at least one change must be given.
+  The names and ranges are the ones `svolder host tube` takes; the raw constants are left to the
+  command line and `host-eq.toml`. The whole call is checked before anything is sent, against the
+  voicing it ends on: `{"preset": "classic-otl", "zout": 0.5}` is refused because Classic OTL is an
+  OTL voicing (25 to 120 ohm), and a `voicing` beside a voicing preset that leads to another one is
+  refused naming both. A value outside its range, a word that names nothing and `roll` with `number`
+  are refused with the range or the list, and nothing is clamped. Each part goes as its own change
+  (voicing, reset, preset, knobs, tube, number or roll, drive, then `on`), so it never undoes what
+  another front set; `reset` puts back the knobs of the voicing the call ends on, so `{"voicing":
+  "set", "reset": true}` resets SET's knobs, and `reset` beside a voicing preset is refused because
+  the preset already sets the knobs. If the host refuses a change after others went out (the stage
+  cannot load, say), the answer is an error naming what was applied, what was refused and the
+  stage's state now: the applied parts stay, and the stage is then off with its new settings kept.
+  It asks when the change makes quiet passages more than 6 dB (the volume rule's step) louder
+  against loud ones, and more than 0.5 dB more than what plays now: the daemon measures that on the
+  stage's own sound, a -60 dBFS tone against a -12 dBFS one, one measurement at a time. A rise that
+  cannot be measured asks too. Peaks never rise: the stage holds them under the chain's ceiling. A
+  tube stage the bypass holds is judged as one that plays, so tuning it while it is held asks as it
+  would then (unless the call turns it on itself, which counts from silence). Lowering, turning off
+  and any change that stays within 6 dB never ask. Answers `{"tube": {…}, "levels": {…}}`, the
+  objects `get_host` carries.
 - `set_host_speakers` (writes) — the computer's virtual speakers. Optional `on` and `set` (the id of
   a fetched set, from `get_host`'s `speakers.sets`); at least one must be given. `on` is applied
   last, so `{"on": true, "set": "<id>"}` chooses and plays in one call; turning them on turns
@@ -332,9 +380,9 @@ when one device is configured. Results are structured JSON.
   for what was left out. It asks only where the section above says. A client that can ask is sent
   each question in turn; one that cannot gets the question as a tool error and repeats the call with
   the flag for it: `confirm_both_sides` answers the daemon's question that a preset would play
-  twice, `confirm` answers the question about a band raised over 6 dB, and one never answers the
-  other. A scene that is not found, or a device that is not connected, is named in the daemon's
-  words.
+  twice, `confirm` answers the questions about a band raised over 6 dB and about a loud tube stage,
+  and one never answers the other. A scene that is not found, or a device that is not connected, is
+  named in the daemon's words.
 - `save_scene` (writes) — `name`, optional `replace` and `confirm`; saves the sound settings as they
   are now, the computer's and every connected device's, under the name. A name that is taken is
   refused unless `replace` is `true`, which asks once. The answer names each configured device that

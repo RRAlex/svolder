@@ -1069,115 +1069,148 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   "the_ids_come_from_the_setting_and_hold_across_a_rename", "every_string_is_escaped",
   "no_passphrase_is_anywhere_in_the_draw". The settings' wire and browser cases are in the entry below.
 
-- The facts, Identify and All readings of a device's page, drawn once by the core (`core/popups/devices/facts.js`,
-  the wire's places, `core/driver.js`; the four themes' Device fold-outs draw none of them): `node/core-device-facts.mjs`
-  (7 cases over every fixture device: every `deviceFactsOf` fact is drawn with the daemon's words, Unit only when
-  shown, the passphrase note only when noted, Product with or without a name, Identify offered or not and
-  `aria-disabled` with its reason on a device that is away or cannot be asked, the ages' stamps, escaping, no
-  passphrase digits), `node/core-driver.mjs` (7: the core's driver opens the popup at the device's page through the
-  router, All readings for a reading row, refuses a theme's fact, a target, no device named, a device the page does
-  not hold and a viewer the router turns away), and in `core-device-wire.mjs`: the facts drawn for the page's device
-  and none on the Overview, a `facts` part put in place, Identify naming the page's device and off with its reason on
-  a device that is away, the facts read afresh when a page opens (and an older answer dropped), the one ticker,
-  All readings closed and empty until opened, following the parts while open, never drawn again, closed for another
-  device's page, the last known readings of a device that is away, and Remove… (asks once with Keep focused, names
-  the page's device, the Overview with its line and the focus, every refusal at the control with the question
-  staying, the in-flight words, the shown device's removal then a rename ends on the right device, the last device).
-  In a browser, `devices_popup.py` (188 checks in Chromium, four themes, one daemon each, plus a guest's and a
-  read-only page's): `the_facts_stand_under_the_graphs` (the model's words, the order, Identify's POST to the page's
-  device and the daemon's words in the toast, a device that is not connected), `all_readings_is_a_disclosure`
-  (closed and empty, a real click opens it with a row and an age per reading, a second closes it, 390 px),
-  `the_fold_out_foot_opens_the_page` (each theme's own *Device settings…*, wide and at 390 px),
-  `the_overview_says_the_config_changed` (a hand edit of the daemon's file shows the daemon's words on the Overview in
-  every theme, wide and at 390 px; a rename through the page leaves none; a SIGHUP takes it away at the page's next read, popup still open),
-  `remove_asks_once_and_ends_on_the_overview` (a device that is not shown, then the shown one, then a rename),
-  and a guest's and a read-only page's themes draw no *Device settings…*.
-  The Sound popup (`core/popups/sound/`: the EQ library and Crossfeed tabs, the pill bar of the EQ library's pages, the
-  header's switch) and its Crossfeed tab (`core/popups/crossfeed/`, the lane `setCrossfeed` of
-  `core/computer-actions.js`), in `core-crossfeed.mjs` (28 cases on the real core over a jsdom page and a fake host that
-  applies the op as the contract says): the draws from views (off, Bauer, Custom with its edited-from, Mid/Side bass with the
-  delay greyed, the turned-off note, unavailable, none, a hostile name escaped), the steps from the view's range and step,
-  what is asked laid over the view, the row (Sound…, a writer's), the tabs and the pills stepping the router, the arrows
-  between tabs, a press as one request, the switch, the model and preset lists, a hold that repeats with `done: false` and
-  ends with one `done: true` (also when the popup closes on it), the newest value winning with the fields merged, the
-  answer and the stream update in either order, a refusal in the tab's own words, a 404 and no answer, a guest and a page
-  with writes off with no way in, Escape closing the list first. In a browser, `crossfeed_popup.py` (19 checks per theme
-  and engine): the menu row opens Sound on the EQ library tab, a real click on Crossfeed, geometry on each tab at 1280 and
-  390 px (no overflow, bar and page inside the window, steppers 44 px, the page behind unmoved), a press -> a request ->
-  the view, the keyboard and Escape, the frame tokens, and a guest's daemon with no row
-  (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-crossfeed-<wide|phone>-<on|off>.png`).
-  The Loudness tab (`core/popups/loudness/`, the lane `setComputerLoudness` of `core/computer-actions.js`, the held key `loudness`;
-  the tab is second in the strip, EQ library | Loudness | Crossfeed | Virtual speakers, and left out while the host offers no
-  `eq.loudness`), in `core-loudness.mjs` (28 cases on the real core over a jsdom page and a fake host that applies the op as
-  the contract says): the draws from views (the worked example 35 % of a 100 % reference: depth 13.7, bass +7.3, mids -7.3,
-  treble +2.1; at the reference, flat and no minus on a zero; off dimmed; a note; unavailable; none; a hostile note escaped;
-  the DAC hint), the faint line of the stage and the EQ together (only while the EQ plays, the axes widening for a boost),
-  the steps from the view's range, what is asked laid over the view, the tab order and the arrows in chain order, the
-  switch and the tab's dot, a slider drag as `done: false` requests with one `done: true` at release and the slider never
-  drawn again under the hand (the readout follows the stream meanwhile), a key as one `done: true` request, a reference
-  press and a hold, "Use current volume" (`reference_now`, replacing a reference asked and the reverse, left alone by a
-  field that is not the reference), the answer and the stream update in either order, a refusal in the tab's words, a 404
-  from an older daemon and no answer (one request, no retry), a guest with no way in, Escape ending a hold, a stream that
-  changes nothing keeping the controls and the focus. In a browser, `loudness_popup.py` (23 checks per theme and engine, the
-  readout numbers from an overlay of the worked example until the controller's live read exists): the tab order, geometry
-  wide and at 390 px (the four tabs inside the window, nothing scrolls sideways, buttons and rows 44 px), a real drag, the
-  keyboard and Escape, "Use current volume" and the switch, the frame tokens (switch, curve, faint line), reduced motion, and
-  the daemon's own view and route with no overlay (`WEB_CHECK_SHOTS=<folder>` writes
-  `<theme>-loudness-<wide|phone>-<on|off|ref>.png`). `sweep_states.py` visits `sound/loudness` for the contrast and phone
-  sweeps; `nightdrive-hud.mjs` and `nightdrive_theme.py` name `loudness on` in the verdict.
-  The Virtual speakers tab (`core/popups/speakers/`, `core/speakers-actions.js`, the held key
-  `speakers`), in
+- The facts, Identify and All readings of a device's page, drawn once by the core
+  (`core/popups/devices/facts.js`, the wire's places, `core/driver.js`; the four themes' Device
+  fold-outs draw none of them): `node/core-device-facts.mjs` (7 cases over every fixture device:
+  every `deviceFactsOf` fact is drawn with the daemon's words, Unit only when shown, the passphrase
+  note only when noted, Product with or without a name, Identify offered or not and `aria-disabled`
+  with its reason on a device that is away or cannot be asked, the ages' stamps, escaping, no
+  passphrase digits), `node/core-driver.mjs` (7: the core's driver opens the popup at the device's
+  page through the router, All readings for a reading row, refuses a theme's fact, a target, no
+  device named, a device the page does not hold and a viewer the router turns away), and in
+  `core-device-wire.mjs`: the facts drawn for the page's device and none on the Overview, a `facts`
+  part put in place, Identify naming the page's device and off with its reason on a device that is
+  away, the facts read afresh when a page opens (and an older answer dropped), the one ticker, All
+  readings closed and empty until opened, following the parts while open, never drawn again, closed
+  for another device's page, the last known readings of a device that is away, and Remove… (asks
+  once with Keep focused, names the page's device, the Overview with its line and the focus, every
+  refusal at the control with the question staying, the in-flight words, the shown device's removal
+  then a rename ends on the right device, the last device). In a browser, `devices_popup.py` (188
+  checks in Chromium, four themes, one daemon each, plus a guest's and a read-only page's):
+  `the_facts_stand_under_the_graphs` (the model's words, the order, Identify's POST to the page's
+  device and the daemon's words in the toast, a device that is not connected),
+  `all_readings_is_a_disclosure` (closed and empty, a real click opens it with a row and an age per
+  reading, a second closes it, 390 px), `the_fold_out_foot_opens_the_page` (each theme's own *Device
+  settings…*, wide and at 390 px), `the_overview_says_the_config_changed` (a hand edit of the
+  daemon's file shows the daemon's words on the Overview in every theme, wide and at 390 px; a
+  rename through the page leaves none; a SIGHUP takes it away at the page's next read, popup still
+  open), `remove_asks_once_and_ends_on_the_overview` (a device that is not shown, then the shown
+  one, then a rename), and a guest's and a read-only page's themes draw no *Device settings…*. The
+  Sound popup (`core/popups/sound/`: the EQ library and Crossfeed tabs, the pill bar of the EQ
+  library's pages, the header's switch) and its Crossfeed tab (`core/popups/crossfeed/`, the lane
+  `setCrossfeed` of `core/computer-actions.js`), in `core-crossfeed.mjs` (28 cases on the real core
+  over a jsdom page and a fake host that applies the op as the contract says): the draws from views
+  (off, Bauer, Custom with its edited-from, Mid/Side bass with the delay greyed, the turned-off
+  note, unavailable, none, a hostile name escaped), the steps from the view's range and step, what
+  is asked laid over the view, the row (Sound…, a writer's), the tabs and the pills stepping the
+  router, the arrows between tabs, a press as one request, the switch, the model and preset lists, a
+  hold that repeats with `done: false` and ends with one `done: true` (also when the popup closes on
+  it), the newest value winning with the fields merged, the answer and the stream update in either
+  order, a refusal in the tab's own words, a 404 and no answer, a guest and a page with writes off
+  with no way in, Escape closing the list first. In a browser, `crossfeed_popup.py` (19 checks per
+  theme and engine): the menu row opens Sound on the EQ library tab, a real click on Crossfeed,
+  geometry on each tab at 1280 and 390 px (no overflow, bar and page inside the window, steppers 44
+  px, the page behind unmoved), a press -> a request -> the view, the keyboard and Escape, the frame
+  tokens, and a guest's daemon with no row (`WEB_CHECK_SHOTS=<folder>` writes
+  `<theme>-crossfeed-<wide|phone>-<on|off>.png`). The Tube tab (`core/popups/tube/`, the lane
+  `setTube` of `core/computer-actions.js`, the held key `tube`; the last tab of the strip, left out
+  while the host offers no `eq.tube`), in `core-tube.mjs` (30 cases on the real core over a jsdom
+  page and a fake host): the draws from views (off, on, a custom preset, a capped bloom, a note,
+  none, a hostile name escaped, the raw constants never drawn), the preset name, the load summary
+  and curve, the placement of `as measured`, the log scale of the headphone's impedance, what is
+  asked laid over the view, an open menu and a pressed slider kept across a refresh that changes
+  nothing, a press as one request in the stage's words, a drag as one request for each frame with
+  the knobs of a frame merged and one at its end, an arrow key, changes in the order they were asked
+  with the knobs behind a request merged, a refusal in the tab's own words dropping what waited, the
+  answer and the stream in either order, the folds' state across a redraw, the tube number typed
+  (Enter, leaving the field, Escape only from an edit, a range or not-whole refusal announced each
+  time, a roll from another front reaching an untouched field, a refused roll leaving the typing).
+  In a browser, `tube_popup.py` (per theme and engine): the menu row, Tube last, geometry at 1280
+  and 390 px, the switch, voicing, Roll and drive switch, a real drag and one frame of input events,
+  an arrow key, the tube number typed in the field (`the_tube_number_is_typed`), the folds, the
+  frame tokens, the keyboard and Escape, the tab over the daemon's own view and route, the Tube stop
+  of each theme's strip (its level, its word opening the Tube tab), a menu kept open across a
+  refresh from the daemon, the three words under Amount clear of each other at 390 px, a guest's
+  daemon with no row (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-tube-<wide|phone>-<on|off>.png`).
+  `core-computer.mjs` has the Tube stop in `levelsOf`, the bypass and every front's strip. The
+  Loudness tab (`core/popups/loudness/`, the lane `setComputerLoudness` of
+  `core/computer-actions.js`, the held key `loudness`; the tab is second in the strip, EQ library |
+  Loudness | Crossfeed | Virtual speakers, and left out while the host offers no `eq.loudness`), in
+  `core-loudness.mjs` (28 cases on the real core over a jsdom page and a fake host that applies the
+  op as the contract says): the draws from views (the worked example 35 % of a 100 % reference:
+  depth 13.7, bass +7.3, mids -7.3, treble +2.1; at the reference, flat and no minus on a zero; off
+  dimmed; a note; unavailable; none; a hostile note escaped; the DAC hint), the faint line of the
+  stage and the EQ together (only while the EQ plays, the axes widening for a boost), the steps from
+  the view's range, what is asked laid over the view, the tab order and the arrows in chain order,
+  the switch and the tab's dot, a slider drag as `done: false` requests with one `done: true` at
+  release and the slider never drawn again under the hand (the readout follows the stream
+  meanwhile), a key as one `done: true` request, a reference press and a hold, "Use current volume"
+  (`reference_now`, replacing a reference asked and the reverse, left alone by a field that is not
+  the reference), the answer and the stream update in either order, a refusal in the tab's words, a
+  404 from an older daemon and no answer (one request, no retry), a guest with no way in, Escape
+  ending a hold, a stream that changes nothing keeping the controls and the focus. In a browser,
+  `loudness_popup.py` (23 checks per theme and engine, the readout numbers from an overlay of the
+  worked example until the controller's live read exists): the tab order, geometry wide and at 390
+  px (the four tabs inside the window, nothing scrolls sideways, buttons and rows 44 px), a real
+  drag, the keyboard and Escape, "Use current volume" and the switch, the frame tokens (switch,
+  curve, faint line), reduced motion, and the daemon's own view and route with no overlay
+  (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-loudness-<wide|phone>-<on|off|ref>.png`).
+  `sweep_states.py` visits `sound/loudness` for the contrast and phone sweeps; `nightdrive-hud.mjs`
+  and `nightdrive_theme.py` name `loudness on` in the verdict. The Virtual speakers tab
+  (`core/popups/speakers/`, `core/speakers-actions.js`, the held key `speakers`), in
   `core-speakers.mjs` (30 cases on the real core over a jsdom page and a fake daemon): the three
-  views and their pictures
-  from contract-shaped data (a set with no timing says so), the choice cards and their words from
-  the data, the sets list
-  with fetch, cancel, use and forget, the own file, the answer of a call and the stream's list in
-  either order, a forgotten
-  set answering 404 read once with no retry, exclusivity with crossfeed, and mutations of the
-  mirror, linear decay, floor
-  and scale that must fail. In a browser, `speakers_popup.py` (68 checks per engine across the four
-  themes): the third tab,
-  the wide and narrow layouts (container queries), the chip kept, a press -> a request -> the view,
-  geometry at 1280 and
-  390 px, the frame tokens (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-speakers-*.png`).
-  The Scenes popup (`core/popups/scenes/`, `core/scenes.js`, `core/scenes-actions.js`, the store's `scenes` key and
-  the stream's `scenes` event), in `core-scenes.mjs` (45 cases on the real core over a jsdom page and a fake daemon
-  that answers the contract's routes): the view and its words (the lamp only while the view is settled, the chips with
-  the dashed one for a part that is away, what a save takes, how a recall went), the actions on fakes (the bodies, the
-  refusals by reason, the both-sides question, a scene gone by 404 or `missing` read once with no retry, a guest and a
-  read-only page sending nothing, `stopping`, `nothing_to_save`, `internal`), the stream handing the event over with
-  the events URL unchanged, and the popup: a recall's answer and the event in either order with the row never going
-  back, the asks in place (name taken, rename, delete, both sides) with the focus given back, a tap taking its scene
-  from its row while an ask freezes the list, a second ask after the view moved, a writer page with no view. In a
-  browser, `scenes_popup.py` (156 checks per engine over the four themes, wide and 390 px, against the real daemon with
-  a configured device that is never on the air and a second daemon whose device is taken off the air): the model, the
-  row after Sound, geometry and 44 px buttons, the list and the line under the field, a real click recalling, the
-  lamp following another front end, a save with the daemon's note for the device left out, Save over, the keyboard
-  and the focus after every ask, a scene deleted elsewhere under an open question, the away chip and the reading
-  line at 4.5:1, a guest's and a writes-off page's missing row and model key (`WEB_CHECK_SHOTS=<folder>` writes
-  `<theme>-scenes-<wide|phone>[-away].png`).
-  The EQ library popup (`core/popups/eq-library/`, `core/autoeq-actions.js`), in `core-eq-library.mjs` (30 cases, each
-  on the real core over a jsdom page and a fake daemon, with a device on show that has neighbours): the row (a
-  writer's, between Devices and Help), the title naming the side in every draw, a guest and a read-only page with no
-  way in, a device switch closing it and aborting what is on its way; the search (one request after the pause, Enter
-  at once, an input method that is composing sends nothing, a stale answer dropped in either order and with the
-  abort delivered or not, an aborted request no failure, the groups, the recommended first, the index's date and the
-  daemon's note, the count and *narrow the search*, disclosures kept, loading, empty and failed, every refusal as
-  words); the preview (the call names the shown device and the measurement's four keys, the graph's target, fit and
-  gap and the numbers, no gap or boost drawn when there is none, *Compare with…* as a list in the pane with the
-  second target and numbers, two choices in either order, each refusal); the import (the name left to the daemon
-  while it is the headphone's, a typed one sent, saved and not on, `taken` at the field with the suggestion and
-  `bad_name` in the daemon's words, an empty name sends nothing, the answer and the model's event in either order);
-  the upload (read in the page, named after the file, Save disabled with its reason, the daemon's parse words, a
-  file over 64 KiB refused in the page); the saved presets (the marks, each reason Overwrite is disabled, one
-  question with Keep focused, `force`, a refusal that keeps the question, a model event that does not draw the list
-  under a question); the computer's side (the title, no fit, the correction's numbers, Overwrite disabled, the
-  computer made unavailable) and the calls that name no side. In a browser, `eq_library.py` (31 checks per theme in
-  Chromium, one daemon per run whose AutoEq is a loopback fixture): the menu row, the search by typing and by a real
-  Enter, the preview's numbers against the daemon's own preview route and the graph's colours against the theme's
-  tokens, *Compare with…*, a measurement with no file, the import and the suggestion, the saved marks and the
-  overwrite question, the upload, the computer side, 390 px with the way back, nothing scrolls sideways;
-  `popups.py` has the popup's row, `contract.py` the five new actions.
+  views and their pictures from contract-shaped data (a set with no timing says so), the choice
+  cards and their words from the data, the sets list with fetch, cancel, use and forget, the own
+  file, the answer of a call and the stream's list in either order, a forgotten set answering 404
+  read once with no retry, exclusivity with crossfeed, and mutations of the mirror, linear decay,
+  floor and scale that must fail. In a browser, `speakers_popup.py` (68 checks per engine across the
+  four themes): the third tab, the wide and narrow layouts (container queries), the chip kept, a
+  press -> a request -> the view, geometry at 1280 and 390 px, the frame tokens
+  (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-speakers-*.png`). The Scenes popup
+  (`core/popups/scenes/`, `core/scenes.js`, `core/scenes-actions.js`, the store's `scenes` key and
+  the stream's `scenes` event), in `core-scenes.mjs` (45 cases on the real core over a jsdom page
+  and a fake daemon that answers the contract's routes): the view and its words (the lamp only while
+  the view is settled, the chips with the dashed one for a part that is away, what a save takes, how
+  a recall went), the actions on fakes (the bodies, the refusals by reason, the both-sides question,
+  a scene gone by 404 or `missing` read once with no retry, a guest and a read-only page sending
+  nothing, `stopping`, `nothing_to_save`, `internal`), the stream handing the event over with the
+  events URL unchanged, and the popup: a recall's answer and the event in either order with the row
+  never going back, the asks in place (name taken, rename, delete, both sides) with the focus given
+  back, a tap taking its scene from its row while an ask freezes the list, a second ask after the
+  view moved, a writer page with no view. In a browser, `scenes_popup.py` (156 checks per engine
+  over the four themes, wide and 390 px, against the real daemon with a configured device that is
+  never on the air and a second daemon whose device is taken off the air): the model, the row after
+  Sound, geometry and 44 px buttons, the list and the line under the field, a real click recalling,
+  the lamp following another front end, a save with the daemon's note for the device left out, Save
+  over, the keyboard and the focus after every ask, a scene deleted elsewhere under an open
+  question, the away chip and the reading line at 4.5:1, a guest's and a writes-off page's missing
+  row and model key (`WEB_CHECK_SHOTS=<folder>` writes `<theme>-scenes-<wide|phone>[-away].png`).
+  The EQ library popup (`core/popups/eq-library/`, `core/autoeq-actions.js`), in
+  `core-eq-library.mjs` (30 cases, each on the real core over a jsdom page and a fake daemon, with a
+  device on show that has neighbours): the row (a writer's, between Devices and Help), the title
+  naming the side in every draw, a guest and a read-only page with no way in, a device switch
+  closing it and aborting what is on its way; the search (one request after the pause, Enter at
+  once, an input method that is composing sends nothing, a stale answer dropped in either order and
+  with the abort delivered or not, an aborted request no failure, the groups, the recommended first,
+  the index's date and the daemon's note, the count and *narrow the search*, disclosures kept,
+  loading, empty and failed, every refusal as words); the preview (the call names the shown device
+  and the measurement's four keys, the graph's target, fit and gap and the numbers, no gap or boost
+  drawn when there is none, *Compare with…* as a list in the pane with the second target and
+  numbers, two choices in either order, each refusal); the import (the name left to the daemon while
+  it is the headphone's, a typed one sent, saved and not on, `taken` at the field with the
+  suggestion and `bad_name` in the daemon's words, an empty name sends nothing, the answer and the
+  model's event in either order); the upload (read in the page, named after the file, Save disabled
+  with its reason, the daemon's parse words, a file over 64 KiB refused in the page); the saved
+  presets (the marks, each reason Overwrite is disabled, one question with Keep focused, `force`, a
+  refusal that keeps the question, a model event that does not draw the list under a question); the
+  computer's side (the title, no fit, the correction's numbers, Overwrite disabled, the computer
+  made unavailable) and the calls that name no side. In a browser, `eq_library.py` (31 checks per
+  theme in Chromium, one daemon per run whose AutoEq is a loopback fixture): the menu row, the
+  search by typing and by a real Enter, the preview's numbers against the daemon's own preview route
+  and the graph's colours against the theme's tokens, *Compare with…*, a measurement with no file,
+  the import and the suggestion, the saved marks and the overwrite question, the upload, the
+  computer side, 390 px with the way back, nothing scrolls sideways; `popups.py` has the popup's
+  row, `contract.py` the five new actions.
 - The tone graph's overlay of an imported preset (5.4): `node/plot.mjs` (`overlayShapes`, `fitWords`: the daemon's spans
   only, none without a fit), `node/ember-parts.mjs`, `node/signal-draw.mjs`, `node/paper-draw.mjs` (drawn under the
   curve with the fit in words while the EQ is on; none without an overlay, in Flat or in Loudness),

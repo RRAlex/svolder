@@ -57,7 +57,7 @@ pub use codes::{
 };
 pub use device_config::{ConfiguredDevice, DeviceConfigOp, PassphraseKind, ProfileChoice};
 pub use host_cover::{COVER_CHUNK_BYTES, CoverReader, cover_chunk};
-pub use host_eq::HostEqOp;
+pub use host_eq::{HostEqOp, TubeChange};
 pub use jobs::{JOB_RESULT_MAX_BYTES, JobEvent, JobId, JobState};
 pub use mqtt_set::MqttOp;
 pub use preset_write::PresetOp;

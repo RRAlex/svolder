@@ -517,6 +517,8 @@ pub(super) fn computer_part(
         crossfeed: None,
         speakers_on: false,
         speakers: None,
+        tube_on: false,
+        tube: None,
     }
 }
 

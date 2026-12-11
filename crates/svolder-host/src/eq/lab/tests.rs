@@ -138,6 +138,20 @@ fn the_lab_finds_nothing_in_a_short_climb_run() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
+/// The short run of the tube profile ([`generate_tube`]): the stage on and off, its voicings, the
+/// drive following the volume, among the EQ, the stages, the volume, rate changes, restarts and
+/// takeovers, under both models of ids. The node plays up to the reserve over what the preamp
+/// leaves while the stage is on, and the played gain never passes unity.
+const TUBE_FIRST: u64 = 1;
+const TUBE_RUNS: u64 = 300;
+
+#[test]
+fn the_lab_finds_nothing_in_a_short_tube_run() {
+    let mut failures = run_tube_seeds(TUBE_FIRST, TUBE_RUNS, Ids::Fresh);
+    failures.extend(run_tube_seeds(TUBE_FIRST, TUBE_RUNS, Ids::Reused));
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
 /// A block of seeds of one profile: the first seed, how many, the model of ids.
 type RunSeeds = fn(u64, u64, Ids) -> Vec<String>;
 
@@ -150,7 +164,7 @@ fn the_lab_finds_nothing_in_a_long_run() {
     let runs = from_env("SVOLDER_LAB_RUNS", 5_000);
     let started = std::time::Instant::now();
     let mut failures = Vec::new();
-    let profiles: [(&str, RunSeeds); 7] = [
+    let profiles: [(&str, RunSeeds); 8] = [
         ("ordinary", run_seeds),
         ("targeted", run_targeted_seeds),
         ("speakers", run_speakers_seeds),
@@ -158,8 +172,9 @@ fn the_lab_finds_nothing_in_a_long_run() {
         ("loudness", run_loudness_seeds),
         ("scene", run_scene_seeds),
         ("climb", run_climb_seeds),
+        ("tube", run_tube_seeds),
     ];
-    let mut took = [std::time::Duration::ZERO; 7];
+    let mut took = [std::time::Duration::ZERO; 8];
     for ids in [Ids::Fresh, Ids::Reused] {
         for ((_, run), took) in profiles.iter().zip(&mut took) {
             let at = std::time::Instant::now();
@@ -171,7 +186,7 @@ fn the_lab_finds_nothing_in_a_long_run() {
         eprintln!("preamp lab: the {name} profile took {took:.0?}");
     }
     eprintln!(
-        "preamp lab: seeds {first}..{} ({runs} runs of each of the seven profiles, fresh and reused ids) in {:.0?}, {} failed",
+        "preamp lab: seeds {first}..{} ({runs} runs of each of the eight profiles, fresh and reused ids) in {:.0?}, {} failed",
         first + runs,
         started.elapsed(),
         failures.len()
@@ -189,6 +204,8 @@ fn a_seed_makes_the_same_sequence_every_time() {
     assert_ne!(sequence_of_scene(7).1, sequence_of(7).1);
     assert_eq!(sequence_of_climb(7), sequence_of_climb(7));
     assert_ne!(sequence_of_climb(7).1, sequence_of(7).1);
+    assert_eq!(sequence_of_tube(7), sequence_of_tube(7));
+    assert_ne!(sequence_of_tube(7).1, sequence_of(7).1);
 }
 
 /// The model reads the loudness stage from a config, a rate change puts it back to the config's
@@ -210,6 +227,7 @@ fn the_model_keeps_the_loudness_stage_and_its_settings() {
         crossfeed: None,
         speakers: None,
         identity: None,
+        tube: None,
     };
     let (_, conf) = World::stage_apply(request.clone()).unwrap();
     let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -271,6 +289,7 @@ fn the_model_reverts_slots_on_a_rate_change_and_keeps_the_preamp() {
     let conf = Conf {
         stage: Vec::new(),
         ld: Vec::new(),
+        tube: false,
         pre: 0.5,
         slots: vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; SLOTS],
     };
@@ -300,6 +319,7 @@ fn a_set_param_to_a_stale_id_does_nothing() {
     world.conf = Some(Conf {
         stage: Vec::new(),
         ld: Vec::new(),
+        tube: false,
         pre: 1.0,
         slots: vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; SLOTS],
     });
@@ -368,6 +388,7 @@ fn the_rule_is_checked_on_what_plays() {
         let mut conf = Conf {
             stage: Vec::new(),
             ld: Vec::new(),
+            tube: false,
             pre: 1.0,
             slots: vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; SLOTS],
         };
@@ -655,8 +676,12 @@ fn chosen_sequence(seed: u64) -> (u32, Vec<Event>) {
         return scene;
     }
     let climb = sequence_of_climb(seed);
-    match run_sequence(climb.0, &climb.1).is_err() {
-        true => climb,
+    if run_sequence(climb.0, &climb.1).is_err() {
+        return climb;
+    }
+    let tube = sequence_of_tube(seed);
+    match run_sequence(tube.0, &tube.1).is_err() {
+        true => tube,
         false => ordinary,
     }
 }
@@ -2458,7 +2483,7 @@ fn lab_outcomes() {
     let out = std::env::var_os("SVOLDER_LAB_OUT").expect("SVOLDER_LAB_OUT names the file");
     let traced = std::env::var_os("SVOLDER_LAB_TRACE").is_some();
     type Sequence = fn(u64) -> (u32, Vec<Event>);
-    let profiles: [(&str, Sequence); 7] = [
+    let profiles: [(&str, Sequence); 8] = [
         ("plain", sequence_of),
         ("targeted", sequence_of_targeted),
         ("speakers", sequence_of_speakers),
@@ -2466,6 +2491,7 @@ fn lab_outcomes() {
         ("loudness", sequence_of_loudness),
         ("scene", sequence_of_scene),
         ("climb", sequence_of_climb),
+        ("tube", sequence_of_tube),
     ];
     let jobs: Vec<(usize, Ids, u64)> = (0..profiles.len())
         .flat_map(|profile| {
@@ -2598,6 +2624,8 @@ fn scene(
         crossfeed: crossfeed.map(CrossfeedSettings::for_model),
         speakers_on: speakers.is_some(),
         speakers: speakers.map(str::to_string),
+        tube_on: false,
+        tube: None,
     }))
 }
 
@@ -3092,6 +3120,8 @@ fn recalls_after_a_node_restart_across_rates_never_raise_the_level_inside_a_line
             crossfeed: xf.map(|(model, _)| CrossfeedSettings::for_model(model)),
             speakers_on: sp_on,
             speakers: Some(sp.to_string()),
+            tube_on: false,
+            tube: None,
         }))
     };
     holds_both(
@@ -3399,5 +3429,214 @@ fn a_climb_does_not_starve_the_stages_repeat() {
             Event::SlotRevert,
             Event::Remove { pick: 1 },
         ],
+    );
+}
+
+/// The tube node's `on` as the world holds it.
+fn tube_on_at_the_node(lab: &Lab) -> Option<f64> {
+    world(&lab.shared)
+        .node
+        .as_ref()
+        .and_then(|node| node.ports.get(TUBE_ON).map(|on| f64::from(*on)))
+}
+
+/// A node keeps the controls it was given across a change of rate, so the stage the tube played
+/// stays on at the node until the controller's `on 0` arrives, which its next look at the graph
+/// sends.
+#[test]
+fn a_rate_change_leaves_the_tube_node_on_until_the_controller_turns_it_off() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut lab = Lab::new(48_000);
+        let on = Event::Tube {
+            on: Some(true),
+            voicing: Some(1),
+            follow: None,
+        };
+        for event in [
+            Event::Toggle(true),
+            Event::Playing(true),
+            on,
+            Event::Ticks(6),
+        ] {
+            lab.run(&event).await.unwrap();
+        }
+        assert_eq!(tube_on_at_the_node(&lab), Some(1.0));
+        lab.run(&Event::Rate(96_000)).await.unwrap();
+        assert_eq!(
+            tube_on_at_the_node(&lab),
+            Some(1.0),
+            "the node keeps what it was given"
+        );
+        lab.run(&Event::Ticks(25)).await.unwrap();
+        assert!(!lab.control.view().tube.on);
+        assert_eq!(tube_on_at_the_node(&lab), Some(0.0), "the owed line went");
+        lab.quiet_tail(0).await.unwrap();
+    });
+}
+
+/// A recall that says "tube stage left off" is held to the part with the stage off, not let off
+/// the part check altogether; one that says another stage was turned off again is not held.
+#[test]
+fn a_recall_that_left_the_tube_off_is_held_to_a_part_with_the_tube_off() {
+    let Event::Scene(part) = scene(flat(), None, None, false) else {
+        unreachable!("a scene event");
+    };
+    let mut part = *part;
+    part.tube_on = true;
+    part.tube = Some(Default::default());
+    let left = ["tube stage left off: the chain could not load it".to_string()];
+    let held = held_part(&part, &left, false).expect("the part is still held to");
+    assert!(!held.tube_on, "held to the stage off");
+    assert_eq!(held.eq_on, part.eq_on, "everything else stays held");
+    assert_eq!(held.filters, part.filters);
+    // The same part with no note is held to the tube on; a new sink rate holds it off.
+    assert!(held_part(&part, &[], false).unwrap().tube_on);
+    assert!(!held_part(&part, &[], true).unwrap().tube_on);
+    // A stage turned off again is not held to the part at all.
+    let turned = ["crossfeed turned off: the chain restarted".to_string()];
+    assert!(held_part(&part, &turned, false).is_none());
+    // The reason of a tube note may hold those words: the note is told by how it starts.
+    let restart = [format!(
+        "{TUBE_LEFT_OFF}: tube turned off: it is off after a restart"
+    )];
+    let held = held_part(&part, &restart, false).expect("still held to the part");
+    assert!(!held.tube_on, "held to the stage off");
+    assert_eq!(held.filters, part.filters);
+}
+
+/// A recall that left the tube stage on says "tube stage left on" and is held to the part with
+/// the stage on, the part's other stages held as they are.
+#[test]
+fn a_recall_that_left_the_tube_on_is_held_to_a_part_with_the_tube_on() {
+    let Event::Scene(part) = scene(flat(), None, None, false) else {
+        unreachable!("a scene event");
+    };
+    let mut part = *part;
+    part.tube_on = false;
+    part.tube = Some(Default::default());
+    let left = [format!(
+        "{TUBE_LEFT_ON}: the tube stage could not be switched off"
+    )];
+    let held = held_part(&part, &left, false).expect("the part is still held to");
+    assert!(held.tube_on, "held to the stage on");
+    assert_eq!(held.eq_on, part.eq_on, "everything else stays held");
+}
+
+/// A scene that turns the tube on, sends that are refused, then a scene that turns it off: the
+/// off line does not reach the chain, the stage stays on, and the recall is held to a part that
+/// says so, not to the stage off.
+#[test]
+fn a_scene_that_cannot_switch_the_tube_off_is_held_to_it_staying_on() {
+    let tube_scene = |tube_on: bool| {
+        let mut event = scene(flat(), Some(CrossfeedModel::MidSide), None, true);
+        if let Event::Scene(part) = &mut event {
+            part.tube_on = tube_on;
+            part.tube = Some(TubeSettings {
+                voicing: Voicing::Hybrid,
+                ..Default::default()
+            });
+        }
+        event
+    };
+    holds_both(
+        88_200,
+        &[
+            Event::Rate(88_200),
+            tube_scene(true),
+            Event::RefuseSends { ms: 6000 },
+            tube_scene(false),
+            Event::Ticks(30),
+        ],
+    );
+}
+
+/// Seed 2875, simplified: a scene turns the tube on, a second one turns it off and the virtual
+/// speakers on, then the EQ is turned off; the chain is listed late, so the tube's switch-on line
+/// (the stage was on when the chain was rebuilt; its switch-off could not reach the new node before
+/// it was listed) reaches the new node before the line that turns the speakers' mixers wet. That
+/// line is still the node's first, which gives back the set's level the config's preamp is lower
+/// by.
+#[test]
+fn a_tube_line_before_the_first_full_line_leaves_the_first_lines_give_back_alone() {
+    let part = |tube_on: bool, crossfeed: bool, speakers: bool| {
+        let mut event = scene(
+            flat(),
+            crossfeed.then_some(CrossfeedModel::Bauer),
+            None,
+            false,
+        );
+        if let Event::Scene(part) = &mut event {
+            part.tube_on = tube_on;
+            part.tube = Some(TubeSettings {
+                voicing: Voicing::Set,
+                ..Default::default()
+            });
+            part.speakers_on = speakers;
+            part.speakers = speakers.then(|| "set-b".to_string());
+        }
+        event
+    };
+    holds_both(
+        48_000,
+        &[
+            part(true, true, false),
+            Event::ListDelay { ms: 1200 },
+            part(false, false, true),
+            Event::Toggle(false),
+            Event::Ticks(28),
+        ],
+    );
+}
+
+/// A node on a plain config that plays `level` dB through its preamp alone.
+fn node_at(level: f64) -> Node {
+    let conf = Conf {
+        stage: Vec::new(),
+        ld: Vec::new(),
+        tube: false,
+        pre: 1.0,
+        slots: vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]; SLOTS],
+    };
+    let mut node = Node::start(3, 3, &conf, 0);
+    for channel in ['l', 'r'] {
+        let name = format!("{channel}pre:Mult");
+        node.ports
+            .insert(name.clone(), held_value(&name, 10f64.powf(level / 20.0)));
+    }
+    node
+}
+
+/// The first line that carries the preamp onto a node may raise the level by the set's level: it
+/// gives back what the config's dry mixers play over the wet ones.
+#[test]
+fn a_first_line_rising_by_the_sets_level_passes() {
+    let mut last = Some((3, 3, level_of(&node_at(-10.0))));
+    let rise = SET_LEVEL_DB.abs();
+    assert_eq!(
+        level_step(&mut last, &node_at(-10.0 + rise), false, true, "t"),
+        None
+    );
+}
+
+/// A first line that raises the level by more than the set's level (and the step) is a jump,
+/// and the words say it was a first line and by how much it went over.
+#[test]
+fn a_first_line_rising_by_more_than_the_sets_level_is_red() {
+    let mut last = Some((3, 3, level_of(&node_at(-10.0))));
+    let rise = SET_LEVEL_DB.abs() + 2.0;
+    let words = level_step(&mut last, &node_at(-10.0 + rise), false, true, "t")
+        .expect("a rise over the set's level is red");
+    assert!(words.contains("first line"), "{words}");
+    assert!(words.contains("went 1.480 dB over"), "{words}");
+    // Not a first line: the plain step rule holds, and an exemption lets it through.
+    let mut last = Some((3, 3, level_of(&node_at(-10.0))));
+    assert!(level_step(&mut last, &node_at(-10.0 + 1.0), false, false, "t").is_some());
+    let mut last = Some((3, 3, level_of(&node_at(-10.0))));
+    assert_eq!(
+        level_step(&mut last, &node_at(-10.0 + rise), true, false, "t"),
+        None
     );
 }

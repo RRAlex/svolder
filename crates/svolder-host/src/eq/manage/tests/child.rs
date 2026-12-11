@@ -72,6 +72,7 @@ async fn the_child_manager_can_be_forced() {
         state: f.dir.join("state/svolder/host-eq.toml"),
         unit_dir: f.dir.join("units"),
         autostart_dir: f.dir.join("config/autostart"),
+        plugins_dir: f.dir.join("state/svolder/plugins"),
         pid_file: Some(f.dir.join("run/svolder-host-eq.pid")),
     };
     // Nothing else of this crate's tests reads these variables: they build their hosts by hand.

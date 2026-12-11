@@ -627,6 +627,9 @@ fn save(dir: &Dir, on: bool) {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }
@@ -871,6 +874,9 @@ fn save_crossfeed_on(dir: &Dir, flat: bool) -> HostEqState {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     };
@@ -1107,6 +1113,8 @@ async fn the_door_says_why_there_is_no_computer() {
         crossfeed: None,
         speakers_on: false,
         speakers: None,
+        tube_on: false,
+        tube: None,
     };
     let refusal = service.scene_recall(part).await.unwrap_err();
     assert!(

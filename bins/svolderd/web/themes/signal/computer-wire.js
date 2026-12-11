@@ -21,7 +21,7 @@ import { curveD, fillD } from '../../core/plot.js';
 import { askForm, askQuestion, closeAsk } from './ask.js';
 import { fractionOf, lineHtml, stripHtml } from './draw/computer.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
-import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS } from '../../core/popups/listed.js';
+import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { closeList } from './lists.js';
 import { shelfAsks } from './shelf-asks.js';
 import { placeOpen } from './place.js';
@@ -33,9 +33,9 @@ const ACTS = new Set(['cvol-down', 'cvol-up', 'cmute', 'cmode', 'cpreset', 'cpre
   'cpreset-delete', 'cadd', 'cremove', 'cbypass', 'cstage']);
 
 /** The Sound popup's page for a stage word of the strip: the EQ library's own (none), Loudness,
- * and the Space stage's tab (Virtual speakers while they play, else Crossfeed). */
+ * the Tube stage's, and the Space stage's tab (Virtual speakers while they play, else Crossfeed). */
 const SOUND_PAGE = {
-  eq: null, loudness: LOUDNESS, crossfeed: CROSSFEED, speakers: SPEAKERS, off: CROSSFEED,
+  eq: null, loudness: LOUDNESS, tube: TUBE, crossfeed: CROSSFEED, speakers: SPEAKERS, off: CROSSFEED,
 };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));

@@ -227,6 +227,13 @@ fn every_hint_on_a_screen_does_something_when_pressed() {
                 ));
                 app.flip_side();
             }
+            if hint.when == When::HasTube {
+                app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+                    true,
+                    &[("PK", 1000.0, 0.0, 1.0)],
+                ));
+                app.flip_side();
+            }
             if hint.when == When::HasSetup {
                 // The check is on offer where host audio shows.
                 app.host.linked = true;

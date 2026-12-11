@@ -16,7 +16,7 @@ use ratatui::layout::{Position, Rect};
 
 use super::app::curve_drag::{self, Gesture};
 use super::app::glide::Bar;
-use super::app::{App, Intent, Ld, Pane, Screen, SettingsBox, Side, Stage, ToneRow, Xf};
+use super::app::{App, Intent, Ld, Pane, Screen, SettingsBox, Side, Stage, ToneRow, TubeRow, Xf};
 use super::boxes::connections::Modal;
 use super::boxes::device_presets;
 
@@ -84,6 +84,11 @@ pub enum Hit {
     /// Step this row of the Crossfeed section one way (`-1` back, `1` on): the `‹` and `›` of
     /// its select.
     CrossfeedStep(Xf, i64),
+    // The Tube panel's rows
+    /// Focus this row of the computer's Tube panel; a heading folds, the wheel over a row steps it.
+    Tube(TubeRow),
+    /// Step this row of the Tube panel one way (`-1` back, `1` on): the `‹` and `›` of its select.
+    TubeStep(TubeRow, i64),
     /// Focus this row of the computer's Loudness section, which unfolds it on the tone screen;
     /// the wheel over it steps the row.
     Ld(Ld),
@@ -338,6 +343,14 @@ pub enum MouseAction {
     Crossfeed {
         /// The row.
         row: Xf,
+        /// The step: `-1`, `0` or `1`.
+        step: i64,
+    },
+    /// Focus this row of the Tube panel and, from a `‹` or `›`, step it that way (`0`: only
+    /// focus).
+    Tube {
+        /// The row.
+        row: TubeRow,
         /// The step: `-1`, `0` or `1`.
         step: i64,
     },
@@ -775,6 +788,8 @@ fn resolve_click(hits: &HitMap, x: u16, y: u16, app: &App) -> Option<MouseAction
         Hit::Crossfeed(row) => Some(MouseAction::Crossfeed { row, step: 0 }),
         Hit::CrossfeedStep(row, step) => Some(MouseAction::Crossfeed { row, step }),
         Hit::Stage(stage) => Some(MouseAction::Stage(stage)),
+        Hit::Tube(row) => Some(MouseAction::Tube { row, step: 0 }),
+        Hit::TubeStep(row, step) => Some(MouseAction::Tube { row, step }),
         Hit::Ld(row) => Some(MouseAction::Ld { row, step: 0 }),
         Hit::LdStep(row, step) => Some(MouseAction::Ld { row, step }),
         Hit::LdOn => Some(MouseAction::LdOn),
@@ -856,6 +871,10 @@ fn resolve_wheel(hits: &HitMap, x: u16, y: u16, app: &App, dir: i64) -> Option<M
         // The wheel steps the row it is over, up for on (the next preset, a bigger value).
         Hit::Stage(_) => None,
         Hit::Crossfeed(row) | Hit::CrossfeedStep(row, _) => Some(MouseAction::Crossfeed {
+            row,
+            step: dir.signum(),
+        }),
+        Hit::Tube(row) | Hit::TubeStep(row, _) => Some(MouseAction::Tube {
             row,
             step: dir.signum(),
         }),

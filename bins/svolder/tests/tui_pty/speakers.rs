@@ -68,7 +68,7 @@ fn the_space_choice_steps_through_the_daemon_to_the_virtual_speakers() {
         tui.wait_for_text("Off \u{b7} Crossfeed \u{b7} Virtual speakers");
         tui.send_keys("\x1b[C\r");
         tui.wait_for("crossfeed on in the view", WAIT, |s| {
-            s.contents().contains("Space \u{25cf} crossfeed")
+            s.contents().contains("Space \u{b7} crossfeed")
         });
         tui.send_keys("\x1b[C\r");
         // the screen is read in chunks: wait for it drawn whole, the crossfeed rows gone
@@ -89,7 +89,7 @@ fn the_space_choice_steps_through_the_daemon_to_the_virtual_speakers() {
         // the arrow back is the crossfeed again, then off
         tui.send_keys("\x1b[D\r");
         tui.wait_for("the crossfeed", WAIT, |s| {
-            s.contents().contains("Space \u{25cf} crossfeed")
+            s.contents().contains("Space \u{b7} crossfeed")
         });
         tui.send_keys("\x1b[D\r");
         tui.wait_for("off", WAIT, |s| s.contents().contains("Space \u{25cb}"));

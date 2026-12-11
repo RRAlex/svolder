@@ -108,6 +108,10 @@ export function nextFree(points) {
   return round(Math.sqrt(edges[best] * edges[best + 1]), 2);
 }
 
+/** A field of the tube view by its name: a knob is in `values`, the rest are the view's own. The
+ * model rounds the knobs to four places, as the page asks for them. */
+export const tubeField = (view, field) => (field in (view.values ?? {}) ? view.values[field] : view[field]);
+
 /**
  * The pending values: those this viewer is changing, by key (`volume`, `mute`, `mode`,
  * `point:<id>`, the id being the point's slot), until the daemon's own model has been read after
@@ -134,6 +138,10 @@ export function createPending({ store, fetch }) {
     if (key === 'crossfeed') {
       const now = computer.eq?.crossfeed;
       return Boolean(now) && Object.entries(value).every(([field, v]) => now[field] === v);
+    }
+    if (key === 'tube') {
+      const now = computer.eq?.tube;
+      return Boolean(now) && Object.entries(value).every(([field, v]) => tubeField(now, field) === v);
     }
     if (key === 'loudness') {
       const now = computer.eq?.loudness;
@@ -497,10 +505,12 @@ export function createComputer({ store, storage, pending }) {
      * The stages and levels of the chain, all from the model's `eq.levels` (its words are the
      * daemon's; nothing here works a level out): `{ stages, total, totalText, words, passthrough,
      * untouched, climbTo }` (`climbTo` the dB a climb is going to, else `null`), or `null` with no EQ or from a host that sends no levels. `stages` is EQ,
-     * Loudness and Space in that order, each `{ key, name, on, level, text }`: `level` is the dB
-     * (EQ's and Space's share) or the strength in percent (Loudness), `null` while the stage is
-     * off; Space also carries `kind` (`crossfeed`, `speakers` or `off`). The EQ's `on` has the
-     * mode this viewer is changing laid over it.
+     * Loudness and Space in that order, then Tube while the chain holds the tube stage, each
+     * `{ key, name, on, shows, level, text }`: `level` is the dB (EQ's, Space's and Tube's share)
+     * or the strength in percent (Loudness), `null` while the stage is off; `shows` is whether a
+     * strip says the level (a stage that plays; the tube while it is held, on or off, as it takes
+     * its reserve from the chain either way); Space also carries `kind` (`crossfeed`, `speakers`
+     * or `off`). The EQ's `on` has the mode this viewer is changing laid over it.
      */
     levelsOf(page) {
       if (!drawable(page)) return null;
@@ -511,8 +521,9 @@ export function createComputer({ store, storage, pending }) {
       const loud = eq.loudness;
       const kind = eq.speakers?.on ? 'speakers' : (eq.crossfeed?.on ? 'crossfeed' : 'off');
       const stage = (key, name, on, level, text, extra = {}) => ({
-        key, name, on, level: on ? level : null, text: on ? text : '', ...extra,
+        key, name, on, shows: on, level: on ? level : null, text: on ? text : '', ...extra,
       });
+      const held = typeof levels.tube_db === 'number' && levels.tube_db !== 0;
       return {
         stages: [
           stage('eq', 'EQ', eqOn, levels.eq_db, dbText(levels.eq_db)),
@@ -520,6 +531,10 @@ export function createComputer({ store, storage, pending }) {
             `${loud?.strength_pct ?? 0} %`),
           stage('space', 'Space', kind !== 'off', levels.space_db,
             dbText(levels.space_db), { kind }),
+          ...(held ? [{
+            key: 'tube', name: 'Tube', on: Boolean(eq.tube?.on), shows: true,
+            level: levels.tube_db, text: dbText(levels.tube_db),
+          }] : []),
         ],
         total: levels.total_db,
         totalText: dbText(levels.total_db),
@@ -534,18 +549,24 @@ export function createComputer({ store, storage, pending }) {
      * The bypass as drawn: `{ on, can, held }`, or `null` from a host that has none (no bypass
      * is offered then). `on` has the bypass this viewer is changing laid over it; `can` is
      * whether turning it is possible now: it is on (a restore), or the EQ or a stage plays;
-     * `held` is the stages it brings back (`eq`, `loudness`, `crossfeed`, `speakers`).
+     * `held` is the stages it brings back (`eq`, `loudness`, `crossfeed`, `speakers`, `tube`); a
+     * host that does not say whether it holds the tube reads as not holding it. `can` counts the
+     * tube while it is on.
      */
     bypassOf(page) {
       if (!drawable(page)) return null;
       const eq = modelOf(page).eq;
       if (!eq?.bypass) return null;
       const on = pending.get('bypass')?.value ?? eq.bypass.on;
-      const plays = Boolean(eq.on || eq.loudness?.on || eq.crossfeed?.on || eq.speakers?.on);
+      const plays = Boolean(eq.on || eq.loudness?.on || eq.crossfeed?.on || eq.speakers?.on
+        || eq.tube?.on);
       return {
         on,
         can: !modelOf(page).unavailable && (on || plays),
-        held: { eq: false, loudness: false, crossfeed: false, speakers: false, ...eq.bypass.held },
+        held: {
+          eq: false, loudness: false, crossfeed: false, speakers: false, tube: false,
+          ...eq.bypass.held,
+        },
       };
     },
 

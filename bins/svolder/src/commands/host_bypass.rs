@@ -31,13 +31,15 @@ pub(crate) async fn run(
     }
 }
 
-/// The stages a bypass brings back, in words: `EQ, loudness, speakers`; empty when none is held.
+/// The stages a bypass brings back, in words: `EQ, loudness, speakers, tube`; empty when none is
+/// held.
 pub(crate) fn held_words(held: &HeldStages) -> String {
     [
         (held.eq, "EQ"),
         (held.loudness, "loudness"),
         (held.crossfeed, "crossfeed"),
         (held.speakers, "speakers"),
+        (held.tube, "tube"),
     ]
     .iter()
     .filter(|(held, _)| *held)

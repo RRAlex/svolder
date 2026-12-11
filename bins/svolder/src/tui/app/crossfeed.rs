@@ -77,6 +77,8 @@ pub enum LineRow {
     Xf(Xf),
     /// A value row of the Loudness panel.
     Ld(Ld),
+    /// A value row of the Tube panel.
+    Tube(super::TubeRow),
 }
 
 impl LineRow {
@@ -85,6 +87,7 @@ impl LineRow {
         match self {
             LineRow::Xf(row) => row.unit(),
             LineRow::Ld(_) => "%",
+            LineRow::Tube(row) => row.unit(),
         }
     }
 }
@@ -435,6 +438,7 @@ impl App {
         match self.tone.xf_line.as_ref().map(|line| line.row) {
             Some(LineRow::Xf(row)) => self.xf_row() == Some(row),
             Some(LineRow::Ld(row)) => self.ld_row() == Some(row),
+            Some(LineRow::Tube(row)) => self.tube_row() == Some(row),
             None => false,
         }
     }
@@ -453,6 +457,16 @@ impl App {
                     line.text.clear();
                 } else {
                     line.text.pop();
+                }
+            }
+            // The Amount runs below zero: it alone takes a minus sign.
+            KeyCode::Char('-') if line.row == LineRow::Tube(super::TubeRow::Amount) => {
+                if std::mem::take(&mut line.fresh) {
+                    line.text.clear();
+                }
+                match line.text.is_empty() {
+                    true => line.text.push('-'),
+                    false => line.refusal = Some("a minus only comes first".to_string()),
                 }
             }
             KeyCode::Char(c) if c.is_ascii_digit() || matches!(c, '.' | ',') => {
@@ -481,6 +495,14 @@ impl App {
             }
             return Vec::new();
         };
+        if line.row == LineRow::Tube(super::TubeRow::Tubes)
+            && super::tube::tube_number(value).is_none()
+        {
+            if let Some(open) = self.tone.xf_line.as_mut() {
+                open.refusal = Some(super::tube::number_refusal());
+            }
+            return Vec::new();
+        }
         self.tone.xf_line = None;
         match line.row {
             LineRow::Xf(row) => {
@@ -492,6 +514,7 @@ impl App {
                     false => self.xf_set(row, value),
                 }
             }
+            LineRow::Tube(row) => self.write_tube_line(row, value, &line.text),
             LineRow::Ld(row) => {
                 let same = self
                     .ld_range(row)

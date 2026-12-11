@@ -79,7 +79,9 @@ export const WORDS = {
   total: 'Total',
   off: 'off',
   sound: 'Sound…',
-  soundNote: 'Loudness, crossfeed, virtual speakers and the EQ library are in the Sound popup.',
+  soundNote:
+    'The EQ library, loudness, crossfeed, virtual speakers and the tube stage are in the ' +
+    'Sound popup.',
   notRead: 'not read yet',
   headers: ['Type', 'Frequency', 'Gain', 'Q'],
   param: { f: 'frequency', g: 'gain', q: 'Q' },
@@ -358,28 +360,39 @@ function computerVolume(volume, inert) {
   })}</div>`);
 }
 
-/** One point: a row that wraps (`fi-form`), each field with its word, so nothing scrolls sideways. */
+/**
+ * One point: a single line (`fp-point`, a grid the column words above share), each field named by
+ * its aria-label.
+ */
 function pointRow(point, inert) {
   const n = point.n;
-  const [typeWord, fWord, gWord, qWord] = WORDS.headers;
   const options = POINT_TYPES.map((type) => `<option${type === point.type ? ' selected' : ''}>${type}</option>`).join('');
-  const type = `<label>${esc(typeWord)}<select class="fi-input" id="ctl-p${n}t" data-act="c-point" data-n="${n}"`
-    + ` data-param="type" aria-label="Point ${n} type"${inert ? ' aria-disabled="true"' : ''}>${options}</select></label>`;
-  const field = (param, word) => `<label>${esc(word)}<input class="fi-input" id="ctl-p${n}${param}" type="text"`
+  const type = `<select class="fi-input" id="ctl-p${n}t" data-act="c-point" data-n="${n}"`
+    + ` data-param="type" aria-label="Point ${n} type"${inert ? ' aria-disabled="true"' : ''}>${options}</select>`;
+  const field = (param) => `<input class="fi-input" id="ctl-p${n}${param}" type="text"`
     + ` inputmode="decimal" autocomplete="off" data-act="c-point" data-n="${n}" data-param="${param}"`
     + ` value="${esc(POINT_WORDS[param](point[param]))}" aria-label="Point ${n} ${WORDS.param[param]}"`
-    + `${inert ? ' readonly aria-disabled="true"' : ''}></label>`;
+    + `${inert ? ' readonly aria-disabled="true"' : ''}>`;
   const remove = button({
     id: `ctl-px-${n}`, act: 'c-remove', text: '×', label: `Remove point ${n}`, off: inert,
-    data: { n },
+    cls: 'fi-btn', data: { n },
   });
-  return `<div class="fi-form fp-pills" data-row data-n="${n}" role="group" aria-label="Point ${n}">`
-    + `<span class="fp-note">${n}</span>${type}${field('f', fWord)}${field('g', gWord)}${field('q', qWord)}${remove}</div>`;
+  return `<div class="fp-point" data-row data-n="${n}" role="group" aria-label="Point ${n}">`
+    + `<span class="fp-pn">${n}</span>${type}${field('f')}${field('g')}${field('q')}${remove}</div>`;
+}
+
+/**
+ * The column words, once, above the rows; the fields keep their own labels, so this line is not
+ * read.
+ */
+function pointHeads() {
+  const cells = WORDS.headers.map((word) => `<span>${esc(word)}</span>`).join('');
+  return `<div class="fp-point fp-point-head" data-heads aria-hidden="true"><span></span>${cells}<span></span></div>`;
 }
 
 function computerPoints(tone, inert) {
   if (!tone) return [];
-  const table = `<div data-points>${tone.points.map((point) => pointRow(point, inert)).join('')}</div>`;
+  const table = `${pointHeads()}<div data-points>${tone.points.map((point) => pointRow(point, inert)).join('')}</div>`;
   const add = tone.canAdd
     ? `<div class="fp-pills">${button({ id: 'ctl-c-add', act: 'c-add', text: WORDS.addPoint, off: inert })}</div>` : '';
   const note = `<p class="fp-note">${esc(tone.line)}</p>`;
@@ -416,7 +429,7 @@ function computerLevels(levels) {
   const list = levels.stages.map((stage) => ({
     attrs: attr('data-stage', stage.key),
     label: `${dot(stage.on ? 'on' : 'off')}${esc(stage.name)}`,
-    value: esc(stage.on ? stage.text : WORDS.off),
+    value: esc(stage.shows ? stage.text : WORDS.off),
   }));
   list.push({
     attrs: attr('data-stage', 'total'), label: esc(WORDS.total), value: esc(levels.totalText),

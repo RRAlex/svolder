@@ -189,6 +189,9 @@ impl App {
         if let Some(intents) = self.xf_key(code) {
             return intents;
         }
+        if let Some(intents) = self.tube_key(code) {
+            return intents;
+        }
         if let Some(intents) = self.global_key(code) {
             return intents;
         }
@@ -407,6 +410,7 @@ impl App {
             KeyCode::Char('o') => self.flip_key("nos"),
             KeyCode::Char('X') if self.crossfeed_shown() => self.jump_to_crossfeed(),
             KeyCode::Char('L') if self.ld_shown() => self.jump_to_loudness(),
+            KeyCode::Char('T') if self.tube_shown() => self.jump_to_tube(),
             KeyCode::Char('S') if self.space_shown() => self.open_sets(),
             KeyCode::Char('z') => self.open_scenes(),
             KeyCode::Char('k') if self.screen == Screen::Device && self.setup_offered() => {
@@ -524,7 +528,11 @@ impl App {
             // opens on its own row (`X` and Enter put the keys in the section after this).
             if matches!(
                 self.tone.row,
-                ToneRow::Crossfeed(_) | ToneRow::Ld(_) | ToneRow::Strip(_) | ToneRow::Bypass
+                ToneRow::Crossfeed(_)
+                    | ToneRow::Ld(_)
+                    | ToneRow::Strip(_)
+                    | ToneRow::Bypass
+                    | ToneRow::Tube(_)
             ) {
                 self.tone.row = ToneRow::Mode;
             }

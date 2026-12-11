@@ -65,6 +65,7 @@ fn masters() -> &'static Path {
             ("pipewire", PIPEWIRE),
             ("wpctl", WPCTL),
             ("wireplumber", WIREPLUMBER),
+            ("pw-dump", PW_DUMP.get_or_init(pw_dump_script).as_str()),
         ] {
             let path = dir.join(name);
             script::install_script(&path, &format!("#!/bin/sh\nD=$(dirname \"$0\")\n{body}"));
@@ -170,6 +171,7 @@ impl Fixture {
         fixture.script("pipewire", PIPEWIRE);
         fixture.script("wpctl", WPCTL);
         fixture.script("wireplumber", WIREPLUMBER);
+        fixture.script("pw-dump", "");
         std::fs::write(fixture.dir.join("wpver"), "0.5.13").unwrap();
         std::fs::write(fixture.dir.join("default"), "42").unwrap();
         fixture
@@ -199,6 +201,10 @@ impl Fixture {
             unit_dir: self.dir.join("units"),
             autostart_dir: self.dir.join("config/autostart"),
             pid_file: Some(self.dir.join("run/svolder-host-eq.pid")),
+            plugins: self.dir.join("state/svolder/plugins"),
+            dump: Some(PwDump::new(self.dir.join("pw-dump"))),
+            tube_note: Mutex::new(None),
+            kept_without_tube: std::sync::atomic::AtomicBool::new(false),
             child: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             epoch: tokio::sync::watch::Sender::new(0),
@@ -262,28 +268,81 @@ fn collect(dir: &Path, root: &Path, files: &mut Vec<String>) {
 }
 
 /// A `systemctl` that knows the one unit: loaded while its file is there, active unless the
-/// test says it is stopped, and failing a `restart` when asked.
+/// test says it is stopped, and failing a `restart` when asked. With `unit-runs-pipewire` the
+/// unit runs the fake `pipewire` on the config: a `restart` starts it (its pid is `MainPID`, and
+/// `NRestarts` is 0), and a `show` that finds it gone starts it again as `Restart=on-failure`
+/// would, with a new pid and one more restart. With `unit-flaps` every `show` counts one more
+/// restart.
 const SYSTEMCTL: &str = r#"echo "$*" >> "$D/systemctl.log"
 case "$2" in
 show)
+  if [ -f "$D/unit-runs-pipewire" ] && [ -f "$D/mainpid" ] && ! kill -0 "$(cat "$D/mainpid")" 2>/dev/null; then
+    echo $(( $(cat "$D/nrestarts" 2>/dev/null || echo 0) + 1 )) > "$D/nrestarts"
+    "$D/pipewire" -c "$D/config/svolder/host-eq.conf" >/dev/null 2>&1 &
+    echo $! > "$D/mainpid"
+  fi
+  [ -f "$D/unit-flaps" ] && echo $(( $(cat "$D/nrestarts" 2>/dev/null || echo 0) + 1 )) > "$D/nrestarts"
   if [ -f "$D/units/svolder-host-eq.service" ] || [ -f "$D/loaded-anyway" ]; then echo LoadState=loaded; else echo LoadState=not-found; fi
   if [ -f "$D/unit-activating" ]; then echo ActiveState=activating
   elif [ -f "$D/units/svolder-host-eq.service" ] && [ ! -f "$D/unit-stopped" ]; then echo ActiveState=active; else echo ActiveState=inactive; fi
-  if [ -f "$D/mainpid" ]; then echo MainPID=$(cat "$D/mainpid"); else echo MainPID=0; fi ;;
+  if [ -f "$D/mainpid" ]; then echo MainPID=$(cat "$D/mainpid"); else echo MainPID=0; fi
+  echo NRestarts=$(cat "$D/nrestarts" 2>/dev/null || echo 0) ;;
 stop) if [ -f "$D/stop-notloaded" ]; then echo "Unit svolder-host-eq.service not loaded." >&2; exit 1; fi ;;
 disable) if [ -f "$D/disable-missing" ]; then echo "Failed to disable unit: Unit file svolder-host-eq.service does not exist." >&2; exit 1; fi
   if [ -f "$D/disable-fails" ]; then echo "Failed to disable unit: access denied" >&2; exit 1; fi ;;
-restart) if [ -f "$D/restart-fails" ]; then echo "Failed to restart: unit is masked" >&2; exit 1; fi ;;
+restart) if [ -f "$D/restart-fails" ]; then echo "Failed to restart: unit is masked" >&2; exit 1; fi
+  if [ -f "$D/unit-runs-pipewire" ]; then
+    [ -f "$D/mainpid" ] && kill "$(cat "$D/mainpid")" 2>/dev/null
+    echo 0 > "$D/nrestarts"
+    "$D/pipewire" -c "$D/config/svolder/host-eq.conf" >/dev/null 2>&1 &
+    echo $! > "$D/mainpid"
+  fi ;;
 esac
 exit 0
 "#;
 
-/// A `pipewire` that stays up until it is told to stop, or exits at once when asked.
+/// A `pipewire` that stays up until it is told to stop, or exits at once when asked (always, or
+/// when its config loads the tube plugin), or a moment after it started when its config loads the
+/// tube plugin (`pipewire-dies-late-with-tube`: the filter-chain module fails after the process
+/// was already seen running).
 const PIPEWIRE: &str = r#"echo "$$ $*" >> "$D/pipewire.log"
 [ -f "$D/pipewire-dies" ] && exit 1
+[ -f "$D/pipewire-dies-with-tube" ] && grep -q 'svolder-tube-' "$2" && { [ -f "$D/then-disable-fails" ] && : > "$D/disable-fails"; exit 1; }
+[ -f "$D/pipewire-dies-late-with-tube" ] && grep -q 'svolder-tube-' "$2" && { sleep 0.4; exit 1; }
 trap 'exit 0' TERM
 while :; do sleep 0.1; done
 "#;
+
+/// The `pw-dump` script's body: the chain's node, with the stage's controls when the config names
+/// the plugin and the chain is not one that dies with it; no answer with `no-pw-dump`.
+static PW_DUMP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn pw_dump_script() -> String {
+    let controls: Vec<String> = (0..svolder_tube::ports::CONTROL_INS)
+        .map(|i| {
+            // A real PipeWire prints a toggle as a bool and an integer port as an
+            // integer.
+            let port = svolder_tube::ports::control(i);
+            let zero = match (port.toggled, port.integer) {
+                (true, _) => "false",
+                (_, true) => "0",
+                _ => "0.0",
+            };
+            format!("\"tube:{}\",{zero}", port.name)
+        })
+        .collect();
+    format!(
+        r#"[ -f "$D/no-pw-dump" ] && exit 1
+params='"lpre:Mult",0.5'
+if grep -q 'svolder-tube-' "$D/config/svolder/host-eq.conf" 2>/dev/null \
+  && [ ! -f "$D/pipewire-dies-with-tube" ] && [ ! -f "$D/pipewire-dies-late-with-tube" ]; then
+  params='{}'
+fi
+printf '[{{"id":44,"type":"PipeWire:Interface:Node","info":{{"props":{{"node.name":"svolder_eq","media.class":"Audio/Sink"}},"params":{{"Props":[{{"params":[%s]}}]}}}}}}]\n' "$params"
+"#,
+        controls.join(",")
+    )
+}
 
 /// A `wpctl` with four sinks (a DAC, speakers, the chain's own and a fourth) and a default it
 /// can change. Like the real one, it has no `--version`.
@@ -333,6 +392,7 @@ fn request(name: &str) -> ApplyRequest {
         crossfeed: None,
         speakers: None,
         identity: None,
+        tube: None,
     }
 }
 
@@ -360,6 +420,7 @@ fn pid_of_or_none(fixture: &Fixture) -> Option<(u32, Argv)> {
 
 mod child;
 mod exit;
+mod golden;
 mod paths;
 mod playable;
 mod process;
@@ -370,6 +431,7 @@ mod route;
 mod stale_state;
 mod status;
 mod systemd;
+mod tube;
 mod unity;
 
 #[test]
@@ -392,6 +454,9 @@ fn status_words_name_a_pass_through_and_a_chain_for_crossfeed_alone() {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     };

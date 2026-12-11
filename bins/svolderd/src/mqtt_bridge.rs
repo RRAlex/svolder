@@ -401,7 +401,8 @@ enum WriteOutcome {
     Planned(Control, Planned),
     /// A write ended: its control, and how it ended.
     Written(Control, Outcome),
-    /// A recall a later pick replaced before it started.
+    /// A recall a later pick replaced before it started, or a tube amount or loudness strength
+    /// command a later one took over.
     Replaced,
     /// A command to the computer ended: what it asked, as a phrase for the log, and how it ended.
     Computer(String, Result<(), String>),

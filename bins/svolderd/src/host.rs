@@ -54,7 +54,7 @@ use svolder_ipc::config::HostConfig;
 use svolder_ipc::host::{
     CaptureKind, CaptureView, HostView, HostVolume, PlayingView, SCHIIT_VENDOR_ID,
 };
-use svolder_ipc::{Event, HostEqOp};
+use svolder_ipc::{Event, HostEqOp, TubeChange};
 use svolder_profiles::tone::preset::Preset;
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
@@ -664,7 +664,8 @@ impl FakeRoute {
             eq: eq.on && eq.points.iter().any(|point| point.g != 0.0),
             ..ChainStages::of_view(&eq).unwrap_or_default()
         };
-        (stages.eq || stages.loudness || stages.crossfeed || stages.speakers).then_some(stages)
+        (stages.eq || stages.loudness || stages.crossfeed || stages.speakers || stages.tube)
+            .then_some(stages)
     }
 }
 
@@ -822,8 +823,8 @@ struct Shared {
     players: Mutex<Option<Arc<dyn Players>>>,
     /// The computer's volume and EQ, while a run has them.
     computer: Mutex<Option<Arc<Computer>>>,
-    /// The task that turns the last computer side's crossfeed off, while it runs: the next side
-    /// waits for it.
+    /// The task that turns the last computer side's crossfeed and tube off, while it runs: the
+    /// next side waits for it.
     stopping: Mutex<Option<JoinHandle<()>>>,
     /// The current cover and its hash.
     cover: Mutex<Option<(String, Arc<Cover>)>>,
@@ -897,6 +898,10 @@ pub(crate) trait EqSwitch: Send + Sync {
 
     /// Turn the bypass on or off, through the host's own `Bypass` op.
     async fn bypass(&self, on: bool) -> Result<(), String>;
+
+    /// Change the tube stage: switch it, play a voicing or set its settings, through the host's
+    /// own `Tube` op.
+    async fn tube(&self, change: TubeChange) -> Result<(), String>;
 }
 
 /// The computer's controller as the service holds it, reached when a switch is turned.
@@ -994,6 +999,21 @@ impl EqSwitch for SharedSwitch {
         computer
             .eq_op(
                 HostEqOp::Bypass { on },
+                &[],
+                |_| Vec::new(),
+                |_| async { Ok(()) },
+            )
+            .await
+            .map_err(|refusal| refusal.to_string())
+    }
+
+    async fn tube(&self, change: TubeChange) -> Result<(), String> {
+        let computer = locked(&self.0.computer)
+            .clone()
+            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
+        computer
+            .eq_op(
+                HostEqOp::Tube { change },
                 &[],
                 |_| Vec::new(),
                 |_| async { Ok(()) },
@@ -1248,8 +1268,8 @@ impl HostService {
         launch(&mut running, &self.shared, parts, container);
     }
 
-    /// [`HostService::stop`] after the computer's controls stop gracefully: crossfeed and the
-    /// virtual speakers turn off (a chain that ran for them alone is removed) and the loudness
+    /// [`HostService::stop`] after the computer's controls stop gracefully: crossfeed, the tube and
+    /// the virtual speakers turn off (a chain that ran for them alone is removed) and the loudness
     /// stage is sent flat with its chain kept. This is the daemon's graceful stop.
     pub(crate) async fn shutdown(&self) {
         let computer = locked(&self.shared.computer).clone();
@@ -1541,8 +1561,9 @@ fn halt(running: &mut Running, shared: &Shared) {
     *gate += 1;
     *locked(&shared.players) = None;
     *locked(&shared.routes) = None;
-    // The computer's controls end with this run: its crossfeed is turned off first, by a task of
-    // its own where no one waits for it (a reload, a drop); the daemon's stop waits for it.
+    // The computer's controls end with this run: its crossfeed and tube are turned off first, by
+    // a task of its own where no one waits for it (a reload, a drop); the daemon's stop waits for
+    // it.
     if let Some(computer) = locked(&shared.computer).take()
         && let Ok(runtime) = tokio::runtime::Handle::try_current()
     {

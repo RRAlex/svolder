@@ -1,0 +1,105 @@
+[
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/computer_reframe/computer_tube_amount/set",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "max": 30,
+      "min": -20,
+      "mode": "slider",
+      "name": "Tube amount",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "state_topic": "svolder/computer_reframe/computer_tube_amount/state",
+      "step": 1,
+      "unique_id": "svolder_computer_reframe_computer_tube_amount",
+      "unit_of_measurement": "dB"
+    },
+    "topic": "homeassistant/number/svolder_computer_reframe/computer_tube_amount/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/computer_reframe/computer_tube_voicing/set",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "name": "Tube voicing",
+      "options": [
+        "OTL",
+        "Hybrid",
+        "SET",
+        "Push-pull"
+      ],
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "state_topic": "svolder/computer_reframe/computer_tube_voicing/state",
+      "unique_id": "svolder_computer_reframe_computer_tube_voicing"
+    },
+    "topic": "homeassistant/select/svolder_computer_reframe/computer_tube_voicing/config"
+  },
+  {
+    "payload": {
+      "availability": [
+        {
+          "topic": "svolder/bridge/reframe/availability"
+        },
+        {
+          "topic": "svolder/computer_reframe/availability"
+        }
+      ],
+      "availability_mode": "all",
+      "command_topic": "svolder/computer_reframe/computer_tube/set",
+      "device": {
+        "identifiers": [
+          "svolder_computer_reframe"
+        ],
+        "manufacturer": "svolder",
+        "model": "Computer",
+        "name": "Reframe"
+      },
+      "name": "Tube",
+      "origin": {
+        "name": "svolder",
+        "sw_version": "{version}"
+      },
+      "payload_off": "OFF",
+      "payload_on": "ON",
+      "state_topic": "svolder/computer_reframe/computer_tube/state",
+      "unique_id": "svolder_computer_reframe_computer_tube"
+    },
+    "topic": "homeassistant/switch/svolder_computer_reframe/computer_tube/config"
+  }
+]

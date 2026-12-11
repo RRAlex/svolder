@@ -263,25 +263,52 @@ make docker                 # the container image, from the same static binaries
 make repro-check            # make packages twice; fails if any artifact differs
 ```
 
+The build container itself is built once and stored on ghcr.io, and a release pulls it. Its name
+is `ghcr.io/rralex/svolder-build:KEY` (`KEY-amd64` and `KEY-arm64` per architecture), where KEY is
+the first 16 hex digits of the sha256 of `packaging/Dockerfile.build`; `bash
+packaging/build-image.sh key` prints it, `ref` prints the name and `pull ARCH TAG` pulls the
+stored image. Only building the image reads the Ubuntu archive snapshot (which is slow and answers
+5xx now and then; the build retries it), so a release does not wait on that service. The snapshot
+gives the package list and the hashes; the package files themselves come from the live archive's
+pool, where the snapshot's size and SHA256 of each file are checked (a file the live pool no
+longer has is fetched from the snapshot), so the image holds the files the snapshot defines,
+except `ca-certificates` and the OpenSSL packages it pulls in, which come from the live archive,
+not the snapshot. `make build-image` builds the container locally, which needs no access to
+ghcr.io; `BUILD_IMAGE_PULL=1` (`make static BUILD_IMAGE_PULL=1`) pulls the stored one instead and
+never builds. A stored key never changes: `build-image.yml` leaves a tag that exists as it is, and
+two runs never overlap.
+
+The `svolder-build` package starts private. `release.yml` pulls it with its own token and needs no
+manual step: the workflow's repository is linked to the package. A developer's
+`BUILD_IMAGE_PULL=1` works only when the package is public (or after `docker login ghcr.io`), so
+making it public, under the package's settings on GitHub, is a one-time choice. An anonymous pull
+of a private package fails like a missing one: the line that `build-image.sh pull` prints names
+both cases (missing, private, or ghcr unreachable), so do not read it as "missing".
+
 The release is built the same way on GitHub: pushing a `v*` tag starts
-`.github/workflows/release.yml` (by hand, `gh workflow run release.yml --ref vX -f version=X` runs it
-for a tag that has no release yet). It builds each architecture on a native runner
-(`make packages ARCH=...`) without write access and runs `make check` on an arm64 runner, unless
-`check.yml` (which runs on every push to main) already passed on that very commit, which the run
-asks the API first; a by-hand run always tests. The images and the release wait for that check. So
-push main, wait for `check.yml` to pass, then push the tag. The release then pushes the
-multi-architecture image, and a last job combines the files (`make release-files`), attaches the
-compose file (`packaging/release-compose.sh`: `docker-compose.yml` with its `image:` line and the
-comment above it changed for `ghcr.io/rralex/svolder:VERSION`), checks the draft against
-`SHA256SUMS` and publishes it; a failed run leaves no release. The image is tagged `VERSION` (both
-architectures) and, as each architecture is built on its own runner, `VERSION-amd64` and
-`VERSION-arm64`; there is no `latest`, so pin a version. `docker-compose.yml` is the one asset
-outside `SHA256SUMS`. `make workflow-check` (part of `make check`) allows the workflow's two
-triggers and nothing else (`workflow_dispatch`, and `push` of `v*` tags with no branch or path
-filter); it also fails on a job with a write scope beyond its own (`contents` for the release job,
-`packages` for the image jobs), a step that runs `make` with a token in its environment, a `run:`
-that interpolates untrusted input, a persisted clone token or an action that is not pinned to a
-commit SHA.
+`.github/workflows/release.yml` (by hand, `gh workflow run release.yml --ref vX -f version=X` runs
+it for a tag that has no release yet). It pulls the stored build image (a missing one fails the
+run before anything is built), builds each architecture on a native runner (`make packages
+ARCH=... BUILD_IMAGE_PULL=1`) without write access and runs `make check` on an arm64 runner,
+unless `check.yml` (which runs on every push to main) already passed on that very commit, which
+the run asks the API first; a by-hand run always tests. The images and the release wait for that
+check. So push main, wait for `check.yml` to pass, run `gh workflow run build-image.yml --ref
+main` when the key of `packaging/Dockerfile.build` is new (it builds both architectures natively,
+stores them, joins them under the key and builds the binaries from the stored image as a smoke
+test), wait for it to finish green, then push the tag. A tag that has no release (its release
+build failed, or it was only tagged locally) is listed in `packaging/tags-without-release`, so the
+next release's notes carry its changelog section. The release then pushes the multi-architecture
+image, and a last job combines the files (`make release-files`), attaches the compose file
+(`packaging/release-compose.sh`: `docker-compose.yml` with its `image:` line and the comment above
+it changed for `ghcr.io/rralex/svolder:VERSION`), checks the draft against `SHA256SUMS` and
+publishes it; a failed run leaves no release. The image is tagged `VERSION` (both architectures)
+and, as each architecture is built on its own runner, `VERSION-amd64` and `VERSION-arm64`; there
+is no `latest`, so pin a version. `docker-compose.yml` is the one asset outside `SHA256SUMS`.
+`make workflow-check` (part of `make check`) allows the workflows' two triggers and nothing else
+(`workflow_dispatch`, and `push` of `v*` tags with no branch or path filter); it also fails on a
+job with a write scope beyond its own (`contents` for the release job, `packages` for the image
+jobs), a step that runs `make` with a token in its environment, a `run:` that interpolates
+untrusted input, a persisted clone token or an action that is not pinned to a commit SHA.
 
 The binaries are static, so one build runs on any x86_64 Linux: they reach the system bus through
 the libdbus built into them, and PipeWire through its own tools (`wpctl`, `pw-record`) when those
@@ -783,35 +810,38 @@ off; any other value stops the daemon at its start with a line naming the variab
 The image carries the PipeWire client tools (`pw-cli`, `pw-dump`, `pw-record`, `pipewire`, `wpctl`)
 but no PipeWire daemon and no session bus. The computer's volume and EQ are opt-in, through
 `docker-compose.host-audio.yml`, so a Bluetooth-only start with no user session is unaffected.
-`make docker` writes more keys to `.env`, each only when missing (a line already there is
-never rewritten): `HOST_UID` (your `id -u`), `HOST_GID`, `HOST_RUNTIME_DIR` (`$XDG_RUNTIME_DIR`, else
+`make docker` writes more keys to `.env`, each only when missing (a line already there is never
+rewritten): `HOST_UID` (your `id -u`), `HOST_GID`, `HOST_RUNTIME_DIR` (`$XDG_RUNTIME_DIR`, else
 `/run/user/<uid>`) and, when the host's `pipewire-0` socket exists there (or `DOCKER_HOST_AUDIO=1`
-asks: `DOCKER_HOST_AUDIO=1 make docker`), `COMPOSE_FILE=docker-compose.yml:docker-compose.host-audio.yml`. The override mounts the
-host's runtime directory read-only at `/run/host-runtime` with `create_host_path: false` (Docker
-creates nothing on the host: with no session the container refuses to start), sets
+asks: `DOCKER_HOST_AUDIO=1 make docker`),
+`COMPOSE_FILE=docker-compose.yml:docker-compose.host-audio.yml`. The override mounts the host's
+runtime directory read-only at `/run/host-runtime` with `create_host_path: false` (Docker creates
+nothing on the host: with no session the container refuses to start), sets
 `PIPEWIRE_REMOTE=/run/host-runtime/pipewire-0` (a restarted PipeWire's new socket is seen without
-restarting the container; the daemon's own `pipewire` child keeps its files in the private tmpfs), gives the container a private 0700 tmpfs as `XDG_RUNTIME_DIR`, and, since the host's runtime
+restarting the container; the daemon's own `pipewire` child keeps its files in the private tmpfs),
+gives the container a private 0700 tmpfs as `XDG_RUNTIME_DIR`, and, since the host's runtime
 directory is 0700 and its user's, needs the daemon to run as `HOST_UID`, which the entrypoint's drop
 already does (`HOST_UID:HOST_GID`), so the first start still repairs root-owned folders and the
 files the daemon creates in those bind mounts are yours on the host. The entrypoint names a folder
-owned by a different uid on stderr (`docker logs svolder`), with the `.env` line that fixes it. Mounting the whole runtime directory exposes every
-socket in it (the session bus, the audio and agent sockets) to the container, read-only but
-connectable, which a single-socket mount would not; it is the price of the socket staying fresh
-after a PipeWire restart. To turn it off, set `COMPOSE_FILE=docker-compose.yml` in `.env` (a line already there is kept, so
-`make docker` does not switch it on again, which deleting the line would let it do while PipeWire
-runs on the host; a `COMPOSE_FILE` exported in your shell beats `.env`), then `docker compose up -d`. For the published image, put
-the override's contents in `docker-compose.override.yml` beside `docker-compose.yml`, or copy
-`docker-compose.host-audio.yml` there and set `COMPOSE_FILE` and the two keys in `.env` by hand.
-Through the socket the daemon reads and sets the computer's volume and carries the computer EQ as a
-`pipewire` child of the daemon inside the container, which ends with it; it is applied again at the
-daemon's start when `host-eq.toml` says it was on. The computer's crossfeed is the exception: it is
-turned off at the daemon's start (the saved settings stay) and at its graceful stop, so it never
-outlives the daemon that was asked to play it ([the resets](eq.md#it-turns-itself-off)). A one-shot
-`svolder host eq` in the container refuses, printing `in a container the computer EQ runs with the
-daemon. start svolderd, then try again`. Without the override the daemon has no host side
-(`available` is `false` in `host`), the web page draws no Now playing card and no path line, and a
-TUI on the host that joins the daemon follows the host's own player and volume with a watcher of its
-own, as it does with no daemon at all.
+owned by a different uid on stderr (`docker logs svolder`), with the `.env` line that fixes it.
+Mounting the whole runtime directory exposes every socket in it (the session bus, the audio and
+agent sockets) to the container, read-only but connectable, which a single-socket mount would not;
+it is the price of the socket staying fresh after a PipeWire restart. To turn it off, set
+`COMPOSE_FILE=docker-compose.yml` in `.env` (a line already there is kept, so `make docker` does not
+switch it on again, which deleting the line would let it do while PipeWire runs on the host; a
+`COMPOSE_FILE` exported in your shell beats `.env`), then `docker compose up -d`. For the published
+image, put the override's contents in `docker-compose.override.yml` beside `docker-compose.yml`, or
+copy `docker-compose.host-audio.yml` there and set `COMPOSE_FILE` and the two keys in `.env` by
+hand. Through the socket the daemon reads and sets the computer's volume and carries the computer EQ
+as a `pipewire` child of the daemon inside the container, which ends with it; it is applied again at
+the daemon's start when `host-eq.toml` says it was on. The computer's crossfeed and tube stage are
+the exception: each is turned off at the daemon's start (the saved settings stay) and at its
+graceful stop, so it never outlives the daemon that was asked to play it
+([the resets](eq.md#it-turns-itself-off)). A one-shot `svolder host eq` in the container refuses,
+printing `in a container the computer EQ runs with the daemon. start svolderd, then try again`.
+Without the override the daemon has no host side (`available` is `false` in `host`), the web page
+draws no Now playing card and no path line, and a TUI on the host that joins the daemon follows the
+host's own player and volume with a watcher of its own, as it does with no daemon at all.
 
 The daemon captures what the computer plays only while a page's visualizer or a joined TUI asks
 for it, and stops 2 s after the last one stops asking; with nobody looking it reads and analyses
@@ -1262,7 +1292,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.44.0 on /run/user/1000/svolder.sock
+daemon: 0.45.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day
@@ -1433,8 +1463,8 @@ unit does not listen on is another daemon's, and that daemon is the one asked to
 what the `also running` lines of `daemon status` and doctor's "Other daemons" rows print. "Nothing
 to stop" where neither the units nor a daemon answering are there.
 
-A stop that ends the daemon in order also turns the computer's crossfeed off and removes a chain
-that ran for crossfeed alone; a computer EQ the chain carries stays as it was.
+A stop that ends the daemon in order also turns the computer's crossfeed and tube stage off and
+removes a chain that ran for those alone; a computer EQ the chain carries stays as it was.
 
 ```
 Stop the daemon

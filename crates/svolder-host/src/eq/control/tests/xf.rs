@@ -588,6 +588,9 @@ async fn the_owner_start_turns_a_crossfeed_found_on_off() {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }
@@ -634,6 +637,9 @@ async fn the_owner_start_removes_a_chain_that_ran_for_crossfeed_alone() {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }
@@ -749,6 +755,52 @@ async fn a_graceful_stop_leaves_no_stage_and_no_flat_chain() {
     assert_eq!(removes(&chain), 1);
     let state = HostEqState::load(&dir.state()).unwrap().unwrap();
     assert!(!state.on && !state.flat && !state.crossfeed_on);
+}
+
+/// The graceful stop turns the tube off as it does the crossfeed. With the EQ on,
+/// the last line sent to the tube node turns its `on` to 0 and the saved switch is off with the
+/// settings kept; with the tube alone the chain is removed, not left playing the tube.
+#[tokio::test]
+async fn a_graceful_stop_leaves_no_tube_stage_and_no_flat_chain() {
+    use crate::eq::tube::TubeOp;
+    let tube_lines = |params: &FakeParams| {
+        params
+            .sent()
+            .into_iter()
+            .filter(|line| line.iter().any(|(name, _)| name.starts_with("tube:")))
+            .collect::<Vec<_>>()
+    };
+    let dir = Dir::new();
+    let (mut control, chain, params) = setup(Keep::File(dir.state()));
+    chain.restarts_node_of(&params);
+    params.set_output(Some(sink("a")));
+    control.set_on(true).await.unwrap();
+    let mut tuned = crate::eq::tube::TubeSettings::default();
+    tuned.knobs_mut().amount_db = 12.5;
+    control.tube(TubeOp::Set(tuned)).await.unwrap();
+    control.tube(TubeOp::On).await.unwrap();
+    assert!(HostEqState::load(&dir.state()).unwrap().unwrap().tube_on);
+    control.shutdown().await;
+    assert_eq!(
+        tube_lines(&params).last().unwrap(),
+        &vec![("tube:on".to_string(), 0.0)],
+        "the node is told to stop playing"
+    );
+    assert!(!control.view().tube.on);
+    let state = HostEqState::load(&dir.state()).unwrap().unwrap();
+    assert!(!state.tube_on && state.on, "{state:?}");
+    assert_eq!(state.tube, Some(tuned), "the settings are kept");
+    assert_eq!(removes(&chain), 0, "the EQ's chain stays");
+
+    let dir = Dir::new();
+    let (mut control, chain, params) = setup(Keep::File(dir.state()));
+    params.set_output(Some(sink("a")));
+    control.tube(TubeOp::On).await.unwrap();
+    assert_eq!(removes(&chain), 0);
+    control.shutdown().await;
+    assert_eq!(removes(&chain), 1, "a chain for the tube alone is removed");
+    let state = HostEqState::load(&dir.state()).unwrap().unwrap();
+    assert!(!state.on && !state.flat && !state.tube_on);
 }
 
 #[tokio::test]
@@ -1092,6 +1144,9 @@ async fn a_container_restart_with_crossfeed_found_on_applies_the_eq_again_with_i
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     };
@@ -1202,6 +1257,9 @@ async fn a_chain_replaced_from_outside_after_the_stage_was_sent_to_it_gets_the_s
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     });
@@ -1285,6 +1343,9 @@ async fn a_stage_the_running_config_holds_with_crossfeed_off_is_paid_for_and_tak
         crossfeed: Some(settings.clone()),
         crossfeed_on: false,
         crossfeed_loaded: Some(settings.clone()),
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         flat: false,
         speakers: None,
         speakers_on: false,
@@ -1352,6 +1413,9 @@ async fn an_adopted_config_stage_is_paid_for_at_any_rate_it_was_worked_out_at() 
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }
@@ -1513,6 +1577,9 @@ async fn a_state_adopted_over_a_stage_sent_to_the_node_says_the_stage_may_still_
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     });

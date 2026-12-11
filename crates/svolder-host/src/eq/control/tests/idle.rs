@@ -295,6 +295,7 @@ async fn loudness_over_a_chain_that_has_not_run_goes_with_the_run_looks_resend()
     params.set_level(Some(crate::route::SinkLevel {
         linear: 0.125,
         muted: false,
+        node: 1.0,
     }));
     let mut control = controller(&params);
     control

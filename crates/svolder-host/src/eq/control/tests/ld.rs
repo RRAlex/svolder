@@ -16,6 +16,7 @@ fn level(pct: f64) -> SinkLevel {
     SinkLevel {
         linear: (pct / 100.0).powi(3),
         muted: false,
+        node: 1.0,
     }
 }
 
@@ -611,6 +612,9 @@ async fn an_owner_start_with_loudness_on_keeps_it_on_and_sends_it_at_the_first_l
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             ..LoudnessSettings::default()
@@ -877,6 +881,9 @@ async fn adopting_a_flat_state_with_loudness_on_owes_no_removal() {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             ..LoudnessSettings::default()
@@ -1080,6 +1087,9 @@ async fn every_part_of_a_line_plays_the_stage_under_unity_both_ways() {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             strength_pct: 100.0,
@@ -1238,6 +1248,9 @@ fn over_a_node_left_deep() -> (EqControl, FakeParams, Vec<(String, f64)>) {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: Some(LoudnessSettings {
             on: true,
             strength_pct: 100.0,

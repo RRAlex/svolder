@@ -21,6 +21,7 @@ export const HUD = Object.freeze({
   eq: 'EQ',
   off: 'OFF',
   space: 'SPACE',
+  tube: 'TUBE',
   stageOpens: (words) => `${words}: open its settings`,
   unconfirmed: 'unconfirmed',
   flat: 'FLAT',

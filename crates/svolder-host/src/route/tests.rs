@@ -648,6 +648,7 @@ fn stages(eq: bool, crossfeed: bool, speakers: bool) -> Option<ChainStages> {
         loudness: false,
         crossfeed,
         speakers,
+        tube: false,
         untouched: false,
     })
 }
@@ -738,6 +739,33 @@ fn stages_of_a_view_with_the_eq_and_the_speakers() {
     assert_eq!(
         ChainStages::of_view(&view_with(true, false, true, None)),
         stages(true, false, true)
+    );
+}
+
+#[test]
+fn stages_of_a_view_with_the_tube_alone() {
+    let view = crate::eq::EqView {
+        tube: crate::eq::TubeView {
+            on: true,
+            ..crate::eq::TubeView::default()
+        },
+        ..view_with(false, false, false, None)
+    };
+    assert_eq!(
+        ChainStages::of_view(&view),
+        Some(ChainStages {
+            tube: true,
+            ..ChainStages::default()
+        })
+    );
+    let off = crate::eq::EqView {
+        tube: crate::eq::TubeView::default(),
+        ..view_with(false, false, false, None)
+    };
+    assert_eq!(
+        ChainStages::of_view(&off),
+        None,
+        "a stage that is off names nothing"
     );
 }
 

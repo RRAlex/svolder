@@ -192,6 +192,8 @@ pub struct ChainStages {
     pub crossfeed: bool,
     /// The virtual speakers play.
     pub speakers: bool,
+    /// The tube stage plays.
+    pub tube: bool,
     /// The chain is a pass-through the daemon proved untouched (`levels.untouched`): no stage
     /// word is told for it, so the computer hop reads as changing nothing.
     pub untouched: bool,
@@ -218,9 +220,11 @@ impl ChainStages {
             loudness: loudness_on && view.loudness.as_ref().is_some_and(|ld| ld.depth_db > 0.0),
             crossfeed: view.crossfeed.as_ref().is_some_and(|xf| xf.on),
             speakers: view.speakers.as_ref().is_some_and(|sp| sp.on),
+            tube: view.tube.on,
             untouched: view.levels.as_ref().is_some_and(|levels| levels.untouched),
         };
-        let any = stages.eq || stages.loudness || stages.crossfeed || stages.speakers;
+        let any =
+            stages.eq || stages.loudness || stages.crossfeed || stages.speakers || stages.tube;
         let passthrough = view.note.as_deref() == Some(PASSTHROUGH_NOTE)
             || view
                 .levels
@@ -299,6 +303,9 @@ pub struct SinkLevel {
     pub linear: f64,
     /// Whether the sink, or the chain node in the path, is muted, hard or soft.
     pub muted: bool,
+    /// The chain node's own share of `linear` (1.0 when the node is not in the path or reports
+    /// none): the part of the volume applied before the chain's filters.
+    pub node: f64,
 }
 
 /// The computer's volume and mute read out of `dump` (`pw-dump`'s output), as the route line
@@ -754,6 +761,7 @@ fn level_of(sink: &Value, filter: Option<&Value>) -> Option<SinkLevel> {
     Some(SinkLevel {
         linear,
         muted: muted(sink) || filter.is_some_and(muted),
+        node: volumes.1.unwrap_or(1.0),
     })
 }
 

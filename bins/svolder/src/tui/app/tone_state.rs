@@ -40,6 +40,10 @@ pub struct ToneEdit {
     pub xf_line: Option<super::XfLine>,
     /// The reason crossfeed last said it turned itself off, so a toast names it once.
     pub(super) xf_note: Option<String>,
+    /// The reason the tube stage last said it turned itself off or could not load, likewise.
+    pub(super) tube_note: Option<String>,
+    /// Which folds of the Tube panel are open: Load, then Imperfections.
+    pub(super) tube_folds: [bool; 2],
     /// The reason the virtual speakers last said they turned themselves off, likewise.
     pub(super) sp_note: Option<String>,
     /// Which half of the tone screen's header the cursor was last on: `Loudness` when set, else

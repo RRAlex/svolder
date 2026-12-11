@@ -1,0 +1,183 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Builds the release build image (packaging/Dockerfile.build) and stores it on ghcr.io, by hand:
+#   gh workflow run build-image.yml --ref main
+# The image is named by a key computed from the Dockerfile (packaging/build-image.sh): ghcr.io/
+# rralex/svolder-build:KEY, with KEY-amd64 and KEY-arm64 for the two architectures. release.yml
+# pulls it and never builds it, so a release does not depend on the Ubuntu snapshot service; this
+# workflow is the only place that reads the snapshot. Run it when the key is new (the Dockerfile
+# changed), before the tag is pushed.
+#   image     one native build per architecture, pushed as KEY-amd64 / KEY-arm64 (packages: write)
+#   manifest  joins the two as KEY
+#   smoke     pulls KEY exactly as release.yml does and builds the binaries with it, per architecture
+# It never overwrites: a tag that already exists is left as it is and the step says so, so a stored
+# key never changes and the release stays reproducible. A run the snapshot breaks (it answers 5xx
+# now and then) is run again by hand; what was pushed stays and is skipped the second time.
+#
+# The clones: as in release.yml, the job's read-only token goes to the clone step alone.
+name: build-image
+
+on:
+  workflow_dispatch:
+
+# Two runs never overlap: both would see the tag absent and the second would overwrite the first.
+concurrency:
+  group: build-image
+  cancel-in-progress: false
+
+# Every job asks for what it needs; nothing is granted by default.
+permissions: {}
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            clone -q "https://github.com/$GITHUB_REPOSITORY" src
+          git -C src checkout -q "$GITHUB_SHA"
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build this architecture's image and push it, unless it is stored
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # stored: 0 when the tag exists, 1 when ghcr.io says it is not there, and the job fails
+          # on any other answer (after three tries), because a rebuild over a stored key changes it.
+          # An authenticated 403 ("denied") counts as not there: ghcr.io may answer so for a name
+          # never pushed, and a token that cannot read a package cannot push to it either, so a
+          # push after it cannot overwrite a stored image.
+          stored() {
+            local out try
+            for try in 1 2 3; do
+              if out=$(docker buildx imagetools inspect "$1" 2>&1); then return 0; fi
+              case $out in
+                *"not found"* | *"MANIFEST_UNKNOWN"* | *"NAME_UNKNOWN"* | *"403"* | *"denied"*) return 1 ;;
+              esac
+              echo "inspect of $1 failed (try $try): $out" >&2
+              sleep 10
+            done
+            echo "cannot tell whether $1 is stored: giving up" >&2
+            exit 1
+          }
+          key_ref=$(bash src/packaging/build-image.sh ref)
+          ref=$(bash src/packaging/build-image.sh ref "$ARCH")
+          for r in "$key_ref" "$ref"; do
+            if stored "$r"; then
+              echo "$r is already on ghcr.io: left as it is, nothing pushed"
+              exit 0
+            fi
+          done
+          # The snapshot service answers 5xx now and then; a try reuses the layers a former one
+          # finished.
+          for try in 1 2 3; do
+            docker build --progress=plain \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              -f src/packaging/Dockerfile.build -t "$ref" src/packaging && break
+            [ "$try" -lt 3 ] || exit 1
+            sleep 300
+          done
+          docker push "$ref"
+
+  manifest:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            clone -q "https://github.com/$GITHUB_REPOSITORY" src
+          git -C src checkout -q "$GITHUB_SHA"
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Join the two images under the key, unless it is stored
+        run: |
+          set -euo pipefail
+          ref=$(bash src/packaging/build-image.sh ref)
+          out=
+          for try in 1 2 3; do
+            if out=$(docker buildx imagetools inspect "$ref" 2>&1); then
+              echo "$ref is already on ghcr.io: left as it is, nothing pushed"
+              exit 0
+            fi
+            # A 403 counts as not there (see the image job): a token that cannot read the package
+            # cannot push to it either.
+            case $out in
+              *"not found"* | *"MANIFEST_UNKNOWN"* | *"NAME_UNKNOWN"* | *"403"* | *"denied"*) break ;;
+            esac
+            echo "inspect of $ref failed (try $try): $out" >&2
+            [ "$try" -lt 3 ] || exit 1
+            sleep 10
+          done
+          docker buildx imagetools create -t "$ref" \
+            "$(bash src/packaging/build-image.sh ref x86_64)" "$(bash src/packaging/build-image.sh ref aarch64)"
+
+  smoke:
+    needs: manifest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            clone -q "https://github.com/$GITHUB_REPOSITORY" src
+          git -C src checkout -q "$GITHUB_SHA"
+      - name: Pull the stored image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          bash src/packaging/build-image.sh pull "$ARCH" "svolder-build:$ARCH"
+      - name: Build the binaries with it
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          make -C src static ARCH="$ARCH" BUILD_IMAGE_PULL=1

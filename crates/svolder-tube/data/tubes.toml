@@ -1,0 +1,1435 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Operating points of each tube type, read from datasheets: Va in volts, Vg in volts, ia in mA,
+# rp in ohms, gm in mA/V. A row is either `typical operation` (a typical-operation line of a
+# datasheet, with the sheet's mu / rp / gm where it gives them) or `plate curve` (a point read
+# off the sheet's average plate characteristics, Ia only). mu_sheet is the sheet's amplification
+# factor; va_nom / vg_nom are the type's nominal operating point. EL34 and KT88 rows are the
+# triode connection. `make tube-fit` fits src/tubes_fitted.rs to these rows.
+
+# sheet nominal mu; nominal point chosen inside the sheet's ratings
+[[tube]]
+type = "6N1P"
+mu_sheet = 33
+va_nom = 200
+vg_nom = -3
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 119.0
+vg = 0
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 182.6
+vg = 0
+ia = 20
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 224.2
+vg = 0
+ia = 30
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 200.7
+vg = -2
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 284.5
+vg = -2
+ia = 25
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 264.9
+vg = -4
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 331.6
+vg = -4
+ia = 20
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 331.8
+vg = -6
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 447.8
+vg = -6
+ia = 30
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 400.5
+vg = -8
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 466.5
+vg = -10
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 523.0
+vg = -12
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 579.6
+vg = -14
+ia = 10
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 75.0
+vg = 0
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 156.0
+vg = -2
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 224.0
+vg = -4
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 291.4
+vg = -6
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 355.0
+vg = -8
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 419.6
+vg = -10
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 479.2
+vg = -12
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 536.3
+vg = -14
+ia = 5
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 35.8
+vg = 0
+ia = 2
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 186.9
+vg = -4
+ia = 2
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 314.0
+vg = -8
+ia = 2
+
+[[row]]
+type = "6N1P"
+src = "plate curve"
+va = 438.4
+vg = -12
+ia = 2
+
+# sheet typical mu
+[[tube]]
+type = "6N6P"
+mu_sheet = 22
+va_nom = 120
+vg_nom = -2
+
+[[row]]
+type = "6N6P"
+src = "typical operation"
+va = 120
+vg = -2
+ia = 28
+mu = 22
+rp = 1800
+gm = 11.2
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 29
+vg = 0
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 64
+vg = 0
+ia = 20
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 83
+vg = 0
+ia = 30
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 98
+vg = -2
+ia = 20
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 97
+vg = -4
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 145
+vg = -6
+ia = 10
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 133
+vg = -4
+ia = 20
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 157
+vg = -8
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 198
+vg = -8
+ia = 20
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 209
+vg = -10
+ia = 10
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 254
+vg = -12
+ia = 15
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 262
+vg = -12
+ia = 20
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 21
+vg = 0
+ia = 3
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 85
+vg = -4
+ia = 3
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 145
+vg = -8
+ia = 3
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 203
+vg = -12
+ia = 3
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 61
+vg = -2
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 127
+vg = -6
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 190
+vg = -10
+ia = 5
+
+[[row]]
+type = "6N6P"
+src = "plate curve"
+va = 218
+vg = -12
+ia = 5
+
+# sheet mu; the typical row's plate voltage is the 100 V supply less the 680 ohm cathode resistor's drop, its grid voltage the +9 V supply less that drop
+[[tube]]
+type = "6922"
+mu_sheet = 33
+va_nom = 89.8
+vg_nom = -1.2
+
+[[row]]
+type = "6922"
+src = "typical operation"
+va = 89.8
+vg = -1.2
+ia = 15
+mu = 33
+gm = 12.5
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 65
+vg = -1
+ia = 10
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 93
+vg = -1
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 61
+vg = 0
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 104
+vg = 0
+ia = 40
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 140
+vg = 0
+ia = 60
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 126
+vg = -2
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 169
+vg = -2
+ia = 40
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 160
+vg = -3
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 200
+vg = -3
+ia = 40
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 233
+vg = -4
+ia = 40
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 222
+vg = -5
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 265
+vg = -5
+ia = 40
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 246
+vg = -7
+ia = 10
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 277
+vg = -7
+ia = 20
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 276
+vg = -8
+ia = 10
+
+[[row]]
+type = "6922"
+src = "plate curve"
+va = 298
+vg = -9
+ia = 10
+
+# sheet mu at the 250 V point (19.5 at 100 V)
+[[tube]]
+type = "12AU7"
+mu_sheet = 17
+va_nom = 250
+vg_nom = -8.5
+
+[[row]]
+type = "12AU7"
+src = "typical operation"
+va = 100
+vg = 0
+ia = 11.8
+mu = 19.5
+rp = 6250
+gm = 3.1
+
+[[row]]
+type = "12AU7"
+src = "typical operation"
+va = 250
+vg = -8.5
+ia = 10.5
+mu = 17
+rp = 7700
+gm = 2.2
+
+[[row]]
+type = "12AU7"
+src = "typical operation"
+va = 250
+vg = -24
+ia = 0.01
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 100
+vg = -2
+ia = 6
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 100
+vg = -4
+ia = 3
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 150
+vg = 0
+ia = 20
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 150
+vg = -2
+ia = 13
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 150
+vg = -4
+ia = 8
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 150
+vg = -6
+ia = 4
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 200
+vg = -2
+ia = 21
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 200
+vg = -6
+ia = 10
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 200
+vg = -10
+ia = 3
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 250
+vg = -12
+ia = 4
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 300
+vg = -12
+ia = 9
+
+[[row]]
+type = "12AU7"
+src = "plate curve"
+va = 300
+vg = -16
+ia = 4
+
+# sheet mu; the typical row's plate voltage is the 135 V supply less the 250 ohm cathode resistor's drop
+[[tube]]
+type = "6080"
+mu_sheet = 2
+va_nom = 103.75
+vg_nom = -31.25
+
+[[row]]
+type = "6080"
+src = "typical operation"
+va = 103.75
+vg = -31.25
+ia = 125
+mu = 2
+rp = 280
+gm = 7.0
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 41.3
+vg = 0
+ia = 160
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 29.6
+vg = 0
+ia = 100
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 19.7
+vg = 0
+ia = 60
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 83.6
+vg = -20
+ia = 140
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 61.8
+vg = -20
+ia = 60
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 123.2
+vg = -40
+ia = 120
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 101
+vg = -40
+ia = 60
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 83.6
+vg = -40
+ia = 20
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 184.2
+vg = -80
+ia = 88.7
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 163.6
+vg = -80
+ia = 40.5
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 215.2
+vg = -100
+ia = 73
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 200
+vg = -100
+ia = 40.5
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 242.5
+vg = -120
+ia = 60.9
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 230.7
+vg = -120
+ia = 40
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 240.4
+vg = -140
+ia = 20
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 71.8
+vg = -40
+ia = 4.4
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 168.6
+vg = -100
+ia = 5.4
+
+[[row]]
+type = "6080"
+src = "plate curve"
+va = 221.6
+vg = -140
+ia = 5.4
+
+# sheet mu
+[[tube]]
+type = "6SN7"
+mu_sheet = 20
+va_nom = 250
+vg_nom = -8
+
+[[row]]
+type = "6SN7"
+src = "typical operation"
+va = 90
+vg = 0
+ia = 10
+mu = 20
+rp = 6700
+gm = 3.0
+
+[[row]]
+type = "6SN7"
+src = "typical operation"
+va = 250
+vg = -8
+ia = 9
+mu = 20
+rp = 7700
+gm = 2.6
+
+[[row]]
+type = "6SN7"
+src = "typical operation"
+va = 250
+vg = -12.5
+ia = 1.3
+
+[[row]]
+type = "6SN7"
+src = "typical operation"
+va = 90
+vg = -7
+ia = 0.01
+
+[[row]]
+type = "6SN7"
+src = "typical operation"
+va = 250
+vg = -18
+ia = 0.01
+
+# sheet mu; the sheet's Vg = 0 curve is left out: a straight line from the origin, unlike the other
+# curves (the equation cannot follow it)
+[[tube]]
+type = "300B"
+mu_sheet = 3.85
+va_nom = 450
+vg_nom = -100
+
+[[row]]
+type = "300B"
+src = "typical operation"
+va = 450
+vg = -100
+ia = 60
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 85.1
+vg = -20
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 170.2
+vg = -20
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 241.1
+vg = -20
+ia = 250
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 218.5
+vg = -40
+ia = 50
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 318.0
+vg = -60
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 331.9
+vg = -80
+ia = 20
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 394.1
+vg = -80
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 408.8
+vg = -100
+ia = 20
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 471.0
+vg = -100
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 522.7
+vg = -100
+ia = 200
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 549.2
+vg = -120
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 559.5
+vg = -140
+ia = 20
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 622.1
+vg = -140
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 696.7
+vg = -160
+ia = 100
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 164.4
+vg = -40
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 231.2
+vg = -60
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 308.9
+vg = -80
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 385.9
+vg = -100
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 463.0
+vg = -120
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 535.9
+vg = -140
+ia = 10
+
+[[row]]
+type = "300B"
+src = "plate curve"
+va = 610.5
+vg = -160
+ia = 10
+
+# sheet mu
+[[tube]]
+type = "2A3"
+mu_sheet = 4.2
+va_nom = 250
+vg_nom = -45
+
+[[row]]
+type = "2A3"
+src = "typical operation"
+va = 250
+vg = -45
+ia = 60
+mu = 4.2
+rp = 800
+gm = 5.25
+
+[[row]]
+type = "2A3"
+src = "typical operation"
+va = 300
+vg = -62
+ia = 40
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 44
+vg = 0
+ia = 20
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 74
+vg = 0
+ia = 60
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 98
+vg = 0
+ia = 100
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 83
+vg = -10
+ia = 20
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 115
+vg = -10
+ia = 60
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 139
+vg = -10
+ia = 100
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 123
+vg = -20
+ia = 20
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 155
+vg = -20
+ia = 60
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 179
+vg = -20
+ia = 100
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 162
+vg = -30
+ia = 20
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 197
+vg = -30
+ia = 60
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 221
+vg = -30
+ia = 100
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 201
+vg = -40
+ia = 20
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 236
+vg = -40
+ia = 60
+
+[[row]]
+type = "2A3"
+src = "plate curve"
+va = 262
+vg = -40
+ia = 100
+
+# sheet mu, triode connection
+[[tube]]
+type = "EL34T"
+mu_sheet = 10.5
+va_nom = 250
+vg_nom = -15.5
+
+[[row]]
+type = "EL34T"
+src = "typical operation"
+va = 250
+vg = -15.5
+ia = 70
+mu = 10.5
+rp = 910
+gm = 11.5
+
+[[row]]
+type = "EL34T"
+src = "typical operation"
+va = 400
+vg = -30.8
+ia = 70
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 29
+vg = 0
+ia = 20
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 90
+vg = 0
+ia = 80
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 164
+vg = 0
+ia = 180
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 110
+vg = -10
+ia = 20
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 226
+vg = -10
+ia = 120
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 213
+vg = -20
+ia = 20
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 328
+vg = -20
+ia = 120
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 304
+vg = -30
+ia = 20
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 404
+vg = -30
+ia = 80
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 457
+vg = -35
+ia = 80
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 16
+vg = 0
+ia = 10
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 85
+vg = -10
+ia = 10
+
+[[row]]
+type = "EL34T"
+src = "plate curve"
+va = 181
+vg = -20
+ia = 10
+
+# sheet mu, triode connection; the single-tube row's grid voltage is read off the sheet's triode curves
+[[tube]]
+type = "KT88T"
+mu_sheet = 8
+va_nom = 250
+vg_nom = -15
+
+[[row]]
+type = "KT88T"
+src = "typical operation"
+va = 250
+vg = -15
+ia = 160
+mu = 8
+rp = 670
+gm = 12.0
+
+[[row]]
+type = "KT88T"
+src = "typical operation"
+va = 350
+vg = -38
+ia = 67
+
+[[row]]
+type = "KT88T"
+src = "typical operation"
+va = 425
+vg = -48
+ia = 85
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 55
+vg = 0
+ia = 50
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 84
+vg = 0
+ia = 90
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 108
+vg = 0
+ia = 130
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 91
+vg = -5
+ia = 50
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 125
+vg = -5
+ia = 90
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 152
+vg = -5
+ia = 130
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 169
+vg = -5
+ia = 160
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 206
+vg = -20
+ia = 50
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 243
+vg = -20
+ia = 90
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 272
+vg = -30
+ia = 50
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 312
+vg = -30
+ia = 90
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 399
+vg = -50
+ia = 50
+
+[[row]]
+type = "KT88T"
+src = "plate curve"
+va = 447
+vg = -50
+ia = 90
+
+# sheet mu; the typical row's plate voltage is the 135 V supply less the 250 ohm cathode resistor's drop
+[[tube]]
+type = "6AS7"
+mu_sheet = 2
+va_nom = 103.75
+vg_nom = -31.25
+
+[[row]]
+type = "6AS7"
+src = "typical operation"
+va = 103.75
+vg = -31.25
+ia = 125
+mu = 2
+rp = 280
+gm = 7.0
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 42
+vg = 0
+ia = 160
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 29.6
+vg = 0
+ia = 100
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 85
+vg = -20
+ia = 140
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 60
+vg = -20
+ia = 60
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 124.7
+vg = -40
+ia = 120
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 100
+vg = -40
+ia = 50
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 186.4
+vg = -80
+ia = 88
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 168
+vg = -80
+ia = 40
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 217.7
+vg = -100
+ia = 72.6
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 200
+vg = -100
+ia = 40
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 245.5
+vg = -120
+ia = 60.5
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 240
+vg = -140
+ia = 15.2
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 72.7
+vg = -40
+ia = 4
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 171
+vg = -100
+ia = 4.4
+
+[[row]]
+type = "6AS7"
+src = "plate curve"
+va = 224
+vg = -140
+ia = 4.4

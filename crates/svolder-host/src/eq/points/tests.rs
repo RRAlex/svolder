@@ -31,6 +31,9 @@ fn state(filters: Vec<SourceFilter>, slots: Vec<u8>) -> HostEqState {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }

@@ -83,7 +83,7 @@ fn tab_opens_the_tone_screens_loudness_panel_in_the_chains_order() {
             "{cols}x{rows}: the chain's order:\n{screen}"
         );
         // the strip names the stages in the chain's order, along one row
-        let stops: Vec<(u16, u16)> = ["EQ ○", "Loudness ○", "Space ○", "Bypass ○"]
+        let stops: Vec<(u16, u16)> = ["EQ ○", "Loudness ○", "Space ○", "Tube ○", "Bypass ○"]
             .iter()
             .map(|stop| tui.find(stop))
             .collect();

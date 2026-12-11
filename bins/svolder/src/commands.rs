@@ -21,6 +21,7 @@
 //! - [`host_eq`]: `host eq`, an equalizer on what the computer plays.
 //! - [`host_bypass`]: `host bypass`, every stage of the computer off in one change and back as it
 //!   was, through the daemon.
+//! - [`host_tube`]: `host tube`, the tube stage on what the computer plays, through the daemon.
 //! - [`host_loudness`]: `host loudness`, the loudness on what the computer plays, through the
 //!   daemon.
 //! - [`host_speakers`]: `host speakers`, the virtual speakers on what the computer plays, and their
@@ -50,6 +51,7 @@ pub(crate) mod host_crossfeed;
 pub(crate) mod host_eq;
 pub(crate) mod host_loudness;
 pub(crate) mod host_speakers;
+pub(crate) mod host_tube;
 pub(crate) mod identify;
 pub(crate) mod interrupts;
 pub(crate) mod mqtt;

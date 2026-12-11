@@ -16,6 +16,9 @@ use svolder_profiles::tone::response;
 
 use crate::web::Web;
 
+mod tube;
+pub(crate) use tube::TubeModel;
+
 /// How many points the curve has, as the tone control's does.
 const POINTS: usize = svolder_profiles::tone::fit::PREVIEW_POINTS;
 
@@ -78,6 +81,8 @@ pub(crate) struct EqModel {
     /// The bypass as the host's own view gives it; none from a host that has none, and then the
     /// page offers no bypass.
     pub(crate) bypass: Option<BypassView>,
+    /// The tube stage in the words the Sound popup's Tube tab draws.
+    pub(crate) tube: Option<TubeModel>,
 }
 
 /// One preset the computer side lists.
@@ -156,6 +161,7 @@ fn eq_model(view: &EqView) -> EqModel {
         loudness: view.loudness.clone(),
         levels: view.levels.clone(),
         bypass: view.bypass.clone(),
+        tube: Some(tube::tube_model(&view.tube)),
     }
 }
 

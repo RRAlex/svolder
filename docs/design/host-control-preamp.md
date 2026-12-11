@@ -354,8 +354,10 @@ changes up to 768 kHz, rebuilds at the same rate, node restarts and `pw-cli` dea
 rule asked in every profile: the level L (the preamp in dB plus the speakers' level while their
 mixers are wet) of a node never rises by more than 0.5 dB between two of its states (every boundary
 between kinds of port in a line, every event and every tick), except across a hand edit, a preset
-load or apply, a scene recall, a stage or the EQ turned on, a node that starts afresh and the lines
-a repair line carries after a `pw-cli` lost one. A liveness rule: a climb reaches its target within
+load or apply, a scene recall, a stage or the EQ turned on, a node that starts afresh, the lines
+a repair line carries after a `pw-cli` lost one, and a first line that carries the preamp onto a
+node while it turns the speakers' mixers wet, which may rise by the set's level more (6.9 dB in
+the lab's sets) and no further. A liveness rule: a climb reaches its target within
 (the rise over 0.32 dB) ticks and two seconds of being first seen (and the second a dead `pw-cli`
 waits before it is started again). Against a controller copy that sends the mixers before the preamp
 in the speakers-off line, or climbs 1 dB a tick, the rules fail.
@@ -367,6 +369,10 @@ the sequence ended in. A failing seed prints the shrunk sequence; `SVOLDER_LAB_S
 test -p svolder-host --lib lab_trace -- --ignored --nocapture` prints what happened step by step.
 The short run is part of `make check`; `make preamp-lab SEED=<first> RUNS=<count>` runs the long one
 (5000 sequences of each profile by default).
+
+The tube profile adds the tube stage as a flat gain of its reserve behind the speakers' stage; the
+reserve, the offset and where the node's volume is applied are in
+[tube-stage-chain.md](tube-stage-chain.md#headroom).
 
 ## What the lab cannot see
 

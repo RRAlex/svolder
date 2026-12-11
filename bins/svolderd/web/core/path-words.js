@@ -9,7 +9,7 @@
 /** The path's words that name a stage of the computer's filter chain: the words `chain_words` in
  * crates/svolder-ipc/src/host/path.rs gives them; change both together. */
 export const STAGE_WORDS = [
-  'host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'EQ pass-through',
+  'host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'tube on', 'EQ pass-through',
 ];
 
 /** The words of the DAC hop's detail that name the DAC's own stage: the words `DacStage::hop_words`

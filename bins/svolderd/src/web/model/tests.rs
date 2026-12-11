@@ -557,6 +557,9 @@ fn eq_state(target: &str, on: bool, origin: Option<&str>) -> svolder_host::eq::H
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }

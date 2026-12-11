@@ -909,6 +909,9 @@ fn state_holding(
         speakers_on: false,
         speakers_loaded: loaded.map(str::to_string),
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }

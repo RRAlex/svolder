@@ -84,7 +84,8 @@ publishes its `EqView` on a watch channel that readers take without waiting for 
   intermediate apply ([scenes.md](scenes.md#recall)). `ComputerPart::matches` compares what is heard
   against the view (`EqView.stated_preamp_db` carries the stated preamp it needs).
 - **Bypass.** `EqControl::bypass(on)` (`eq/control/bypass.rs`) is the all-off. On records which of
-  the EQ, loudness, crossfeed and virtual speakers play (`HeldStages`) and turns them all off as ONE
+  the EQ, loudness, crossfeed and virtual speakers play (`HeldStages`; the view also names the tube
+  stage as `held.tube` while the controller holds it) and turns them all off as ONE
   change through the scene path: `computer_part()` with every switch off, `recall`, so one apply or
   one live line, and a stream that plays keeps the chain as a pass-through that is not applied
   again. Off recalls the current part with the held switches on, their settings as they are now. On
@@ -271,16 +272,19 @@ Night drive): see [the second page](host-control-themes.md).
 ## MCP
 
 `get_host` reads the computer (volume, mute, the EQ and its points, the player, the loudness, the
-crossfeed and the virtual speakers). `set_host_volume` takes a whole percent from 0 to 100; above
-100 is refused (the cap is 100 %, not `max_volume_db`). A rise of more than 6 dB on the volume's
-cubic scale asks the client, counted from the lowest level this server saw, so a staircase of small
-steps asks at the sum; a level not read yet counts as 1 %. `host_mute` unmuting asks, muting does
-not. `set_host_eq` takes exactly one of a preset name or `off`; a built-in needs a device with a
-tone control, a saved preset needs none, and a preset on a device too asks the client, repeated with
-`confirm`. `set_host_loudness` ([loudness](loudness.md)) takes the strength and the reference and
-never asks, since it only cuts. `set_host_crossfeed` ([crossfeed](crossfeed.md)) and
+crossfeed, the tube stage and the virtual speakers). `set_host_volume` takes a whole percent from 0
+to 100; above 100 is refused (the cap is 100 %, not `max_volume_db`). A rise of more than 6 dB on
+the volume's cubic scale asks the client, counted from the lowest level this server saw, so a
+staircase of small steps asks at the sum; a level not read yet counts as 1 %. `host_mute` unmuting
+asks, muting does not. `set_host_eq` takes exactly one of a preset name or `off`; a built-in needs a
+device with a tone control, a saved preset needs none, and a preset on a device too asks the client,
+repeated with `confirm`. `set_host_loudness` ([loudness](loudness.md)) takes the strength and the
+reference and never asks, since it only cuts. `set_host_crossfeed` ([crossfeed](crossfeed.md)) and
 [`set_host_speakers`](virtual-speakers.md) each answer with both, since one on turns the other off.
-The writes are listed only while `[mcp] writes` is on.
+`set_host_tube` (the tube stage, [eq.md](../usage/eq.md#tube-stage)) takes the front knobs by their
+port names, checks the whole call before it sends anything, and asks when the change makes quiet
+passages more than 6 dB louder against loud ones (measured on the stage) and more than 0.5 dB more
+than what plays now. The writes are listed only while `[mcp] writes` is on.
 
 ## MQTT
 
@@ -288,7 +292,8 @@ Home Assistant gets one device for each computer, named by its host name (`svold
 [mqtt-and-home-assistant.md](mqtt-and-home-assistant.md)): a switch (a binary sensor with commands
 off) that turns the computer EQ on with its kept points and off, and a sensor naming the applied
 preset (`custom`, or nothing); a loudness switch and strength number; a crossfeed and a speakers
-switch and select; and the scene select and text ([scenes.md](scenes.md)). No computer volume, mute
+switch and select; a tube switch, voicing select and drive number; and the scene select and text
+([scenes.md](scenes.md)). No computer volume, mute
 or point is offered; HA's own media integrations do volume better. A retained command is never acted
 on; ON with nothing kept (the first point flat, no preset) logs that and stays off. With the
 computer not served the EQ entities are not announced and the retained ones are cleared at the

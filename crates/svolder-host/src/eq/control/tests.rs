@@ -51,6 +51,8 @@ mod ld;
 mod loudness_settings;
 mod passthrough;
 mod scene;
+mod tube;
+mod tube_scene;
 mod vs;
 mod xf;
 
@@ -122,6 +124,9 @@ fn saved(path: &Path, filters: Vec<SourceFilter>, slots: Vec<u8>, on: bool) {
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }

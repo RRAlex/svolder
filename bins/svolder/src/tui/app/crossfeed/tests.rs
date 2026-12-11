@@ -58,7 +58,9 @@ fn x_puts_the_keys_in_the_space_panel_on_the_tone_screen() {
 fn tab_goes_from_the_header_through_the_stages_and_esc_goes_up_a_level() {
     let mut app = app_on(Screen::Tone, false, "bauer", None);
     press(&mut app, KeyCode::Char('X'));
-    // the chain's order: the header, the EQ, the Space panel
+    // the chain's order: the header, the EQ, the Space panel, the Tube panel
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.tone.row, ToneRow::Tube(crate::tui::app::TubeRow::On));
     press(&mut app, KeyCode::Tab);
     assert_eq!(app.tone.row, ToneRow::Mode);
     press(&mut app, KeyCode::Tab);
@@ -115,8 +117,8 @@ fn the_device_pane_has_the_plays_row_and_the_model_and_preset_rows_while_it_play
     press(&mut app, KeyCode::Down);
     assert_eq!(
         app.tone.row,
-        ToneRow::Crossfeed(Xf::Space),
-        "off: the last row"
+        ToneRow::Tube(crate::tui::app::TubeRow::On),
+        "off: the Tube row follows"
     );
     let mut app = app_on(Screen::Device, true, "bauer", None);
     app.pane = crate::tui::app::Pane::Tone;
@@ -126,7 +128,13 @@ fn the_device_pane_has_the_plays_row_and_the_model_and_preset_rows_while_it_play
     press(&mut app, KeyCode::Down);
     assert_eq!(app.tone.row, ToneRow::Crossfeed(Xf::Preset));
     press(&mut app, KeyCode::Down);
-    assert_eq!(app.tone.row, ToneRow::Crossfeed(Xf::Preset), "the last row");
+    assert_eq!(app.tone.row, ToneRow::Tube(crate::tui::app::TubeRow::On));
+    press(&mut app, KeyCode::Down);
+    assert_eq!(
+        app.tone.row,
+        ToneRow::Tube(crate::tui::app::TubeRow::On),
+        "the last row"
+    );
 }
 
 #[test]
@@ -387,7 +395,9 @@ fn a_daemon_without_crossfeed_offers_no_row_and_no_key() {
     assert_eq!(app.screen, Screen::Device);
     app.show(Screen::Tone);
     press(&mut app, KeyCode::Tab);
-    assert_eq!(app.tone.row, ToneRow::Mode, "two stops, as before");
+    assert_eq!(app.tone.row, ToneRow::Tube(crate::tui::app::TubeRow::On));
+    press(&mut app, KeyCode::Tab);
+    assert_eq!(app.tone.row, ToneRow::Mode, "the header, the EQ, the Tube");
     press(&mut app, KeyCode::Tab);
     assert!(matches!(app.tone.row, ToneRow::Point(_)));
 }

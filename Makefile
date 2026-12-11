@@ -20,7 +20,7 @@ LLD_DIR = $(CURDIR)/target/lld-bin
 DEV_TARGETS = test check check-no-bluez check-tests-private clippy build docs-env tui-harness \
   tui-hangup-check speakers-fixtures demo demo-dac demo-amp demo-computer demo-computer-amp \
   demo-safe sim-app screenshots screenshots-kitty mascot-shots vu-shots web-icons vu-golden vu-golden-check \
-  paper-shots signal-shots nightdrive-shots voidgarden-shots web-checks web-checks-cold web-checks-quick \
+  paper-shots signal-shots nightdrive-shots voidgarden-shots voidgarden-readme-shots voidgarden-readme-pics web-checks web-checks-cold web-checks-quick \
   web-checks-task web-checks-affected e2e host-e2e host-e2e-bits web-shots ha-shots \
   speakers-catalogue-check
 ifneq ($(LLD),)
@@ -83,6 +83,8 @@ $(error ARCH must be x86_64 or aarch64)
 endif
 STATIC_TARGET := $(ARCH)-unknown-linux-musl
 BUILD_IMAGE ?= svolder-build:$(ARCH)
+# 1 pulls the build image stored on ghcr.io instead of building it (the releases do).
+BUILD_IMAGE_PULL ?= 0
 # A command in the build container, as the caller's uid, with the checkout at /src and
 # CARGO_HOME inside target/static, so nothing it writes is root's or shared with a host build.
 IN_BUILD = docker run --rm --platform $(PLATFORM) --user "$$(id -u):$$(id -g)" -v "$(CURDIR)":/src -w /src \
@@ -104,7 +106,7 @@ ASSETS = svolder_$(VERSION)_amd64.deb svolder_$(VERSION)_arm64.deb svolder-$(VER
 ARTIFACTS = svolder svolderd svolder-sim aarch64/svolder aarch64/svolderd aarch64/svolder-sim \
   $(ASSETS) RELEASE-NOTES.md
 
-.PHONY: gate gate-test vu-golden vu-golden-check speakers-fixtures speakers-catalogue-check tmp-snapshot tmp-leak-check tmp-base-test demo-knobs-check help deps deps-build deps-lint deps-check deps-test build docs-env check license-check build-image release-tree 3rdpartylicenses static packages release-files repro-check spdx-check network-check network-check-test unit-check workflow-check audit test safety-tests docs-check docs-check-merge routes-doc-check fmt fmt-check clippy clean clean-all clean-rust demo demo-safe demo-dac demo-amp demo-computer demo-computer-amp screenshots mascot-shots vu-shots web-icons rate-check rate-check-test release-notes-test release-dry-run web-shots ha-shots gnome-shots web-snippets tests-check theme-css-check tui-hangup-check tui-harness web-checks web-unwired web-checks-cold web-checks-quick web-checks-task web-touched web-checks-affected gate-fails paper-shots signal-shots nightdrive-shots e2e host-e2e host-e2e-bits preamp-lab preamp-lab-outcomes loudness-fit sim-app sim-app-test docker install install-service uninstall install-gnome-extension uninstall-gnome-extension gnome-extension-check help-check check-no-bluez check-tests-private
+.PHONY: gate gate-test vu-golden vu-golden-check speakers-fixtures speakers-catalogue-check tmp-snapshot tmp-leak-check tmp-base-test demo-knobs-check help deps deps-build deps-lint deps-check deps-test build docs-env check license-check build-image release-tree 3rdpartylicenses static packages release-files repro-check spdx-check network-check network-check-test unit-check workflow-check audit test safety-tests docs-check docs-check-merge routes-doc-check fmt fmt-check clippy clean clean-all clean-rust demo demo-safe demo-dac demo-amp demo-computer demo-computer-amp screenshots mascot-shots vu-shots web-icons rate-check rate-check-test release-notes-test release-dry-run web-shots ha-shots gnome-shots web-snippets tests-check theme-css-check tui-hangup-check tui-harness web-checks web-unwired web-checks-cold web-checks-quick web-checks-task web-touched web-checks-affected gate-fails paper-shots signal-shots nightdrive-shots voidgarden-readme-shots voidgarden-readme-pics e2e host-e2e host-e2e-bits preamp-lab preamp-lab-outcomes loudness-fit sim-app sim-app-test docker install install-service uninstall install-gnome-extension uninstall-gnome-extension gnome-extension-check help-check check-no-bluez check-tests-private
 
 ##@ Start
 demo-knobs-check: ## Fail if the env line the demos start with does not run
@@ -273,16 +275,34 @@ CHECK_TESTS := $(if $(shell command -v dbus-daemon 2>/dev/null),check-tests-priv
 #: tests (once, on a private bus with no BlueZ when dbus-daemon is installed; otherwise on the
 #: system bus, then on a private one), the /tmp/svolder base helper and its leak check, and this
 #: help's own check, and the VU needle's golden file against the engine.
-check: tmp-snapshot tmp-base-test gate-test deps-check demo-knobs-check fmt-check clippy safety-tests docs-check license-check spdx-check network-check unit-check workflow-check web-snippets theme-css-check routes-doc-check rate-check-test network-check-test release-notes-test deps-test sim-app-test help-check vu-golden-check $(CHECK_TESTS) tmp-leak-check ## Everything a commit must pass (make help T=check)
+check: tmp-snapshot tmp-base-test gate-test deps-check demo-knobs-check fmt-check clippy safety-tests docs-check license-check spdx-check network-check unit-check workflow-check web-snippets theme-css-check routes-doc-check rate-check-test network-check-test release-notes-test deps-test sim-app-test help-check vu-golden-check $(CHECK_TESTS) tube-fit-check tube-plugin-check tmp-leak-check ## Everything a commit must pass (make help T=check)
+
+# The tube types' constants are fitted to datasheet rows by an example of the DSP crate; the fitted
+# file is generated, and tube-fit-check fails when a rerun gives a different one.
+.PHONY: tube-fit tube-fit-check
+#: Reads crates/svolder-tube/data/tubes.toml, fits the Koren-form triode equation of each type by
+#: Levenberg-Marquardt and prints the fit table.
+tube-fit: ## Refit the tube types to the datasheet rows
+	$(CARGO) run -q -p svolder-tube --example fit_tubes
+
+#: Refits in memory and compares with the committed src/tubes_fitted.rs by value (1e-4 relative, rms 0.01).
+tube-fit-check: ## Fail when tubes_fitted.rs differs from a fresh fit
+	@$(CARGO) run -q -p svolder-tube --example fit_tubes -- --check crates/svolder-tube/src/tubes_fitted.rs > /dev/null
 
 license-check: deps-check ## Fail on a licence not compatible with GPL-3.0-or-later
 	CARGO=$(CARGO) python3 scripts/check-licenses.py --self-test
 	CARGO=$(CARGO) python3 scripts/check-licenses.py
 
 ##@ Release builds (docker)
-build-image: ## Build the container the release builds run in
+#: Builds packaging/Dockerfile.build locally; BUILD_IMAGE_PULL=1 pulls the stored image
+#: (packaging/build-image.sh) instead, and never builds; it fails when ghcr.io lacks it.
+build-image: ## Build the release build container (or pull the stored one)
+ifeq ($(BUILD_IMAGE_PULL),1)
+	bash packaging/build-image.sh pull $(PLATFORM:linux/%=%) $(BUILD_IMAGE)
+else
 	docker build $(if $(CI),--progress=plain,-q) --platform $(PLATFORM) \
 	  -f packaging/Dockerfile.build -t $(BUILD_IMAGE) packaging
+endif
 
 # A release artifact names a commit: its version, its time and its source tarball.
 release-tree:
@@ -298,7 +318,7 @@ release-tree:
 #: ARCH=x86_64|aarch64   the architecture (default x86_64); aarch64 goes into target/dist/aarch64
 static: build-image ## Static svolder, svolderd, svolder-sim into target/dist
 	$(IN_BUILD) $(STATIC_ENV) $(BUILD_IMAGE) cargo auditable build --release --locked --target $(STATIC_TARGET) --target-dir $(STATIC_DIR) \
-	  -p svolder -p svolderd -p svolder-sim
+	  -p svolder -p svolderd -p svolder-sim -p svolder-tube-so # each arch's plugin .so is built, for tube-plugin-check
 	mkdir -p $(STATIC_OUT)
 	install -m755 $(addprefix $(STATIC_DIR)/$(STATIC_TARGET)/release/,svolder svolderd svolder-sim) $(STATIC_OUT)/
 
@@ -541,9 +561,11 @@ fmt: deps-lint ## Format the code
 ##@ Check
 fmt-check: deps-lint ## Fail if code is not formatted
 	$(CARGO) fmt --all -- --check
+	$(CARGO) fmt --manifest-path crates/svolder-tube-ladspa/Cargo.toml -- --check # the plugin shim is outside the workspace
 
 clippy: deps-lint ## Lint with warnings as errors
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
+	$(CARGO) clippy --manifest-path crates/svolder-tube-ladspa/Cargo.toml --target-dir target/ladspa-lint -- -D warnings # the plugin shim is outside the workspace
 
 ##@ Clean
 clean: ## Remove build output
@@ -660,8 +682,10 @@ vu-golden: ## Rewrite the VU needle's golden file from the Rust engine
 vu-golden-check: ## Fail if the VU golden file is not what the engine gives
 	@$(CARGO) run -q -p svolder-host --example vu_golden | cmp -s - $(VU_GOLDEN) || { echo "vu-golden-check: $(VU_GOLDEN) is out of date: make vu-golden"; exit 1; }
 	@echo "vu-golden-check: the golden file matches the engine"
-release-notes-test: ## Run the release-notes extraction on a temp repo
+#: Runs the release-notes extraction on a temp repo, then the build image key's self-test.
+release-notes-test: ## Self-tests of the release notes and the build image key
 	@bash packaging/release-notes.sh --self-test >/dev/null || bash packaging/release-notes.sh --self-test
+	@bash packaging/build-image.sh --self-test >/dev/null || bash packaging/build-image.sh --self-test
 
 ##@ Pictures and generated docs
 .PHONY: vendor-three
@@ -727,6 +751,18 @@ nightdrive-shots: deps-build ## Night drive's stills into target/web-shots/night
 voidgarden-shots: deps-build ## Void Garden's stills into target/web-shots/voidgarden
 	@$(CARGO) build -q -p svolderd
 	@python3 scripts/web-checks/voidgarden_shots.py
+
+.PHONY: voidgarden-readme-shots
+#: The README candidates, 1600 by 900, HUD off: `make voidgarden-readme-shots ARGS='ground-dawn space-orbit'` (no ARGS: all).
+voidgarden-readme-shots: deps-build ## Void Garden's README candidates (stills)
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/voidgarden_readme.py target/web-shots/voidgarden-readme $(ARGS)
+
+.PHONY: voidgarden-readme-pics
+#: The README's two Void Garden pictures alone (make web-shots makes them last): `make voidgarden-readme-pics
+#: VOIDGARDEN_README_SHOTS='ground-three data-cubes'`.
+voidgarden-readme-pics: ## The README's Void Garden pictures
+	@bash scripts/voidgarden-readme-pics.sh
 
 .PHONY: voidgarden-measure
 #: Chromium with the machine's GPU (not SwiftShader), the fake host's music: the cost of a frame at each
@@ -861,6 +897,8 @@ host-e2e: deps-build ## The computer EQ end to end on a private PipeWire
 	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolderd
 	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder-host --example xf_expect
 	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder-host --example vs_expect
+	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder-host --example tube_expect
+	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder-tube-so --examples
 	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder
 	@bash scripts/host-e2e/run.sh
 
@@ -935,3 +973,27 @@ install-gnome-extension: ## Pack and install the GNOME top-bar indicator
 #: Removes the extension from ~/.local/share/gnome-shell/extensions/.
 uninstall-gnome-extension: ## Remove the installed GNOME top-bar indicator
 	@sh scripts/gnome-extension.sh uninstall
+
+##@ The tube plugin
+.PHONY: tube-plugin-check tube-load tube-release-check
+#: Reads each plugin file with readelf: no NEEDED, no TEXTREL, only ladspa_descriptor defined, only the host's
+#: malloc, free, abort and memory routines undefined. The host build runs here without Docker; the two
+#: static builds (`make static`, `make static ARCH=aarch64`) are read too when they exist.
+tube-plugin-check: deps-build ## The tube plugin's ELF: no libc, one symbol
+	@$(CARGO) build -q -p svolder-tube-so --example write_plugin
+	@mkdir -p target/tube-plugin-check
+	@$(CARGO) run -q -p svolder-tube-so --example write_plugin -- target/tube-plugin-check/host.so
+	@sh scripts/tube-plugin-check.sh target/tube-plugin-check/host.so \
+	  target/static/x86_64-unknown-linux-musl/release/build target/static-aarch64/aarch64-unknown-linux-musl/release/build
+
+#: The stage's own tests in the release profile. Many of them (the no-clip grid, the real-time and
+#: timing proofs) return at once in a debug build, where `make test` runs, so this is where they
+#: run (`make gate` runs it).
+tube-release-check: ## The tube stage's tests, release profile
+	@$(CARGO) test --release -p svolder-tube
+
+#: The plugin loaded by a PipeWire filter-chain in a sandboxed transient user unit
+#: (svolder-tube-load-<pid>) on a private PipeWire, no sound card, never your session. Opt-in.
+tube-load: deps-build ## The tube plugin in a sandboxed unit, private PipeWire
+	@CARGO_TARGET_DIR="$(CURDIR)/target" $(CARGO) build -q -p svolder-tube-so --examples
+	@bash scripts/host-e2e/tube-load.sh

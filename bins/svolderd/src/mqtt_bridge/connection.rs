@@ -107,6 +107,10 @@ impl BridgeTask {
                  will arrive",
                 filter.as_deref().unwrap_or("a topic")
             )),
+            ClientEvent::Unanswered { filter } => log::warn(&format!(
+                "mqtt: the broker did not answer the subscription to {filter} within 10 s; \
+                 announcing anyway, and commands there may not arrive until it does"
+            )),
             ClientEvent::Message {
                 topic,
                 payload,

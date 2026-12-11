@@ -20,8 +20,8 @@ live" lists where each module's tests are.
 - **`make test`**: the workspace's tests alone, in a scratch environment; run it while iterating.
 - **`make safety-tests`**: every test on the safety list still exists; run it after touching one.
 - **`make gnome-extension-check`**: the indicator's [gjs tests, zip and headless load](gnome-indicator.md).
-- **`make docs-check`**: links, anchors, process tags, code spans that name repo paths and page
-  sizes (below). Run it after editing any Markdown; it is part of `make check`.
+- **`make docs-check`**: links, anchors, process tags, repo paths, page sizes; in `make check`.
+- **`make tube-release-check`**: the tube tests in release (over 3 min; `make gate` runs it).
 - **`make tui-harness`**: the real `svolder tui --demo` in a pseudo-terminal, read through a screen
   parser: start-up bytes, the Web UI box, the mouse, a resize, quit. About 5 s, opt-in; run it
   after a change to the TUI's terminal handling or loop. See [the harness](tui-pty-harness.md).
@@ -95,7 +95,7 @@ database to `~/.cargo/advisory-db`, and is not part of `make check`.
 ### The minimum-compiler job
 
 `Cargo.toml` promises `rust-version = "1.93"`, and the local `make check` runs on it. CI's `test`
-job in `check.yml` runs `make check` on Rust 1.100.0, the compiler the release builds use. Its
+job in `check.yml` runs `make check` on Rust 1.100.1, the compiler the release builds use. Its
 `minimum` job runs `make test` on 1.93.1: it proves the workspace builds and its tests pass on the
 minimum compiler, with every feature on. It runs no lints: clippy's lints move with the compiler.
 

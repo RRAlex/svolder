@@ -129,6 +129,7 @@ async fn a_curve_peaking_above_thirty_decibels_applies_and_applies_again() {
             crossfeed: None,
             speakers: None,
             identity: None,
+            tube: None,
         })
         .await
         .unwrap();

@@ -8,7 +8,7 @@
 
 import { TITLE, statusOf } from '../../core/title.js';
 import { ASK_MS } from '../../core/volume-ask.js';
-import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS } from '../../core/popups/listed.js';
+import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { eqMarkup, noVolumeMarkup } from './draw/hud.js';
 import { inertOf } from './inert.js';
 import { outrunVolume } from './draw/volume.js';
@@ -208,7 +208,7 @@ export function wireHud({
 
   // A stage word of the EQ line opens the Sound popup at its tab (the Space word at Virtual speakers while they play,
   // else Crossfeed); the line's other words take no pointer.
-  const TABS = { eq: null, speakers: SPEAKERS, crossfeed: CROSSFEED, off: CROSSFEED, loudness: LOUDNESS };
+  const TABS = { eq: null, speakers: SPEAKERS, crossfeed: CROSSFEED, off: CROSSFEED, loudness: LOUDNESS, tube: TUBE };
   eq.addEventListener('click', (event) => {
     const el = event.target.closest?.('[data-act="stage"]');
     if (el) core.router.open(SOUND, TABS[el.dataset.stage === 'space' ? el.dataset.kind : el.dataset.stage]);

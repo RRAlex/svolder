@@ -208,9 +208,29 @@ def change_of(target, model):
 POINTS_FIT = ("""(() => { const pane = document.querySelector('#popup-controls .fp-page');
   const edge = pane.getBoundingClientRect().right;
   const fields = [...pane.querySelectorAll('[data-act="c-point"], [data-act="c-remove"]')];
+  const list = pane.querySelector('[data-points]'), lr = list.getBoundingClientRect().right;
+  const crosses = [...list.querySelectorAll('[data-act="c-remove"]')].map((x) => {
+    const g = document.createRange(); g.selectNodeContents(x);
+    const t = g.getBoundingClientRect(), r = x.getBoundingClientRect();
+    return Math.abs((t.left + t.right) / 2 - (r.left + r.right) / 2); });
   return { fields: fields.length, over: pane.scrollWidth - pane.clientWidth,
+    listOver: list.scrollWidth - list.clientWidth,
+    listOut: [...list.querySelectorAll('[data-row]')].map((row) => {
+      const x = row.querySelector('[data-act="c-remove"]'); return x.getBoundingClientRect().right - lr; })
+      .filter((d) => d > 0.5),
+    crosses,
     out: fields.filter((f) => f.getBoundingClientRect().right > edge + 0.5 || f.getBoundingClientRect().left < 0)
-      .map((f) => f.id) }; })()""")
+      .map((f) => f.id),
+    lines: [...pane.querySelectorAll('[data-points] [data-row]')].map((row) => {
+      const kids = [...row.querySelectorAll('[data-act="c-point"], [data-act="c-remove"]')].map((k) => k.getBoundingClientRect());
+      const top = Math.min(...kids.map((k) => k.top)), bottom = Math.max(...kids.map((k) => k.bottom));
+      const r = row.getBoundingClientRect();
+      return { n: row.dataset.n, spread: Math.max(...kids.map((k) => k.top)) - top, band: bottom - top,
+        high: Math.max(...kids.map((k) => k.height)), row: r.height, count: kids.length }; }),
+    heads: (() => { const h = [...pane.querySelectorAll('[data-heads] > span')].slice(1, 5).map((e) => e.getBoundingClientRect());
+      const first = pane.querySelector('[data-points] [data-row]');
+      const f = first ? [...first.querySelectorAll('[data-act="c-point"]')].map((k) => k.getBoundingClientRect()) : [];
+      return h.length === 4 && f.length === 4 ? h.map((r, i) => Math.abs(r.left - f[i].left) + Math.abs(r.width - f[i].width)) : null; })() }; })()""")
 
 
 def points_fit(b, tag):
@@ -238,7 +258,7 @@ def points_fit(b, tag):
         if b.page(rows) < want:
             b.page("(document.getElementById('ctl-c-add')?.click(), 1)")
             poll(lambda: b.page(rows) >= want, 4.0)
-    for size in (DESK, (390, 844)):
+    for size in ((360, 800), (720, 800), (1200, 800)):
         b.resize(*size)
         time.sleep(0.4)
         got = b.page(POINTS_FIT)
@@ -246,6 +266,15 @@ def points_fit(b, tag):
         check(f'{label}: three points are drawn', got['fields'] >= 12, got)
         check(f'{label}: the pane does not scroll sideways', got['over'] <= 0, got)
         check(f'{label}: every field and the remove button lie inside the pane', not got['out'], got['out'])
+        check(f'{label}: each point is one line (fields share a row, the row is one field high)',
+              len(got['lines']) >= 3 and all(x['count'] == 5 and x['spread'] <= 2 and x['row'] <= x['high'] + 2
+                                             for x in got['lines']), got['lines'])
+        check(f'{label}: the column words sit over their fields',
+              got['heads'] is not None and all(v <= 1.5 for v in got['heads']), got['heads'])
+        check(f'{label}: the last control of each row ends inside the list and the list does not scroll sideways',
+              not got['listOut'] and got['listOver'] <= 0, [got['listOut'], got['listOver']])
+        check(f'{label}: the cross sits in the middle of its button',
+              len(got['crosses']) >= 3 and all(v <= 1.5 for v in got['crosses']), got['crosses'])
         shoot(f'{tag.split()[-1]}-computer-{size[0]}')
     b.resize(*DESK)
     b.page('__core.computer.flip("dac")')

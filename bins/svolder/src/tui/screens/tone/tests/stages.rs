@@ -34,6 +34,7 @@ pub(super) fn bypassed_app() -> App {
             loudness: true,
             crossfeed: false,
             speakers: true,
+            tube: true,
         },
     });
     let mut levels = ChainLevels::of(true, 0.0, 0.0, -7.6, true);
@@ -126,7 +127,7 @@ fn at_80_by_24_the_eq_panel_is_the_mockups() {
     assert!(rows[10].starts_with('└'), "{rows:#?}");
     assert_eq!(
         rows[11].trim_end(),
-        " EQ ● −7.8 │ Loudness ● 60 % │ Space ● speakers −7.0 │ Bypass ○ │ all −14.8 dB"
+        " EQ ● −7.8 │ Loudness ● 60 % │ Space ● −7.0 │ Tube ○ │ Bypass ○ │ all −14.8 dB"
     );
     assert!(
         rows[12].starts_with("┏ EQ · 9 of 16 points · 1 more ↓ ━")
@@ -175,7 +176,7 @@ fn at_80_by_24_the_space_panel_is_the_mockups_for_crossfeed() {
     let rows = rows_of(&stages_app(Space::Crossfeed, Stage::Space), 80, 24);
     assert_eq!(
         rows[11].trim_end(),
-        " EQ ● −7.8 │ Loudness ● 60 % │ Space ● crossfeed −3.1 │ Bypass ○ │ all −10.9 dB"
+        " EQ ● −7.8 │ Loudness ● 60 % │ Space ● −3.1 │ Tube ○ │ Bypass ○ │ all −10.9 dB"
     );
     assert!(
         rows[12].starts_with("┏ Space · crossfeed ━")
@@ -206,7 +207,7 @@ fn at_80_by_24_the_bypass_panel_is_the_mockups_while_it_is_on() {
     let rows = rows_of(&bypassed_app(), 80, 24);
     assert_eq!(
         rows[11].trim_end(),
-        " EQ ○ │ Loudness ○ │ Space ○ │ Bypass ● │ climbing to 0.0 dB"
+        " EQ ○ │ Loudness ○ │ Space ○ │ Tube ○ │ Bypass ● │ climbing to 0.0 dB"
     );
     assert!(rows[12].starts_with("┏ Bypass ━"), "{}", rows[12]);
     assert!(
@@ -215,7 +216,7 @@ fn at_80_by_24_the_bypass_panel_is_the_mockups_while_it_is_on() {
         rows[13]
     );
     assert!(
-        rows[14].contains("Brings back  EQ Bass · Loudness 60 % · Space virtual speakers"),
+        rows[14].contains("Brings back  EQ Bass · Loudness 60 % · Space virtual speakers · Tube"),
         "{}",
         rows[14]
     );
@@ -245,7 +246,7 @@ fn at_120_by_40_the_space_panel_with_the_virtual_speakers_is_the_mockups() {
     assert!(rows[22].starts_with('└'), "{}", rows[22]);
     assert_eq!(
         rows[23].trim_end(),
-        " EQ ● −7.8 dB  │  Loudness ● 60 %  │  Space ● virtual speakers −7.0 dB  │  Bypass ○  │  plays −14.8 dB in all"
+        " EQ ● −7.8 dB  │  Loudness ● 60 %  │  Space ● virtual speakers −7.0 dB  │  Tube ○  │  Bypass ○  │  plays −14.8 dB in all"
     );
     assert!(
         rows[24].starts_with("┏ Space · virtual speakers ━")
@@ -334,6 +335,23 @@ fn at_120_by_40_the_bypass_panel_says_what_it_turns_off_while_it_is_off() {
         rows[27].contains("Level      plays −14.8 dB in all; bypassed it climbs to 0.0 dB, or to the level the loaded curve allows"),
         "{}",
         rows[27]
+    );
+}
+
+/// A tube that plays is named in what the bypass would turn off.
+#[test]
+fn the_bypass_panel_names_a_playing_tube_among_what_it_turns_off() {
+    let mut app = stages_app(Space::Speakers, Stage::Bypass);
+    app.host.computer.eq.as_mut().expect("a view").tube.on = true;
+    app.focus_strip(Stage::Bypass);
+    app.enter_stage(Stage::Bypass);
+    let rows = rows_of(&app, 120, 40);
+    assert!(
+        rows[26].contains(
+            "Turns off  EQ Bass · Loudness 60 % · Space virtual speakers · Tube, and brings each"
+        ),
+        "{}",
+        rows[26]
     );
 }
 

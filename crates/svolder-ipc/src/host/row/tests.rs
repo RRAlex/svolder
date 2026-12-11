@@ -447,6 +447,7 @@ fn short_forms_that_repeat_are_drawn_once_at_the_hop() {
         loudness: true,
         crossfeed: true,
         speakers: true,
+        tube: false,
         untouched: false,
     });
     setup.dither = Some(Dither {

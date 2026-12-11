@@ -4,9 +4,11 @@
 
 # The release notes' changelog text for one version, on stdout: the version's section of
 # CHANGELOG.md, then each older section down to, not including, the first older version that has
-# a tag `v<version>` in the repository, each under `### Also in this release: <version>`. A version
-# that was never tagged on its own has its notes carried by the next release this way.
-# Without git, outside a repository, or with no tag below the version, only the version's section
+# a release, each under `### Also in this release: <version>`. A version is a release when the tag
+# `v<version>` exists and is not listed in packaging/tags-without-release (one tag per line, `#`
+# comments: a tag whose release build failed). A version that has no release of its own has its notes
+# carried by the next release this way. RELEASE_NOTES_NO_RELEASE names another list file.
+# Without git, outside a repository, or with no release below the version, only the version's section
 # is written, with a notice on stderr. A missing or placeholder section is an error.
 #   release-notes.sh <version> [CHANGELOG.md]     from the current directory's repository
 #   release-notes.sh --self-test
@@ -17,8 +19,14 @@ section_of() { # version file
   awk -v h="## $1" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$2" | sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}'
 }
 
+# Whether the version has a release: its tag exists and the list of failed ones does not name it.
+released() { # version
+  [ -n "$(git tag -l "v$1")" ] || return 1
+  ! sed -e 's/#.*//' -e 's/[[:space:]]*$//' "${RELEASE_NOTES_NO_RELEASE:-$(dirname "$0")/tags-without-release}" 2>/dev/null | grep -qxF "v$1"
+}
+
 notes() { # version file
-  local version=$1 file=$2 body v older=0 tagged=0 extra=""
+  local version=$1 file=$2 body v tagged=0 extra=""
   body=$(section_of "$version" "$file")
   [ -n "$body" ] || { echo "release-notes: $file has no section '## $version'" >&2; return 1; }
   [ "$body" != 'To be written at the merge.' ] || {
@@ -29,7 +37,7 @@ notes() { # version file
     echo "release-notes: no git repository here; only the '## $version' section is used" >&2
   else
     for v in $(sed -n 's/^## \([0-9][^ ]*\)$/\1/p' "$file" | awk -v c="$version" '$0 == c { on = 1; next } on'); do
-      if [ -n "$(git tag -l "v$v")" ]; then tagged=1; break; fi
+      if released "$v"; then tagged=1; break; fi
       extra="$extra
 ### Also in this release: $v
 
@@ -37,7 +45,7 @@ $(section_of "$v" "$file")
 "
     done
     if [ "$tagged" = 0 ]; then
-      echo "release-notes: no older version has a tag; only the '## $version' section is used" >&2
+      echo "release-notes: no older version has a release; only the '## $version' section is used" >&2
       extra=""
     fi
   fi
@@ -81,6 +89,16 @@ EOT
   case $out in *Zero.* | *"release: 1.0.0"*) fail=1 ;; esac
   git -C "$tmp/r" tag v1.0.2
   out=$(cd "$tmp/r" && "$self" 1.0.3) || fail=1
+  case $out in *Three.*) ;; *) fail=1 ;; esac
+  case $out in *Two.* | *Also*) fail=1 ;; esac
+  # A tag listed in the tags-without-release file does not count as a release: its notes ride on.
+  printf '# tagged, its release build failed\nv1.0.2\n' > "$tmp/none"
+  out=$(cd "$tmp/r" && RELEASE_NOTES_NO_RELEASE="$tmp/none" "$self" 1.0.3) || fail=1
+  case $out in *Three.*"### Also in this release: 1.0.2"*Two.*"### Also in this release: 1.0.1"*One.*) ;; *) fail=1 ;; esac
+  case $out in *Zero.*) fail=1 ;; esac
+  # A listed tag that is not the nearest one changes nothing below it.
+  printf 'v1.0.0\n' > "$tmp/none"
+  out=$(cd "$tmp/r" && RELEASE_NOTES_NO_RELEASE="$tmp/none" "$self" 1.0.3) || fail=1
   case $out in *Three.*) ;; *) fail=1 ;; esac
   case $out in *Two.* | *Also*) fail=1 ;; esac
   # Not a repository: the version's section alone, with a notice.

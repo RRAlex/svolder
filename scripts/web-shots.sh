@@ -22,7 +22,8 @@
 # ratio), encoded to lossless WebP into docs/images/ as make screenshots encodes its stills (a
 # picture over its 300 KB budget is encoded at a near-lossless quality instead). The pages that
 # carry the effects layer are shot with ?effects=glow: the level for that view only (nothing is
-# stored), so the pictures show the glow whatever the default level is.
+# stored), so the pictures show the glow whatever the default level is. Void Garden's two README
+# pictures are the last step (see there).
 set -euo pipefail
 
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
@@ -249,4 +250,7 @@ for pair in phone-dac:web-phone desk-dac:web-desktop desk-sound:web-sound; do
     fi
     printf 'web-shots: %s is %d bytes, the budget is 300000\n' "${pair#*:}.webp" "$size"
 done
+# Void Garden's two README pictures (scripts/voidgarden-readme-pics.sh; VOIDGARDEN_README_SHOTS names
+# the candidates).
+bash "$root/scripts/voidgarden-readme-pics.sh" "$out"
 printf 'web-shots: done: %s\n' "$out"

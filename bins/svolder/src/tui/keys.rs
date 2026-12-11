@@ -85,6 +85,8 @@ pub enum When {
     HasCrossfeed,
     /// Only while the computer's side is shown and its controller serves virtual speakers.
     HasSpace,
+    /// Only while the computer's side is shown and its controller serves the tube stage.
+    HasTube,
     /// Only on a DAC's screen, or the computer's side, while host audio shows: where the PipeWire
     /// config check is on offer.
     HasSetup,
@@ -132,6 +134,8 @@ pub struct KeyContext {
     pub has_crossfeed: bool,
     /// Whether the computer's side is shown with virtual speakers to choose.
     pub has_space: bool,
+    /// Whether the computer's side is shown with the tube stage to change.
+    pub has_tube: bool,
     /// Whether the PipeWire config check is on offer.
     pub has_setup: bool,
     /// Whether scenes are on offer: the daemon keeps them and has sent them.
@@ -181,6 +185,7 @@ impl KeyContext {
             has_loudness: app.ld_shown(),
             has_crossfeed: app.crossfeed_shown(),
             has_space: app.space_shown(),
+            has_tube: app.tube_shown(),
             has_setup: app.setup_offered(),
             has_scenes: app.scenes_offered(),
             no_volume: app.volume().is_none(),
@@ -622,8 +627,8 @@ static HINTS: &[KeyHint] = &[
         toggles: None,
         long: None,
     },
-    // `L` and `X` jump to the Loudness and Space panels of the tone screen; the other keys act on
-    // a panel's rows while the keys are in them.
+    // `L`, `X` and `T` jump to the Loudness, Space and Tube panels of the tone screen; the other
+    // keys act on a panel's rows while the keys are in them.
     KeyHint {
         code: KeyCode::Char('L'),
         label: "L",
@@ -643,6 +648,16 @@ static HINTS: &[KeyHint] = &[
         group: ACTIONS,
         toggles: None,
         long: Some("open the Space panel on the tone screen (again: back to the strip)"),
+    },
+    KeyHint {
+        code: KeyCode::Char('T'),
+        label: "T",
+        does: "toggle Tube panel",
+        screens: &[Screen::Device, Screen::Tone],
+        when: When::HasTube,
+        group: ACTIONS,
+        toggles: None,
+        long: Some("open the Tube panel on the tone screen (again: back to the strip)"),
     },
     KeyHint {
         code: KeyCode::Char(' '),
@@ -1204,14 +1219,32 @@ pub fn this_screen(app: &App) -> Vec<(&'static str, &'static str, KeyCode)> {
             ("␣", "Space on or off", KeyCode::Char(' ')),
             ("Esc", "back to the strip", KeyCode::Esc),
         ],
+        ToneRow::Tube(_) => vec![
+            ("↑↓", "row (↑ on the first: the strip)", KeyCode::Up),
+            ("←→", "change the row", KeyCode::Right),
+            (
+                "Enter",
+                "open a group, type a number, the next OTL preset on Voicing",
+                KeyCode::Enter,
+            ),
+            ("R", "roll a new tube", KeyCode::Char('R')),
+            ("0", "the voicing back to stock", KeyCode::Char('0')),
+            (
+                "v",
+                "drive follows the computer's volume",
+                KeyCode::Char('v'),
+            ),
+            ("␣", "Tube on or off", KeyCode::Char(' ')),
+            ("Esc", "back to the strip", KeyCode::Esc),
+        ],
         ToneRow::Bypass => vec![
             ("␣ Enter", "bypass on or off", KeyCode::Enter),
-            ("L X", "Loudness, Space panel", KeyCode::Char('L')),
+            ("L X T", "Loudness, Space, Tube panel", KeyCode::Char('L')),
             ("Esc", "back to the strip", KeyCode::Esc),
         ],
         _ => vec![
             ("↓", "the strip", KeyCode::Down),
-            ("L X", "Loudness, Space panel", KeyCode::Char('L')),
+            ("L X T", "Loudness, Space, Tube panel", KeyCode::Char('L')),
         ],
     });
     keys
@@ -1295,6 +1328,7 @@ pub fn hidden_in(hint: &KeyHint, context: KeyContext) -> bool {
         When::HasLoudness => !context.has_loudness,
         When::HasCrossfeed => !context.has_crossfeed,
         When::HasSpace => !context.has_space,
+        When::HasTube => !context.has_tube,
         // The scenes key is not listed where the daemon keeps none: the key still says so in a
         // toast, as the menu has no row.
         When::HasScenes => !context.has_scenes,
@@ -1331,6 +1365,7 @@ pub fn available_in(hint: &KeyHint, context: KeyContext) -> bool {
         When::HasLoudness => context.has_loudness,
         When::HasCrossfeed => context.has_crossfeed,
         When::HasSpace => context.has_space,
+        When::HasTube => context.has_tube,
         When::HasSetup => context.has_setup,
         When::HasScenes => context.has_scenes,
         When::Choosing => !context.typing,

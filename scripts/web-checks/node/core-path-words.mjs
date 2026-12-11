@@ -3,7 +3,7 @@
 // Node harness for core/path-words.js: what the path names about the sound, as structure. The
 // stages of the computer's filter chain the path names, whether the computer changes the sound (the
 // `computer` hop's flag, else the route's host EQ), the DAC's own stage, and whether the path changes
-// the sound anywhere. The words are the daemon's: the cases hold the five stage words and the five
+// the sound anywhere. The words are the daemon's: the cases hold the six stage words and the five
 // DAC words as the Path judge writes them (crates/svolder-ipc/src/host/path.rs) and that nothing else
 // is picked out. Night drive's top line reads the same functions: node/nightdrive-hud.mjs is the proof
 // its words did not change.
@@ -25,7 +25,7 @@ const hop = (label, changes, detail = '') => ({ label, changes, detail });
 
 ok('the_stage_and_dac_words_are_the_judges', () => {
   assert.deepEqual(STAGE_WORDS,
-    ['host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'EQ pass-through']);
+    ['host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'tube on', 'EQ pass-through']);
   assert.deepEqual(DAC_WORDS,
     ['tone control', 'balance off centre', 'muted', 'phase inverted', 'NOS filter']);
 });
@@ -39,6 +39,12 @@ ok('the_computer_names_the_stages_of_its_chain_in_the_paths_order_and_no_other_w
   assert.deepEqual(computerOf(page), {
     eq: true, changes: true, stages: ['loudness on', 'host EQ on', 'crossfeed on'],
   });
+  // the tube stage is a stage of the chain like the others
+  assert.deepEqual(computerOf(pageOf({
+    hostEq: true,
+    words: ['host EQ on', 'virtual speakers on', 'tube on'],
+    hops: [hop('computer', true)],
+  })), { eq: true, changes: true, stages: ['host EQ on', 'virtual speakers on', 'tube on'] });
   assert.deepEqual(computerOf(pageOf({ hostEq: true, words: ['EQ pass-through'], hops: [hop('computer', false)] })),
     { eq: true, changes: false, stages: ['EQ pass-through'] });
   // the route has the host EQ and the path names no stage: the theme says its fixed words

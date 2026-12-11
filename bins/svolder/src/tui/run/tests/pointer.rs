@@ -86,9 +86,12 @@ async fn motion_within_one_target_draws_no_frame() {
     }
 
     let (many, one) = (frames_for(30).await, frames_for(0).await);
+    // The ticks that fall due while the loop is busy race the queued quit, so one run draws
+    // a few frames (three seen) more or fewer than another, whatever the load; a move that drew
+    // a frame of its own would add thirty.
     assert!(
-        many <= one + 2,
-        "{many} frames for thirty moves, {one} for one (a tick or two of slack)"
+        many <= one + 6,
+        "{many} frames for thirty moves, {one} for one (a few of the ticks' own are slack)"
     );
 }
 

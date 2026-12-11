@@ -19,6 +19,7 @@
 //! - `control`: [`EqControl`], the one controller of the computer EQ for the daemon and the TUI.
 //! - `scene`: [`ComputerPart`], the computer's part of a scene.
 //! - `session`: [`PwCliSession`], the one `pw-cli` that sends those parameters.
+//! - `tube`: [`TubeSettings`], [`TubeOp`] and [`TubeView`], and the plugin file the tube node loads.
 //!
 //! The config follows what a live check on PipeWire 1.6 with WirePlumber 0.5 confirmed.
 //!
@@ -433,6 +434,20 @@ pub struct HostEqState {
     /// state from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crossfeed_loaded: Option<crossfeed::CrossfeedSettings>,
+    /// The tube stage's settings, kept while it is off (`[tube]` in the file). `None` until they
+    /// are first set; a state from before the tube stage loads with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tube: Option<tube::TubeSettings>,
+    /// Whether the tube stage plays now. True only while it plays, so that a start that finds it
+    /// true knows a crash or a kill left it on and turns it off: the tube never stays on across a
+    /// restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tube_on: bool,
+    /// Whether the running chain's config holds the tube node, on or off: the plugin file it names
+    /// must stay while the chain runs. Written by an apply with the node, cleared by an apply
+    /// without it and by a remove.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tube_loaded: bool,
     /// Whether the chain runs for crossfeed alone: the EQ is off and plays flat (every slot the
     /// identity, the preamp 0 dB). `on` stays what the EQ itself is; a start that finds `flat`
     /// with `crossfeed_on` removes the chain.
@@ -485,6 +500,22 @@ impl HostEqState {
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// The keys of the `[tube]` table at `path` (a state file or a settings file) that the tube
+    /// settings do not read, as dotted paths below the table; empty when the file is absent,
+    /// unreadable or has no such table.
+    pub fn unknown_tube_keys(path: &Path) -> Vec<String> {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let Ok(table) = text.parse::<toml::Table>() else {
+            return Vec::new();
+        };
+        table
+            .get("tube")
+            .map(tube::unknown_keys)
+            .unwrap_or_default()
+    }
+
     /// Write the state to `path`, atomically, creating its directory.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = toml::to_string_pretty(self).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -508,6 +539,9 @@ pub struct HostEqSettings {
     /// The loudness's settings, as in the state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<loudness::LoudnessSettings>,
+    /// The tube stage's settings, as in the state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tube: Option<tube::TubeSettings>,
 }
 
 impl HostEqSettings {
@@ -553,6 +587,9 @@ impl HostEqSettings {
                 loudness
             });
         }
+        if state.tube.is_none() {
+            state.tube = self.tube;
+        }
     }
 
     /// The settings in effect for the state file at `state`, which a front end with no daemon
@@ -573,6 +610,7 @@ impl HostEqSettings {
                 crossfeed: held.crossfeed,
                 speakers: held.speakers,
                 loudness: held.loudness,
+                tube: held.tube,
             },
             None => HostEqSettings {
                 loudness: kept.loudness.map(|mut l| {
@@ -673,6 +711,7 @@ pub mod scene;
 pub mod session;
 pub mod speakers;
 mod systemd;
+pub mod tube;
 
 pub use control::{
     CUSTOM, CrossfeedEdit, Edit, EqControl, EqView, Keep, LEGACY_NOTE, LEVEL_CLIMB_DB_PER_TICK,
@@ -701,6 +740,7 @@ pub use session::{Params, PwCliSession};
 pub use speakers::{Irs, SetInfo, SpeakersResponse, SpeakersView, speakers_response};
 pub use svolder_speakers::Store as SpeakersStore;
 pub use systemd::UserSystemd;
+pub use tube::{TubeConf, TubeOp, TubePreset, TubeSettings, TubeView};
 
 #[cfg(test)]
 mod tests;

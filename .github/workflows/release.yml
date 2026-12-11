@@ -9,11 +9,15 @@
 # emulation), and publishes it:
 #   proven    asks the API whether check.yml already passed on this very commit (it runs on every
 #             push to main, and the release order is: push main, wait for check.yml to pass, then
-#             push the tag); any doubt, a failed call, or a by-hand run says `false`
+#             push the tag, after build-image.yml when the build image is new); any doubt, a
+#             failed call, or a by-hand run says `false`
 #   test      check.yml: `make check` on an arm64 runner (the x86_64 suite runs before the tag is
 #             pushed); skipped when `proven`, so a proven commit is not tested twice
-#   build     `make packages ARCH=...` on x86_64 and on arm64; contents: read, no token while
-#             it builds
+#   build     `make packages ARCH=...` on x86_64 and on arm64; contents: read and packages: read.
+#             The build image is not built here: a step of its own pulls it from ghcr.io (stored by
+#             build-image.yml under the key of packaging/Dockerfile.build; the token is that step's
+#             alone, then `docker logout`), and the build runs with BUILD_IMAGE_PULL=1 and no token.
+#             An image that is not stored fails the run before anything is built or published
 #   image     the Docker image on each architecture, from that build's tarball (packages: write)
 #   manifest  joins the two images as ghcr.io/rralex/svolder:VERSION
 #   release   the only job that writes the release: combines both builds (`make release-files`),
@@ -21,7 +25,9 @@
 #             draft against SHA256SUMS, publishes it, and deletes the draft if any step fails
 # A failing `test` stops the run before the images or the release exist; a skipped one (proven)
 # does not, which is why image and release spell out their conditions. A failed run leaves no
-# release behind (images already pushed stay on ghcr).
+# release behind (images already pushed stay on ghcr). The order: push main, wait for check.yml,
+# run build-image.yml if the key of packaging/Dockerfile.build is new and wait for it to finish
+# green, then push the tag.
 #
 # The images are tagged VERSION (both architectures) and, because each architecture is built on
 # its own runner, VERSION-amd64 and VERSION-arm64. There is no :latest on purpose: owners pin a
@@ -96,6 +102,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
+      packages: read
     steps:
       - name: Work out the version
         env:
@@ -121,12 +128,22 @@ jobs:
             || { echo "Cargo.toml's version is not $VERSION"; exit 1; }
           [ "$GITHUB_REF" = "refs/tags/v$VERSION" ] \
             || { echo "start it on the tag: --ref v$VERSION"; exit 1; }
+      - name: Pull the stored build image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          # The token is this step's alone; a missing image fails the run here, before anything is built.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          bash src/packaging/build-image.sh pull "$ARCH" "svolder-build:$ARCH"
       - name: Build this architecture's packages
         env:
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          make -C src packages ARCH="$ARCH"
+          make -C src packages ARCH="$ARCH" BUILD_IMAGE_PULL=1
       - name: Keep the files for the later jobs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

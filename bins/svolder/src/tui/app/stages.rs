@@ -1,19 +1,20 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The computer's stages on the tone screen: the strip of four stops under the Response block
-//! (EQ, Loudness, Space, Bypass), the one panel that stands in place of the Points pane, and the
-//! keys that move through both.
+//! The computer's stages on the tone screen: the strip of five stops under the Response block
+//! (EQ, Loudness, Space, Tube, Bypass), the one panel that stands in place of the Points pane, and
+//! the keys that move through both.
 //!
 //! The keys are in one place at a time ([`ToneRow`]): the header (Mode), a stop of the strip
 //! ([`ToneRow::Strip`]), or a row of the open stage's panel ([`ToneRow::Point`] for the EQ,
-//! [`ToneRow::Ld`] for Loudness, [`ToneRow::Crossfeed`] for Space, [`ToneRow::Bypass`]). `Tab`
-//! and `⇧Tab` step to the next and previous stage and open its panel; in a panel `↑↓` move
-//! between rows (`↑` on the first goes to the strip), `←→` change the row's value, `Enter` types
-//! a number or applies the highlighted choice, `␣` turns the stage on or off and `Esc` goes up to
-//! the strip. On the strip `←→` move between the stops, `↓` and `Enter` go into the panel, `␣`
-//! turns the stop on or off and `Esc` leaves the screen. `f` is the bypass from anywhere on the
-//! computer side; `L` and `X` jump to the Loudness and Space panels.
+//! [`ToneRow::Ld`] for Loudness, [`ToneRow::Crossfeed`] for Space, [`ToneRow::Tube`] for Tube,
+//! [`ToneRow::Bypass`]). `Tab` and `⇧Tab` step to the next and previous stage and open its
+//! panel; in a panel `↑↓` move between rows (`↑` on the first goes to the strip), `←→` change the
+//! row's value, `Enter` types a number or applies the highlighted choice, `␣` turns the stage on
+//! or off and `Esc` goes up to the strip. On the strip `←→` move between the stops, `↓` and
+//! `Enter` go into the panel, `␣` turns the stop on or off and `Esc` leaves the screen. `f` is the
+//! bypass from anywhere on the computer side; `L`, `X` and `T` jump to the Loudness, Space and
+//! Tube panels.
 //!
 //! Every change is the one the stage's own rows already send ([`HostEqOp`]): this module only
 //! decides which row a key reaches.
@@ -21,7 +22,7 @@
 use crossterm::event::KeyCode;
 use svolder_ipc::HostEqOp;
 
-use super::{App, Intent, Ld, Screen, Space, ToneRow, Xf};
+use super::{App, Intent, Ld, Screen, Space, ToneRow, TubeRow, Xf};
 
 /// One stop of the strip, in the chain's order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -33,6 +34,8 @@ pub enum Stage {
     Loudness,
     /// The space: crossfeed or the virtual speakers.
     Space,
+    /// The tube: a colour at the end of the chain.
+    Tube,
     /// The bypass: every stage off at once.
     Bypass,
 }
@@ -40,7 +43,13 @@ pub enum Stage {
 impl Stage {
     /// Every stage, for the tests that walk them.
     #[cfg(test)]
-    pub const ALL_FOR_TEST: [Stage; 4] = [Stage::Eq, Stage::Loudness, Stage::Space, Stage::Bypass];
+    pub const ALL_FOR_TEST: [Stage; 5] = [
+        Stage::Eq,
+        Stage::Loudness,
+        Stage::Space,
+        Stage::Tube,
+        Stage::Bypass,
+    ];
 
     /// The stop's word on the strip and the panel's title.
     pub fn label(self) -> &'static str {
@@ -48,6 +57,7 @@ impl Stage {
             Stage::Eq => "EQ",
             Stage::Loudness => "Loudness",
             Stage::Space => "Space",
+            Stage::Tube => "Tube",
             Stage::Bypass => "Bypass",
         }
     }
@@ -78,6 +88,9 @@ impl App {
         if self.crossfeed_shown() {
             stages.push(Stage::Space);
         }
+        if self.tube_shown() {
+            stages.push(Stage::Tube);
+        }
         if self.bypass_view().is_some() {
             stages.push(Stage::Bypass);
         }
@@ -91,6 +104,7 @@ impl App {
             ToneRow::Point(_) => Stage::Eq,
             ToneRow::Ld(_) => Stage::Loudness,
             ToneRow::Crossfeed(_) => Stage::Space,
+            ToneRow::Tube(_) => Stage::Tube,
             ToneRow::Bypass => Stage::Bypass,
             ToneRow::Mode | ToneRow::Loudness | ToneRow::Band | ToneRow::Target => {
                 self.tone.stage.get()
@@ -111,6 +125,7 @@ impl App {
             Stage::Eq => self.computer_eq().is_some_and(|eq| eq.on),
             Stage::Loudness => self.loudness_view().is_some_and(|view| view.on),
             Stage::Space => self.space_now() != Space::Off,
+            Stage::Tube => self.tube().is_some_and(|view| view.on),
             Stage::Bypass => self.bypass_view().is_some_and(|view| view.on),
         }
     }
@@ -132,6 +147,7 @@ impl App {
                 .into_iter()
                 .map(ToneRow::Crossfeed)
                 .collect(),
+            Stage::Tube => self.tube_stops().into_iter().map(ToneRow::Tube).collect(),
             Stage::Bypass => vec![ToneRow::Bypass],
         }
     }
@@ -159,6 +175,7 @@ impl App {
             Stage::Eq => self.focus_point(self.focused_point()),
             Stage::Loudness => self.tone.row = ToneRow::Ld(Ld::On),
             Stage::Space => self.tone.row = ToneRow::Crossfeed(self.xf_first()),
+            Stage::Tube => self.tone.row = ToneRow::Tube(TubeRow::On),
             Stage::Bypass => self.tone.row = ToneRow::Bypass,
         }
         self.tone.stage.set(stage);
@@ -213,6 +230,7 @@ impl App {
             Stage::Eq => self.computer_mode(None),
             Stage::Loudness => self.ld_toggle(None),
             Stage::Space => self.space_toggle(),
+            Stage::Tube => self.tube_toggle(None),
             Stage::Bypass => self.bypass_set(None),
         }
     }
@@ -223,6 +241,7 @@ impl App {
             Stage::Eq => self.computer_mode(Some(dir > 0)),
             Stage::Loudness => self.ld_toggle(Some(dir > 0)),
             Stage::Space => self.xf_toggle(Some(dir > 0)),
+            Stage::Tube => self.tube_toggle(Some(dir > 0)),
             Stage::Bypass => self.bypass_set(Some(dir > 0)),
         }
     }
@@ -259,7 +278,7 @@ impl App {
     }
 
     /// The keys of the tone screen's computer side that the stages take, before the screen's
-    /// own: `f`, `L` and `X` from anywhere, the strip's keys, and a panel's. `None` for a key
+    /// own: `f`, `L`, `X` and `T` from anywhere, the strip's keys, and a panel's. `None` for a key
     /// they leave to the rest of the screen.
     pub(crate) fn stage_key(&mut self, code: KeyCode) -> Option<Vec<Intent>> {
         if !self.stages_shown() {
@@ -269,6 +288,7 @@ impl App {
             KeyCode::Char('f') => return Some(self.bypass_set(None)),
             KeyCode::Char('L') => return Some(self.jump_to_loudness()),
             KeyCode::Char('X') => return Some(self.jump_to_crossfeed()),
+            KeyCode::Char('T') => return Some(self.jump_to_tube()),
             _ => {}
         }
         match self.tone.row {
@@ -277,9 +297,11 @@ impl App {
                 self.focus_strip(self.open_stage());
                 Some(Vec::new())
             }
-            ToneRow::Point(_) | ToneRow::Ld(_) | ToneRow::Crossfeed(_) | ToneRow::Bypass => {
-                self.panel_key(code)
-            }
+            ToneRow::Point(_)
+            | ToneRow::Ld(_)
+            | ToneRow::Crossfeed(_)
+            | ToneRow::Tube(_)
+            | ToneRow::Bypass => self.panel_key(code),
             ToneRow::Mode | ToneRow::Loudness | ToneRow::Band | ToneRow::Target => None,
         }
     }
@@ -343,6 +365,7 @@ impl App {
             Stage::Eq => return None,
             Stage::Loudness => self.loudness_panel_key(code),
             Stage::Space => self.space_panel_key(code),
+            Stage::Tube => self.tube_panel_key(code),
             Stage::Bypass => match code {
                 KeyCode::Left => Some(self.bypass_set(Some(false))),
                 KeyCode::Right => Some(self.bypass_set(Some(true))),
@@ -435,6 +458,7 @@ impl App {
                 | ToneRow::Point(_)
                 | ToneRow::Ld(_)
                 | ToneRow::Crossfeed(_)
+                | ToneRow::Tube(_)
                 | ToneRow::Bypass
         )
     }

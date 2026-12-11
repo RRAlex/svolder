@@ -90,6 +90,7 @@ pub(crate) mod speakers;
 mod stages;
 mod tone;
 mod tone_state;
+pub(crate) mod tube;
 mod vis_feed;
 mod visualizer;
 
@@ -118,6 +119,7 @@ pub use side::Side;
 pub use tone::{LOUDNESS_MAX, ToneRow};
 pub use tone_state::Pending;
 pub(crate) use tone_state::{TargetCache, TargetView, ToneEdit};
+pub use tube::{Fold, TubeRow};
 
 /// How long a write the device has not answered is waited on: long enough for any device to
 /// have answered, short enough that a step the device never confirms does not stand for the rest
@@ -416,6 +418,8 @@ pub(crate) struct Moved {
     pub(crate) band: usize,
     /// The focused row of the Tone pane.
     pub(crate) tone_row: ToneRow,
+    /// Which folds of the Tube panel are open.
+    pub(crate) tube_folds: [bool; 2],
     /// The pane with the focus.
     pub(crate) pane: Pane,
     /// The side shown.
@@ -660,6 +664,8 @@ impl App {
                 xf_line: None,
                 xf_note: None,
                 sp_note: None,
+                tube_note: None,
+                tube_folds: [false; 2],
                 header_loudness: false,
                 stage: std::cell::Cell::new(Stage::Eq),
                 plays: None,
@@ -983,6 +989,7 @@ impl App {
             selected: self.selected(),
             band: self.tone.band,
             tone_row: self.tone.row,
+            tube_folds: self.tone.tube_folds,
             pane: self.pane,
             side: self.side,
             advice: self.notices.show_advice,

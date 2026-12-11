@@ -164,8 +164,8 @@ that card as "Entity not found": delete it too.
 `dashboard.yaml` is one DAC by hand. The strategy builds the whole dashboard itself: it reads Home
 Assistant's device and entity registries, finds every svolder computer and every svolder device, and
 makes one page (view) per computer, in name order, titled with the computer's host name. A page
-holds the computer's section (its EQ, loudness, crossfeed, virtual speakers, bypass, levels, path
-and config sensors, and the scene select and save field when the daemon has scenes), then one
+holds the computer's section (its EQ, loudness, crossfeed, virtual speakers, tube, bypass, levels,
+path and config sensors, and the scene select and save field when the daemon has scenes), then one
 section per DAC or amplifier that computer serves, drawn with svolder's own cards (below). Every
 entity of a device the cards do not show is listed in a plain entities card after them, and the
 diagnostic ones in a card of their own last, so nothing is hidden. It only reads: it calls no
@@ -215,8 +215,8 @@ by hand (the card picker lists them; each has a stub config):
 - `custom:svolder-eq-card`: the EQ curve as a short plot, a one-line header (name, preset, Flat,
   Preset...), the band boxes on one line (frequency over gain) and the selected band's Q in the
   readout line, the preamp and the loudness.
-- `custom:svolder-chain-card`: the computer's chain as four numbered modules (EQ, Loudness,
-  Crossfeed, Speakers), each with its switch, one setting and a word of why, under a line with
+- `custom:svolder-chain-card`: the computer's chain as five numbered modules (EQ, Loudness,
+  Crossfeed, Speakers, Tube), each with its switch, one setting and a word of why, under a line with
   the daemon's words for the chain ("plays −14.8 dB in all", nothing while no chain runs) and the Bypass key (each only while its entity exists).
 - `custom:svolder-scenes-card`: one row per scene (a lamp on the scene that is on, the parts every
   scene holds as chips in one column, a part only some scenes hold under its row), a "Save

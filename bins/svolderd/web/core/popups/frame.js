@@ -334,7 +334,9 @@ export function createPopupFrame({
   /** Whether `place` holds `html` already, as the browser would parse it. The `aria-expanded` that
    * a list stamps on its opener (list.js; an opener has `aria-haspopup`) says whether that list is
    * open, not what was drawn: it is set aside on both sides, so a put of the same markup keeps an
-   * open list and its opener. Any other `aria-expanded` is compared. */
+   * open list and its opener. Any other `aria-expanded` is compared. Markup never carries a
+   * `style` (the page's CSP forbids one): a `style` on the live side is a placement the page made
+   * through the style object, so it is set aside on both sides too. */
   function holds(place, html) {
     const parsed = document.createElement('template');
     parsed.innerHTML = html;
@@ -343,6 +345,7 @@ export function createPopupFrame({
     for (const side of [parsed.content, live.content]) {
       const marked = side.querySelectorAll('[aria-haspopup][aria-expanded]');
       for (const one of marked) one.removeAttribute('aria-expanded');
+      for (const one of side.querySelectorAll('[style]')) one.removeAttribute('style');
     }
     return parsed.innerHTML === live.innerHTML;
   }

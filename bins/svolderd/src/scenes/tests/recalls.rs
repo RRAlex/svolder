@@ -561,6 +561,9 @@ async fn the_computer_outcome_passes_the_held_level_words_of_an_adopted_chain() 
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     };

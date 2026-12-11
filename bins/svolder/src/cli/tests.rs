@@ -119,6 +119,67 @@ fn host_crossfeed_takes_json_before_or_after_its_verb() {
     assert!(cli.command.is_some());
 }
 
+/// Every form of `host tube` parses to its verb, and `--json` goes before or after it.
+#[test]
+fn host_tube_parses_every_form() {
+    use HostTubeCommand as T;
+    let parse = |args: &[&str]| {
+        let mut full = vec!["svolder", "host", "tube"];
+        full.extend_from_slice(args);
+        let cli = Cli::try_parse_from(full).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+        let Some(Command::Host {
+            command: HostCommand::Tube { json, command },
+        }) = cli.command
+        else {
+            panic!("not host tube: {args:?}");
+        };
+        (json, command)
+    };
+    assert!(matches!(parse(&[]), (false, None)));
+    assert!(matches!(parse(&["--json"]), (true, None)));
+    assert!(matches!(parse(&["on"]), (false, Some(T::On))));
+    assert!(matches!(parse(&["off", "--json"]), (true, Some(T::Off))));
+    assert!(matches!(parse(&["roll"]), (_, Some(T::Roll))));
+    assert!(matches!(parse(&["reset"]), (_, Some(T::Reset))));
+    assert!(matches!(
+        parse(&["voicing", "push-pull"]),
+        (_, Some(T::Voicing { word })) if word == "push-pull"
+    ));
+    assert!(matches!(
+        parse(&["tube", "1"]),
+        (_, Some(T::Tube { kind })) if kind == "1"
+    ));
+    assert!(matches!(
+        parse(&["number", "4242"]),
+        (_, Some(T::Number { n })) if n == "4242"
+    ));
+    assert!(matches!(
+        parse(&["preset", "300-dynamic"]),
+        (_, Some(T::Preset { name })) if name == "300-dynamic"
+    ));
+    assert!(matches!(
+        parse(&["drive-follows-volume", "on"]),
+        (_, Some(T::DriveFollowsVolume { state })) if state == "on"
+    ));
+    let (_, set) = parse(&["set", "amount=12", "t_bias=-0.5", "zout=60"]);
+    assert!(matches!(
+        set,
+        Some(T::Set { pairs }) if pairs == ["amount=12", "t_bias=-0.5", "zout=60"]
+    ));
+    assert!(matches!(
+        parse(&["set", "amount=3", "--json"]),
+        (true, Some(T::Set { .. }))
+    ));
+    // `set` and `voicing` need an argument; a verb that is not there is refused.
+    for args in [
+        ["svolder", "host", "tube", "set"],
+        ["svolder", "host", "tube", "voicing"],
+        ["svolder", "host", "tube", "warm"],
+    ] {
+        assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
+    }
+}
+
 /// `host loudness` takes `--json` before or after its verb, and `reference now` is a verb.
 #[test]
 fn host_loudness_takes_json_before_or_after_its_verb() {

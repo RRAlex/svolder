@@ -86,9 +86,7 @@ fn tab_and_x_open_and_leave_the_tone_screens_space_panel_and_the_graph_keeps_its
         );
         // Tab goes on to the next stage's panel
         tui.send_keys("\t");
-        tui.wait_for("the Bypass panel", WAIT, |s| {
-            s.contents().contains("┏ Bypass")
-        });
+        tui.wait_for("the Tube panel", WAIT, |s| s.contents().contains("┏ Tube"));
         assert!(!has(&tui, "Level"));
         assert_eq!(
             row_of(&tui, "┏") - row_of(&tui, "Response"),
@@ -125,12 +123,13 @@ fn a_crossfeed_change_goes_through_the_daemon_and_comes_back_in_the_view() {
         open_tone_screen(&tui);
         let start = tui.screen_text();
         assert!(start.contains("Space ○"), "{start}");
-        // Right highlights Crossfeed on the Plays row and Enter plays it; the strip then says so
+        // Right highlights Crossfeed on the Plays row and Enter plays it; the panel's title then
+        // says so
         tui.send_keys("X");
         tui.wait_for_text("Level");
         tui.send_keys("\x1b[C\r");
         tui.wait_for("on in the view", WAIT, |s| {
-            s.contents().contains("Space ● crossfeed")
+            s.contents().contains("Space · crossfeed")
         });
         // a step of Level goes through the daemon and comes back as exactly one step (1 %); the
         // Level row is the third under Plays

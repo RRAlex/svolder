@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The computer's EQ, crossfeed, virtual speakers and loudness on the bridge: following the
-//! host's view, announcing the EQ's switch and preset sensor, the crossfeed's switch and preset
-//! select, the speakers' switch and set select and the loudness's switch and strength number,
-//! publishing their states (and the chosen set's attributes), and turning the EQ, the crossfeed,
-//! the speakers or the loudness on or off, or choosing a crossfeed preset, a fetched set or a
-//! loudness strength, when one is commanded. The crossfeed's, the speakers' and the loudness's
+//! The computer's EQ, crossfeed, tube stage, virtual speakers and loudness on the bridge: following
+//! the host's view, announcing the EQ's switch and preset sensor, the crossfeed's switch and preset
+//! select, the tube's switch, voicing select and drive number, the speakers' switch and set select
+//! and the loudness's switch and strength number, publishing their states (and the chosen set's
+//! attributes), and turning the EQ, the crossfeed, the tube, the speakers or the loudness on or
+//! off, or choosing a crossfeed preset, a tube voicing and drive, a fetched set or a loudness
+//! strength, when one is commanded. The crossfeed's, the speakers' and the loudness's
 //! entities are announced only while the view carries them.
 //!
 //! Two read-only entities say what the path to the DAC does to the sound: the path sensor and the
@@ -27,9 +28,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svolder_host::RouteFacts;
+use svolder_ipc::TubeChange;
 use svolder_ipc::host::{
     DacFacts, DacStage, HostView, ROUTE_NOT_READ, SETUP_LIMIT, SetupSummary, path_line,
-    setup_check, sink_is_dac,
+    setup_check, sink_is_dac, tube_voicing_word,
 };
 use svolder_mqtt::computer::path::{self, ConfigLine, ConfigState, PathState};
 use svolder_mqtt::{computer, payload, topics};
@@ -64,6 +66,8 @@ pub(super) struct Published {
     pub(super) state: Option<(&'static str, String)>,
     /// The crossfeed switch's state and preset's last published.
     pub(super) crossfeed_state: Option<(&'static str, String)>,
+    /// The tube switch's state, voicing and drive last published.
+    pub(super) tube_state: Option<(&'static str, String, String)>,
     /// The loudness switch's state and strength's last published.
     pub(super) loudness_state: Option<(&'static str, String)>,
     /// The bypass switch's state last published.
@@ -81,6 +85,10 @@ pub(super) struct Published {
     pub(super) path_state: Option<PathState>,
     /// The config sensor's state and attributes last published.
     pub(super) config_state: Option<ConfigState>,
+    /// The tube amount commanded last, with the phrase the log says of it.
+    tube_amount: Arc<Latest<(String, TubeChange)>>,
+    /// The loudness strength commanded last, in percent, with the phrase the log says of it.
+    loudness_strength: Arc<Latest<(String, f64)>>,
     /// Makes the slow hold on the route reads; `None` where nothing reads a route.
     slow: Option<SlowHolds>,
     /// The hold on the route reads, while the broker is connected and the entities published.
@@ -91,6 +99,40 @@ pub(super) struct Published {
     pub(super) swept: bool,
     /// When the bridge began following the computer.
     pub(super) since: Instant,
+}
+
+/// The newest value of one number command, for the write that applies it. Writes run as tasks that
+/// may finish in any order, so an older value could land last; here a command only leaves its value
+/// in the slot, and each write, in turn, takes what the slot holds then and applies that. A write
+/// that finds the slot empty has been overtaken: a later write applied its value.
+pub(super) struct Latest<T> {
+    value: std::sync::Mutex<Option<T>>,
+    turn: tokio::sync::Mutex<()>,
+}
+
+impl<T> Latest<T> {
+    fn new() -> Self {
+        Latest {
+            value: std::sync::Mutex::new(None),
+            turn: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Leave `value` as the newest, replacing one that no write has taken yet.
+    fn put(&self, value: T) {
+        *self.value.lock().expect("the slot") = Some(value);
+    }
+
+    /// Apply the newest value with `apply`, after the writes before this one; `None` when a
+    /// write before it already took the newest.
+    async fn apply<R, F: std::future::Future<Output = R>>(
+        &self,
+        apply: impl FnOnce(T) -> F,
+    ) -> Option<R> {
+        let _turn = self.turn.lock().await;
+        let value = self.value.lock().expect("the slot").take()?;
+        Some(apply(value).await)
+    }
 }
 
 impl Drop for Published {
@@ -137,6 +179,7 @@ impl BridgeTask {
             available: None,
             state: None,
             crossfeed_state: None,
+            tube_state: None,
             loudness_state: None,
             bypass_state: None,
             levels_state: None,
@@ -145,6 +188,8 @@ impl BridgeTask {
             speakers_state: None,
             path_state: None,
             config_state: None,
+            tube_amount: Arc::new(Latest::new()),
+            loudness_strength: Arc::new(Latest::new()),
             slow: link.slow,
             hold: None,
             connected: false,
@@ -174,6 +219,12 @@ impl BridgeTask {
         let preset_topic = topics::diagnostic(&base, unit, computer::PRESET_KEY);
         let xf_topic = topics::diagnostic(&base, unit, computer::crossfeed::SWITCH_KEY);
         let xf_preset_topic = topics::diagnostic(&base, unit, computer::crossfeed::PRESET_KEY);
+        let tube_topics = [
+            computer::tube::SWITCH_KEY,
+            computer::tube::VOICING_KEY,
+            computer::tube::AMOUNT_KEY,
+        ]
+        .map(|key| topics::diagnostic(&base, unit, key));
         let ld_topic = topics::diagnostic(&base, unit, computer::loudness::SWITCH_KEY);
         let ld_strength_topic = topics::diagnostic(&base, unit, computer::loudness::STRENGTH_KEY);
         let bypass_topic = topics::diagnostic(&base, unit, computer::bypass::BYPASS_KEY);
@@ -234,6 +285,7 @@ impl BridgeTask {
                 client.clear(preset_topic.clone());
                 client.clear(xf_topic.clone());
                 client.clear(xf_preset_topic.clone());
+                tube_topics.iter().for_each(|t| client.clear(t.clone()));
                 client.clear(ld_topic.clone());
                 client.clear(ld_strength_topic.clone());
                 client.clear(bypass_topic.clone());
@@ -259,6 +311,7 @@ impl BridgeTask {
                 client.clear(preset_topic);
                 client.clear(xf_topic);
                 client.clear(xf_preset_topic);
+                tube_topics.iter().for_each(|t| client.clear(t.clone()));
                 client.clear(ld_topic);
                 client.clear(ld_strength_topic);
                 client.clear(bypass_topic);
@@ -276,6 +329,7 @@ impl BridgeTask {
             published.available = None;
             published.state = None;
             published.crossfeed_state = None;
+            published.tube_state = None;
             published.loudness_state = None;
             published.bypass_state = None;
             published.levels_state = None;
@@ -345,6 +399,18 @@ impl BridgeTask {
             }
             None => {}
         }
+        let (on, voicing, amount) = computer::tube::state(&eq.tube);
+        let was = published.tube_state.clone();
+        if was.as_ref().map(|s| s.0) != Some(on) {
+            client.retain(tube_topics[0].clone(), on);
+        }
+        if was.as_ref().map(|s| s.1.as_str()) != Some(voicing.as_str()) {
+            client.retain(tube_topics[1].clone(), voicing.clone());
+        }
+        if was.as_ref().map(|s| s.2.as_str()) != Some(amount.as_str()) {
+            client.retain(tube_topics[2].clone(), amount.clone());
+        }
+        published.tube_state = Some((on, voicing, amount));
         match eq.loudness.as_ref() {
             Some(loudness) => {
                 let (on, strength) = computer::loudness::state(loudness);
@@ -460,7 +526,7 @@ impl BridgeTask {
         published.keep_hold();
     }
 
-    /// A command on one of the computer's topics: the EQ, crossfeed, speakers and loudness
+    /// A command on one of the computer's topics: the EQ, crossfeed, tube, speakers and loudness
     /// switches and the bypass take `ON` or `OFF`, the crossfeed preset select takes one of its
     /// options, the loudness strength takes a number in percent. EQ ON with nothing kept to apply
     /// leaves the EQ off. `Custom` is no command.
@@ -479,6 +545,9 @@ impl BridgeTask {
         let preset_key = key.eq_ignore_ascii_case(computer::crossfeed::PRESET_KEY);
         let sp_key = key.eq_ignore_ascii_case(computer::speakers::SWITCH_KEY);
         let set_key = key.eq_ignore_ascii_case(computer::speakers::SET_KEY);
+        let tube_key = key.eq_ignore_ascii_case(computer::tube::SWITCH_KEY);
+        let voicing_key = key.eq_ignore_ascii_case(computer::tube::VOICING_KEY);
+        let amount_key = key.eq_ignore_ascii_case(computer::tube::AMOUNT_KEY);
         let ld_key = key.eq_ignore_ascii_case(computer::loudness::SWITCH_KEY);
         let strength_key = key.eq_ignore_ascii_case(computer::loudness::STRENGTH_KEY);
         let bypass_key = key.eq_ignore_ascii_case(computer::bypass::BYPASS_KEY);
@@ -489,17 +558,20 @@ impl BridgeTask {
             || set_key
             || ld_key
             || strength_key
+            || tube_key
+            || voicing_key
+            || amount_key
             || bypass_key)
         {
             return drop(
-                "nothing of the computer but its EQ, crossfeed, virtual speakers, loudness and \
-                 bypass takes commands",
+                "nothing of the computer but its EQ, crossfeed, tube stage, virtual speakers, \
+                 loudness and bypass takes commands",
             );
         }
         let Ok(text) = std::str::from_utf8(body) else {
             return drop("the payload is not text");
         };
-        let on = match preset_key || set_key || strength_key {
+        let on = match preset_key || set_key || strength_key || voicing_key || amount_key {
             true => None,
             false => match computer::parse(text) {
                 Some(on) => Some(on),
@@ -539,6 +611,53 @@ impl BridgeTask {
                 .spawn(async move { WriteOutcome::Computer(what, switch.bypass(on).await) });
             return;
         }
+        if tube_key || voicing_key || amount_key {
+            let (what, change) = if let Some(on) = on {
+                (
+                    format!("turning the tube stage {}", if on { "on" } else { "off" }),
+                    if on { TubeChange::On } else { TubeChange::Off },
+                )
+            } else if voicing_key {
+                match computer::tube::parse_voicing(text) {
+                    None => return drop(&format!("{:?} is not a tube voicing", text.trim())),
+                    Some(voicing) => (
+                        format!("choosing the tube voicing {:?}", text.trim()),
+                        TubeChange::Voicing {
+                            word: tube_voicing_word(voicing).to_string(),
+                        },
+                    ),
+                }
+            } else {
+                match computer::tube::parse_amount(text) {
+                    None => return drop(&format!("{:?} is not an amount in dB", text.trim())),
+                    Some(db) => (
+                        format!("setting the tube amount to {} dB", text.trim()),
+                        TubeChange::Knobs {
+                            values: BTreeMap::from([("amount".to_string(), db)]),
+                        },
+                    ),
+                }
+            };
+            if amount_key {
+                let slot = Arc::clone(&published.tube_amount);
+                slot.put((what, change));
+                self.writes.spawn(async move {
+                    match slot
+                        .apply(|(what, change)| async move {
+                            WriteOutcome::Computer(what, switch.tube(change).await)
+                        })
+                        .await
+                    {
+                        Some(outcome) => outcome,
+                        None => WriteOutcome::Replaced,
+                    }
+                });
+                return;
+            }
+            self.writes
+                .spawn(async move { WriteOutcome::Computer(what, switch.tube(change).await) });
+            return;
+        }
         if ld_key || strength_key {
             if eq.loudness.is_none() {
                 return drop("this computer serves no loudness");
@@ -562,6 +681,25 @@ impl BridgeTask {
                     ),
                 },
             };
+            if let Some(strength) = strength {
+                let slot = Arc::clone(&published.loudness_strength);
+                slot.put((what, strength));
+                self.writes.spawn(async move {
+                    match slot
+                        .apply(|(what, strength)| async move {
+                            WriteOutcome::Computer(
+                                what,
+                                switch.loudness(None, Some(strength)).await,
+                            )
+                        })
+                        .await
+                    {
+                        Some(outcome) => outcome,
+                        None => WriteOutcome::Replaced,
+                    }
+                });
+                return;
+            }
             self.writes.spawn(async move {
                 WriteOutcome::Computer(what, switch.loudness(on, strength).await)
             });

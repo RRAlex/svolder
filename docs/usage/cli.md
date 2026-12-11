@@ -1045,12 +1045,12 @@ A device already on the setting sends nothing and says `svolder: Flat is already
 
 ## scene
 
-Save, recall, list, rename and delete scenes: the sound settings of the whole config under a name.
-A scene holds the computer's EQ, loudness, crossfeed and virtual speakers and, for each device that
-was connected when it was saved, its tone control and plain sound settings (input, phase, NOS,
-balance and the like). No volume, gain, mute or power is saved or recalled. The daemon keeps scenes
-([the design](../design/scenes.md)), so every verb but `list` and `show` needs a running daemon.
-`svolder scene` with no verb is `scene list`.
+Save, recall, list, rename and delete scenes: the sound settings of the whole config under a name. A
+scene holds the computer's EQ, loudness, crossfeed, virtual speakers and tube stage and, for each
+device that was connected when it was saved, its tone control and plain sound settings (input,
+phase, NOS, balance and the like). No volume, gain, mute or power is saved or recalled. The daemon
+keeps scenes ([the design](../design/scenes.md)), so every verb but `list` and `show` needs a
+running daemon. `svolder scene` with no verb is `scene list`.
 
 ```
 List, save, load, rename or delete scenes of sound settings
@@ -1514,6 +1514,7 @@ Commands:
   eq         An equalizer on what the computer plays
   check      Check what the computer and its PipeWire config do to the sound
   crossfeed  Cross a little of each channel into the other for headphones, through the daemon
+  tube       Add the warmth of a tube output stage to what the computer plays, through the daemon
   loudness   Give the bass and the treble back at a low volume, through the daemon
   bypass     Turn every stage of the computer off in one change, and bring them back as they were
   speakers   Two virtual speakers on headphones, through the daemon
@@ -1531,9 +1532,9 @@ Options:
 
 ### host eq
 
-The group's first subcommand, with `apply`, `remove`, `on`, `off`, `preset` and `status` below
-it. (`host crossfeed`, `host loudness`, `host bypass` and `host speakers`, the group's other ones,
-are described in their own sections.)
+The group's first subcommand, with `apply`, `remove`, `on`, `off`, `preset` and `status` below it.
+(`host crossfeed`, `host tube`, `host loudness`, `host bypass` and `host speakers`, the group's
+other ones, are described in their own sections.)
 
 ```
 An equalizer on what the computer plays
@@ -1662,9 +1663,12 @@ from `SVOLDER_WIREPLUMBER`, else `wireplumber` on `PATH`, as `wireplumber --vers
 
 svolder writes these files for the computer EQ and nothing else: `~/.config/svolder/host-eq.conf`
 (the complete PipeWire config, run as `pipewire -c`), the unit or the autostart entry, the pid file
-of a process, `~/.local/state/svolder/host-eq.toml`, and `~/.local/state/svolder/host-eq-settings.toml`
-(only the crossfeed, speakers and loudness settings changed before any chain was applied; the
-controller writes and deletes it). `host eq remove` deletes what apply wrote and leaves that file.
+of a process, `~/.local/state/svolder/host-eq.toml`, the tube stage's plugin
+`~/.local/state/svolder/plugins/svolder-tube-<hash12>.so` (written when a chain first holds the
+tube node, named by the first 12 hex digits of its hash), and
+`~/.local/state/svolder/host-eq-settings.toml` (only the crossfeed, speakers, loudness and tube
+settings changed before any chain was applied; the controller writes and deletes it). `host eq
+remove` deletes what apply wrote, the plugin file included, and leaves the settings file.
 PipeWire's own configuration directories, `filter-chain.service` and every unit but svolder's own
 are never touched.
 
@@ -1963,6 +1967,106 @@ daemon that answers with host audio off shows them as off. Every verb with no da
 `svolder daemon install`; a daemon that does not offer crossfeed (an older one) exits 7
 (`svolder daemon restart`). See [exit codes](exit-codes.md).
 
+### host tube
+
+Add the colour of a tube output stage to what the computer plays: the computer's
+[tube stage](eq.md#tube-stage) (the voicings, the knobs and their ranges). With no verb it prints
+the state; a verb changes it. Every verb goes through `svolderd`, which owns the filter chain and
+the rules that keep the stage from being left on, so the CLI never starts one by itself.
+
+```
+Add the warmth of a tube output stage to what the computer plays, through the daemon
+
+Usage: svolder host tube [OPTIONS] [COMMAND]
+
+Commands:
+  on                    Turn the tube stage on, with the settings it has
+  off                   Turn the tube stage off
+  voicing               Play a voicing, which keeps the knobs it was tuned with
+  tube                  Choose which tube type the voicing plays, by its name
+  set                   Set knobs, each as `name=value`; every pair is checked before any is sent
+  preset                Apply a preset: `modern-otl`, `classic-otl`, `300-dynamic`, `32-dynamic` or `planar`
+  roll                  Roll a new tube: a new tube number in the current voicing
+  number                Set the tube number of the current voicing, 0 to 65535
+  reset                 Put the current voicing's knobs back at their stock values
+  drive-follows-volume  Let the colour follow the computer's volume as well as the music's level
+  help                  Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --json                   Print the tube stage as the daemon sends it, as one JSON object
+      --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
+      --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
+      --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
+      --no-start               Use only a daemon that already answers on the socket: start no socket unit, no daemon and no direct BlueZ session, and exit 3 when none answers. Overrides `--transport` [env: SVOLDER_NO_START=]
+  -v, --verbose                Print the backend choice — a daemon, or a direct transport — to stderr
+  -h, --help                   Print help (see more with '--help')
+```
+
+```
+$ svolder host tube
+tube: off
+loaded: no
+voicing: otl
+tube type: 6N1P into 6N6P
+number: 1
+amount: 0 dB
+even: 50 %
+warmth: 0 %
+sag: 15 %
+zout: 30 Ω
+load: 300 Ω, resonance 70 Hz, peak 1.5×
+imperfections: grid 100 %, heat 100 %, mismatch 100 %, drift 100 %, noise off
+raw: t_sag_att 0 ms, t_sag_rel 0 ms, t_grid 0 ms, t_heat 0 s, t_bias 0
+drive follows volume: off
+bloom: 0.3 dB
+reserve: 0.0 dB
+latency: 71 samples (1.48 ms at 48000 Hz)
+$ svolder host tube voicing set
+tube voicing: set
+$ svolder host tube set amount=6 warmth=30 zload=32
+tube amount: +6 dB
+tube warmth: 30 %
+tube zload: 32 Ω
+$ svolder host tube on
+tube on
+```
+
+The lines are: `tube:` on or off; `loaded` (whether the running chain holds the stage, which makes
+switching on seamless); the `voicing`, the `tube type` and its knobs (`number`, `amount`, `even`,
+`warmth`, `sag`, `zout`); the headphone `load`; the `imperfections` in percent; the `raw` constants;
+`drive follows volume`; the `bloom` (the level change in dB between the load at its peak impedance
+and at its rated one); the `reserve` (how far under unity the chain plays now: 4.5 dB while the
+chain holds the tube node (`loaded`), on or off; 0 dB while it does not: before the first switch-on,
+after the chain is removed (the computer EQ, or a tube that played alone, turned off with no other
+stage on and nothing playing) and after a failed load); the `latency` in samples, with the time at
+each usual rate that has that count (88.2 and 96 kHz share one, as 176.4 and 192 kHz do); and the
+`note` (why the stage turned itself off or could not load, or what was wrong in the saved settings).
+`--json` prints the daemon's view as one object, also after a verb: `on`, `loaded`, `settings` (the
+voicing by its number from 0 to 3, `drive_follows_volume`, `load`, `imperfections` and a table of
+knobs for each voicing), `bloom_db`, `reserve_db`, `latency` and `note`.
+
+The verbs: `on` and `off`; `voicing WORD` (`otl`, `hybrid`, `set`, `push-pull`); `preset WORD`
+(`modern-otl`, `classic-otl`, `300-dynamic`, `32-dynamic`, `planar`); `tube TYPE` (one of the types
+the voicing that plays offers: `otl` plays `6N1P`, `6922` or `12AU7`, `hybrid` `6SN7`, `6N1P` or
+`12AU7`, `set` `300B`, `2A3` or `EL34`, `push-pull` `EL34`, `KT88` or `6AS7`; or the index 0 to 2;
+any other word is refused with that voicing's list, and `show` prints `tube type: 6N1P into 6N6P`);
+`number N` (the tube number, 0 to 65535); `roll` (a new tube number); `reset` (the current voicing's
+knobs back to stock); `drive-follows-volume on|off`; and `set NAME=VALUE...`, which changes the
+current voicing's knobs, the load, the imperfections and the raw constants (`t_sag_att`,
+`t_sag_rel`, `t_grid`, `t_heat`, `t_bias`) in one change. Each verb is one change of the thing it
+names, which the daemon applies to the settings it holds, so a change from the web or the TUI in
+between is not undone. The names and ranges are the
+[tube stage's table](eq.md#the-knobs-and-their-ranges). A name that is not a knob, a value that is
+not a number, a value outside its range (a whole number where one is due) or a `zout` outside the
+range of the voicing that plays is refused with the range, and nothing is sent: unlike crossfeed,
+nothing is held to a range silently. With no daemon running, or one that does not answer, the bare
+command shows the saved settings with `tube: unknown: …` and what the saved state says; every verb
+with no daemon exits 3, naming `svolder daemon install`. A daemon from before the tube stage refuses
+a verb in words (it does not know the request), and its view of the stage is the stock one, so
+`show` against it prints `tube: off`; restart it (`svolder daemon restart`). See
+[exit codes](exit-codes.md).
+
 ### host loudness
 
 Give the bass and the treble back at a low volume: the computer's [loudness](eq.md#loudness) (what
@@ -2041,15 +2145,15 @@ codes](exit-codes.md).
 ### host bypass
 
 Turn every stage of the computer that plays (the EQ, the loudness, the crossfeed, the virtual
-speakers) off in one change, and bring them back as they were. `on` holds which stages played and
-turns them all off together; the sound then plays as the pass-through, which climbs toward 0 dB (the
-climb is gentle: `bypass: on` says `climbing to 0.0 dB`, then `pass-through, untouched` once the
-chain is proven untouched). `off` brings back exactly those stages, with their settings as they are
-now, and the preamp falls at once to the level they play at. Nothing on and nothing held is refused
-(`nothing plays on the computer to bypass`). Turning any stage on from anywhere (a preset, a scene,
-a switch) ends the bypass. The held stages are kept, so `off` works after a restart. Changing goes
-through `svolderd`, which owns the chain, so the CLI never starts one (`--transport` does not change
-that).
+speakers, the tube stage) off in one change, and bring them back as they were. `on` holds which
+stages played and turns them all off together; the sound then plays as the pass-through, which
+climbs toward 0 dB (the climb is gentle: `bypass: on` says `climbing to 0.0 dB`, then `pass-through,
+untouched` once the chain is proven untouched). `off` brings back exactly those stages, with their
+settings as they are now, and the preamp falls at once to the level they play at. Nothing on and
+nothing held is refused (`nothing plays on the computer to bypass`). Turning any stage on from
+anywhere (a preset, a scene, a switch) ends the bypass. The held stages are kept, so `off` works
+after a restart. Changing goes through `svolderd`, which owns the chain, so the CLI never starts one
+(`--transport` does not change that).
 
 ```
 Turn every stage of the computer off in one change, and bring them back as they were
@@ -2084,11 +2188,11 @@ $ svolder host bypass off
 svolder: bypass: off · plays −6.4 dB in all
 ```
 
-`--json` prints `{"bypass": {"on", "held": {"eq", "loudness", "crossfeed", "speakers"}}, "levels":
-{"eq_db", "space_db", "total_db", "climb_to_db", "passthrough", "untouched", "words"}}`, each `null`
-where the daemon has none. With no daemon (or one that does not answer) the bare command prints no
-levels and does not state the saved state as fact: `bypass: unknown: no daemon is running, so
-nothing says whether it plays now (the saved state says on · brings back EQ, loudness)`; `--json`
+`--json` prints `{"bypass": {"on", "held": {"eq", "loudness", "crossfeed", "speakers", "tube"}},
+"levels": {"eq_db", "space_db", "total_db", "climb_to_db", "passthrough", "untouched", "words"}}`,
+each `null` where the daemon has none. With no daemon (or one that does not answer) the bare command
+prints no levels and does not state the saved state as fact: `bypass: unknown: no daemon is running,
+so nothing says whether it plays now (the saved state says on · brings back EQ, loudness)`; `--json`
 adds `unknown` with the reason. A change with no daemon exits 3.
 
 ### host speakers
@@ -2256,7 +2360,7 @@ svolder: recording every frame for 2 s; press the device's buttons now (Ctrl-C e
 capture.txt
 $ head -4 capture.txt
 svolder capture
-svolder 0.44.0
+svolder 0.45.0
 taken 2026-10-23 07:33:02 UTC, frame window 2 s
 unit ids, passphrase bytes, the home directory and Bluetooth addresses are scrubbed (--keep-ids keeps them)
 $ grep -A5 '== adverts' capture.txt

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The computer's tools: `get_host` reads its volume, EQ, crossfeed, virtual speakers and player;
-//! `set_host_volume`, `host_mute`, `set_host_eq`, `set_host_crossfeed`, `set_host_speakers` and
-//! `set_host_loudness` and `set_host_bypass` change them.
+//! The computer's tools: `get_host` reads its volume, EQ, crossfeed, tube stage, virtual speakers
+//! and player; `set_host_volume`, `host_mute`, `set_host_eq`, `set_host_crossfeed`,
+//! `set_host_tube`, `set_host_speakers` and `set_host_loudness` and `set_host_bypass` change them.
 //!
 //! The volume follows the rules the device's tools follow. It never goes above 100 %. A rise of
 //! more than [`MAX_RISE_DB`] over its lowest level of the last minute asks first, the level in
@@ -15,15 +15,26 @@ use std::sync::Arc;
 
 use rmcp::model::{CallToolRequestParams, Tool, ToolAnnotations};
 use serde_json::{Value, json};
+use svolder_host::eq::EqFailure;
 use svolder_host::eq::SpeakersView;
 use svolder_host::eq::crossfeed::{CrossfeedView, Model, ModelView};
+use svolder_host::eq::live::port_value;
 use svolder_host::eq::loudness::{LoudnessRanges, LoudnessView};
 use svolder_host::eq::speakers::Room;
+use svolder_host::eq::tube::{
+    TubeOp, TubeSettings, TubeView, TubeVoicing, low_level_rise_db, sets_voicing_knobs, tube_ports,
+    zout_range,
+};
 use svolder_ipc::host::{
     DacFacts, DacStage, HostView, PathLine, SETUP_LIMIT, computer_line, path_line, setup_check,
     sink_is_dac,
 };
-use svolder_ipc::{HostEqOp, Request, Response};
+use svolder_ipc::host::{
+    TUBE_KNOB_WORDS, TUBE_PRESET_WORDS, TUBE_VOICING_WORDS, check_tube_knob, tube_knob_words,
+    tube_op, tube_preset, tube_type_label, tube_type_words, tube_voicing, tube_voicing_label,
+    tube_voicing_word,
+};
+use svolder_ipc::{HostEqOp, Request, Response, TubeChange};
 use svolder_profiles::Family;
 use svolder_profiles::tone::preset;
 
@@ -48,7 +59,7 @@ fn level_db(percent: f64) -> f64 {
 
 impl Tools {
     /// The host's view, read fresh.
-    async fn host_view(&self) -> Result<HostView, Stop> {
+    pub(super) async fn host_view(&self) -> Result<HostView, Stop> {
         match self.fleet.request(Request::Host).await {
             Response::Host(view) => Ok(view),
             other => Err(answer_error(other).into()),
@@ -290,11 +301,18 @@ impl Tools {
         Ok(json!({ "loudness": loudness_of(&view) }))
     }
 
-    /// Turn the bypass on or off: one [`HostEqOp::Bypass`]. It never asks: the preamp falls first
-    /// and a rise climbs, so it cannot make the output suddenly louder. The controller words every
-    /// refusal.
-    pub(super) async fn set_host_bypass(&self, request: &CallToolRequestParams) -> Done {
-        let args = Args::new(request, &["on"])?;
+    /// Turn the bypass on or off: one [`HostEqOp::Bypass`]. Turning it on never asks: the preamp
+    /// falls first, so it cannot make the output suddenly louder. Turning it off asks only when
+    /// it brings back a tube stage whose quiet passages rise more than the step (what plays
+    /// during a bypass counts as nothing); the other stages' return climbs. The controller words
+    /// every refusal.
+    pub(super) async fn set_host_bypass(
+        &self,
+        request: &CallToolRequestParams,
+        caller: Caller,
+    ) -> Done {
+        let args = Args::new(request, &["on", "confirm"])?;
+        let confirmed = args.flag("confirm")?.unwrap_or(false);
         let Some(on) = args.flag("on")? else {
             return Err(
                 "give \"on\": true to bypass the computer's stages, false to bring them back"
@@ -302,6 +320,33 @@ impl Tools {
                     .into(),
             );
         };
+        if !on {
+            let view = self.host_view().await?;
+            if let Some(eq) = view.eq.as_ref().filter(|eq| {
+                eq.bypass
+                    .as_ref()
+                    .is_some_and(|bypass| bypass.on && bypass.held.tube)
+            }) {
+                let before = TubeView {
+                    on: false,
+                    ..eq.tube.clone()
+                };
+                let back = Played {
+                    settings: eq.tube.settings,
+                    on: true,
+                };
+                if let Some(ask) = rise_question(&before, &back, Cause::Bypass, measure_rise).await
+                {
+                    permission(
+                        &ask,
+                        request,
+                        caller,
+                        confirmed,
+                        "the bypass stays on and the tube stage stays held",
+                    )?;
+                }
+            }
+        }
         self.host_send(Request::HostEq {
             op: HostEqOp::Bypass { on },
         })
@@ -357,6 +402,202 @@ impl Tools {
         .await?;
         let view = self.host_view().await?;
         Ok(json!({ "crossfeed": crossfeed_of(&view), "speakers": speakers_of(&view) }))
+    }
+
+    /// Change the tube stage. Every change is one per-field op of the wire, sent in a fixed order
+    /// (voicing, reset, preset, knobs, tube, number or roll, drive, on or off). Before the first
+    /// send the whole call is played on the stage's settings as they stand, in that order and with
+    /// the controller's own rules, so every word and range is judged against the voicing the call
+    /// ends on and a refusal leaves the stage as it was. A change that leaves the stage on with a
+    /// low-level rise over [`ASK_RISE_DB`] that is more than [`ASK_RISE_MARGIN_DB`] above the rise
+    /// of what plays asks first (the rise is measured on the real stage, one measurement at a time
+    /// and off the async loop; see [`low_level_rise_db`]; a rise that cannot be measured asks too).
+    /// If the host refuses a change after others went out, the answer says which were applied and
+    /// which was refused.
+    pub(super) async fn set_host_tube(
+        &self,
+        request: &CallToolRequestParams,
+        caller: Caller,
+    ) -> Done {
+        let args = Args::new(request, &tube_args())?;
+        let on = args.flag("on")?;
+        let voicing_word = args.text("voicing")?;
+        let preset_word = args.text("preset")?;
+        let roll = args.flag("roll")? == Some(true);
+        let reset = args.flag("reset")? == Some(true);
+        let follows = args.flag("drive_follows_volume")?;
+        let confirmed = args.flag("confirm")?.unwrap_or(false);
+        let tube = match args.value("tube") {
+            None => None,
+            Some(Value::String(word)) => Some(word.clone()),
+            Some(Value::Number(n)) if n.is_u64() => Some(n.to_string()),
+            Some(_) => {
+                return Err(format!(
+                    "tube must be a type's name or an index {}",
+                    tube_index_words()
+                )
+                .into());
+            }
+        };
+        let number = args.number("number")?;
+        let mut values = std::collections::BTreeMap::new();
+        for name in tube_number_args() {
+            if let Some(value) = args.number(name)? {
+                values.insert((*name).to_string(), value);
+            }
+        }
+        if on.is_none()
+            && voicing_word.is_none()
+            && preset_word.is_none()
+            && !roll
+            && !reset
+            && follows.is_none()
+            && tube.is_none()
+            && number.is_none()
+            && values.is_empty()
+        {
+            let mut all = tube_args();
+            all.retain(|name| *name != "confirm");
+            return Err(format!("give at least one of {}", all.join(", ")).into());
+        }
+        if roll && number.is_some() {
+            return Err("give roll or number, not both".to_string().into());
+        }
+        let voicing = voicing_word
+            .map(tube_voicing)
+            .transpose()
+            .map_err(refusal)?;
+        let preset = preset_word.map(tube_preset).transpose().map_err(refusal)?;
+        if reset && preset.is_some_and(sets_voicing_knobs) {
+            return Err(
+                "a preset already sets the knobs: give reset or a voicing preset, not both"
+                    .to_string()
+                    .into(),
+            );
+        }
+
+        // The number is a whole number in the port's range; it is checked here, before it is
+        // narrowed to the wire's integer.
+        if let Some(n) = number {
+            check_tube_knob(TubeVoicing::Otl, "number", n).map_err(refusal)?;
+        }
+        let mut changes = Vec::new();
+        if let Some(voicing) = voicing {
+            changes.push(TubeChange::Voicing {
+                word: tube_voicing_word(voicing).to_string(),
+            });
+        }
+        if reset {
+            changes.push(TubeChange::Reset);
+        }
+        if let Some(word) = preset_word {
+            changes.push(TubeChange::Preset {
+                word: word.to_string(),
+            });
+        }
+        if !values.is_empty() {
+            changes.push(TubeChange::Knobs { values });
+        }
+        if let Some(word) = tube {
+            changes.push(TubeChange::TubeType { word });
+        }
+        if let Some(n) = number {
+            changes.push(TubeChange::Number { n: n as u32 });
+        }
+        if roll {
+            changes.push(TubeChange::Roll);
+        }
+        if let Some(on) = follows {
+            changes.push(TubeChange::DriveFollowsVolume { on });
+        }
+        match on {
+            Some(true) => changes.push(TubeChange::On),
+            Some(false) => changes.push(TubeChange::Off),
+            None => {}
+        }
+
+        // The call played on the stage as it stands: the voicing it ends on is known before
+        // anything is sent.
+        let view = self.host_view().await?;
+        let mut before = view
+            .eq
+            .as_ref()
+            .map_or_else(TubeView::default, |eq| eq.tube.clone());
+        // A tube the bypass holds comes back with the settings this call leaves: it is judged as
+        // one that plays, unless the call turns it on itself (which plays it from silence).
+        let mut held = false;
+        if view
+            .eq
+            .as_ref()
+            .and_then(|eq| eq.bypass.as_ref())
+            .is_some_and(|bypass| bypass.on && bypass.held.tube)
+            && !changes
+                .iter()
+                .any(|change| matches!(change, TubeChange::On))
+        {
+            before.on = true;
+            held = true;
+        }
+        let mut after = Played {
+            settings: before.settings,
+            on: before.on,
+        };
+        for change in &changes {
+            let op = tube_op(change.clone(), &after.settings).map_err(refusal)?;
+            after.apply(op)?;
+            if let (TubeChange::Preset { word }, Some(wanted)) = (change, voicing)
+                && after.settings.voicing != wanted
+            {
+                return Err(format!(
+                    "the voicing {} and the preset {word}, which plays the {} voicing, disagree: \
+                     give the voicing or a voicing preset, not both",
+                    tube_voicing_word(wanted),
+                    tube_voicing_word(after.settings.voicing)
+                )
+                .into());
+            }
+        }
+
+        if let Some(ask) = lifts_quiet_passages(&before, &after, held).await {
+            permission(
+                &ask,
+                request,
+                caller,
+                confirmed,
+                "the tube stage is left as it is",
+            )?;
+        }
+
+        let mut applied: Vec<String> = Vec::new();
+        for change in changes {
+            let named = change_words(&change);
+            if let Err(Stop::Say(why)) = self
+                .host_send(Request::HostEq {
+                    op: HostEqOp::Tube { change },
+                })
+                .await
+            {
+                if applied.is_empty() {
+                    return Err(why.into());
+                }
+                let now = self.host_view().await.ok();
+                let state = now
+                    .as_ref()
+                    .and_then(|view| view.eq.as_ref())
+                    .map_or_else(String::new, |eq| {
+                        format!(" The tube stage is now {}.", tube_state_words(&eq.tube))
+                    });
+                return Err(format!(
+                    "applied: {}; refused: {named}: {}.{state}",
+                    applied.join(", "),
+                    why.trim_end_matches('.')
+                )
+                .into());
+            }
+            applied.push(named);
+        }
+        let view = self.host_view().await?;
+        Ok(json!({ "tube": tube_of(&view), "levels": levels_of(&view) }))
     }
 
     /// Change the virtual speakers: choose a fetched set, turn them on or off, or both. A set is
@@ -473,6 +714,7 @@ fn bypass_of(view: &HostView) -> Value {
                     "loudness": bypass.held.loudness,
                     "crossfeed": bypass.held.crossfeed,
                     "speakers": bypass.held.speakers,
+                    "tube": bypass.held.tube,
                 },
             })
         })
@@ -489,6 +731,7 @@ fn levels_of(view: &HostView) -> Value {
             json!({
                 "eq_db": levels.eq_db,
                 "space_db": levels.space_db,
+                "tube_db": levels.tube_db,
                 "total_db": levels.total_db,
                 "climb_to_db": levels.climb_to_db,
                 "passthrough": levels.passthrough,
@@ -505,8 +748,9 @@ pub(super) fn bypass_definition() -> Tool {
         "properties": {
             "on": {
                 "type": "boolean",
-                "description": "true to turn off every stage that plays (EQ, loudness, crossfeed, speakers) and hold them, false to bring back exactly those"
-            }
+                "description": "true to turn off every stage that plays (EQ, loudness, crossfeed, speakers, tube) and hold them, false to bring back exactly those"
+            },
+            "confirm": { "type": "boolean", "description": "Only after the user agreed to the question the call raised (bringing back a loud tube stage), and only for a client that cannot ask the user itself; ignored when it can" }
         },
         "required": ["on"],
         "additionalProperties": false
@@ -516,7 +760,7 @@ pub(super) fn bypass_definition() -> Tool {
     };
     let mut tool = Tool::new(
         "set_host_bypass",
-        "Bypass the computer's stages: on turns off every stage that plays and remembers which, off brings back exactly those as they are now; it never asks, because the level falls first and a rise climbs. Answers with {bypass, levels} as they are after the change; get_host carries both.",
+        "Bypass the computer's stages: on turns off every stage that plays and remembers which, off brings back exactly those as they are now. Turning on never asks, because the level falls first; turning off asks the user first only when it brings back a tube stage that makes quiet passages more than 6 dB louder against loud ones (the other stages' return climbs). Answers with {bypass, levels} as they are after the change; get_host carries both.",
         Arc::new(schema),
     );
     tool.annotations = Some(ToolAnnotations::new().read_only(false));
@@ -700,9 +944,20 @@ pub(super) fn room_words() -> String {
 /// The description of `get_host`.
 pub(super) fn get_host_description() -> String {
     format!(
-        "Read the computer's volume (percent, muted, the sink), its EQ (on or off, the preset it came from or custom, the preamp in dB and each point's type, frequency, gain and Q), its crossfeed (on or off, model, preset or custom, amount in percent, feed level, crossover, delay and its floor, the output, a note when it turned itself off), its loudness (on or off, strength and reference in percent with their ranges, the volume, the depth, `lift_db` (the bass over the mids), `mids_db` (the mids' cut) and `treble_db` (the top over the mids) in dB, whether it follows the volume now, a note), its virtual speakers (on or off, the chosen set and its room as {}, its label and licence, the set's level change, a note when they turned themselves off, and the fetched sets a call can choose from; the set fields are null while no set is chosen) and the player (title, artist, album, status), `bypass` (`on`, and `held`: which of eq, loudness, crossfeed and speakers it brings back) and `levels` (`eq_db`, `space_db`, `total_db`, `climb_to_db`, `passthrough`, `untouched` and the `words` for what the chain plays at; both null with no chain or from an older daemon), the path of the sound (`path`: the verdict, its words (a list, one per change or thing not read), the sentence behind them when there is one, and `dac`, the name of the DAC it was judged with; the verdict is `untouched`, `changed`, `not_this_dac` (the sound goes to another sink), `other_input` (the DAC listens to an input the computer does not feed) or `unknown`; `end_to_end` has the same keys and adds the DAC's own volume, tone control and the rest to the verdict; when the computer's sink is one of the configured DACs the path is judged to that DAC and `dac` names it, else the computer's side alone is judged and `dac` is null) and the PipeWire config (`config`: the `sink` it judged, its `outcome` (`untouched`, `changes`, `unread`, `not_read` or `other_version`), summary, the `limit` of what it can judge and seven lines, each with a `key`, an `outcome` of `pass`, `fail` or `unknown`, and the `words` of what was found); each is null while it is not available, `path` and `config` while no route is read, and `unavailable` says why.",
-        room_words()
+        "Read the computer's volume (percent, muted, the sink), its EQ (on or off, the preset it came from or custom, the preamp in dB and each point's type, frequency, gain and Q), its crossfeed (on or off, model, preset or custom, amount in percent, feed level, crossover, delay and its floor, the output, a note when it turned itself off), its loudness (on or off, strength and reference in percent with their ranges, the volume, the depth, `lift_db` (the bass over the mids), `mids_db` (the mids' cut) and `treble_db` (the top over the mids) in dB, whether it follows the volume now, a note), its virtual speakers (on or off, the chosen set and its room as {}, its label and licence, the set's level change, a note when they turned themselves off, and the fetched sets a call can choose from; the set fields are null while no set is chosen) and the player (title, artist, album, status), `bypass` (`on`, and `held`: which of eq, loudness, crossfeed, speakers and tube it brings back) and `levels` (`eq_db`, `space_db`, `total_db`, `climb_to_db`, `passthrough`, `untouched` and the `words` for what the chain plays at; both null with no chain or from an older daemon), the path of the sound (`path`: the verdict, its words (a list, one per change or thing not read), the sentence behind them when there is one, and `dac`, the name of the DAC it was judged with; the verdict is `untouched`, `changed`, `not_this_dac` (the sound goes to another sink), `other_input` (the DAC listens to an input the computer does not feed) or `unknown`; `end_to_end` has the same keys and adds the DAC's own volume, tone control and the rest to the verdict; when the computer's sink is one of the configured DACs the path is judged to that DAC and `dac` names it, else the computer's side alone is judged and `dac` is null) and the PipeWire config (`config`: the `sink` it judged, its `outcome` (`untouched`, `changes`, `unread`, `not_read` or `other_version`), summary, the `limit` of what it can judge and seven lines, each with a `key`, an `outcome` of `pass`, `fail` or `unknown`, and the `words` of what was found); each is null while it is not available, `path` and `config` while no route is read, and `unavailable` says why. `tube` is the tube stage (`on`, `loaded` (whether the chain holds it), the `voicing` word and its `voicing_label`, the `tube` type and its `tube_index` and `number`, the voicing's knobs and the headphone load and imperfections under the names `set_host_tube` takes: {knobs}; `drive_follows_volume`, `bloom_db`, `reserve_db` (the dB the chain plays lower now: 4.5 while the chain holds the tube node (`loaded`), on or off; 0 while it does not: before the first switch-on, after the chain is removed (the computer EQ, or a tube that played alone, turned off with no other stage on and nothing playing) and after a failed load), `latency_samples` and a `note`); `levels.tube_db` is the headroom it holds.",
+        room_words(),
+        knobs = tube_knob_clause()
     )
+}
+
+/// The knobs `get_host` reads and `set_host_tube` takes, each with what it is and its unit, from
+/// the shared words table.
+fn tube_knob_clause() -> String {
+    TUBE_KNOB_WORDS
+        .iter()
+        .map(|words| format!("`{}` ({} {})", words.name, words.what, words.unit_phrase))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The definition of `set_host_speakers`.
@@ -816,6 +1071,350 @@ pub(super) fn crossfeed_definition() -> Tool {
     tool
 }
 
+/// A refusal of the shared tube words and ranges, as one sentence.
+fn refusal(failure: EqFailure) -> String {
+    failure.to_string()
+}
+
+/// The plugin's port `name`, from the table.
+fn tube_port(name: &str) -> &'static tube_ports::PortSpec {
+    (0..tube_ports::CONTROL_INS)
+        .map(tube_ports::control)
+        .find(|spec| spec.name == name)
+        .expect("a port of the table")
+}
+
+/// The knobs `set_host_tube` takes as numbers, by the plugin's port-table names: the words
+/// table's, that is every knob a screen shows but the tube type and the number, which have
+/// arguments of their own (the raw constants, `t_...`, are the command line's and the file's).
+pub(super) fn tube_number_args() -> Vec<&'static str> {
+    TUBE_KNOB_WORDS.iter().map(|words| words.name).collect()
+}
+
+/// The arguments of `set_host_tube`.
+pub(super) fn tube_args() -> Vec<&'static str> {
+    let mut all = vec![
+        "on",
+        "voicing",
+        "preset",
+        "tube",
+        "number",
+        "roll",
+        "reset",
+        "drive_follows_volume",
+    ];
+    all.extend(tube_number_args());
+    all.push("confirm");
+    all
+}
+
+/// The range of the tube index, as the tube port holds it: `0 to 2`.
+pub(super) fn tube_index_words() -> String {
+    let spec = tube_port("tube");
+    format!("{} to {}", spec.min, spec.max)
+}
+
+/// What a change is called when the answer lists what was applied or refused.
+fn change_words(change: &TubeChange) -> String {
+    match change {
+        TubeChange::On => "on".to_string(),
+        TubeChange::Off => "off".to_string(),
+        TubeChange::Voicing { word } => format!("voicing {word}"),
+        TubeChange::Preset { word } => format!("preset {word}"),
+        TubeChange::Roll => "roll".to_string(),
+        TubeChange::Reset => "reset".to_string(),
+        TubeChange::Knobs { values } => format!(
+            "knobs {}",
+            values
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TubeChange::TubeType { word } => format!("tube {word}"),
+        TubeChange::Number { n } => format!("number {n}"),
+        TubeChange::DriveFollowsVolume { on } => format!("drive_follows_volume {on}"),
+    }
+}
+
+/// The stage in a few words: on or off, the voicing and its Amount.
+fn tube_state_words(tube: &TubeView) -> String {
+    let amount = tube_knob_words("amount").expect("a knob of the words table");
+    format!(
+        "{} with the {} voicing at an Amount of {}",
+        if tube.on { "on" } else { "off" },
+        tube_voicing_word(tube.settings.voicing),
+        amount.text(f64::from(tube.settings.knobs().amount_db))
+    )
+}
+
+/// The stage's state a call leaves it in, played on the settings with the controller's own
+/// transition. A roll is played with seed 0, so the number it lands on, and with it the measured
+/// rise, is approximate by design (the number moves the rise by 0.06 dB at most).
+pub(super) struct Played {
+    pub(super) settings: TubeSettings,
+    pub(super) on: bool,
+}
+
+impl Played {
+    fn apply(&mut self, op: TubeOp) -> Result<(), String> {
+        match op {
+            TubeOp::On => self.on = true,
+            TubeOp::Off => self.on = false,
+            _ => {
+                self.settings = self.settings.after(&op, 0).map_err(|why| why.message)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The low-level rise, in dB, above which a change asks: the volume rule's step.
+const ASK_RISE_DB: f32 = MAX_RISE_DB as f32;
+
+/// How much more than what plays the rise of the settings a call leaves must be for it to ask.
+const ASK_RISE_MARGIN_DB: f32 = 0.5;
+
+/// The question a change asks when the settings it leaves make quiet passages louder, against
+/// loud ones, by more than [`ASK_RISE_DB`] and by more than [`ASK_RISE_MARGIN_DB`] over what plays
+/// now (nothing with the stage off). Lowering, turning off and a change that stays at or under
+/// the step never ask. Peaks stay under the chain's ceiling at any setting; the question is for
+/// the quiet passages. The two rises are measured on the real stage on a blocking thread.
+async fn lifts_quiet_passages(before: &TubeView, after: &Played, held: bool) -> Option<Ask> {
+    let cause = if held { Cause::HeldTube } else { Cause::Tube };
+    rise_question(before, after, cause, measure_rise).await
+}
+
+/// The low-level rise of `settings` on the real stage, at 48 kHz.
+pub(super) fn measure_rise(settings: &TubeSettings) -> Option<f32> {
+    low_level_rise_db(settings, 0)
+}
+
+/// What brings the stage to the settings a question is about.
+#[derive(Clone, Copy)]
+pub(super) enum Cause {
+    /// A `set_host_tube` call.
+    Tube,
+    /// A `set_host_tube` call on a stage the bypass holds: nothing is heard until the bypass ends.
+    HeldTube,
+    /// Ending the bypass that holds the stage.
+    Bypass,
+    /// Recalling a scene.
+    Scene,
+}
+
+/// The one measurement at a time: further calls wait their turn without holding a thread.
+static RISE_PERMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Runs `work` on a blocking thread once every earlier measurement is done; `None` when it did
+/// not finish (a panic).
+pub(super) async fn measured<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let _turn = RISE_PERMIT.acquire().await.ok()?;
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+/// The question for what `cause` leaves the stage as `after`, against what plays in `before`.
+pub(super) async fn rise_question(
+    before: &TubeView,
+    after: &Played,
+    cause: Cause,
+    measure: fn(&TubeSettings) -> Option<f32>,
+) -> Option<Ask> {
+    let tag = match cause {
+        Cause::Tube | Cause::HeldTube => "host_tube",
+        Cause::Bypass => "host_bypass_tube",
+        Cause::Scene => "host_scene_tube",
+    };
+    if !after.on || (before.on && before.settings == after.settings) {
+        return None;
+    }
+    let (was_on, was) = (before.on, before.settings);
+    let now = after.settings;
+    let rises = measured(move || {
+        let now_rise = measure(&now)?;
+        let was_rise = if was_on && now_rise > ASK_RISE_DB {
+            measure(&was)?
+        } else {
+            0.0
+        };
+        Some((now_rise, was_rise))
+    })
+    .await
+    .flatten();
+    let what = match (cause, before.on) {
+        (Cause::Bypass, _) => "ending the bypass, which brings the computer's tube stage back,",
+        (Cause::Scene, false) => "recalling this scene, which turns the computer's tube stage on,",
+        (Cause::Scene, true) => "recalling this scene, which changes the computer's tube stage,",
+        (Cause::Tube, false) => "turning the computer's tube stage on",
+        (Cause::Tube, true) => "changing the computer's tube stage",
+        (Cause::HeldTube, _) => {
+            "changing the tube stage the bypass holds, which plays once the bypass ends,"
+        }
+    };
+    let title = match cause {
+        Cause::Bypass => "End the bypass",
+        Cause::Tube | Cause::HeldTube | Cause::Scene => "Colour the sound with the tube stage",
+    };
+    let voicing = tube_voicing_word(after.settings.voicing);
+    let label = tube_voicing_label(after.settings.voicing);
+    let Some((now_rise, was_rise)) = rises else {
+        return Some(Ask {
+            message: format!(
+                "{what} cannot be judged: the tube stage's rise of quiet passages against loud \
+                 ones could not be measured for the {label} voicing, so it is not known to stay \
+                 at or under {ASK_RISE_DB} dB"
+            ),
+            title: title.to_string(),
+            state: format!(
+                "{tag}|unmeasured|{voicing}|{}|{}",
+                after.settings.knobs().tube,
+                before.on
+            ),
+        });
+    };
+    if now_rise <= ASK_RISE_DB || now_rise - was_rise <= ASK_RISE_MARGIN_DB {
+        return None;
+    }
+    Some(Ask {
+        message: format!(
+            "{what} with the {label} voicing makes quiet passages {now_rise:.1} dB louder \
+             against loud ones, more than {ASK_RISE_DB} dB (peaks stay under the chain's ceiling)"
+        ),
+        title: title.to_string(),
+        state: format!(
+            "{tag}|{voicing}|{}|{:.1}|{}",
+            after.settings.knobs().tube,
+            now_rise,
+            before.on
+        ),
+    })
+}
+
+/// The tube stage as the tools show it: the current voicing's knobs, the load, the
+/// imperfections and what the stage says of itself. The knobs are keyed by the names
+/// `set_host_tube` takes, so a value read is written back by the same name; the words table says
+/// what each is and in which unit.
+pub(super) fn tube_json(tube: &TubeView) -> Value {
+    let settings = &tube.settings;
+    let knobs = settings.knobs();
+    let mut out = json!({
+        "on": tube.on,
+        "loaded": tube.loaded,
+        "voicing": tube_voicing_word(settings.voicing),
+        "voicing_label": tube_voicing_label(settings.voicing),
+        "tube": tube_type_label(settings.voicing, knobs.tube),
+        "tube_index": knobs.tube,
+        "number": knobs.number,
+        "drive_follows_volume": settings.drive_follows_volume,
+        "bloom_db": port_value(tube.bloom_db),
+        "reserve_db": port_value(tube.reserve_db),
+        "latency_samples": tube.latency,
+        "note": tube.note,
+    });
+    if let Value::Object(map) = &mut out {
+        for words in &TUBE_KNOB_WORDS {
+            map.insert(
+                words.name.to_string(),
+                json!(settings.value(words.name).map(port_value)),
+            );
+        }
+    }
+    out
+}
+
+/// The tube stage of `view`, null when the EQ is unavailable or the daemon has no controller.
+fn tube_of(view: &HostView) -> Value {
+    view.eq
+        .as_ref()
+        .filter(|eq| eq.unavailable.is_none())
+        .map_or(Value::Null, |eq| tube_json(&eq.tube))
+}
+
+/// The definition of `set_host_tube`; the words and ranges come from the plugin's port table and
+/// the voicings' own tables.
+pub(super) fn tube_definition() -> Tool {
+    let knob_words = |name: &str| {
+        let words = tube_knob_words(name).expect("a knob of the words table");
+        format!("{}: {} {}", words.label, words.what, words.unit_phrase)
+    };
+    let number = |name: &str| {
+        let spec = tube_port(name);
+        json!({
+            "type": "number", "minimum": spec.min, "maximum": spec.max,
+            "description": format!("{}, {} to {}", knob_words(name), spec.min, spec.max)
+        })
+    };
+    let zouts = TUBE_VOICING_WORDS
+        .iter()
+        .enumerate()
+        .map(|(at, word)| {
+            let (low, high) = zout_range(TubeVoicing::from_index(at as u32));
+            format!("{word} {low} to {high}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let types = TUBE_VOICING_WORDS
+        .iter()
+        .enumerate()
+        .map(|(at, word)| {
+            let voicing = TubeVoicing::from_index(at as u32);
+            format!("{word}: {}", tube_type_words(voicing).join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let (number_low, number_high) = (tube_port("number").min, tube_port("number").max);
+    let tube_range = tube_port("tube");
+    let properties = json!({
+        "on": { "type": "boolean", "description": "true to turn the tube stage on, false to turn it off" },
+        "voicing": { "type": "string", "enum": TUBE_VOICING_WORDS, "description": "The voicing; it keeps its own knobs" },
+        "preset": { "type": "string", "enum": TUBE_PRESET_WORDS.map(|(word, _)| word), "description": "A voicing's preset or a headphone load's" },
+        "tube": {
+            "anyOf": [{ "type": "string" }, { "type": "integer", "minimum": tube_range.min, "maximum": tube_range.max }],
+            "description": format!("The tube the voicing plays, by its type's name or the index {} (0 is the stock one); {types}", tube_index_words())
+        },
+        "number": {
+            "type": "integer", "minimum": number_low, "maximum": number_high,
+            "description": format!("The tube number of the voicing, the seed of the imperfections, {number_low} to {number_high}")
+        },
+        "roll": { "type": "boolean", "description": "true to roll a new tube: a new number in the voicing" },
+        "reset": { "type": "boolean", "description": "true to reset the knobs of the voicing the call ends on to their stock values (amount, even, warmth, sag, zout, tube, number and its raw constants; the load and the imperfections stay); done after the voicing and before the knobs, so {\"voicing\":\"set\",\"reset\":true} resets SET's knobs; refused with a voicing preset, which sets the knobs itself" },
+        "drive_follows_volume": { "type": "boolean", "description": "true for the colour to follow the computer's volume as well as the music's level" },
+        "zout": {
+            "type": "number",
+            "description": format!("{}, held to the voicing's range ({zouts})", knob_words("zout"))
+        },
+        "confirm": { "type": "boolean", "description": "Only after the user agreed to the question the call raised, and only for a client that cannot ask the user itself; ignored when it can" },
+    });
+    let mut properties = properties;
+    if let Value::Object(map) = &mut properties {
+        for words in TUBE_KNOB_WORDS.iter().filter(|words| words.name != "zout") {
+            map.insert(words.name.to_string(), number(words.name));
+        }
+    }
+    let schema = json!({
+        "type": "object",
+        "properties": properties,
+        "required": [],
+        "additionalProperties": false
+    });
+    let Value::Object(schema) = schema else {
+        unreachable!("an object literal");
+    };
+    let mut tool = Tool::new(
+        "set_host_tube",
+        format!(
+            "Change the computer's tube stage, which colours the sound as a tube amplifier does: give at least one of on, voicing, preset, tube, number, roll, reset, drive_follows_volume and the knobs ({knobs}). The whole call is checked before anything is sent, against the voicing it ends on: a value outside its range, or a voicing that its preset contradicts, is refused with the range and nothing changes. A change asks the user first when it makes quiet passages more than {step} dB louder against loud ones (measured on the stage's own sound: a -60 dBFS tone against a -12 dBFS one) and more than 0.5 dB above that of what plays now (a tube the bypass holds counts as playing, unless the call turns it on), or when that rise cannot be measured; peaks never rise, so lowering, turning off and a change that stays within {step} dB never ask. The changes go out in a fixed order (voicing, reset, preset, knobs, tube, number or roll, drive, on last); if the host refuses one after others went out, the answer names what was applied, what was refused and the stage's state now, and the applied ones stay. A successful call answers with {{tube, levels}} as they are after the change; `tube` reads its knobs by the names given here.",
+            knobs = tube_number_args().join(", "),
+            step = MAX_RISE_DB,
+        ),
+        Arc::new(schema),
+    );
+    tool.annotations = Some(ToolAnnotations::new().read_only(false));
+    tool
+}
+
 /// The path of `view`'s route judged: the DAC's when the sink is one of `dacs`, else the
 /// computer's alone; null with no route.
 fn path_of(view: &HostView, dacs: &[DacFacts]) -> Value {
@@ -876,6 +1475,7 @@ fn host_json(view: &HostView, dacs: &[DacFacts]) -> Value {
         "volume": volume_json(view),
         "eq": eq,
         "crossfeed": crossfeed_of(view),
+        "tube": tube_of(view),
         "speakers": speakers_of(view),
         "loudness": loudness_of(view),
         "bypass": bypass_of(view),

@@ -23,6 +23,7 @@ async fn a_one_shot_command_under_the_child_manager_is_refused_and_writes_nothin
         state: state.clone(),
         unit_dir: dir.join("units"),
         autostart_dir: dir.join("autostart"),
+        plugins_dir: dir.join("plugins"),
         pid_file: Some(dir.join("host-eq.pid")),
     };
     // The manager is named outright, so an inherited value cannot change what this tests.
@@ -48,6 +49,7 @@ async fn a_one_shot_command_under_the_child_manager_is_refused_and_writes_nothin
         crossfeed: None,
         speakers: None,
         identity: None,
+        tube: None,
     };
     let failure = apply_once(host(), request).await.unwrap_err();
     assert_eq!(failure.code, 1);

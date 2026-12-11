@@ -213,6 +213,7 @@ fn chain(eq: bool, crossfeed: bool, speakers: bool) -> RouteFacts {
         loudness: false,
         crossfeed,
         speakers,
+        tube: false,
         untouched: false,
     });
     route
@@ -265,6 +266,26 @@ fn stages_together_are_named_in_chain_order() {
         line.words,
         ["host EQ on", "crossfeed on", "virtual speakers on"]
     );
+}
+
+/// The tube stage is named last, where it plays in the chain, alone or with the others.
+#[test]
+fn the_tube_stage_is_named_last() {
+    let mut alone = chain(false, false, false);
+    alone.stages.as_mut().unwrap().tube = true;
+    let line = path_line(&alone, &dac());
+    assert_eq!(line.verdict, Verdict::Changed);
+    assert_eq!(line.words, ["tube on"]);
+    let mut all = chain(true, true, false);
+    all.stages.as_mut().unwrap().loudness = true;
+    all.stages.as_mut().unwrap().tube = true;
+    assert_eq!(
+        path_line(&all, &dac()).words,
+        ["host EQ on", "loudness on", "crossfeed on", "tube on"]
+    );
+    // A pass-through the daemon proved untouched never hides it.
+    alone.stages.as_mut().unwrap().untouched = true;
+    assert_eq!(path_line(&alone, &dac()).words, ["tube on"]);
 }
 
 #[test]
@@ -2073,6 +2094,7 @@ fn the_computer_records_resampling_volume_eq_and_mixing() {
         loudness: true,
         crossfeed: true,
         speakers: true,
+        tube: false,
         untouched: false,
     });
     let line = path_line(&route, &dac());

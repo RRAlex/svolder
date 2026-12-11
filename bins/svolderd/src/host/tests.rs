@@ -853,6 +853,20 @@ async fn the_fake_route_follows_the_fake_computers_eq() {
         verdict().await.verdict,
         svolder_ipc::host::Verdict::Untouched
     );
+    let tube = |change| eq(HostEqOp::Tube { change });
+    tube(svolder_ipc::socket::protocol::TubeChange::On)
+        .await
+        .expect("tube on");
+    let line = verdict().await;
+    assert_eq!(line.verdict, svolder_ipc::host::Verdict::Changed);
+    assert_eq!(line.words, ["tube on"]);
+    tube(svolder_ipc::socket::protocol::TubeChange::Off)
+        .await
+        .expect("tube off");
+    assert_eq!(
+        verdict().await.verdict,
+        svolder_ipc::host::Verdict::Untouched
+    );
 }
 
 /// The fake route follows the fake computer's volume and mute too: the fake computer starts at
@@ -1374,6 +1388,80 @@ async fn the_daemon_serves_the_crossfeed_op() {
         .await
         .expect_err("refused");
     assert!(why.to_string().contains("names nothing"), "{why}");
+}
+
+/// The daemon serves the tube op: on, a voicing by its word, a preset, a roll, a set and a reset
+/// are carried out; a word that names nothing and a value out of range are refused in words
+/// that name the choices or the range; and the computer's stop turns the stage off.
+#[tokio::test]
+async fn the_daemon_serves_the_tube_op() {
+    use svolder_ipc::TubeChange as C;
+    let parts = Parts::fake(FakeKnobs::default());
+    let computer = parts.computer.expect("a computer");
+    let eq = |change| {
+        computer.eq_op(
+            HostEqOp::Tube { change },
+            &[],
+            |_| Vec::new(),
+            |_| async { Ok(()) },
+        )
+    };
+    eq(C::On).await.expect("on");
+    assert!(computer.eq_view().tube.on);
+    eq(C::Voicing {
+        word: "Push-Pull".into(),
+    })
+    .await
+    .expect("a voicing");
+    let view = computer.eq_view().tube;
+    assert_eq!(
+        svolder_host::eq::tube::voicing_word(view.settings.voicing),
+        "push_pull"
+    );
+    let was = view.settings.knobs().number;
+    eq(C::Roll).await.expect("roll");
+    assert_ne!(computer.eq_view().tube.settings.knobs().number, was);
+    eq(C::Reset).await.expect("reset");
+    assert_eq!(computer.eq_view().tube.settings.knobs().number, was);
+    eq(C::Preset {
+        word: "planar".into(),
+    })
+    .await
+    .expect("a load preset");
+    let why = eq(C::Voicing {
+        word: "warm".into(),
+    })
+    .await
+    .expect_err("refused");
+    assert!(
+        why.to_string().contains("otl, hybrid, set, push-pull"),
+        "{why}"
+    );
+    let knobs = |pairs: &[(&str, f64)]| C::Knobs {
+        values: pairs.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+    };
+    let why = eq(knobs(&[("zout", 500.0)])).await.expect_err("refused");
+    assert!(why.to_string().contains("zout"), "{why}");
+    assert!(why.to_string().contains("push-pull"), "{why}");
+    // Two changes of different knobs, each read-modified-written under the controller, both stay,
+    // and what neither names (the other voicings) stays too.
+    let before = computer.eq_view().tube.settings;
+    eq(knobs(&[("amount", 6.0)])).await.expect("a knob");
+    eq(knobs(&[("zload", 32.0), ("noise", 40.0)]))
+        .await
+        .expect("two more");
+    eq(C::DriveFollowsVolume { on: true }).await.expect("drive");
+    let after = computer.eq_view().tube.settings;
+    assert_eq!(after.knobs().amount_db, 6.0);
+    assert_eq!(after.load.rating_ohm, 32.0);
+    assert_eq!(after.imperfections.noise, 40.0);
+    assert!(after.drive_follows_volume);
+    assert_eq!(after.voicing, before.voicing);
+    assert_eq!(after.per_voicing[0], before.per_voicing[0]);
+    assert_eq!(after.per_voicing[2], before.per_voicing[2]);
+    assert!(computer.eq_view().tube.on, "a refusal leaves it as it was");
+    computer.shutdown().await;
+    assert!(!computer.eq_view().tube.on, "the stop turns it off");
 }
 
 /// A fake sink read the way the daemon's two readers read the real one: the computer's volume

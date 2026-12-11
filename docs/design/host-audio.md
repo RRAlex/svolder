@@ -314,12 +314,12 @@ service and restarts on failure) when the user manager answers, else a detached 
 with an autostart entry (`render_desktop`) and a pid file in the private runtime directory.
 `SVOLDER_HOST_EQ_MANAGER` chooses.
 
-**What it writes.** Apart from PipeWire's and WirePlumber's own runtime state, svolder writes five
+**What it writes.** Apart from PipeWire's and WirePlumber's own runtime state, svolder writes six
 kinds of file and nothing else: `svolder/host-eq.conf` in the configuration directory, the unit or
-autostart entry (`svolder-host-eq.service`, `svolder-host-eq.desktop`), the state file
-`svolder/host-eq.toml` (`HostEqState`), a process's pid file, and `svolder/host-eq-settings.toml`
-(settings kept before any state existed; the controller owns it). `remove` deletes what `apply`
-wrote, not that file. PipeWire's own configuration and every other unit are left alone.
+autostart entry (`svolder-host-eq.{service,desktop}`), a pid file, and in the state directory the
+state file `svolder/host-eq.toml`, the tube plugin `svolder/plugins/svolder-tube-<hash12>.so` and
+`svolder/host-eq-settings.toml` (settings kept before any state existed; the controller owns it).
+`remove` deletes what `apply` wrote, the plugin too, not that file.
 
 **What it applies.** `host_correction` turns a preset into a `Correction`: an imported preset's
 filters and stated preamp; a band preset's bands as peaking filters with a preamp of minus the

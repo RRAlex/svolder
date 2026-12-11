@@ -29,5 +29,8 @@ toml.workspace = true
 svolder-profiles = { workspace = true, features = ["serde"] }
 # The sets the virtual speakers play: the store checks a WAV before a config names it.
 svolder-speakers.workspace = true
+# The tube stage: its settings and port table, and the plugin it is loaded as.
+svolder-tube = { path = "../svolder-tube" }
+svolder-tube-so = { path = "../svolder-tube-so" }
 # `process` runs `wpctl` without holding a thread while it answers.
 tokio = { workspace = true, features = ["process"] }

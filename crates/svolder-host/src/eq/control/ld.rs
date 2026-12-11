@@ -67,6 +67,7 @@ impl LevelHint {
         self.set(SinkLevel {
             linear: volume.max(0.0).powi(3),
             muted,
+            node: 1.0,
         });
     }
 
@@ -190,7 +191,7 @@ impl EqControl {
     /// Whether a stage keeps the chain running: crossfeed or the speakers play, or loudness is on
     /// over a chain that takes live updates. A flat chain with none of them is a pass-through.
     pub(super) fn keeps_chain(&self) -> bool {
-        self.space_on() || self.ld_keeps_chain()
+        self.space_on() || self.ld_keeps_chain() || self.tube_keeps_chain()
     }
 
     /// Take a reading the session made since the last one taken (a look reads the graph's
@@ -219,6 +220,9 @@ impl EqControl {
             self.ld.level = Some(SinkLevel {
                 linear: hint.linear * self.ld.other,
                 muted: hint.muted,
+                // The node's share is the last look's: a write reads back the default sink's
+                // alone.
+                node: self.ld.look.map_or(1.0, |look| look.node),
             });
         }
     }

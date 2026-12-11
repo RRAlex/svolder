@@ -12,9 +12,11 @@
 //!   computer at once, which it answers before changing anything;
 //! - a built-in band of a device (a Loki Max's) that the scene raises more than [`MAX_RISE_DB`]
 //!   above its lowest level of the last minute, judged by the same rule `set_control` and
-//!   `load_preset` use, before any request goes out.
+//!   `load_preset` use, before any request goes out;
+//! - the computer's tube stage, when the scene leaves it on with settings whose low-level rise
+//!   is over the step and more than what plays now, measured as `set_host_tube` does.
 //!
-//! A recall that asks nothing of either kind goes straight through. `save_scene` over a name that
+//! A recall that asks nothing of these kinds goes straight through. `save_scene` over a name that
 //! is taken needs `replace: true`, which asks once; `delete_scene` asks once; `rename_scene`
 //! never asks.
 
@@ -26,9 +28,11 @@ use svolder_ipc::{PartOutcome, Reason, Request, Response, SceneOp};
 use svolder_profiles::safety;
 use svolder_profiles::tone::preset::same_name;
 
+use super::host::{Cause, Played, measure_rise, rise_question};
 use super::{
     ASK, Args, Ask, Caller, Done, Guard, MAX_RISE_DB, Stop, Tools, answer_error, permission,
 };
+use svolder_host::eq::tube::TubeView;
 
 /// One built-in band a recall sets, judged.
 struct Band {
@@ -64,7 +68,15 @@ impl Tools {
             .scene(name)
             .map_or_else(|| name.trim().to_string(), |scene| scene.name.clone());
         let bands = self.scene_bands(&label).await?;
-        let judged = judged_state(&bands);
+        let tube = self.scene_tube(&label).await?;
+        let judged = [
+            judged_state(&bands),
+            tube.as_ref().map_or_else(String::new, |t| t.state.clone()),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
         let both_state = format!("scene|{label}|both|{judged}");
         // The daemon's question comes only after the bands were agreed to, and carries what was
         // judged, so a retry that answers it needs no second yes to the bands.
@@ -76,6 +88,7 @@ impl Tools {
         let questions: Vec<&str> = bands
             .iter()
             .filter_map(|band| band.guard.ask.as_ref())
+            .chain(tube.as_ref())
             .map(|ask| ask.message.as_str())
             .collect();
         if !questions.is_empty() && !carried {
@@ -89,7 +102,7 @@ impl Tools {
                 request,
                 caller,
                 confirmed,
-                "no scene is recalled and the bands stay as they are",
+                "no scene is recalled and the bands and the tube stage stay as they are",
             )?;
         }
         let mut answer = self.scene_request(recall_op(name, false)).await;
@@ -278,6 +291,29 @@ impl Tools {
         Ok(judged)
     }
 
+    /// The question the scene's tube stage raises: the scene leaves it on with settings whose
+    /// quiet passages rise more than the step, and more than what plays now. A scene that says
+    /// nothing of the tube or leaves it off asks nothing.
+    async fn scene_tube(&self, label: &str) -> Result<Option<Ask>, Stop> {
+        let config = self.fleet.config()?;
+        let Some(part) = config
+            .scene(label)
+            .and_then(|scene| scene.computer.as_ref())
+        else {
+            return Ok(None);
+        };
+        let (true, Some(settings)) = (part.tube_on, part.tube) else {
+            return Ok(None);
+        };
+        let view = self.host_view().await?;
+        let before = view
+            .eq
+            .as_ref()
+            .map_or_else(TubeView::default, |eq| eq.tube.clone());
+        let after = Played { settings, on: true };
+        Ok(rise_question(&before, &after, Cause::Scene, measure_rise).await)
+    }
+
     /// After a recall: a band that asked and was set whole starts its window over at the level
     /// agreed to, and a band that did not ask notes its new level. A device whose part was left,
     /// failed or partly set keeps what the readings say.
@@ -339,25 +375,29 @@ pub(super) fn definition(name: &'static str, write: bool) -> Tool {
         ),
         "load_scene" => (
             format!(
-                "Recall a scene from list_scenes: the computer's EQ, loudness and crossfeed and \
-                 each connected device's tone, bands and other sound settings, every part by its \
-                 own safe order; a part of a device that is not connected is left as it is. No \
-                 volume, gain, mute or power is changed. A plain recall asks nothing. It asks the \
-                 user first when the scene would play one preset on a device and on the computer \
-                 at once, and when it sets a built-in band of a device more than {MAX_RISE_DB} dB \
-                 above that band's lowest level of the last minute (naming each such band). The \
-                 answer lists each part with its status (done, partial, left or failed) and the \
-                 daemon's notes."
+                "Recall a scene from list_scenes: the computer's EQ, loudness, crossfeed and, when \
+                 the scene holds it, the tube stage (its switch and every setting; a scene saved \
+                 before the stage existed leaves it as it is), and each connected device's tone, \
+                 bands and other sound settings, every part by its own safe order; a part of a \
+                 device that is not connected is left as it is. No volume, gain, mute or power is \
+                 changed. A plain recall asks nothing. It asks the user first when the scene \
+                 would play one preset on a device and on the computer at once, and when it sets \
+                 a built-in band of a device more than {MAX_RISE_DB} dB above that band's lowest \
+                 level of the last minute (naming each such band), and when it leaves the tube \
+                 stage on with settings that make quiet passages more than {MAX_RISE_DB} dB \
+                 louder against loud ones, and more than what plays now (the same rule as \
+                 set_host_tube). The answer lists each part with its status (done, partial, left \
+                 or failed) and the daemon's notes."
             ),
             json!({
                 "name": scene,
-                "confirm": { "type": "boolean", "description": "Only after the user agreed to the band question the call raised, and only for a client that cannot ask the user itself; ignored when it can" },
+                "confirm": { "type": "boolean", "description": "Only after the user agreed to the band or tube question the call raised, and only for a client that cannot ask the user itself; ignored when it can" },
                 "confirm_both_sides": { "type": "boolean", "description": "Only after the user agreed to the question that the scene would play one preset on a device and on the computer at once, and only for a client that cannot ask the user itself; ignored when it can; `confirm` does not answer it" }
             }),
             &["name"],
         ),
         "save_scene" => (
-            "Save the settings as they are now under a name: the computer's and those of every connected device. No volume, gain, mute or power is saved. A name that is taken is refused unless `replace` is true, which asks the user first and saves over that scene. The answer lists a part left out for each configured device that is not connected."
+            "Save the settings as they are now under a name: the computer's (EQ, loudness, crossfeed, virtual speakers and the tube stage) and those of every connected device. No volume, gain, mute or power is saved. A name that is taken is refused unless `replace` is true, which asks the user first and saves over that scene. The answer lists a part left out for each configured device that is not connected."
                 .to_string(),
             json!({
                 "name": { "type": "string", "description": "The name to save under, for example Late night" },

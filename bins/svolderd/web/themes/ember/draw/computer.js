@@ -105,7 +105,7 @@ export function volumeModel(volume) {
 
 /** The words a stage of the strip says: its name and, while it plays, its level. */
 function stageWords(stage) {
-  if (!stage.on) return `${stage.name} off`;
+  if (!stage.shows) return `${stage.name} off`;
   const kind = stage.key === 'space' && stage.kind !== 'off' ? ` ${stage.kind}` : '';
   return `${stage.name}${kind} ${stage.text}${stage.key === 'loudness' ? '' : ' dB'}`;
 }

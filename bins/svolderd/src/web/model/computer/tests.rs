@@ -112,6 +112,26 @@ async fn the_model_carries_volume_eq_and_the_shared_presets() {
     assert_eq!(crossfeed["model"], "bauer");
     assert_eq!(crossfeed["curve"]["hz"].as_array().unwrap().len(), 61);
     assert!(crossfeed["models"].as_array().unwrap().len() >= 2);
+    // the tube stage rides along in words: the host's tables, ranges and the reserve
+    let tube = &model["eq"]["tube"];
+    assert_eq!(tube["on"], false, "{model}");
+    assert_eq!(tube["voicing"], "otl");
+    assert_eq!(tube["voicings"].as_array().unwrap().len(), 4);
+    assert_eq!(tube["presets"].as_array().unwrap().len(), 2);
+    assert_eq!(tube["load_presets"].as_array().unwrap().len(), 3);
+    assert_eq!(tube["tubes"].as_array().unwrap().len(), 3);
+    assert_eq!(tube["ranges"]["amount"]["min"], -20.0);
+    assert_eq!(tube["ranges"]["zout"]["min"], 25.0, "OTL's own range");
+    assert_eq!(tube["values"]["amount"], 0.0);
+    assert_eq!(
+        tube["reserve_db"], 0.0,
+        "nothing is paid before the chain holds the stage"
+    );
+    assert_eq!(tube["curve"].as_array().unwrap().len(), 61);
+    assert!(
+        tube["reserve_note_db"].as_f64().unwrap() > 0.0,
+        "the reserve is said before it is held"
+    );
     let names: Vec<&str> = model["presets"]
         .as_array()
         .unwrap()
@@ -252,6 +272,7 @@ fn the_model_carries_the_levels_and_the_bypass_as_the_hosts_own_view() {
         on: true,
         held: svolder_host::eq::HeldStages {
             eq: true,
+            tube: true,
             ..Default::default()
         },
     });
@@ -262,4 +283,5 @@ fn the_model_carries_the_levels_and_the_bypass_as_the_hosts_own_view() {
     assert_eq!(model["bypass"]["on"], true);
     assert_eq!(model["bypass"]["held"]["eq"], true);
     assert_eq!(model["bypass"]["held"]["speakers"], false);
+    assert_eq!(model["bypass"]["held"]["tube"], true);
 }

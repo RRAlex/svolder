@@ -56,6 +56,7 @@ command -v pipewire >/dev/null && command -v pw-dump >/dev/null && command -v pw
   || fail "needs pipewire, wireplumber and their tools (pw-dump, pw-cat, pw-record, pw-link, pw-metadata, wpctl), paplay and pactl (pulseaudio-utils) and python3 with numpy" 2
 python3 -I -c 'import numpy' 2>/dev/null || fail "python3 needs numpy" 2
 python3 -I "$HERE/vu_selftest.py" || fail "the VU phase's own check (vu_selftest.py) failed" 2
+python3 -I "$HERE/burst_selftest.py" || fail "the tube burst measure's own check (burst_selftest.py) failed" 2
 python3 -I "$BITS" --selftest || fail "phase B's own check (bits.py --selftest) failed" 2
 # Phase B alone (make host-e2e-bits) needs no daemon (phase C runs target/debug/svolder inside
 # bits.py, which the make target builds).
@@ -63,7 +64,19 @@ if [ "$BITS_ONLY" = 0 ]; then
   [ -x "$REPO/target/debug/svolderd" ] || fail "no target/debug/svolderd (make host-e2e builds it)" 2
   [ -x "$REPO/target/debug/examples/xf_expect" ] || fail "no target/debug/examples/xf_expect (make host-e2e builds it)" 2
   [ -x "$REPO/target/debug/examples/vs_expect" ] || fail "no target/debug/examples/vs_expect (make host-e2e builds it)" 2
+  [ -x "$REPO/target/debug/examples/tube_expect" ] || fail "no target/debug/examples/tube_expect (make host-e2e builds it)" 2
+  [ -x "$REPO/target/debug/svolder" ] || fail "no target/debug/svolder (make host-e2e builds it)" 2
   echo "== daemon binary: $REPO/target/debug/svolderd, built $(date -r "$REPO/target/debug/svolderd" '+%F %T')"
+fi
+
+# T0, the tube stage's sandboxed load (tube-load.sh), on a private PipeWire of its own, before this run's instance
+# exists: the plugin loaded by a real filter-chain in a transient user unit that sees only that instance. It ends
+# everything it started and checks your session's processes itself. A full run only (T alone is a dev run of T1-T5).
+if [ "$BITS_ONLY" = 0 ] && [ -z "${HOST_E2E_ONLY:-}" ]; then
+  echo "== T0: the tube plugin in a sandboxed unit (tube-load.sh)"
+  [ -x "$REPO/target/debug/examples/write_plugin" ] && [ -x "$REPO/target/debug/examples/stage_latency" ] \
+    || fail "no target/debug/examples/write_plugin or stage_latency (make host-e2e builds them)" 2
+  bash "$HERE/tube-load.sh" || fail "T0: the tube plugin's sandboxed load failed"
 fi
 
 BEFORE=$(audio_procs)
@@ -141,11 +154,20 @@ ps -o pid,args -u "$ME" | grep -E 'pipewire|wireplumber' | grep -v -E 'grep|host
 # The proof that the level checks fail on a chain that does nothing: HOST_E2E_BYPASS=1 make host-e2e
 # (never set otherwise). The variable goes in only when it is exactly 1.
 BYPASS=0; [ "${HOST_E2E_BYPASS:-}" = 1 ] && BYPASS=1
-# HOST_E2E_ONLY=L runs the loudness phases alone, HOST_E2E_ONLY=S the scenes phase alone, HOST_E2E_ONLY=P0 the proof of option D alone, HOST_E2E_ONLY=P the climb phases P1 to P5 alone, while they are being
+# HOST_E2E_ONLY=T runs the tube phases T1 to T5 alone, HOST_E2E_ONLY=L the loudness phases alone, HOST_E2E_ONLY=S the scenes phase alone, HOST_E2E_ONLY=P0 the proof of option D alone, HOST_E2E_ONLY=P the climb phases P1 to P5 alone, while they are being
 # worked on: it exits 3 and never prints a PASS line. Said here so a variable left in the environment cannot pass for the whole check unnoticed.
 [ -z "${HOST_E2E_ONLY:-}" ] || echo "host-e2e: HOST_E2E_ONLY=${HOST_E2E_ONLY} is set: a dev run of some phases, it will not report a pass" >&2
 # Phases B and C (bits.py) run first: its own PASS is this script's, and analyse.py's `host-e2e: PASS`
 # stays the last word of a full run. HOST_E2E_ONLY=L or S (a phase alone) skips it.
+if [ "${HOST_E2E_ONLY:-}" = T ]; then
+  timeout -k 20 "${HOST_E2E_TUBE_DEADLINE:-900}" python3 -I "$HERE/tube.py" &
+  PY=$!
+  wait "$PY"
+  rc=$?
+  PY=
+  [ "$rc" != 0 ] || { echo "host-e2e: dev run (HOST_E2E_ONLY=T), the tube phases alone: not a pass of host-e2e" >&2; rc=3; }
+  exit "$rc"
+fi
 if [ "${HOST_E2E_ONLY:-}" != L ] && [ "${HOST_E2E_ONLY:-}" != S ] && [ "${HOST_E2E_ONLY:-}" != P0 ] && [ "${HOST_E2E_ONLY:-}" != P ]; then
   timeout -k 20 "${HOST_E2E_BITS_DEADLINE:-300}" python3 -I "$BITS" &
   PY=$!
@@ -154,6 +176,13 @@ if [ "${HOST_E2E_ONLY:-}" != L ] && [ "${HOST_E2E_ONLY:-}" != S ] && [ "${HOST_E
   PY=
   [ "$rc" = 0 ] || exit "$rc"
   if [ "$BITS_ONLY" = 1 ]; then echo "host-e2e-bits: PASS"; exit 0; fi
+  # Phases T1 to T5 (tube.py): the tube stage in the daemon's chain, before analyse.py so its PASS stays the last word.
+  timeout -k 20 "${HOST_E2E_TUBE_DEADLINE:-900}" python3 -I "$HERE/tube.py" &
+  PY=$!
+  wait "$PY"
+  rc=$?
+  PY=
+  [ "$rc" = 0 ] || exit "$rc"
 fi
 HOST_E2E_BYPASS=$BYPASS timeout -k 20 "${HOST_E2E_DEADLINE:-600}" python3 -I "$ANALYSE" &
 PY=$!

@@ -347,10 +347,12 @@ that branch rather than listed here.
 - [trade-off] **Turning the web guest view on or off restarts the web server.** The reload sees a
   changed `[web]` section and stops and starts the server on its address, so open event streams
   end, and a listen port of 0 changes (`bins/svolderd/src/http_slot.rs:93`).
-- [trade-off] **A flat chain for crossfeed can sit below 0 dB.** With crossfeed on and the EQ off, the
-  chain plays flat at the lowest level its loaded configuration allows (the rule for a change of the
-  sink's rate), so a chain loaded with a -6 dB curve keeps -6 dB until it restarts
-  (`crates/svolder-host/src/eq/control.rs`, `preamp`).
+- [trade-off] **A flat chain for crossfeed can sit below 0 dB.** With crossfeed on and the EQ off,
+  the chain plays flat at the lowest level its loaded configuration allows (the rule for a change of
+  the sink's rate), so a chain loaded with a -6 dB curve keeps -6 dB until it restarts, and a chain
+  that holds the tube node sits 4.5 dB lower, the node's reserve, even with the tube off
+  (`crates/svolder-host/src/eq/control.rs`, `preamp`; `crates/svolder-host/src/eq/manage.rs`,
+  `tube_reserve_db`).
 - [trade-off] **A crossfeed reset whose chain part fails is retried every second without a limit.** The
   view's note says so; the retries stop when the host accepts the change
   (`crates/svolder-host/src/eq/control/xf.rs`, `finish_reset`).
@@ -463,11 +465,11 @@ that branch rather than listed here.
   are the last answers made through Home Assistant and are lost on a daemon restart
   (`bins/svolderd/src/mqtt_bridge/scenes.rs`).
 - [limit] **A scene recall rebuilds the chain when it needs another speakers set or a stage the
-  running chain lacks.** Live updates being off, a crossfeed, speakers or loudness stage the running
-  chain lacks, a config-held crossfeed or speakers stage going off, and another virtual speakers set
-  all make the recall one apply, as turning that on by hand does, so a player that is playing may
-  pause briefly; every other recall goes live. Only the set's rebuild adds a note to the recall's
-  answer (`crates/svolder-host/src/eq/control/scene.rs`, `recall_needs_rebuild`).
+  running chain lacks.** Live updates being off, a crossfeed, speakers, loudness or tube stage the
+  running chain lacks, a config-held crossfeed or speakers stage going off, and another virtual
+  speakers set all make the recall one apply, as turning that on by hand does, so a player that is
+  playing may pause briefly; every other recall goes live. Only the set's rebuild adds a note to the
+  recall's answer (`crates/svolder-host/src/eq/control/scene.rs`, `recall_needs_rebuild`).
 - [limit] **The Home Assistant cards draw a few things from less than the device has.** The
   faceplate's link strip has no signal sparkline (the cards read only `hass.states`, which holds no
   history); the EQ card draws every band as a peaking filter, so a device whose end bands are
@@ -475,6 +477,13 @@ that branch rather than listed here.
   number only if the strategy finds one (svolder announces none); the chain card's Crossfeed level
   is the preset select, since svolder announces no numeric crossfeed level
   (`contrib/home-assistant/svolder/cards/faceplate.js`, `eq.js`, `chain.js`).
+- [limit] **The stock tube voicings ship untuned.** The SET and Push-pull rows are shape rows: their
+  harmonic levels and the low-level rise are estimates, and no listening test tuned them. The OTL,
+  6080 and Hybrid rows hold within 2 dB of their figures
+  (`crates/svolder-tube/src/voicing.rs`, `docs/design/tube-stage.md`).
+- [limit] **An older daemon shows a Tube stop that refuses every change.** A TUI newer
+  than the daemon it talks to offers the Tube stop, and the daemon answers every change with a
+  refusal (`bins/svolder/src/tui/app/tube.rs`).
 - [observed] **PipeWire can play a half-applied filter for one quantum after a live update.**
   PipeWire's filter chain applies a live control update one value at a time, and nothing stops the
   audio thread from playing in between. Rarely (measured about 1 in 6,000 risky updates on PipeWire
@@ -512,18 +521,36 @@ that branch rather than listed here.
   not the stream's, on every surface, so a 16-bit stream through an S16LE sink that is exact still
   reads `PipeWire config changes the sound: 1` while the path says `untouched`
   (`crates/svolder-ipc/src/host/setup.rs`, `format_line`).
-- [trade-off] **A scene of crossfeed or virtual speakers alone, recalled over a hotter chain while a
-  stream plays, keeps the held level.** With the EQ off in the scene, the chain's preamp stays at
-  the level held for the stream until the next apply, with no `LEVEL_HELD_NOTE`; the lift is the
-  EQ's, as when the EQ is turned off by hand (`crates/svolder-host/src/eq/control/scene.rs`).
-- [trade-off] **A scene with crossfeed or virtual speakers on reads as no scene after a daemon
-  restart.** Those stages never stay on across a restart, so the computer part no longer matches
-  until the scene is recalled again (`crates/svolder-ipc/src/config/scenes/on.rs`).
+- [trade-off] **A scene of crossfeed, virtual speakers or the tube alone, recalled over a hotter
+  chain while a stream plays, keeps the held level.** With the EQ off in the scene, the chain's
+  preamp stays at the level held for the stream until the next apply, with no `LEVEL_HELD_NOTE`; the
+  lift is the EQ's, as when the EQ is turned off by hand
+  (`crates/svolder-host/src/eq/control/scene.rs`).
+- [trade-off] **A scene with crossfeed, virtual speakers or the tube on reads as no scene after a
+  daemon restart.** Those stages never stay on across a restart, so the computer part no longer
+  matches until the scene is recalled again (`crates/svolder-ipc/src/config/scenes/on.rs`).
 - [trade-off] **A chain adopted after a daemon restart is never untouched until its next apply.** A
   daemon restarted over a running chain adopts the saved state and takes the loaded curve as the
   chain's config, since it cannot tell the config was an identity one; its pass-through stops at the
   curve's cut and never reads `pass-through, untouched` until the next apply
   (`crates/svolder-host/src/eq/control.rs`, `adopt`).
+- [trade-off] **The tube node, its reserve and its delay stay while the chain holds it.** Once the
+  chain has the node it keeps the 4.5 dB reserve and the node's delay (117 samples at 44.1 kHz, 71
+  at 48 kHz) with the tube off, until the computer's EQ and every other stage are off (with music
+  playing, until it pauses); the first switch-on rebuilds the chain once, which may pause a player
+  briefly (`crates/svolder-host/src/eq/control/tube.rs`, `tube_reserve`).
+- [trade-off] **At a high Amount quiet passages rise by several dB.** The curve is compressive and
+  the makeup is set at -12 dBFS, so at +30 dB a -60 dBFS passage rises by 0.3 dB (Hybrid) to 21 dB
+  (Push-pull) against a -12 dBFS one, by voicing; no automatic gain control is added, and an
+  assistant over MCP asks first above 6 dB (`bins/svolderd/src/mcp/tools/host.rs`, `ASK_RISE_DB`).
+- [trade-off] **A structural tube change lands about 150 ms after the last move of a drag.**
+  Voicing, tube, even and the bias offset are prepared on a path that is not live and crossfaded in,
+  so a change settles in 149 ms, and a newer change restarts it
+  (`crates/svolder-tube/src/stage.rs`).
+- [trade-off] **The tube is never on after a daemon restart, and a held tube is forgotten.** A state
+  that says it played is read as off with a note, and a tube the bypass held does not come back
+  when the daemon restarts during the bypass (`crates/svolder-host/src/eq/control/tube.rs`,
+  `adopt_tube`).
 
 ### CLI
 
@@ -885,6 +912,9 @@ that branch rather than listed here.
 - [limit] **On a phone Paper's moved notes stand outside `#p-notes`, and a redraw while the config
   chip has focus drops the focus.** The popup's Escape returns to the chip by its id, `p-config`
   (`bins/svolderd/web/themes/paper`).
+- [limit] **A knob changed elsewhere rebuilds the web Tube tab and closes an open list.** A change
+  from the command line, the TUI, MCP or Home Assistant redraws the tab; the folds stay open, but a
+  menu list that was open closes (`bins/svolderd/web/core/popups/tube/draw.js`).
 - [trade-off] **A cancelled AutoEq download runs out its thread.** A preview or import that is
   cancelled stops waiting at once, but a download already under way runs on its blocking thread to
   its limit (20 seconds for a correction, 60 for the index), since the HTTP client has no cancel
@@ -1102,9 +1132,11 @@ that branch rather than listed here.
   unit that systemd restarts itself (`Restart=on-failure`) may also be restarted through apply by
   the watch; a second apply replaces the first and never stacks
   (`crates/svolder-host/src/eq/control/exit.rs`).
-- [limit] **Crossfeed and the virtual speakers run up to 384 kHz.** Above it they turn off with a
-  note and turning them on is refused: their headroom is shown up to it
-  (`crates/svolder-host/src/eq/manage.rs` (`STAGE_RATE_MAX_HZ`)).
+- [limit] **Crossfeed, the virtual speakers and the tube run up to 384 kHz.** Above it crossfeed and
+  the speakers turn off with a note and turning them on is refused: their headroom is shown up to
+  it (`crates/svolder-host/src/eq/manage.rs` (`STAGE_RATE_MAX_HZ`)). The tube node, if the chain
+  holds it, instead passes the sound through bit for bit and reports no delay, and the tube is
+  refused when asked (`crates/svolder-tube/src/stage.rs` (`MAX_RATE_HZ`)).
 - [limit] **Sinks above 768 kHz are not covered by the stage cost.** A stage a configuration holds
   is built again with the graph at whatever rate the sink moves to, until the next look turns it
   off (about a second); its cost takes in rates up to 768 kHz (`CONFIG_STAGE_RATES`), not above.
@@ -1497,6 +1529,9 @@ that branch rather than listed here.
 - [limit] **nalgebra stays at 0.34.** `levenberg-marquardt` 0.15.0, the latest, pins nalgebra 0.34,
   so 0.35 waits for it; `generic-array` 0.14.7 (0.14.9 is out) and `matchit` 0.8.4 (0.8.6 is out)
   are held by their dependents too (`crates/svolder-profiles/Cargo.toml`).
+- [limit] **The tube's CPU cost is not measured on aarch64.** The arm64 plugin is only checked for
+  correctness under QEMU, so no figure from a real Raspberry Pi stands behind the stage's cost there
+  (`crates/svolder-tube-so/tests/dlopen.rs`).
 - [observed] **The `playing` check of Ember fails now and then in Firefox.** In the runs of
   0.31.2 it failed three times, with a 2 px overflow of the title marquee under load, a
   geckodriver websocket 405 and a websockets `InvalidMessage`, and each time passed when run alone;
@@ -1540,6 +1575,10 @@ that branch rather than listed here.
 - [debt] **A failed web check is re-run whole.** A check that fails is run again as a whole, in its
   browser; there is no way to re-run only the failed case of a check, so a late case costs the
   check's full time again (`scripts/web-checks/run-all.sh`).
+- [debt] **The rustls `ring` provider call warns as deprecated.** The AutoEq download and the
+  speakers fetch build their TLS configuration from `rustls::crypto::ring::default_provider()` under
+  `#[allow(deprecated)]` (`crates/svolder-autoeq/src/client.rs`,
+  `crates/svolder-speakers/src/fetch.rs`).
 - [test, with hardware] **An unnamed run takes BlueZ's first adapter, which no dongle test can steer.** With no
   `--adapter`, no configured `adapter` and no remembered one, the transport opens the first adapter
   BlueZ lists, which on a machine with a built-in controller need not be the one that hears the

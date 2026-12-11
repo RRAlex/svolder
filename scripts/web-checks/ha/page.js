@@ -25,6 +25,8 @@ const raw = {
   'switch.pc_loudness': ['off'], 'number.pc_loudness_strength': ['64', { min: 0, max: 127, step: 1 }],
   'switch.pc_crossfeed': ['on'], 'select.pc_crossfeed_preset': ['mild', { options: ['mild', 'strong'] }],
   'switch.pc_virtual_speakers': ['off'], 'select.pc_virtual_speakers_set': ['near', { options: ['near', 'far'] }],
+  'switch.pc_tube': ['on'], 'select.pc_tube_voicing': ['Hybrid', { options: ['OTL', 'Hybrid', 'SET', 'Push-pull'] }],
+  'number.pc_tube_amount': ['6', { min: -20, max: 30, step: 1, unit_of_measurement: 'dB' }],
   'switch.pc_bypass': ['off'],
   'sensor.pc_chain_level': ['-14.8', { unit_of_measurement: 'dB', words: 'plays \u221214.8 dB in all' }], 'sensor.pc_eq_level': ['-7.8', { unit_of_measurement: 'dB' }],
   'sensor.pc_space_level': ['-7', { unit_of_measurement: 'dB' }],
@@ -55,6 +57,9 @@ if (q.get('wide') === '1') {
   raw['number.desk_band_1_gain'] = ['-20', { min: -20, max: 6, step: 0.204 }];
   raw['number.desk_band_1_q'] = ['10', { min: 0.1, max: 10, step: 0.01 }];
 }
+
+// ?notube=1: a computer whose controller serves no tube stage: the card has four modules
+if (q.get('notube') === '1') for (const id of ['switch.pc_tube', 'select.pc_tube_voicing', 'number.pc_tube_amount']) delete raw[id];
 
 const sensorId = (id) => (off ? id.replace(/^(number|select)\./, 'sensor.').replace(/^(switch|text)\./, 'binary_sensor.') : id);
 const states = {};
@@ -97,6 +102,7 @@ const cards = {
       crossfeed_preset: e('select.pc_crossfeed_preset'), speakers: e('switch.pc_virtual_speakers'),
       speakers_set: e('select.pc_virtual_speakers_set'), bypass: e('switch.pc_bypass'), level_chain: 'sensor.pc_chain_level',
       level_eq: 'sensor.pc_eq_level', level_space: 'sensor.pc_space_level', path: 'sensor.pc_path', config: 'binary_sensor.pc_pipewire_config',
+      ...(q.get('notube') === '1' ? {} : { tube: e('switch.pc_tube'), tube_voicing: e('select.pc_tube_voicing'), tube_amount: e('number.pc_tube_amount') }),
     },
   },
   'svolder-scenes-card': { entities: { scene: e('select.pc_scene'), ...(off ? {} : { save: 'text.pc_scene_save' }) } },

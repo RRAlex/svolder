@@ -632,6 +632,9 @@ fn crashed_with_speakers_on(dir: &Dir, flat: bool) {
         speakers_on: true,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     }

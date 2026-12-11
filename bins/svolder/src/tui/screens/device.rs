@@ -22,7 +22,7 @@ use ratatui::widgets::Paragraph;
 use svolder_proto::FunctionId;
 
 use crate::tui::app::divider::Split;
-use crate::tui::app::{App, Holding, Ld, Pane, Screen};
+use crate::tui::app::{App, Holding, Ld, Pane, Screen, TubeRow};
 use crate::tui::keys::KeyContext;
 use crate::tui::layout_tier::{self, Tier};
 use crate::tui::mouse::{Hit, HitMap};
@@ -451,6 +451,24 @@ fn draw_tone(
                     Hit::CrossfeedStep(*pick, 1),
                 );
             }
+        }
+        if let Some(tube) = &tone.tube {
+            let row = pane_row(inner, tube.line);
+            hits.push(row, Hit::Tube(TubeRow::On));
+            let arrow = |at: usize| Rect {
+                x: inner.x + u16::try_from(at).unwrap_or(0),
+                y: row.y,
+                width: 1,
+                height: 1,
+            };
+            hits.push(
+                arrow(tube.arrows.0).intersection(row),
+                Hit::TubeStep(TubeRow::On, -1),
+            );
+            hits.push(
+                arrow(tube.arrows.1).intersection(row),
+                Hit::TubeStep(TubeRow::On, 1),
+            );
         }
         return rows;
     }

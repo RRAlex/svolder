@@ -15,8 +15,20 @@ fn view(on: bool, eq: bool, loudness: bool, crossfeed: bool, speakers: bool) -> 
             loudness,
             crossfeed,
             speakers,
+            tube: false,
         },
     }
+}
+
+#[test]
+fn a_held_tube_is_named() {
+    let mut held = view(true, true, false, false, false);
+    held.held.tube = true;
+    assert_eq!(held_words(&held.held), "EQ, tube");
+    assert_eq!(
+        status_line(&held, None),
+        "bypass: on \u{b7} brings back EQ, tube"
+    );
 }
 
 #[test]
@@ -100,6 +112,9 @@ fn saved(
         speakers_on,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass,
     }

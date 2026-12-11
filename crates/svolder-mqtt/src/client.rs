@@ -7,11 +7,13 @@
 //!
 //! The client keeps the latest payload of every retained topic it has been handed and every
 //! subscription it has been asked for, and replays all of them on each connect (the first, and
-//! every one after a drop) in this order: `online` for the bridge, every discovery config,
-//! every other retained topic (state and availability), then the subscriptions. A caller just
-//! hands over what changed, whether or not the broker is there, with no reconnect logic of its
-//! own. A message that is not retained (the meters) is sent only while connected and dropped
-//! otherwise.
+//! every one after a drop): the subscriptions first, then, once the broker has answered every
+//! one (refused or not; [`SUBACK_WAIT`] at most), `online` for the bridge, every discovery
+//! config, every other retained topic (state and availability) and every clear. A controller
+//! that sees an entity can therefore be heard when it commands it, and [`Link::Connected`]
+//! is reported when all of that is out. A caller just hands over what changed, whether or not
+//! the broker is there, with no reconnect logic of its own. A message that is not retained
+//! (the meters) is sent only while connected and dropped otherwise.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
@@ -30,6 +32,12 @@ use crate::payload::{OFFLINE, ONLINE};
 pub const RETRY_MIN: Duration = Duration::from_secs(2);
 /// The longest wait between two attempts, repeated for as long as the broker stays away.
 pub const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// The longest a connect waits for the broker to answer its subscriptions, and likewise for a
+/// subscription added while connected (counted from the first one still unanswered). When it
+/// runs out each filter still unanswered is reported as [`ClientEvent::Unanswered`] and the
+/// retained topics go out anyway.
+pub const SUBACK_WAIT: Duration = Duration::from_secs(10);
 
 /// How often the broker hears from an otherwise idle connection. A broker that hears nothing
 /// for one and a half times this publishes the last will.
@@ -177,15 +185,16 @@ pub enum Link {
         /// What went wrong.
         trouble: Trouble,
     },
-    /// Connected, with everything retained put back on the broker and every subscription
-    /// renewed.
+    /// Connected, with every subscription answered (or given up on) and everything retained
+    /// put back on the broker.
     Connected,
 }
 
 /// What the client tells its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
-    /// Connected; everything retained is back on the broker and every subscription renewed.
+    /// Connected; every subscription is answered (or given up on) and everything retained is
+    /// back on the broker.
     Connected,
     /// An attempt failed or the connection dropped, for `reason`; the next attempt is
     /// `retry_in` away.
@@ -196,10 +205,17 @@ pub enum ClientEvent {
         retry_in: Duration,
     },
     /// The broker refused a subscription, so nothing published on it will arrive: `filter`
-    /// names it, when the refusal can be matched to the subscription it answers.
+    /// names it, when it can be matched to the subscription concerned.
     Refused {
         /// The filter refused.
         filter: Option<String>,
+    },
+    /// The broker did not answer a subscription within [`SUBACK_WAIT`]. The client goes on
+    /// without the answer; a late grant still works, so messages on `filter` may start to
+    /// arrive after all.
+    Unanswered {
+        /// The filter left unanswered.
+        filter: String,
     },
     /// A message arrived on a subscribed topic.
     Message {
@@ -256,10 +272,20 @@ pub struct Client {
 impl Client {
     /// Start connecting, and hand back the client with the stream of what it has to say.
     pub fn start(settings: Settings) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
+        Client::start_waiting(settings, SUBACK_WAIT)
+    }
+
+    /// [`Client::start`] with another wait for the broker's answers to the subscriptions than
+    /// [`SUBACK_WAIT`], for a test that cannot wait that long.
+    #[doc(hidden)]
+    pub fn start_waiting(
+        settings: Settings,
+        suback_wait: Duration,
+    ) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
         let (ops, ops_rx) = mpsc::unbounded_channel();
         let (events, events_rx) = mpsc::unbounded_channel();
         let (link, link_rx) = watch::channel(Link::Connecting { after: None });
-        let task = tokio::spawn(run(settings, ops_rx, events, link));
+        let task = tokio::spawn(run(settings, suback_wait, ops_rx, events, link));
         (
             Client {
                 ops,
@@ -281,8 +307,9 @@ impl Client {
         self.link.clone()
     }
 
-    /// Keep `payload` retained on `topic`: sent now when connected, and put back after every
-    /// discovery config on each connect.
+    /// Keep `payload` retained on `topic`: sent now when connected and the broker has answered
+    /// every subscription (else as soon as it has), and put back after every discovery config
+    /// on each connect.
     pub fn retain(&self, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
         self.send(Op::Retain {
             topic: topic.into(),
@@ -291,8 +318,8 @@ impl Client {
         });
     }
 
-    /// Keep a Home Assistant discovery config retained on `topic`: sent now when connected, and
-    /// put back before every other retained topic on each connect.
+    /// Keep a Home Assistant discovery config retained on `topic`: sent as [`Client::retain`]
+    /// sends, and put back before every other retained topic on each connect.
     pub fn announce(&self, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
         self.send(Op::Retain {
             topic: topic.into(),
@@ -313,8 +340,8 @@ impl Client {
         });
     }
 
-    /// Take `topic`'s retained message off the broker with an empty retained payload, now when
-    /// connected, else on the next connect, and stop putting it back.
+    /// Take `topic`'s retained message off the broker with an empty retained payload, when
+    /// [`Client::retain`] would send (else on the next connect), and stop putting it back.
     pub fn clear(&self, topic: impl Into<String>) {
         self.send(Op::Clear(topic.into()));
     }
@@ -339,11 +366,12 @@ impl Client {
 
     /// Publish `offline` for the bridge, disconnect, and end, taking no longer than `within`.
     ///
-    /// Everything asked for before this goes out first, so a caller that retains `offline`
-    /// for each of its devices and then stops has said so for all of them before the
-    /// disconnect. A disconnect the broker has read cancels the last will; a client that is
-    /// not connected when it stops says nothing, since the broker has already published the
-    /// will for the connection it lost.
+    /// Everything asked for before this goes out first (retained topics still held back for
+    /// a subscription's answer included), so a caller that retains `offline` for each of its
+    /// devices and then stops has said so for all of them before the disconnect. A disconnect
+    /// the broker has read cancels the last will; a client that is not connected when it stops
+    /// says nothing, since the broker has already published the will for the connection it
+    /// lost.
     pub async fn stop(self, within: Duration) {
         let (done, stopped) = oneshot::channel();
         self.send(Op::Stop { within, done });
@@ -400,6 +428,12 @@ struct Held {
     subscriptions: BTreeSet<String>,
     /// The subscriptions sent and not yet answered.
     unacked: Unacked,
+    /// A fresh connection whose retained topics have not been put back yet: they wait for the
+    /// broker to answer its subscriptions, so nothing is announced that a command could not
+    /// reach.
+    replay_due: bool,
+    /// Retained topics asked for while a subscription was unanswered, put out when it is.
+    owed: BTreeSet<String>,
 }
 
 /// The subscriptions sent and not yet answered, so a refusal can name the filter it refuses:
@@ -436,6 +470,24 @@ impl Unacked {
         self.queued.clear();
         self.written.clear();
     }
+
+    /// Every filter not answered, oldest first, forgotten.
+    fn give_up(&mut self) -> Vec<String> {
+        let mut written: Vec<_> = self.written.drain().collect();
+        written.sort_by_key(|(pkid, _)| *pkid);
+        let filters = written
+            .into_iter()
+            .map(|(_, filter)| filter)
+            .chain(self.queued.drain(..))
+            .collect();
+        self.reset();
+        filters
+    }
+
+    /// Whether every subscription asked for has been answered.
+    fn settled(&self) -> bool {
+        self.queued.is_empty() && self.written.is_empty()
+    }
 }
 
 impl Held {
@@ -448,8 +500,12 @@ impl Held {
                 rank,
             } => {
                 self.clears.remove(&topic);
-                if let Some(client) = live {
-                    retained(client, &topic, payload.clone());
+                match self.announcing(live) {
+                    Some(client) => retained(client, &topic, payload.clone()),
+                    None if live.is_some() => {
+                        self.owed.insert(topic.clone());
+                    }
+                    None => {}
                 }
                 self.parents.remove(&topic);
                 self.configs.remove(&topic);
@@ -465,8 +521,12 @@ impl Held {
                 self.parents.remove(&topic);
                 self.configs.remove(&topic);
                 self.states.remove(&topic);
-                if let Some(client) = live {
-                    retained(client, &topic, Vec::new());
+                match self.announcing(live) {
+                    Some(client) => retained(client, &topic, Vec::new()),
+                    None if live.is_some() => {
+                        self.owed.insert(topic.clone());
+                    }
+                    None => {}
                 }
                 self.clears.insert(topic);
             }
@@ -493,25 +553,66 @@ impl Held {
         }
     }
 
-    /// Put everything back on a fresh connection: `online` first, then every parent config, every
-    /// other discovery config, every other retained topic and every clear, then the subscriptions.
-    fn replay(&mut self, client: &AsyncClient, availability: &str) {
-        retained(client, availability, ONLINE.as_bytes().to_vec());
-        let all = self
-            .parents
-            .iter()
-            .chain(self.configs.iter())
-            .chain(self.states.iter());
-        for (topic, payload) in all {
-            retained(client, topic, payload.clone());
-        }
-        for topic in &self.clears {
-            retained(client, topic, Vec::new());
-        }
+    /// The client to put retained topics out on: `live` once every subscription asked for has
+    /// been answered, so a controller that sees an entity can be heard when it commands it.
+    fn announcing<'a>(&self, live: Option<&'a AsyncClient>) -> Option<&'a AsyncClient> {
+        live.filter(|_| !self.replay_due && self.unacked.settled())
+    }
+
+    /// Start a fresh connection: ask for every subscription, and put the retained topics back
+    /// once the broker has answered them all (at once when there are none). Whether that is
+    /// done already, as [`Held::flush`] says.
+    fn replay(&mut self, client: &AsyncClient, availability: &str) -> bool {
         self.unacked.reset();
         for filter in &self.subscriptions {
             subscribe(client, &mut self.unacked, filter);
         }
+        self.replay_due = true;
+        self.owed.clear();
+        self.flush(client, availability, false)
+    }
+
+    /// Put out what waits for the subscriptions' answers: after a fresh connection `online`
+    /// first, then every parent config, every other discovery config, every other retained
+    /// topic and every clear; otherwise the topics asked for meanwhile. With `stopping` it does
+    /// not wait for the answers, and leaves out `online`, which the farewell is about to undo.
+    /// Whether this ended the wait of a fresh connection.
+    fn flush(&mut self, client: &AsyncClient, availability: &str, stopping: bool) -> bool {
+        if !stopping && !self.unacked.settled() {
+            return false;
+        }
+        let fresh = std::mem::take(&mut self.replay_due);
+        if fresh {
+            if !stopping {
+                retained(client, availability, ONLINE.as_bytes().to_vec());
+            }
+            let all = self
+                .parents
+                .iter()
+                .chain(self.configs.iter())
+                .chain(self.states.iter());
+            for (topic, payload) in all {
+                retained(client, topic, payload.clone());
+            }
+            for topic in &self.clears {
+                retained(client, topic, Vec::new());
+            }
+        } else {
+            let owed = std::mem::take(&mut self.owed);
+            let all = self
+                .parents
+                .iter()
+                .chain(self.configs.iter())
+                .chain(self.states.iter());
+            for (topic, payload) in all.filter(|(topic, _)| owed.contains(*topic)) {
+                retained(client, topic, payload.clone());
+            }
+            for topic in self.clears.iter().filter(|topic| owed.contains(*topic)) {
+                retained(client, topic, Vec::new());
+            }
+        }
+        self.owed.clear();
+        fresh
     }
 }
 
@@ -559,6 +660,7 @@ fn options(settings: &Settings) -> MqttOptions {
 /// what the event loop reports into [`Link`] and [`ClientEvent`]s.
 async fn run(
     settings: Settings,
+    suback_wait: Duration,
     mut ops: mpsc::UnboundedReceiver<Op>,
     events: mpsc::UnboundedSender<ClientEvent>,
     link: watch::Sender<Link>,
@@ -568,11 +670,19 @@ async fn run(
     let poller = tokio::spawn(poll(eventloop, polled_tx));
     let mut held = Held::default();
     let mut connected = false;
+    // When the broker's answers to the subscriptions run out.
+    let mut deadline: Option<Instant> = None;
     loop {
+        if connected && !held.unacked.settled() {
+            deadline.get_or_insert_with(|| Instant::now() + suback_wait);
+        } else {
+            deadline = None;
+        }
         tokio::select! {
             op = ops.recv() => match op {
                 Some(Op::Stop { within, done }) => {
                     if connected {
+                        held.flush(&client, &settings.availability, true);
                         farewell(&client, &settings.availability, &mut polled, within).await;
                     }
                     poller.abort();
@@ -586,12 +696,22 @@ async fn run(
                     return;
                 }
             },
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                if deadline.is_some() =>
+            {
+                for filter in held.unacked.give_up() {
+                    let _ = events.send(ClientEvent::Unanswered { filter });
+                }
+                if held.flush(&client, &settings.availability, false) {
+                    report_connected(&link, &events);
+                }
+            }
             report = polled.recv() => match report {
                 Some(Polled::ConnAck) => {
                     connected = true;
-                    held.replay(&client, &settings.availability);
-                    link.send_replace(Link::Connected);
-                    let _ = events.send(ClientEvent::Connected);
+                    if held.replay(&client, &settings.availability) {
+                        report_connected(&link, &events);
+                    }
                 }
                 Some(Polled::Message {
                     topic,
@@ -609,6 +729,9 @@ async fn run(
                     let filter = held.unacked.answered(pkid);
                     if refused {
                         let _ = events.send(ClientEvent::Refused { filter });
+                    }
+                    if connected && held.flush(&client, &settings.availability, false) {
+                        report_connected(&link, &events);
                     }
                 }
                 Some(Polled::Lost {
@@ -636,6 +759,12 @@ async fn run(
             },
         }
     }
+}
+
+/// Tell the owner the connection is complete: everything retained is out.
+fn report_connected(link: &watch::Sender<Link>, events: &mpsc::UnboundedSender<ClientEvent>) {
+    link.send_replace(Link::Connected);
+    let _ = events.send(ClientEvent::Connected);
 }
 
 /// Say `offline` for the bridge and disconnect, then wait — no longer than `within` — for

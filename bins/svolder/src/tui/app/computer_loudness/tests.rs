@@ -86,13 +86,14 @@ fn the_loudness_panel_walks_its_three_rows_and_tab_has_a_stop_per_stage() {
     );
     app.tone.row = ToneRow::Mode;
     let mut tabs = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(&mut app, KeyCode::Tab);
         tabs.push(app.tone.row);
     }
     assert!(matches!(tabs[0], ToneRow::Point(_)));
     assert_eq!(tabs[1], ToneRow::Ld(Ld::On));
-    assert_eq!(tabs[2], ToneRow::Mode);
+    assert_eq!(tabs[2], ToneRow::Tube(crate::tui::app::TubeRow::On));
+    assert_eq!(tabs[3], ToneRow::Mode);
 }
 
 #[test]
@@ -122,7 +123,7 @@ fn the_device_pane_has_the_one_row_under_the_points() {
             ToneRow::Point(0),
             ToneRow::Point(1),
             ToneRow::Ld(Ld::Strength),
-            ToneRow::Ld(Ld::Strength)
+            ToneRow::Tube(crate::tui::app::TubeRow::On)
         ]
     );
     assert_eq!(app.screen, Screen::Device);

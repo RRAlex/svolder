@@ -114,7 +114,8 @@ impl App {
                 | ToneRow::Crossfeed(_)
                 | ToneRow::Ld(_)
                 | ToneRow::Strip(_)
-                | ToneRow::Bypass => None,
+                | ToneRow::Bypass
+                | ToneRow::Tube(_) => None,
             },
             (Screen::Device, Pane::Status) => None,
             (
@@ -210,7 +211,8 @@ impl App {
             | ToneRow::Crossfeed(_)
             | ToneRow::Ld(_)
             | ToneRow::Strip(_)
-            | ToneRow::Bypass => Vec::new(),
+            | ToneRow::Bypass
+            | ToneRow::Tube(_) => Vec::new(),
         }
     }
 
@@ -254,7 +256,8 @@ impl App {
                 | ToneRow::Crossfeed(_)
                 | ToneRow::Ld(_)
                 | ToneRow::Strip(_)
-                | ToneRow::Bypass => ToneRow::Mode,
+                | ToneRow::Bypass
+                | ToneRow::Tube(_) => ToneRow::Mode,
             };
             self.frame_flags.pane_changed = true;
             return Vec::new();

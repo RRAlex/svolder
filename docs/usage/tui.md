@@ -433,8 +433,12 @@ with its choice and term (`SADIE II, D2 · No room · HRTF`), then how loud and 
 (`7 dB quieter · 5.3 ms`: the loudness change and the length, `cut to 0.5 s` when cut); with
 crossfeed playing the Model and Preset rows stand under it, as above. Choosing Virtual speakers
 with no set chosen turns on the first fetched one, and with none fetched opens the set list.
-`Enter` or `X` open the tone screen with the panel on the row. `f` is the bypass here too (see
-below), and the Volume row of the computer's side says what the chain adds to the volume:
+`Enter` or `X` open the tone screen with the panel on the row.
+
+Under the Space rows the pane has the **Tube** row, `Tube      ‹ on ›`, where the computer serves
+the tube stage: `←→` or `␣` turn the stage on or off and `Enter` or `T` open the tone screen with
+the Tube panel on it. It is not shown while the controller is not running. `f` is the bypass here
+too (see below), and the Volume row of the computer's side says what the chain adds to the volume:
 `42 % · chain −14.8 dB` (nothing with no chain).
 
 Below the Loudness row, the pane names the preset the tone control is on, as the tone-control
@@ -1067,11 +1071,12 @@ and runs the computer EQ's controller of its own.
 #### The computer's stages
 
 Under the Response graph the computer's side has a **strip** of one row and, under it, one **panel**
-in the place the Points pane has on a device. The strip names the four stages in the chain's order,
-`EQ`, `Loudness`, `Space` and `Bypass`, each with a `●` while it is on and a `○` while it is off and
-the level it has: the EQ's share of the preamp in dB, the loudness strength in percent, the space's
-mode (`crossfeed` or `speakers`) with its dB, and at the end the total, `all −14.8 dB`, which is the
-preamp sent plus the speakers' level (loudness is left out of it: it follows the volume). From 120
+in the place the Points pane has on a device. The strip names the five stages in the chain's order,
+`EQ`, `Loudness`, `Space`, `Tube` and `Bypass`, each with a `●` while it is on and a `○` while it is
+off and the level it has: the EQ's share of the preamp in dB, the loudness strength in percent, the
+space's mode (`crossfeed` or `speakers`, left out under 100 columns) with its dB, the tube's
+reserve, and at the end the total, `all −14.8 dB`, which is the preamp sent plus the speakers' level
+and the tube's reserve (loudness is left out of it: it follows the volume). From 120
 columns the strip says dB after each level and ends on the daemon's own words for the chain (`plays
 −14.8 dB in all`, `pass-through −7.6 dB until the music pauses` for a cut that is held,
 `pass-through 0.0 dB`, `climbing to 0.0 dB`, `pass-through, untouched`). Below 120 columns the end
@@ -1101,7 +1106,7 @@ never a box over the panel. On a screen of 80×24 with the EQ open:
 │    └─────────────────────────────────────────────────────────────────────────│
 │    20        50     100    200       500    1k     2k        5k           20k│
 └──────────────────────────────────────────────────────────────────────────────┘
- EQ ● −7.8 │ Loudness ● 60 % │ Space ● speakers −7.0 │ Bypass ○ │ all −14.8 dB
+ EQ ● −7.8 │ Loudness ● 60 % │ Space ● −7.0 │ Tube ○ │ Bypass ○ │ all −14.8 dB
 ┏ EQ · 9 of 16 points · 1 more ↓ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ preamp −7.8 dB ┓
 ┃   #  Type  Freq        Gain       Q                                          ┃
 ┃ ▶  1  PK     60.0 Hz   +7.50 dB    0.70                                      ┃
@@ -1118,7 +1123,8 @@ never a box over the panel. On a screen of 80×24 with the EQ open:
 The keys, from the header (Mode) down:
 
 - `Tab` and `⇧Tab` step to the next and the previous stage and open its panel, with the keys in it:
-  the header, the EQ, Loudness, Space and Bypass, round. `↓` from the header goes to the strip.
+  the header, the EQ, Loudness, Space, Tube and Bypass, round. `↓` from the header goes to the
+  strip.
 - On the strip `←→` move between the stops, `↓` or `Enter` go into the open stop's panel, `␣` turns
   the stop's stage on or off, `↑` goes back to the header and `Esc` leaves the screen.
 - In a panel `↑↓` move between rows (`↑` on the first goes to the strip, `↓` on the last stays),
@@ -1126,8 +1132,9 @@ The keys, from the header (Mode) down:
   turns the stage on or off from any row and `Esc` goes up to the strip. `Esc` is therefore panel,
   strip, leave; the menu is not in the way.
 - `f` is the **bypass** from anywhere on the computer's side, on the tone and the device screens
-  (the DAC's side keeps `f` for the flat mode): see "Bypass" below. `L` and `X` open the Loudness
-  and the Space panels from anywhere (pressed again in the panel they go back to the strip), `S`
+  (the DAC's side keeps `f` for the flat mode): see "Bypass" below. `L`, `X` and `T` open the
+  Loudness, the Space and the Tube panels from anywhere (pressed again in the panel they go back to
+  the strip), `S`
   opens the virtual speakers' set list and `p` the preset list.
 - A click on a stop opens its panel; a click on a row focuses it, on a `‹` or `›` steps it, and the
   wheel over a value steps it.
@@ -1213,22 +1220,22 @@ import is refused in words. Leaving the screen, or the program, cancels a fetch 
 mouse and the tooltips reach the same rows.
 
 **Bypass**, `f` anywhere on the computer's side: every stage the chain plays (the EQ, loudness,
-crossfeed or the speakers) goes off at once, as one change, and `f` again brings back exactly those,
-with their settings as they are now. The panel's rows are `Bypass ‹ on ›`, what it brings back
-(`EQ Bass · Loudness 60 % · Space virtual speakers`) while it is on or turns off while it is off,
-and what the chain plays at (`climbing to 0.0 dB`, the daemon's words as they are: only the
-daemon says untouched). `←→` set it off and on, `Enter` and `␣` turn it over. With nothing playing and nothing held the daemon refuses,
-and a toast says why in its words: `nothing plays on the computer to bypass`. Any stage turned on
-from anywhere (a switch, a preset, a scene) ends the bypass. The strip's Bypass stop is `●` while
-it holds. The bypass, the levels in the strip and the stage keys are the same on the daemon's
-controller and on the TUI's own, which carries the change to the controller it runs when no daemon
-does.
+crossfeed, the speakers or the tube stage) goes off at once, as one change, and `f` again brings
+back exactly those, with their settings as they are now. The panel's rows are `Bypass ‹ on ›`, what
+it brings back (`EQ Bass · Loudness 60 % · Space virtual speakers · Tube`, the tube named when it is
+held) while it is on or turns off while it is off, and what the chain plays at (`climbing to 0.0
+dB`, the daemon's words as they are: only the daemon says untouched). `←→` set it off and on,
+`Enter` and `␣` turn it over. With nothing playing and nothing held the daemon refuses, and a toast
+says why in its words: `nothing plays on the computer to bypass`. Any stage turned on from anywhere
+(a switch, a preset, a scene) ends the bypass. The strip's Bypass stop is `●` while it holds. The
+bypass, the levels in the strip and the stage keys are the same on the daemon's controller and on
+the TUI's own, which carries the change to the controller it runs when no daemon does.
 
 The strip and the panels at 80×24, with the keys in Loudness, Space (crossfeed) and Bypass, from
-the strip's row down:
+the strip's row down (the Tube panel follows below):
 
 ```
- EQ ● −7.8 │ Loudness ● 60 % │ Space ● speakers −7.0 │ Bypass ○ │ all −14.8 dB
+ EQ ● −7.8 │ Loudness ● 60 % │ Space ● −7.0 │ Tube ○ │ Bypass ○ │ all −14.8 dB
 ┏ Loudness ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ ▶ Loudness   ‹ on ›                                                          ┃
 ┃   Strength   ‹ 60 % ›  ██████░░░░                                            ┃
@@ -1243,7 +1250,7 @@ the strip's row down:
 ```
 
 ```
- EQ ● −7.8 │ Loudness ● 60 % │ Space ● crossfeed −3.1 │ Bypass ○ │ all −10.9 dB
+ EQ ● −7.8 │ Loudness ● 60 % │ Space ● −3.1 │ Tube ○ │ Bypass ○ │ all −10.9 dB
 ┏ Space · crossfeed ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ plays 3.1 dB quieter ┓
 ┃ ▶ Plays      ‹ Crossfeed ›   Off · Crossfeed · Virtual speakers              ┃
 ┃   Model      ‹ Mid/Side bass ›                                               ┃
@@ -1258,10 +1265,10 @@ the strip's row down:
 ```
 
 ```
- EQ ○ │ Loudness ○ │ Space ○ │ Bypass ● │ climbing to 0.0 dB
+ EQ ○ │ Loudness ○ │ Space ○ │ Tube ○ │ Bypass ● │ climbing to 0.0 dB
 ┏ Bypass ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
 ┃ ▶ Bypass     ‹ on ›    f anywhere on the computer side                       ┃
-┃   Brings back  EQ Bass · Loudness 60 % · Space virtual speakers              ┃
+┃   Brings back  EQ Bass · Loudness 60 % · Space virtual speakers · Tube       ┃
 ┃   Now        climbing to 0.0 dB                                              ┃
 ┃                                                                              ┃
 ┃                                                                              ┃
@@ -1270,6 +1277,57 @@ the strip's row down:
 ┃                                                                              ┃
 ┃                                                                              ┃
 ┗ ␣ or f bypass on/off · Esc strip ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+```
+
+**Tube**, a colour at the end of the chain: four voicings (OTL, Hybrid, SET, Push-pull), each with
+its own tubes and knobs, a virtual headphone load and a few imperfections of a real amp. Its stop
+sits between Space and Bypass, in the chain's order. The stage keeps the chain's peaks from
+clipping by playing the whole chain a little lower while it is set up (the reserve, said once on the
+first row and on the right of the top border): the stop shows that level, `−4.5`, whether the stage
+is on or off, once it is loaded, and the total includes it. Before the stage loads the border reads
+`reserve 0.0 dB` and the row says `turning it on lowers the chain 4.5 dB`. Under 100 columns the
+Space stop drops its mode word (the panel's title still says it) to leave the room.
+
+The panel has seven rows that are always there, then two groups that fold:
+
+- `Tube` on or off. `Voicing` with its preset's name (`Modern OTL`, `Classic OTL`, `Stock`, or
+  `your own` once a knob moved); `←→` step the voicings, `Enter` on OTL applies the other OTL
+  preset. `Tubes` with the tube number: the voicing's three tubes (`←→`), `Enter` types the
+  number of the tube to play (a whole number from 0 to 65535; another is refused with that range)
+  and `R` rolls a new one of the same type. `Amount` from −20 to +30 dB, labelled cleaner, as
+  measured or exaggerated, and `v` makes the drive follow the computer's volume. `Even/odd`,
+  `Warmth` and `Sag`, each 0 to 100 %.
+- `▸ Load` (`Enter` opens it in place): the load preset, the amp's output impedance in the
+  voicing's own range, the headphone's rating (`←→` step 16 24 32 40 64 80 150 250 300 600 Ω, a
+  number typed with `Enter` may be any the range takes), the resonance and the peak. Folded, it
+  says headphone, amp and the bloom: how many dB the resonance lifts the level.
+- `▸ Imperfections`: grid memory, heat, mismatch and drift (100 % is a real amp's own, 0 % none)
+  and the noise floor (off by default). Folded, it says `realistic · noise floor off`.
+
+`↑↓` move through the rows (a group's rows only while it is open) and the panel scrolls to keep the
+row in view, saying what is above and below in its title; `←→` change, `Enter` opens a group or
+types a number (Amount takes a minus sign; on `Tubes`, the tube's number), `␣` turns the stage on
+or off, `R` rolls a new tube, `0` puts the voicing's knobs back to their stock values and `v`
+toggles "drive follows volume". A
+click on a row focuses it, on its `‹` or `›` steps it, on a group's heading opens or closes it. From
+120 columns a side box draws the load's curve. The raw constants (sag times, grid recovery, heat
+time, bias offset) are for `svolder host tube set` and are not drawn here. Every change is one
+change of one thing, so another front's changes are never undone; a note the stage has (it turned
+itself off, the plugin could not load) comes once as a toast.
+
+```
+ EQ ● −7.8 │ Loudness ● 60 % │ Space ● −3.1 │ Tube ● −4.5 │ Bypass ○ │ all −15.4
+┏ Tube · OTL ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ reserve 4.5 dB ┓
+┃ ▶ Tube       ‹ on ›  the chain plays 4.5 dB lower: room for its peaks        ┃
+┃   Voicing    ‹ OTL ›  Modern OTL · Enter: the other OTL · 0 back to stock    ┃
+┃   Tubes      ‹ 6N1P into 6N6P ›  no. 1 · Enter types · R rolls               ┃
+┃   Amount     ‹ 0 dB ›  ████░░░░░░  as measured · from the recording · v      ┃
+┃   Even/odd   ‹ 50 % ›  █████░░░░░  H3 ◂ ▸ H2                                 ┃
+┃   Warmth     ‹ 0 % ›  ░░░░░░░░░░  top end untouched                          ┃
+┃   Sag        ‹ 15 % ›  █░░░░░░░░░  loud passages squeeze a little            ┃
+┃   ▸ Load       300 Ω headphone · amp 30 Ω · bloom +0.3 dB at 70 Hz           ┃
+┃   ▸ Imperfections    realistic · noise floor off                             ┃
+┗ ↑↓ row · ←→ change · Enter open · R roll · 0 stock · ␣ on/off · Esc strip ━━━┛
 ```
 
 #### What the graph draws
@@ -2237,7 +2295,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.44.0 │
+│                          v0.45.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2257,7 +2315,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.44.0 │
+│                          v0.45.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

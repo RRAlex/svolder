@@ -777,6 +777,7 @@ fn reason(hint: &KeyHint, app: &App) -> Option<&'static str> {
         When::HasLoudness => "on the computer, with loudness",
         When::HasCrossfeed => "on the computer, with crossfeed",
         When::HasSpace => "on the computer, with virtual speakers",
+        When::HasTube => "on the computer, with the tube stage",
         When::HasSetup if !app.host_shown() => "needs host",
         When::HasSetup => "needs a DAC",
         // The key is hidden, never dimmed, where scenes are not offered.

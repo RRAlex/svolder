@@ -468,6 +468,16 @@ repository. Outside a git checkout the gate runs and says it could not tell.
   the view, the keyboard, the frame tokens, a guest with no row. It lays a crossfeed view over the host model and answers
   the route in the page, so it holds with or without the daemon's route
   (`python3 crossfeed_popup.py chromium|firefox`; `WEB_CHECK_SHOTS=<folder>` writes the pictures).
+- `node/core-tube.mjs`: the Sound popup's Tube tab (`core/popups/tube/`, the tabs of
+  `core/popups/sound/` and the tube lane of `core/computer-actions.js`) on the real core over a
+  jsdom page and a fake host that applies the wire change as the contract says (30 cases).
+  `tube_popup.py` is the same in a browser, in every theme: the menu row, Tube last in the strip,
+  geometry at 1280 and 390 px, the switch, a voicing, Roll and the drive switch as one request each,
+  a real drag and many input events inside one frame as far fewer requests, an arrow key, the tube
+  number typed in its field, the folds keeping their state, the frame tokens, the keyboard, the tab
+  over the daemon's own view and route, a guest with no row. It lays a tube view over the host model
+  and answers the route in the page (`python3 tube_popup.py chromium|firefox`;
+  `WEB_CHECK_SHOTS=<folder>` writes the pictures).
 - `node/core-loudness.mjs`: the Sound popup's Loudness tab (`core/popups/loudness/`, the tabs of `core/popups/sound/` and the
   loudness lane) on the real core over a jsdom page and a fake host (28 cases). `loudness_popup.py` is the same in a browser,
   in every theme: the tab order, geometry at 1280 and 390 px, a real drag of the slider, the keyboard, "Use current volume"
@@ -860,6 +870,11 @@ repository. Outside a git checkout the gate runs and says it could not tell.
 - `nightdrive_shots.py` (`make nightdrive-shots`, Chromium): Night drive's stills on the fake capture's
   music, a desktop at rest, with a bubble held, with the sheet open, with the device out of reach and with no
   capture, and a phone upright and sideways (each on the device's side and the computer's), into `target/web-shots/nightdrive`; no check, only pictures.
+- `voidgarden_readme.py` (`make voidgarden-readme-shots`, Chromium, the stock WebGL2 tier): Void
+  Garden's README candidates, 1600 by 900 with the HUD, dash and panel off, one frame of a seed at a
+  time (`driver.still`) on the fake host's music, into `target/web-shots/voidgarden-readme`;
+  `make voidgarden-readme-pics` (the last step of `make web-shots`) takes the two README pictures
+  from it (`VOIDGARDEN_README_SHOTS='name name'`); no check, only pictures.
 - `node/nightdrive-scene.mjs`: the theme Night drive's scene maths (`themes/nightdrive/`): the camera
   (the nearest row at the bottom, the far rows wider than F6's), the one frequency axis and the 24
   columns the 240 bands go to, the music's levels (the ridge's unit, a column's mean, the bass and the

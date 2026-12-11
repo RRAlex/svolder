@@ -1,0 +1,424 @@
+{
+ "licence_1": "SPDX-FileCopyrightText: 2026 the svolder authors",
+ "licence_2": "SPDX-License-Identifier: GPL-3.0-or-later",
+ "curve_db": [
+  -1.0,
+  4.0
+ ],
+ "imperf_words": "realistic · noise floor off",
+ "load_presets": [
+  {
+   "name": "300 Ω dynamic",
+   "on": false,
+   "word": "300-dynamic"
+  },
+  {
+   "name": "32 Ω dynamic",
+   "on": false,
+   "word": "32-dynamic"
+  },
+  {
+   "name": "Planar",
+   "on": false,
+   "word": "planar"
+  }
+ ],
+ "presets": [
+  {
+   "name": "Modern OTL",
+   "on": true,
+   "word": "modern-otl"
+  },
+  {
+   "name": "Classic OTL",
+   "on": false,
+   "word": "classic-otl"
+  }
+ ],
+ "ranges": {
+  "amount": {
+   "label": "Amount",
+   "max": 30.0,
+   "min": -20.0,
+   "places": "either",
+   "signed": true,
+   "step": 1.0,
+   "unit": "dB",
+   "unit_apart": true,
+   "zero": null
+  },
+  "drift": {
+   "label": "Drift",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "even": {
+   "label": "Even/odd",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "grid": {
+   "label": "Grid memory",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "heat": {
+   "label": "Heat",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "mismatch": {
+   "label": "Mismatch",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "noise": {
+   "label": "Noise floor",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": "off"
+  },
+  "number": {
+   "max": 65535.0,
+   "min": 0.0,
+   "step": 1.0
+  },
+  "peak": {
+   "label": "Peak",
+   "max": 3.0,
+   "min": 1.0,
+   "places": "tenth",
+   "signed": false,
+   "step": 0.1,
+   "unit": "×",
+   "unit_apart": false,
+   "zero": null
+  },
+  "res_hz": {
+   "label": "Resonance",
+   "max": 200.0,
+   "min": 20.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "Hz",
+   "unit_apart": true,
+   "zero": null
+  },
+  "sag": {
+   "label": "Sag",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "warmth": {
+   "label": "Warmth",
+   "max": 100.0,
+   "min": 0.0,
+   "places": "whole",
+   "signed": false,
+   "step": 1.0,
+   "unit": "%",
+   "unit_apart": true,
+   "zero": null
+  },
+  "zload": {
+   "label": "Headphone",
+   "max": 1000.0,
+   "min": 4.0,
+   "places": "either",
+   "signed": false,
+   "step": 1.0,
+   "unit": "Ω",
+   "unit_apart": true,
+   "zero": null
+  },
+  "zout": {
+   "label": "Amp's output",
+   "max": 120.0,
+   "min": 25.0,
+   "places": "either",
+   "signed": false,
+   "step": 1.0,
+   "unit": "Ω",
+   "unit_apart": true,
+   "zero": null
+  }
+ },
+ "tubes": [
+  {
+   "name": "6N1P into 6N6P",
+   "on": true,
+   "word": "0"
+  },
+  {
+   "name": "6922 into 6N6P",
+   "on": false,
+   "word": "1"
+  },
+  {
+   "name": "12AU7 into 6080",
+   "on": false,
+   "word": "2"
+  }
+ ],
+ "tubes_by_voicing": {
+  "hybrid": [
+   {
+    "name": "6SN7",
+    "on": true,
+    "word": "0"
+   },
+   {
+    "name": "6N1P",
+    "on": false,
+    "word": "1"
+   },
+   {
+    "name": "12AU7",
+    "on": false,
+    "word": "2"
+   }
+  ],
+  "otl": [
+   {
+    "name": "6N1P into 6N6P",
+    "on": true,
+    "word": "0"
+   },
+   {
+    "name": "6922 into 6N6P",
+    "on": false,
+    "word": "1"
+   },
+   {
+    "name": "12AU7 into 6080",
+    "on": false,
+    "word": "2"
+   }
+  ],
+  "push-pull": [
+   {
+    "name": "EL34",
+    "on": true,
+    "word": "0"
+   },
+   {
+    "name": "KT88",
+    "on": false,
+    "word": "1"
+   },
+   {
+    "name": "6AS7",
+    "on": false,
+    "word": "2"
+   }
+  ],
+  "set": [
+   {
+    "name": "300B",
+    "on": true,
+    "word": "0"
+   },
+   {
+    "name": "2A3",
+    "on": false,
+    "word": "1"
+   },
+   {
+    "name": "EL34",
+    "on": false,
+    "word": "2"
+   }
+  ]
+ },
+ "value_words": [
+  {
+   "name": "amount",
+   "text": "0 dB",
+   "value": 0.0
+  },
+  {
+   "name": "amount",
+   "text": "0 dB",
+   "value": -0.04
+  },
+  {
+   "name": "amount",
+   "text": "+2.3 dB",
+   "value": 2.25
+  },
+  {
+   "name": "amount",
+   "text": "−2.3 dB",
+   "value": -2.25
+  },
+  {
+   "name": "amount",
+   "text": "+2.5 dB",
+   "value": 2.5
+  },
+  {
+   "name": "amount",
+   "text": "−2.5 dB",
+   "value": -2.5
+  },
+  {
+   "name": "amount",
+   "text": "+3 dB",
+   "value": 3.0
+  },
+  {
+   "name": "even",
+   "text": "0 %",
+   "value": 0.0
+  },
+  {
+   "name": "even",
+   "text": "50 %",
+   "value": 50.0
+  },
+  {
+   "name": "even",
+   "text": "63 %",
+   "value": 62.5
+  },
+  {
+   "name": "zout",
+   "text": "0.1 Ω",
+   "value": 0.1
+  },
+  {
+   "name": "zout",
+   "text": "1 Ω",
+   "value": 1.0
+  },
+  {
+   "name": "zout",
+   "text": "0.4 Ω",
+   "value": 0.35
+  },
+  {
+   "name": "zload",
+   "text": "32 Ω",
+   "value": 32.0
+  },
+  {
+   "name": "zload",
+   "text": "32.5 Ω",
+   "value": 32.5
+  },
+  {
+   "name": "zload",
+   "text": "300 Ω",
+   "value": 300.0
+  },
+  {
+   "name": "res_hz",
+   "text": "70 Hz",
+   "value": 70.4
+  },
+  {
+   "name": "res_hz",
+   "text": "71 Hz",
+   "value": 70.5
+  },
+  {
+   "name": "peak",
+   "text": "1.3×",
+   "value": 1.25
+  },
+  {
+   "name": "peak",
+   "text": "2.0×",
+   "value": 2.0
+  },
+  {
+   "name": "peak",
+   "text": "3.4×",
+   "value": 3.35
+  },
+  {
+   "name": "noise",
+   "text": "off",
+   "value": 0.0
+  },
+  {
+   "name": "noise",
+   "text": "40 %",
+   "value": 40.0
+  },
+  {
+   "name": "grid",
+   "text": "0 %",
+   "value": 0.0
+  },
+  {
+   "name": "grid",
+   "text": "100 %",
+   "value": 100.0
+  }
+ ],
+ "voicings": [
+  {
+   "name": "OTL",
+   "on": true,
+   "word": "otl"
+  },
+  {
+   "name": "Hybrid",
+   "on": false,
+   "word": "hybrid"
+  },
+  {
+   "name": "SET",
+   "on": false,
+   "word": "set"
+  },
+  {
+   "name": "Push-pull",
+   "on": false,
+   "word": "push-pull"
+  }
+ ]
+}

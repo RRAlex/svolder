@@ -11,20 +11,86 @@
 # in each release binary for `cargo audit bin`; it is pinned the same way.
 # The base image is pinned by digest and the build tools by an Ubuntu archive snapshot, so the
 # compiler that builds libdbus is the same on every build; moving either is a deliberate edit.
+# The image built from this file is stored on ghcr.io under a key computed from this file
+# (packaging/build-image.sh key), and a release pulls it instead of building it: the snapshot is
+# read only when the image is built, by the build-image workflow.
 # ca-certificates comes from the live archive first: the snapshot is served over HTTPS.
-# apt retries each fetch five times: the snapshot service answers 503 now and then.
+# The package list and every hash come from the snapshot (only main and universe of the release,
+# -updates and -security pockets, no translations: the five packages and their dependencies are
+# there), but the package files are fetched from the live archive's pool: the snapshot service is
+# slow (tens of kB/s) and answers 5xx now and then, while the live pool serves at full speed and
+# holds every file the snapshot of the same day lists. Each file's size and SHA256 are checked
+# against the snapshot's line, so the image holds the files the snapshot defines (but for
+# ca-certificates and its OpenSSL packages, from the live archive); a file
+# the live pool no longer has, or one that does not match, is fetched from the snapshot instead.
+# apt then installs those files with --no-download. The snapshot's index is fetched in a loop of
+# up to six tries a minute apart (update --error-on=any exits non-zero when any index fetch
+# fails). apt's docker-clean hooks delete the archives after an update or a dpkg run, so the files
+# are fetched after the last update and the install is the only dpkg run.
 # Builds run as the caller's uid, so the toolchain is world-readable and CARGO_HOME is set
 # per run to a writable path.
 FROM ubuntu:26.04@sha256:065aa8626841f16057b78b027b464cd59c4fac36c204c72dcbf48d66f5fa8a96
-ARG RUST_VERSION=1.100.0
-ARG SNAPSHOT=20261002T000000Z
+ARG RUST_VERSION=1.100.1
+ARG SNAPSHOT=20261209T000000Z
 ARG CARGO_ABOUT_VERSION=0.9.2
 ARG CARGO_AUDITABLE_VERSION=0.7.7
-RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries \
- && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
- && apt-get update --snapshot ${SNAPSHOT} \
- && apt-get install -y --no-install-recommends --snapshot ${SNAPSHOT} curl build-essential musl-tools rpm file \
- && rm -rf /var/lib/apt/lists/*
+RUN <<'EOF'
+set -eu
+pkgs="curl build-essential musl-tools rpm file"
+codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+live=$(awk '/^URIs:/ { sub("/$", "", $2); print $2; exit }' /etc/apt/sources.list.d/ubuntu.sources)
+snap=https://snapshot.ubuntu.com/ubuntu/${SNAPSHOT}
+sources() {
+  printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+    "$1" "$codename" "$codename" "$codename" > /etc/apt/sources.list.d/ubuntu.sources
+}
+cp /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources
+printf 'Acquire::Retries "5";\nAcquire::Languages "none";\n' > /etc/apt/apt.conf.d/80-retries
+sources "$live"
+apt-get update
+apt-get install -y --no-install-recommends ca-certificates
+sources "$snap"
+for i in 1 2 3 4 5 6; do
+  apt-get -o Acquire::Retries=10 -o Acquire::Retries::Delay::Maximum=60 update --error-on=any && break
+  [ "$i" -lt 6 ] || exit 1
+  sleep 60
+done
+apt-get -o Acquire::ForceHash=sha256 install --print-uris -y --no-install-recommends $pkgs | grep "^'" > /tmp/printed
+sed -n "s/^'\([^']*\)' \([^ ]*\) \([0-9]*\) SHA256:\([0-9a-f]\{64\}\)\$/\1 \2 \3 \4/p" /tmp/printed > /tmp/uris
+# Every package line apt printed must have parsed, or a file would have no hash to check.
+[ -s /tmp/uris ] && [ "$(wc -l < /tmp/printed)" = "$(wc -l < /tmp/uris)" ] \
+  || { echo "apt-get install --print-uris: a package line has no SHA256" >&2; exit 1; }
+dest=/var/cache/apt/archives
+# apt's own downloader: the image has no curl yet (it is one of the packages), and it checks the
+# SHA256 itself; on a mismatch it keeps the file as .part.FAILED, which is removed with the rest.
+get() {
+  rm -f "$dest/$1.part" "$dest/$1.part.FAILED"
+  /usr/lib/apt/apt-helper -o APT::Sandbox::User=root download-file "$2" "$dest/$1.part" "SHA256:$4" \
+    && [ "$(stat -c %s "$dest/$1.part")" = "$3" ] \
+    || { rm -f "$dest/$1.part" "$dest/$1.part.FAILED"; return 1; }
+}
+live_n=0
+snap_n=0
+while read -r uri file size sha; do
+  if get "$file" "$live/pool/${uri#*/pool/}" "$size" "$sha"; then
+    live_n=$((live_n + 1))
+  else
+    echo "$file: not in the live pool or different, fetching it from the snapshot" >&2
+    for i in 1 2 3 4 5 6; do
+      get "$file" "$uri" "$size" "$sha" && break
+      [ "$i" -lt 6 ] || { echo "$file: not fetched, or not the snapshot's hash" >&2; exit 1; }
+      sleep 30
+    done
+    snap_n=$((snap_n + 1))
+  fi
+  mv "$dest/$file.part" "$dest/$file"
+done < /tmp/uris
+echo "package files: $live_n from the live pool, $snap_n from the snapshot, every one matching the snapshot's size and SHA256"
+apt-get install -y --no-install-recommends --no-download $pkgs
+# The image keeps the base's own apt sources, not the snapshot (the snapshot is for this build only).
+cp /tmp/ubuntu.sources /etc/apt/sources.list.d/ubuntu.sources
+rm -rf /var/lib/apt/lists/* /tmp/printed /tmp/uris /tmp/ubuntu.sources /etc/apt/apt.conf.d/80-retries
+EOF
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
       --default-toolchain ${RUST_VERSION} --target "$(uname -m)-unknown-linux-musl" \

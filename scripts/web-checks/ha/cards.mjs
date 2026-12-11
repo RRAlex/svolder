@@ -716,6 +716,44 @@ test('chain: both exclusive modules on is flagged; commands off writes nothing',
   assert.deepEqual(hass.calls, []);
 });
 
+// The tube module of the chain card
+const TUBE = {
+  'switch.pc_tube': ['on'], 'select.pc_tube_voicing': ['SET', { options: ['OTL', 'Hybrid', 'SET', 'Push-pull'] }],
+  'number.pc_tube_amount': ['6', { min: -20, max: 30, step: 1 }],
+};
+const TUBE_CFG = {
+  name: 'pc',
+  entities: { ...CHAIN_CFG.entities, tube: 'switch.pc_tube', tube_voicing: 'select.pc_tube_voicing', tube_amount: 'number.pc_tube_amount' },
+};
+
+test('chain: the tube is a fifth module with its switch, voicing and amount, each one write', () => {
+  const hass = mock({ ...CHAIN, ...TUBE });
+  const el = mount('svolder-chain-card', TUBE_CFG, hass);
+  const mods = $$(el, '.mod');
+  assert.equal(mods.length, 5);
+  assert.equal(mods[4].querySelector('.no').textContent + mods[4].querySelector('.nm').textContent, '5Tube');
+  assert.ok(mods[4].classList.contains('on'));
+  assert.match(text(el, '[data-mod="5"] .val'), /Amount 6 dB/);
+  click($(el, '[data-sw="5"]'));
+  const sel = $(el, '[data-sel=tube]');
+  sel.value = 'Push-pull';
+  sel.dispatchEvent(new window.Event('change', { bubbles: true }));
+  const range = $(el, '[data-mod="5"] input[type=range]');
+  ptr(range, 'pointerdown');
+  range.value = '12';
+  range.dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.match(text(el, '[data-mod="5"] .val'), /Amount 12 dB/);
+  range.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.deepEqual(hass.calls, [
+    ['switch', 'turn_off', { entity_id: 'switch.pc_tube' }],
+    ['select', 'select_option', { entity_id: 'select.pc_tube_voicing', option: 'Push-pull' }],
+    ['number', 'set_value', { entity_id: 'number.pc_tube_amount', value: 12 }],
+  ]);
+  const ro = mount('svolder-chain-card', roCfg(TUBE_CFG), mock(readOnly({ ...CHAIN, ...TUBE })));
+  assert.equal($$(ro, '[data-mod="5"] input, [data-mod="5"] select').length, 0);
+  assert.match(text(ro, '[data-mod="5"]'), /SET/);
+});
+
 // ---- the scenes card ----
 const SCENES = {
   scenes: [

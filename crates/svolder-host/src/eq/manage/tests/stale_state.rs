@@ -57,6 +57,7 @@ async fn an_apply_keeps_the_held_bypass() {
         loudness: true,
         crossfeed: false,
         speakers: false,
+        tube: false,
     };
     state.bypass = Some(held);
     state

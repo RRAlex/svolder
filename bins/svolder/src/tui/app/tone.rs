@@ -47,6 +47,8 @@ pub enum ToneRow {
     Strip(super::Stage),
     /// The one row of the Bypass panel.
     Bypass,
+    /// A row of the computer's Tube panel.
+    Tube(super::TubeRow),
 }
 
 impl App {
@@ -147,6 +149,7 @@ impl App {
             }
             stops.extend(self.ld_stops().into_iter().map(ToneRow::Ld));
             stops.extend(self.xf_stops().into_iter().map(ToneRow::Crossfeed));
+            stops.extend(self.tube_stops().into_iter().map(ToneRow::Tube));
             let at = stops.iter().position(|r| *r == self.tone.row).unwrap_or(0);
             let from = self.cursor_id();
             self.tone.xf_line = None;
@@ -166,7 +169,8 @@ impl App {
             | ToneRow::Crossfeed(_)
             | ToneRow::Ld(_)
             | ToneRow::Strip(_)
-            | ToneRow::Bypass => 2 + self.tone.band,
+            | ToneRow::Bypass
+            | ToneRow::Tube(_) => 2 + self.tone.band,
         };
         match stepped(at, delta, 2 + self.bands()) {
             0 => self.tone.row = ToneRow::Mode,
@@ -191,7 +195,8 @@ impl App {
             | ToneRow::Crossfeed(_)
             | ToneRow::Ld(_)
             | ToneRow::Strip(_)
-            | ToneRow::Bypass => {}
+            | ToneRow::Bypass
+            | ToneRow::Tube(_) => {}
         }
     }
 
@@ -209,7 +214,9 @@ impl App {
                 ToneRow::Point(at) => self.nudge_point_gain(at, dir),
                 ToneRow::Crossfeed(row) => self.xf_arrow(row, dir),
                 ToneRow::Ld(row) => self.ld_arrow(row, dir),
-                ToneRow::Target | ToneRow::Strip(_) | ToneRow::Bypass => Vec::new(),
+                ToneRow::Target | ToneRow::Strip(_) | ToneRow::Bypass | ToneRow::Tube(_) => {
+                    Vec::new()
+                }
                 _ => self.step_computer_mode(dir),
             };
         }
@@ -221,7 +228,8 @@ impl App {
             | ToneRow::Crossfeed(_)
             | ToneRow::Ld(_)
             | ToneRow::Strip(_)
-            | ToneRow::Bypass => Vec::new(),
+            | ToneRow::Bypass
+            | ToneRow::Tube(_) => Vec::new(),
             ToneRow::Mode => self.step_mode(mode_id, dir),
             ToneRow::Loudness => {
                 let target = self.loudness_target(dir);

@@ -6,6 +6,7 @@ use svolder_host::eq::BypassView;
 use svolder_ipc::HostEqOp;
 
 use super::*;
+use crate::tui::app::TubeRow;
 use crate::tui::test_support::{app_showing, computer_eq_stages, press};
 
 /// An app on the tone screen's computer side with every stage served, the keys on the header.
@@ -29,7 +30,7 @@ fn op(intents: &[Intent]) -> HostEqOp {
 fn tab_walks_the_header_and_every_stage_and_round() {
     let mut app = stages_app(Space::Speakers);
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&mut app, KeyCode::Tab);
         seen.push(app.tone.row);
     }
@@ -39,6 +40,7 @@ fn tab_walks_the_header_and_every_stage_and_round() {
             ToneRow::Point(0),
             ToneRow::Ld(Ld::On),
             ToneRow::Crossfeed(Xf::Space),
+            ToneRow::Tube(TubeRow::On),
             ToneRow::Bypass,
             ToneRow::Mode,
         ]
@@ -58,7 +60,7 @@ fn the_strip_has_a_stop_per_stage_that_the_arrows_walk_without_wrapping() {
         "the first stop stays"
     );
     let mut seen = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         press(&mut app, KeyCode::Right);
         seen.push(app.tone.row);
     }
@@ -67,6 +69,7 @@ fn the_strip_has_a_stop_per_stage_that_the_arrows_walk_without_wrapping() {
         [
             ToneRow::Strip(Stage::Loudness),
             ToneRow::Strip(Stage::Space),
+            ToneRow::Strip(Stage::Tube),
             ToneRow::Strip(Stage::Bypass),
             ToneRow::Strip(Stage::Bypass),
         ]

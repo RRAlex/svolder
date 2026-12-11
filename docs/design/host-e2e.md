@@ -39,13 +39,14 @@ port) and `scripts/host-e2e/analyse.py` drives it over the socket:
   RMS reads -18 dB (within 0.3 dB) in the RMS byte, a 0 dBFS square gives peak byte 255 in every
   frame, and a sine and a square at -0.1 dBFS stay at 254 or less. The pieces are
   `scripts/host-e2e/vu.py` and its self-check, `python3 -I scripts/host-e2e/vu_selftest.py` (no
-  make target);
+  make target); the tube phase's burst measure, `burst.py`, has its own self-check,
+  `burst_selftest.py`, which `run.sh` runs first;
 - the computer loudness, phases L1 to L6 below (after the V phases);
 - scenes, phases SC1 to SC3 below (after phase R);
 - the volume and mute with `wpctl`, and the daemon ending with its chain.
 
-It runs phase B (below, with phase C's check of svolder's words on the same rows) first, then the
-phases above, and prints `host-e2e: PASS` as its last line, so a PASS
+It runs the tube plugin's sandboxed load (T0, below) first, then phase B (below, with phase C's check of
+svolder's words on the same rows), then the tube phases T1 to T5 (below), then the phases above, and prints `host-e2e: PASS` as its last line, so a PASS
 means every phase passed; it fails on a process it started that is still there.
 
 ## Phase P0: an identity config with the curve live
@@ -275,3 +276,78 @@ the metadata writes are the script's, on the private instance.
 
 `make host-e2e-bits` builds `target/debug/svolder` first; the script refuses (exit 2) without it. What phase C does not
 prove: the ALSA lines (`no plug`, the card's `hw_params`): the private instance has no card.
+
+## The tube phases (T0 to T5)
+
+The tube stage is a LADSPA node last in the chain (`tube-stage-chain.md`). Its checks need a real PipeWire to load the
+plugin, so they run here. T0 is `scripts/host-e2e/tube-load.sh` (also `make tube-load`); T1 to T5 are
+`scripts/host-e2e/tube.py`, which starts its own `svolderd` on the run's private PipeWire (child manager, no
+`systemctl`), drives the stage through `svolder host tube` (`SVOLDER_NO_START=1`, the daemon's socket, a fake transport
+elsewhere) and records the null sink's monitor as float32. `HOST_E2E_ONLY=T make host-e2e` runs T1 to T5 alone (a
+dev run: exit 3, no PASS line).
+
+- **The oracle** is `crates/svolder-host/examples/tube_expect.rs`: the DSP crate's `Stage` run offline on the run's own
+  input at the run's rate, with the settings the daemon's view holds (`settings`) and the input offset the chain's own
+  node holds (`tube:offset`, read back from `pw-dump`). The oracle's stage starts cold, so a comparison allows for the
+  history a playing stage has: T2 compares harmonics within 0.5 dB, never bits.
+- **T0, the sandbox.** A transient `systemd-run --user` unit (`svolder-tube-load-<pid>`, the properties svolder's own
+  unit sets, an environment naming only the private PipeWire) loads the plugin by absolute path; a noise burst
+  through a chain of only the tube node, `on` 0, is the input delayed by L bit for bit, measured against a control chain
+  of builtin copy nodes. A busy machine can leave a hole in a capture (a client that was late): the sines have no exact
+  zero sample, so a zero inside the expected span is a hole, and only a hole or a short capture makes the pair of runs
+  again (up to five times, each said in the PASS line); any other difference fails at once.
+- **T1, off is exact.** The stage loaded and off, nothing else in the chain: a noise burst on top of a stream of silence
+  (which sums to exactly the burst) comes out as the input times the chain's preamp `Mult` (the reserve, a float32
+  product), L samples late. L is read from the view (`latency`) and must equal the oracle stage's and the process latency
+  PipeWire reports for the chain's node; where the burst starts is fixed by a control chain (the crossfeed at 0 percent,
+  every stage a bypass, no node, whose capture is the noise by its correlation, over 0.95) under a graph period forced
+  to 256 samples: the two chains' starts differ by whole periods plus L. Only a capture that shows a fault of its own
+  (a hole, as in T0, frames dropped at a whole number of periods, a short capture) is made again, up to three times,
+  with the evidence in the phase's line; any other mismatch fails at once.
+- **T2, on.** One at a time, each voicing at Amount 0 with noise and drift at 0 (the imperfections the oracle cannot
+  seed alike), a 997 Hz tone at -12 dBFS (periodic over one second, so a second of any window is coherent): H2 to H5
+  in dBc match the oracle's within 0.5 dB on both channels. A component the oracle puts under -120 dBFS (Hybrid's
+  H3 to H5 sit near -130) is held under -110 dBFS instead. All 23 controls the node holds are compared with the
+  ones the oracle ran with, and the node's `offset` with the reserve the view names. Each capture
+  starts 5.2 s after the switch-on (a structural change settles in about 150 ms, on and off in 24
+  ms) and the oracle's window is taken at the same time after its own start. A capture with a hole
+  (64 or more exact zeros, which the tone has none of, after the channel's first sound and from
+  0.8 s into the capture) is made again, up to three times, with the hole in the phase's line;
+  a retry turns the stage off, then on, and waits as the first try does, so its window matches
+  the oracle's. A hole in all three fails the phase.
+- **T3, a broken plugin.** `SVOLDER_TUBE_PLUGIN` names a file that is not a shared object. From a state of its own,
+  with the EQ on (a cut at the tone) the first switch-on falls back: `svolder host tube on` exits non-zero, the chain runs
+  without a node, the stage is off and not loaded, the view's `note` names the failure and that the chain was started
+  without the node, and the EQ still plays at the level the model gives. It runs twice: with the child manager, and
+  under the systemd manager, where `SVOLDER_SYSTEMCTL` set to `scripts/host-e2e/systemctl-shim.sh` maps the daemon's unit
+  (`svolder-host-eq.service`, which has no `Environment=` and binds to the user's own `pipewire.service`) onto one
+  transient unit of the user manager, `svolder-e2e-eq-<pid>.service`, run by `systemd-run --user` with the unit's sandbox
+  properties and an environment naming only the private PipeWire. The shim refuses every other unit, does nothing for
+  `enable`, `disable` and `daemon-reload`, and the phase stops and resets the unit by its exact name on every exit and
+  checks it is gone. A real `pipewire` that cannot load the plugin dies a moment after a good first status, so the run
+  shows the fallback under real systemd semantics (`Restart=on-failure`, the start limit, a new main process).
+- **T4, a knob stream.** 200 `svolder host tube set amount=<dB>` calls, one every 50 ms for 10 s, while the stage plays:
+  no `xrun` line in the private PipeWire's log, which is raised to level 3 for the stream (the run's level, 2, never
+  writes one), no near-zero run over 1 ms in the capture, the same chain node and process before and after, at least three
+  distinct amounts at the node while the stream runs (sampled every 1.8 s), the last amount at the node, and the peak
+  never over the input's.
+- **T5, a rate change.** With the stage on (Set, Amount 4), `clock.force-rate 44100`: the stage comes back off (H2 of the tone
+  from -35 dBc to under -90 dBc: the node itself is told off, as it keeps the controls it was given across a rate
+  change) with the settings as they were, the plugin file under `$XDG_STATE_HOME/svolder/plugins/` still there, the node still
+  in the graph with `on` 0, and no sample over the input's peak through the change. A burst under
+  the tone's own peak is looked for with `burst.py`: in each 2.5 ms window the tone and its
+  harmonics H2 to H5 are fitted out (the stage's own colour, on before the change, is fitted out
+  with them) and what is left must stay under -34 dBc of the tone on both channels (windows next to a
+  dropout are skipped; the dropout's own length is bounded instead: no near-zero run over 100 ms
+  in the recording). Then at 768 kHz (a graph rate the
+  stage does not run at) the loaded node passes a noise burst, played and recorded at 768 kHz, through bit for bit:
+  the input times the preamp, with the node in the graph, no delay (the process latency PipeWire reports for the chain's
+  node is 0, as the view's) (graph periods of 8192 frames, as a busy machine starves a 768 kHz graph with short ones).
+  After the rate change the node's own `on` is read back as 0. A capture with a fault of its own is made again as in T1;
+  the stage-on capture, and the change recording (its stage-on head and its last second), are made
+  again, up to three times, when they hold a hole as in T2 (the change is redone from 48 kHz with the stage on).
+- **Proofs that a phase can fail.** `HOST_E2E_TUBE_PLUGIN=<file>` makes the daemon load that plugin for the whole of
+  T1 to T5 (a proof, never set otherwise): a plugin whose off path flips one bit per 16 samples, whose `on` is ignored, that
+  does not load above 384 kHz or that stalls when `amount` changes turns T1, T2, T5 and T4 red (`scripts/host-e2e/fault-shim.c`
+  builds such plugins around the real one, among them a fault that every second capture shows and a hole in one). T3 goes
+  red when the daemon's fallback to a chain without the node is removed; T0 when `TUBE_LOAD_LATENCY=5` tells it the wrong L.

@@ -464,3 +464,288 @@ impl Drop for Proxy {
         self.task.abort();
     }
 }
+
+/// One MQTT packet read off a connection: its first byte (type and flags) and its body.
+async fn read_packet(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+    use tokio::io::AsyncReadExt;
+    let first = stream.read_u8().await.expect("a packet");
+    let mut length = 0usize;
+    let mut shift = 0;
+    loop {
+        let byte = stream.read_u8().await.expect("a length byte");
+        length |= usize::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            break;
+        }
+        shift += 7;
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.expect("a packet body");
+    (first, body)
+}
+
+/// What a bare-socket broker reads off the client.
+const CONNECT: u8 = 0x10;
+const SUBSCRIBE: u8 = 0x82;
+const DISCONNECT: u8 = 0xe0;
+
+/// [`read_packet`], failing in words when the client sends nothing within [`STEP`].
+async fn read_step(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+    tokio::time::timeout(STEP, read_packet(stream))
+        .await
+        .unwrap_or_else(|_| panic!("the client sent no packet within {STEP:?}"))
+}
+
+/// A bare-socket broker: accepts the client's connection and answers its connect, and leaves
+/// every other answer to the case.
+async fn bare_accept(listener: &TcpListener) -> TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let (mut stream, _) = tokio::time::timeout(STEP, listener.accept())
+        .await
+        .expect("the client connects")
+        .expect("accepted");
+    let (kind, _) = read_step(&mut stream).await;
+    assert_eq!(kind, CONNECT);
+    stream
+        .write_all(&[0x20, 0x02, 0x00, 0x00])
+        .await
+        .expect("a connack");
+    stream
+}
+
+/// Answer the subscription whose packet body is `body` with `code` (1 granted, 0x80 refused).
+async fn bare_suback(stream: &mut TcpStream, body: &[u8], code: u8) {
+    use tokio::io::AsyncWriteExt;
+    stream
+        .write_all(&[0x90, 0x03, body[0], body[1], code])
+        .await
+        .expect("a suback");
+}
+
+/// The next `count` messages the client publishes, as (topic, payload), each acknowledged.
+async fn bare_published(stream: &mut TcpStream, count: usize) -> Vec<(String, String)> {
+    use tokio::io::AsyncWriteExt;
+    let mut published = Vec::new();
+    while published.len() < count {
+        let (kind, body) = tokio::time::timeout(STEP, read_packet(stream))
+            .await
+            .expect("the retained topics follow the answer");
+        if kind & 0xf0 == 0x30 {
+            let topic_len = usize::from(body[0]) << 8 | usize::from(body[1]);
+            let topic = String::from_utf8_lossy(&body[2..2 + topic_len]).into_owned();
+            let at = if kind & 0x06 == 0 {
+                2 + topic_len
+            } else {
+                stream
+                    .write_all(&[0x40, 0x02, body[2 + topic_len], body[3 + topic_len]])
+                    .await
+                    .expect("a puback");
+                4 + topic_len
+            };
+            published.push((topic, String::from_utf8_lossy(&body[at..]).into_owned()));
+        }
+    }
+    published
+}
+
+/// A connect asks for its subscriptions first and announces nothing until the broker has
+/// answered them: what a controller sees announced is something its commands can reach. The
+/// broker here is a bare socket that holds back its answer to the subscription, and the
+/// client is not connected until the retained set is out.
+#[tokio::test]
+async fn a_connect_announces_only_after_the_subscriptions_are_answered() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, mut events) = Client::start(settings(port));
+    client.announce("homeassistant/sensor/svolder_U/volume/config", "{}");
+    client.retain("svolder/U/state", "{\"volume\":-20.0}");
+    client.subscribe("svolder/U/+/set");
+
+    let mut stream = bare_accept(&listener).await;
+    let (kind, body) = tokio::time::timeout(STEP, read_packet(&mut stream))
+        .await
+        .expect("the client subscribes");
+    assert_eq!(
+        kind, SUBSCRIBE,
+        "the first thing sent after the connack is a subscription"
+    );
+    let early = tokio::time::timeout(Duration::from_millis(500), read_packet(&mut stream)).await;
+    assert!(
+        early.is_err(),
+        "a packet went out before the subscription was answered: {early:?}"
+    );
+    assert!(
+        matches!(client.link(), Link::Connecting { .. }),
+        "not connected before the retained set is out: {:?}",
+        client.link()
+    );
+
+    bare_suback(&mut stream, &body, 1).await;
+    let published: Vec<String> = bare_published(&mut stream, 3)
+        .await
+        .into_iter()
+        .map(|(topic, _)| topic)
+        .collect();
+    assert_eq!(
+        published,
+        [
+            AVAILABILITY,
+            "homeassistant/sensor/svolder_U/volume/config",
+            "svolder/U/state"
+        ]
+    );
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(Duration::from_millis(100)).await;
+}
+
+/// A refused answer (0x80) releases the retained set too, and is reported with its filter.
+#[tokio::test]
+async fn a_refused_subscription_still_lets_the_announcements_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, mut events) = Client::start(settings(port));
+    client.retain("svolder/U/state", "{}");
+    client.subscribe("svolder/U/+/set");
+
+    let mut stream = bare_accept(&listener).await;
+    let (_, body) = read_step(&mut stream).await;
+    bare_suback(&mut stream, &body, 0x80).await;
+    let refused = next_event(&mut events, |e| matches!(e, ClientEvent::Refused { .. })).await;
+    assert_eq!(
+        refused,
+        ClientEvent::Refused {
+            filter: Some("svolder/U/+/set".to_string())
+        }
+    );
+    let published = bare_published(&mut stream, 2).await;
+    assert_eq!(published[0].0, AVAILABILITY);
+    assert_eq!(published[1].0, "svolder/U/state");
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    client.stop(Duration::from_millis(100)).await;
+}
+
+/// A broker that never answers a subscription holds the retained set only for the wait: each
+/// unanswered filter is reported as unanswered, and everything goes out. The wait is shortened
+/// here; the broker is a bare socket that reads the subscription and says nothing.
+#[tokio::test]
+async fn a_subscription_that_is_never_answered_gives_up_after_the_wait() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, mut events) = Client::start_waiting(settings(port), Duration::from_millis(200));
+    client.retain("svolder/U/state", "{}");
+    client.subscribe("svolder/U/+/set");
+
+    let mut stream = bare_accept(&listener).await;
+    let (kind, _) = read_step(&mut stream).await;
+    assert_eq!(kind, SUBSCRIBE);
+    let unanswered = next_event(&mut events, |e| matches!(e, ClientEvent::Unanswered { .. })).await;
+    assert_eq!(
+        unanswered,
+        ClientEvent::Unanswered {
+            filter: "svolder/U/+/set".to_string()
+        }
+    );
+    let published = bare_published(&mut stream, 2).await;
+    assert_eq!(published[0].0, AVAILABILITY);
+    assert_eq!(published[1].0, "svolder/U/state");
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(Duration::from_millis(100)).await;
+}
+
+/// A stop while the broker has not answered the subscriptions still puts out everything the
+/// client holds, then `offline`, then disconnects: nothing asked for before the stop is lost.
+#[tokio::test]
+async fn a_stop_before_the_answer_still_puts_out_what_is_held() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, mut events) = Client::start(settings(port));
+    client.announce("homeassistant/sensor/svolder_U/volume/config", "{}");
+    client.retain("svolder/U/state", "{}");
+    client.subscribe("svolder/U/+/set");
+
+    let mut stream = bare_accept(&listener).await;
+    let (kind, _) = read_step(&mut stream).await;
+    assert_eq!(kind, SUBSCRIBE);
+    let stopped = tokio::spawn(client.stop(Duration::from_secs(5)));
+    let mut published = Vec::new();
+    loop {
+        let (kind, body) = tokio::time::timeout(STEP, read_packet(&mut stream))
+            .await
+            .expect("the stop goes out");
+        if kind == DISCONNECT {
+            break;
+        }
+        if kind & 0xf0 == 0x30 {
+            let topic_len = usize::from(body[0]) << 8 | usize::from(body[1]);
+            published.push(String::from_utf8_lossy(&body[2..2 + topic_len]).into_owned());
+        }
+    }
+    assert_eq!(
+        published,
+        [
+            "homeassistant/sensor/svolder_U/volume/config",
+            "svolder/U/state",
+            AVAILABILITY
+        ]
+    );
+    drop(stream);
+    stopped.await.expect("the stop ends");
+    assert!(
+        !events_have_connected(&mut events),
+        "never connected: the subscription was not answered"
+    );
+}
+
+/// Whether a `Connected` is among the events already delivered.
+fn events_have_connected(events: &mut mpsc::UnboundedReceiver<ClientEvent>) -> bool {
+    let mut seen = false;
+    while let Ok(event) = events.try_recv() {
+        seen |= event == ClientEvent::Connected;
+    }
+    seen
+}
+
+/// What is asked for while a later subscription is unanswered goes out once the answer comes,
+/// one message per topic, the last asked: a retain then a clear is a clear, a clear then a
+/// retain is the retain.
+#[tokio::test]
+async fn what_is_asked_for_while_held_goes_out_once_with_the_last_word() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, mut events) = Client::start(settings(port));
+    client.subscribe("svolder/U/+/set");
+
+    let mut stream = bare_accept(&listener).await;
+    let (_, body) = read_step(&mut stream).await;
+    bare_suback(&mut stream, &body, 1).await;
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    let online = bare_published(&mut stream, 1).await;
+    assert_eq!(online[0].0, AVAILABILITY);
+
+    client.subscribe("svolder/U/+/get");
+    let (kind, body) = tokio::time::timeout(STEP, read_packet(&mut stream))
+        .await
+        .expect("the second subscription goes out");
+    assert_eq!(kind, SUBSCRIBE);
+    client.retain("svolder/U/a", "1");
+    client.clear("svolder/U/a");
+    client.clear("svolder/U/b");
+    client.retain("svolder/U/b", "2");
+    let early = tokio::time::timeout(Duration::from_millis(300), read_packet(&mut stream)).await;
+    assert!(early.is_err(), "held until the answer: {early:?}");
+
+    bare_suback(&mut stream, &body, 1).await;
+    let published = bare_published(&mut stream, 2).await;
+    assert_eq!(
+        published,
+        [
+            ("svolder/U/b".to_string(), "2".to_string()),
+            ("svolder/U/a".to_string(), String::new()),
+        ]
+    );
+    let extra = tokio::time::timeout(Duration::from_millis(300), read_packet(&mut stream)).await;
+    assert!(extra.is_err(), "one message per topic: {extra:?}");
+    client.stop(Duration::from_millis(100)).await;
+}

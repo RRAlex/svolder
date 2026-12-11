@@ -468,21 +468,23 @@ sentence says why (`computer controls unavailable: no pw-cli on this computer`) 
 place and the device's side stays.
 
 On the computer side, Ember and Paper show the chain under the mode: each stage with its level (EQ
-in dB, Loudness in %, Space with its kind and dB) and the total in the daemon's words, such as
-`plays −14.8 dB in all`. A stage word opens the Sound popup at its tab. `Bypass` turns every stage
+in dB, Loudness in %, Space with its kind and dB, and Tube in dB while the chain holds the stage,
+on or off) and the total in the daemon's words, such as `plays −14.8 dB in all`. A stage word opens
+the Sound popup at its tab (the Tube word at the Tube tab). `Bypass` turns every stage
 off at once and, pressed again, brings back the ones that were on; it is dim while nothing plays (a
 tap then shows the daemon's reason) and for a guest.
 
 Signal and Night drive show the same on the computer side. Signal: under the mode chips a strip
-names each stage with its level and ends with the total (`plays −14.8 dB in all`); a stage word
-opens the Sound popup at its tab, and the `Bypass` chip beside Off and EQ turns every stage off and
-back as they were, dim while nothing plays. Night drive: the EQ line after the preset reads `SPACE
-−7.0 · −14.8 dB`, and a `BYPASS` key in the dash sits beside the EQ key (on an upright phone on the
-second row). The EQ line's stage words (EQ, SPACE) open the Sound popup at their tab for a writer
-with a mouse or the keyboard (plain text for a guest; under a finger the line stays click-through,
-and the popup is reached from the menu's `Sound…` row); while the chain is a pass-through the line
-shows the daemon's words in place of the total. The Bypass chip and key are dim while nothing plays;
-a writer's tap still goes to the daemon, and its words show.
+names each stage with its level, the Tube stop among them while the chain holds it, and ends with
+the total (`plays −14.8 dB in all`); a stage word opens the Sound popup at its tab, and the `Bypass`
+chip beside Off and EQ turns every stage off and back as they were, dim while nothing plays. Night
+drive: the EQ line after the preset reads `SPACE −7.0 · −14.8 dB` (`TUBE −4.5` joins it while the
+chain holds the tube stage), and a `BYPASS` key in the dash sits beside the EQ key (on an upright
+phone on the second row). The EQ line's stage words (EQ, SPACE, TUBE) open the Sound popup at their
+tab for a writer with a mouse or the keyboard (plain text for a guest; under a finger the line stays
+click-through, and the popup is reached from the menu's `Sound…` row); while the chain is a
+pass-through the line shows the daemon's words in place of the total. The Bypass chip and key are
+dim while nothing plays; a writer's tap still goes to the daemon, and its words show.
 
 On the computer side the mode reads `Off | EQ` (no Loudness). The curve is the points, up to 16:
 drag one for its frequency and gain while the sound changes with no gap, turn the wheel or pinch two
@@ -680,12 +682,12 @@ knows, kept current as devices come and go. It stays open while you look around 
 
 **Sound** is the menu's *Sound…* row, in every theme, between *Devices…* and *Help…*, for whoever
 may change things (a guest and a page with `[web] writes` off do not have it). One popup with up to
-four tabs under its title, **EQ library**, **Loudness**, **Crossfeed** and **Virtual speakers** (the
-order of the filter chain; Loudness only while the daemon offers it, with a dot on its tab while it
-is on); the tab you leave is kept open behind the other. The EQ library tab is about the side the
-page shows: its title says which (`EQ library · Kara`, `EQ library · This computer`), and it closes
-when another device is shown. Its three pages are a row of pills under the tabs, shown only on that
-tab:
+five tabs under its title, **EQ library**, **Loudness**, **Crossfeed**, **Virtual speakers** and
+**Tube** (the order of the filter chain; Loudness and Tube only while the daemon offers them, with a
+dot on the tab while the stage is on); the tab you leave is kept open behind the other. The EQ
+library tab is about the side the page shows: its title says which (`EQ library · Kara`,
+`EQ library · This computer`), and it closes when another device is shown. Its three pages are a row
+of pills under the tabs, shown only on that tab:
 
 - **AutoEq** searches AutoEq's index (through the daemon: the page never reaches the internet). Type
   a headphone's name (at most 60 characters); the search is sent after a short pause, or at once on
@@ -796,14 +798,49 @@ Every word, number and picture is the daemon's (`eq.speakers`): `timing` is `{ar
 right: [{ms, db}], tail: {times_ms, left, right} | null}, decay: {times_ms, low, mid, high,
 end_ms}}`, absent from a daemon without it.
 
-**Scenes** is the menu's *Scenes…* row, in every theme, after *Sound…*, for whoever may change things
-(a guest and a page with `[web] writes` off have no row, and the page gets no scenes at all). A
-scene is the sound of the computer and of each device that was connected when it was saved, kept
-under a name: the computer's EQ, loudness, crossfeed and virtual speakers, and each device's tone
-control and plain settings (input, phase, NOS, balance and the like). A recall puts them all back
-at once. No volume, gain, mute or power is saved or recalled, and the popup says so under the save
-field; a changed input can still change what you hear. The popup has no side list and no keys of
-its own, and stays open when another device is shown.
+**The Tube tab** sets [the computer's tube stage](eq.md#tube-stage) and needs the daemon to offer it
+(otherwise the tab says `The tube stage is not offered here.`, and with the computer's sound off,
+that there is no tube stage to set). The header has the on/off switch; under it, in order:
+
+- a note when the stage turned itself off or could not load, and one line that says the reserve
+  once: the whole chain plays that many dB lower while the stage is set up, on or off, so its peaks
+  never clip and on and off compare at one level;
+- **Voicing** (OTL, Hybrid, SET, Push-pull) and **Preset** (Modern OTL, Classic OTL; a rolled tube
+  is still the preset, the other voicings read `Stock` at their stock knobs, `Custom` once a knob
+  moved) as two menus, then **Tubes** (the three tubes the voicing offers) and **This tube**,
+  a **Tube number** field (0 to 65535, shown as `1`) with **Roll a new one**: type a number and
+  press `Enter` or leave the field to play that tube again; `Esc` in a field holding an edit puts
+  the shown number back (otherwise it closes the popup as everywhere); a number that is not a whole
+  number from 0 to 65535 is refused with that range; a roll or another front's change redraws the
+  field unless an edit is in it (off, it is dimmed and still sets);
+- sliders for **Amount** (with *cleaner*, *as measured* and *exaggerated* under it, and a small
+  **Drive follows volume** switch), **Even/odd**, **Warmth** and **Sag**, and **Back to stock
+  values** for the voicing's own knobs;
+- two folds, closed at first: **Headphone load** (its summary names the headphone, the amp's output
+  and the bloom in dB, the level change between the load's peak impedance and its rating) with the
+  load's curve, drawn from the daemon's own response, the load presets, the amp's output
+  impedance, the headphone's impedance, its resonance and its peak; and **Imperfections** (grid
+  memory, heat, mismatch, drift and the noise floor, each from 0 to 100 % of what a real amp of the
+  kind does).
+
+A slider sends at most one request for each animation frame while it is dragged, the newest value
+winning, and one at its end. The raw constants (sag times, grid recovery, heat time, bias offset)
+stay in the command line and the state file. Every word, range and figure comes from the daemon's
+view (`eq.tube`: the voicing, the choices, `values` and `ranges` by the stage's own names (each
+range with its label, unit and how a value is written, from the same table the terminal and the tool
+descriptions read), `bloom_db`, `curve` and `curve_db` (its vertical range), `preset_name`,
+`reserve_db` (what the stage takes now, 0 until the chain holds it), `reserve_note_db` (the reserve
+while it is set up, for the note) and `note`); the page shows the numbers the daemon holds after
+each change.
+
+**Scenes** is the menu's *Scenes…* row, in every theme, after *Sound…*, for whoever may change
+things (a guest and a page with `[web] writes` off have no row, and the page gets no scenes at all).
+A scene is the sound of the computer and of each device that was connected when it was saved, kept
+under a name: the computer's EQ, loudness, crossfeed, virtual speakers and tube, and each device's
+tone control and plain settings (input, phase, NOS, balance and the like). A recall puts them all
+back at once. No volume, gain, mute or power is saved or recalled, and the popup says so under the
+save field; a changed input can still change what you hear. The popup has no side list and no keys
+of its own, and stays open when another device is shown.
 
 The popup lists one scene a row: the name, a lamp and `On now` on the scene that is on, and the
 parts as chips (`computer`, then each device by the name it has now; a device that is away is a
@@ -1466,9 +1503,9 @@ not fetched and no set chosen are each a `409` in the daemon's words. The view i
 back exactly those. On with nothing playing is a `409` in the daemon's words, as is a restore the
 daemon cannot make (the bypass then stays on); a body that is not `{"on": true|false}` is a `422`.
 `api/v1/host` carries the bypass under the computer's `eq` as `bypass` (`on`, and `held` with `eq`,
-`loudness`, `crossfeed` and `speakers`) and the chain's levels as `levels` (`eq_db`, `space_db`,
-`total_db`, `climb_to_db`, `passthrough`, `untouched` and `words`); a host that has none sends
-`null`.
+`loudness`, `crossfeed`, `speakers` and `tube`) and the chain's levels as `levels` (`eq_db`,
+`space_db`, `tube_db` (the tube stage's level, 0 until the chain holds it), `total_db`,
+`climb_to_db`, `passthrough`, `untouched` and `words`); a host that has none sends `null`.
 
 `POST api/v1/host/loudness` is a write like the others (it needs `writes` and a signed-in visitor)
 and changes the computer's loudness:
@@ -1491,6 +1528,16 @@ under the computer's `eq` as `crossfeed`: `on`, `model`, `preset`, `edited_from`
 `amount_db`, `feed_db`, `crossover_hz`, `delay_ms`, `delay_floor_ms`, `delay_settable`, `delay_own`,
 `output`, `note`, `off_reason`, `unavailable`, `curve` (`hz`, `same_db` and `other_db`, 61 points
 each) and `models` (every model's words, presets and ranges).
+
+`POST api/v1/host/tube` is a write like the others (it needs `writes` and a signed-in visitor) and
+changes the computer's tube stage by one thing at a time, as the stage's own change is spelled:
+`{"kind": "on"}`, `off`, `roll`, `reset`, `{"kind": "voicing", "word": "set"}`,
+`{"kind": "preset", "word": "modern-otl"}`, `{"kind": "knobs", "values": {"amount": 6}}` (the
+stage's knob names), `{"kind": "tube_type", "word": "6922"}`, `{"kind": "number", "n": 4242}` and
+`{"kind": "drive_follows_volume", "on": true}`. A word that names nothing, a knob that is none and a
+number outside its range (a `zout` outside its voicing's) are each a `409` in the daemon's words and
+change nothing; a body that is no change is a `400`. `api/v1/host` carries the stage under the
+computer's `eq` as `tube`.
 
 **The routes at a glance**, every one the daemon serves under `api/v1/` with its method. A segment
 that varies is in capitals (`DEVICE` is a device's name or unit id, `JOB` a job's number, `N`, `KEY`
@@ -1548,6 +1595,7 @@ below are all there is. The table is checked against the daemon's sources and th
 | POST | `api/v1/host/mute` | not listed |
 | POST | `api/v1/host/press` | not listed |
 | POST | `api/v1/host/speakers` | not listed |
+| POST | `api/v1/host/tube` | not listed |
 | POST | `api/v1/host/volume` | not listed |
 | GET | `api/v1/scenes` | not listed |
 | POST | `api/v1/scenes/delete` | not listed |

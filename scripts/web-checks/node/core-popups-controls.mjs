@@ -212,6 +212,24 @@ await ok('the_computers_side_holds_a_control_for_every_target_of_computerTargets
   store.stream?.close?.();
 });
 
+await ok('the_levels_list_names_the_tube_while_the_chain_holds_it', () => {
+  const computer = computerModel();
+  computer.eq.levels = { ...computer.eq.levels, tube_db: -4.5 };
+  computer.eq.tube = { on: false };
+  const pg = pageOf('dac', { computer });
+  const store = createCore({ page: structuredClone(pg), themes: [], window: jsdomWindow() });
+  const levels = store.computer.levelsOf(store.model.page());
+  const box = parsed(pageHtml({
+    device: pg.device, side: 'computer', inert: false, writer: true,
+    computer: { sw: store.computer.view(store.model.page()).sw, volume: null, tone: null, levels, bypass: null },
+  }));
+  const row = box.querySelector('[data-stage="tube"]');
+  assert.ok(row, 'a Tube row');
+  assert.ok(row.textContent.includes('Tube') && row.textContent.includes('−4.5'), row.textContent);
+  assert.equal(box.querySelectorAll('[data-stage]').length, 5, 'EQ, Loudness, Space, Tube and the total');
+  store.stream?.close?.();
+});
+
 await ok('a_viewer_who_may_not_write_sees_every_control_inert', () => {
   for (const [name, side] of [['dac-guest', 'dac'], ['lokimax-guest', 'dac'], ['amp-guest', 'dac'],
     ['dac-readonly', 'dac']]) {

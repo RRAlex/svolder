@@ -1137,7 +1137,9 @@ fn chain_words(stages: Option<svolder_host::ChainStages>) -> Vec<String> {
         return vec!["host EQ on".to_string()];
     };
     // A pass-through the daemon proved untouched changes nothing: no word, so the hop is green.
-    if stages.untouched && !(stages.eq || stages.loudness || stages.crossfeed || stages.speakers) {
+    if stages.untouched
+        && !(stages.eq || stages.loudness || stages.crossfeed || stages.speakers || stages.tube)
+    {
         return Vec::new();
     }
     let words: Vec<String> = [
@@ -1145,6 +1147,7 @@ fn chain_words(stages: Option<svolder_host::ChainStages>) -> Vec<String> {
         (stages.loudness, "loudness on"),
         (stages.crossfeed, "crossfeed on"),
         (stages.speakers, "virtual speakers on"),
+        (stages.tube, "tube on"),
     ]
     .into_iter()
     .filter(|(on, _)| *on)

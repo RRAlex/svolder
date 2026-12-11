@@ -10,7 +10,7 @@ use svolder_profiles::convert::{frequency_text, gain_text};
 use svolder_profiles::{EqMode, EqParam, EqSpec};
 use svolder_proto::FunctionId;
 
-use crate::tui::app::{App, LOUDNESS_MAX, Space, ToneRow, Xf, crossfeed, speakers};
+use crate::tui::app::{App, LOUDNESS_MAX, Space, ToneRow, TubeRow, Xf, crossfeed, speakers};
 use crate::tui::boxes::presets;
 use crate::tui::theme::{Role, Theme};
 use crate::tui::widgets::{self, CURSOR_WIDTH, LOUDNESS_WIDTH, MISSING};
@@ -63,6 +63,16 @@ pub(super) struct TonePane {
     pub(super) crossfeed: Option<CrossfeedRow>,
     /// The Loudness row over it, in the chain's order, on the computer side with loudness.
     pub(super) loudness: Option<LoudnessRow>,
+    /// The Tube row under the Crossfeed rows, on the computer side with the tube stage.
+    pub(super) tube: Option<TubeLine>,
+}
+
+/// Where the Tube row sits in the Tone pane.
+pub(super) struct TubeLine {
+    /// The interior line it landed on.
+    pub(super) line: u16,
+    /// Where its `‹` and `›` sit in the line, cursor included.
+    pub(super) arrows: (usize, usize),
 }
 
 /// A line under the Crossfeed row, and which Model or Preset row it is with where its `‹` and `›`
@@ -165,6 +175,7 @@ pub(super) fn tone_lines_in(
         bands_from: 0,
         crossfeed: None,
         loudness: None,
+        tube: None,
     }
 }
 
@@ -234,20 +245,21 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
     // where every point is in view (or the table is folded away) and the row fits.
     let ld = app.loudness_view().filter(|_| app.ld_shown());
     let ld_base = usize::from(ld.is_some());
+    let tube_base = usize::from(app.tube_shown());
     // The table's own rows: a point and the gap row under it, which a folded table has not.
     let table = usize::from(!folded);
     let (shown, gap) = match (xf, max_height) {
         (None, _) => (0, false),
         (Some(_), usize::MAX) => (details.len(), !folded),
         (Some(_), h) => {
-            let room = h >= head + table + table + 1 + details.len() + ld_base;
+            let room = h >= head + table + table + 1 + details.len() + ld_base + tube_base;
             (if room { details.len() } else { 0 }, room && !folded)
         }
     };
     let xf_rows = xf.map_or(0, |_| 1 + shown);
-    let reserved = match (xf, ld) {
-        (None, None) => 0,
-        _ => ld_base + xf_rows + usize::from(gap),
+    let reserved = match (xf, ld, tube_base) {
+        (None, None, 0) => 0,
+        _ => ld_base + xf_rows + tube_base + usize::from(gap),
     };
     let visible = match max_height {
         _ if folded => 0,
@@ -288,7 +300,7 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
     }
     // Under the table the rows follow it, a blank row between them where the pane has room; the
     // pane's leftover rows fall at its bottom.
-    let tail = ld_base + usize::from(ld_dim) + usize::from(ld_hint) + xf_rows;
+    let tail = ld_base + usize::from(ld_dim) + usize::from(ld_hint) + xf_rows + tube_base;
     let spare_row = max_height != usize::MAX && max_height > lines.len() + tail;
     if tail > 0 && !folded && (gap || spare_row) {
         lines.push(Line::default());
@@ -330,6 +342,12 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
             picks,
         }
     });
+    let tube = app.tube().filter(|_| app.tube_shown()).map(|view| {
+        let (line, arrows) = tube_line(app, view.on, theme, max_width);
+        let at = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        lines.push(line);
+        TubeLine { line: at, arrows }
+    });
     TonePane {
         lines,
         mode_arrows: (CURSOR_WIDTH + TONE_FIELD, CURSOR_WIDTH + mode_width - 1),
@@ -339,6 +357,7 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
         bands_from: first,
         crossfeed,
         loudness,
+        tube,
     }
 }
 
@@ -393,7 +412,8 @@ pub(crate) fn computer_folds(app: &App, (width, height): (usize, usize)) -> bool
     }
     let ld = app.loudness_view().filter(|_| app.ld_shown()).is_some();
     let xf = app.crossfeed().is_some();
-    if !ld && !xf {
+    let tube = app.tube_shown();
+    if !ld && !xf && !tube {
         return false;
     }
     let under = match ld {
@@ -404,7 +424,7 @@ pub(crate) fn computer_folds(app: &App, (width, height): (usize, usize)) -> bool
         // layout with a Crossfeed row needs it; a loudness-only pane draws it only from a spare row
         true => 1 + detail_rows(app) + 1,
         false => 0,
-    };
+    } + usize::from(tube);
     // the mode, the preset, the blank, the titles, the points and what is under them
     height < 4 + app.computer_points().len() + under
 }
@@ -433,6 +453,33 @@ fn crossfeed_line(
         CURSOR_WIDTH + TONE_FIELD + 2 + word.len() + 1,
     );
     // the cursor marks the row; the focus is the label and the word, as the Target switch has it
+    let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
+    let line = row_style(line, false, !app.session.connected, theme, max_width);
+    (line, arrows)
+}
+
+/// The Tube row of the pane: `Tube ‹ on ›`, and where its `‹` and `›` sit in the line.
+fn tube_line(
+    app: &App,
+    on: bool,
+    theme: &Theme,
+    max_width: usize,
+) -> (Line<'static>, (usize, usize)) {
+    let focused = app.tone.row == ToneRow::Tube(TubeRow::On);
+    let (head, lit, other) = switch::styles(theme, Style::default(), focused);
+    let arrow = theme.style(Role::ModeArrow);
+    let word = if on { "on" } else { "off" };
+    let spans = vec![
+        Span::styled("Tube", head),
+        Span::raw(" ".repeat(TONE_FIELD - "Tube".len())),
+        Span::styled("\u{2039} ", arrow),
+        Span::styled(word, if on || focused { lit } else { other }),
+        Span::styled(" \u{203a}", arrow),
+    ];
+    let arrows = (
+        CURSOR_WIDTH + TONE_FIELD,
+        CURSOR_WIDTH + TONE_FIELD + 2 + word.len() + 1,
+    );
     let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
     let line = row_style(line, false, !app.session.connected, theme, max_width);
     (line, arrows)

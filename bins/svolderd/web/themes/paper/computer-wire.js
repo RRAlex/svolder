@@ -14,7 +14,7 @@
 // does not take the typing away.
 
 import { askForm, askQuestion, closeAsk } from './ask.js';
-import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS } from '../../core/popups/listed.js';
+import { CROSSFEED, LOUDNESS, SOUND, SPEAKERS, TUBE } from '../../core/popups/listed.js';
 import { heldCurve, valueWords } from './draw/computer.js';
 import { dragAlong, sliderKeys } from '../../core/gestures.js';
 import { closeList, closeOf, openList } from './lists.js';
@@ -138,6 +138,7 @@ export function wireComputer({
    * the virtual speakers' tab while they play, else the crossfeed's. */
   function soundPage(stage) {
     if (stage === 'loudness') return LOUDNESS;
+    if (stage === 'tube') return TUBE;
     if (stage !== 'space') return null;
     const space = comp.levelsOf(page())?.stages.find((s) => s.key === 'space');
     return space?.kind === 'speakers' ? SPEAKERS : CROSSFEED;

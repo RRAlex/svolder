@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 the svolder authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Tags that have no release: release-notes.sh carries their notes with the next release. One tag per
+# line; `#` starts a comment.
+v0.44.0   # tagged, its release build failed; its notes ride with the next release
+# Tagged here and never pushed (the export tags every version it publishes), so the release page has
+# no release for them either; listing them makes the local preview of the notes match the page.
+v0.39.11
+v0.39.12
+v0.40.0
+v0.41.0
+v0.42.0
+v0.42.1
+v0.42.2
+v0.43.0

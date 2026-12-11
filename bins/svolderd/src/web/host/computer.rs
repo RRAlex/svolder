@@ -12,6 +12,12 @@
 //!   "delay_ms"?, "done"?}`: change the computer's crossfeed (`HostEqOp::Crossfeed`; the daemon
 //!   holds the values to the model's ranges and says what it refuses in words, a 409). `done` is
 //!   false while a drag goes on and, when absent, true; a body that names nothing is a 409.
+//! - `api/v1/host/tube` one `TubeChange` as `HostEqOp::Tube` carries it (`{"kind":"on"}`, `off`,
+//!   `voicing` with `word`, `preset` with `word`, `roll`, `reset`, `knobs` with `values` (the
+//!   port table's names and numbers), `tube_type` with `word`, `number` with `n`,
+//!   `drive_follows_volume` with `on`): one thing at a time, never the whole settings. The daemon
+//!   holds the values to the plugin's ranges and says what it refuses in its words, a 409; a body
+//!   that is no change is a 400.
 //! - `api/v1/host/speakers` `{"on"?, "set"?, "done"?}`: change the virtual speakers
 //!   (`HostEqOp::Speakers`; `set` is the id of a fetched set, which rebuilds the chain once; turning
 //!   them on turns the crossfeed off in the same update and the other way round; the daemon says
@@ -47,7 +53,7 @@ use axum::routing::post;
 use hyper::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use svolder_host::eq::{HAND, HandRanges, kind_word, parse_kind};
-use svolder_ipc::{CODE_COMPUTER_UNAVAILABLE, HostEqOp, Request, Response as Answer};
+use svolder_ipc::{CODE_COMPUTER_UNAVAILABLE, HostEqOp, Request, Response as Answer, TubeChange};
 
 use super::super::Web;
 use super::super::router::{error, parse};
@@ -65,6 +71,7 @@ pub(super) fn routes() -> Router<Web> {
         .route("/api/v1/host/mute", post(mute))
         .route("/api/v1/host/eq", post(mode))
         .route("/api/v1/host/crossfeed", post(crossfeed))
+        .route("/api/v1/host/tube", post(tube))
         .route("/api/v1/host/speakers", post(speakers))
         .route("/api/v1/host/loudness", post(loudness))
         .route("/api/v1/host/bypass", post(bypass))
@@ -281,6 +288,17 @@ async fn crossfeed(
             )
             .await
         }
+        Err(refused) => *refused,
+    }
+}
+
+/// Change the computer's tube stage: the body is one `TubeChange`.
+async fn tube(State(web): State<Web>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Err(refused) = writer(&web, &headers) {
+        return refused;
+    }
+    match parse::<TubeChange>(&body) {
+        Ok(change) => eq(&web, HostEqOp::Tube { change }).await,
         Err(refused) => *refused,
     }
 }

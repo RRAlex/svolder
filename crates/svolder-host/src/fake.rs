@@ -26,6 +26,12 @@ use crate::sink::{Sink, SinkState};
 /// A loudness section that changes nothing, on both sections: what a chain's config holds.
 const LOUDNESS_IDENTITY: [[f64; 5]; 2] = [[1.0, 0.0, 0.0, 0.0, 0.0]; 2];
 
+/// The tube node's controls at the stock settings, off: what a chain's config holds.
+fn tube_node_params() -> Vec<(String, f64)> {
+    let stock = crate::eq::TubeSettings::default().ports(false);
+    crate::eq::live::tube_params(&stock, None)
+}
+
 /// A write a [`FakeSink`] was asked for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SinkWrite {
@@ -544,9 +550,20 @@ struct ChainInner {
     /// Whether a restarted node comes up as a real one does (see
     /// [`FakeChain::restarts_node_like_pipewire`]).
     reads_config: bool,
+    /// Every apply that asks for the tube node leaves it out, as a chain whose plugin cannot be
+    /// loaded does (see [`FakeChain::fails_tube_load`]).
+    tube_fails: bool,
+    /// What the last apply said about leaving the tube stage out, once.
+    tube_note: Option<String>,
 }
 
 impl FakeChain {
+    /// Every apply from now on that asks for the tube node starts without it and says so, as a
+    /// chain does whose plugin cannot be loaded.
+    pub fn fails_tube_load(&self, fails: bool) {
+        self.lock().tube_fails = fails;
+    }
+
     /// A chain that already holds `state`, as a state file left by an earlier run would say.
     pub fn with_state(state: HostEqState) -> Self {
         let chain = Self::default();
@@ -652,11 +669,28 @@ impl Chain for FakeChain {
                 .map(|speakers| speakers.id.clone()),
             loudness: inner.state.as_ref().and_then(|s| s.loudness),
             bypass: None,
+            // The settings stay across an apply; the node is in the chain when the request has it
+            // and the plugin loads, and a chain starts with it off.
+            tube: request
+                .tube
+                .as_ref()
+                .map(|conf| conf.settings)
+                .or_else(|| inner.state.as_ref().and_then(|s| s.tube)),
+            tube_on: false,
+            tube_loaded: request.tube.is_some() && !inner.tube_fails,
         };
+        inner.tube_note = (request.tube.is_some() && inner.tube_fails).then(|| {
+            "the tube stage could not be loaded: the chain was started without it".to_string()
+        });
         inner.state = Some(state.clone());
         inner.dead = false;
         if let Some(params) = inner.restarts.as_ref() {
             params.restart_node();
+            // The node the chain starts has the tube node's controls when its config holds it.
+            match state.tube_loaded {
+                true => params.with_tube_ports(),
+                false => params.without_tube_ports(),
+            }
             if inner.reads_config {
                 params.start_from_config(request.identity.unwrap_or(state.preamp_db));
             }
@@ -675,6 +709,8 @@ impl Chain for FakeChain {
             state.on = false;
             state.speakers_loaded = None;
             state.crossfeed_loaded = None;
+            state.tube_on = false;
+            state.tube_loaded = false;
         }
         Ok(())
     }
@@ -686,6 +722,10 @@ impl Chain for FakeChain {
             Some(failure) => Err(failure),
             None => Ok(()),
         }
+    }
+
+    fn take_tube_note(&self) -> Option<String> {
+        self.lock().tube_note.take()
     }
 
     async fn status(&self) -> EqStatus {
@@ -1094,6 +1134,7 @@ mod tests {
             crossfeed: None,
             speakers: None,
             identity: None,
+            tube: None,
         };
         assert_eq!(chain.state(), None);
         let state = chain.apply(request.clone()).await.expect("applies");
@@ -1144,6 +1185,7 @@ mod tests {
             crossfeed: None,
             speakers: None,
             identity: None,
+            tube: None,
         }
     }
 
@@ -1284,6 +1326,8 @@ impl FakeParams {
                 .params
                 .contains_key("lld1:b0")
                 .then(|| crate::eq::live::loudness_params(&LOUDNESS_IDENTITY));
+            // A chain that had the tube node is started with it, off, at the stock settings.
+            let tube = node.params.contains_key("tube:on").then(tube_node_params);
             *node = LiveNode {
                 id: node.id + 1,
                 serial: Some(node.serial.unwrap_or(0) + 1),
@@ -1296,6 +1340,7 @@ impl FakeParams {
                         &crate::eq::CrossfeedStage::bypass(),
                     ))
                     .chain(loudness.into_iter().flatten())
+                    .chain(tube.into_iter().flatten())
                     .collect(),
             };
         }
@@ -1379,6 +1424,20 @@ impl FakeParams {
         }
     }
 
+    /// A node whose graph holds the tube node, off: what the chain is after it is applied with it.
+    pub fn with_tube_ports(&self) {
+        if let Some(node) = self.lock().node.as_mut() {
+            node.params.extend(tube_node_params());
+        }
+    }
+
+    /// A node as a chain with no tube node shows it: none of its ports.
+    pub fn without_tube_ports(&self) {
+        if let Some(node) = self.lock().node.as_mut() {
+            node.params.retain(|name, _| !name.starts_with("tube:"));
+        }
+    }
+
     /// A node as a chain with no set chosen shows it: none of the virtual speakers' ports.
     pub fn without_speakers_ports(&self) {
         if let Some(node) = self.lock().node.as_mut() {
@@ -1447,6 +1506,7 @@ impl Params for FakeParams {
                 Some(sink) => sink.state().map(|state| SinkLevel {
                     linear: f64::from(state.volume).powi(3),
                     muted: state.muted,
+                    node: 1.0,
                 }),
                 None => inner.graph_level,
             };

@@ -37,16 +37,18 @@ use async_trait::async_trait;
 use tokio::process::Command;
 
 use super::crossfeed::{CrossfeedSettings, Stage, stage_worst_over_db, worst_gain_db};
-use super::live::{self, CONFIG_RATE_HZ, SLOTS, SpeakersGraph, render_live_conf_full};
+use super::live::{self, CONFIG_RATE_HZ, SLOTS, SpeakersGraph};
 use super::paths::{EqPaths, absolute, is_executable, on_path};
 use super::points::Points;
 use super::process::{Argv, Held, desktop_program, gone, parse_pid_file, spawn_detached};
 use super::systemd::UserSystemd;
+use super::tube::{self, TubeConf};
 use super::{
     HostEqState, Manager, NODE_NAME, Route, Staged, WIREPLUMBER_ENV, render_desktop, render_unit,
     wireplumber_version, write_atomically,
 };
 use crate::locked;
+use crate::route::PwDump;
 use crate::sink::{DEFAULT_SINK, Wpctl, parse_inspect};
 use svolder_profiles::tone::apo::{self, Correction};
 use svolder_profiles::tone::response;
@@ -78,6 +80,19 @@ const SINK_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a thing waited for is looked at again.
 const POLL: Duration = Duration::from_millis(100);
+
+/// How long a chain that holds the tube node is given to show it: the filter-chain module loads
+/// the plugin before the node is listed, and a PipeWire that cannot load it exits. A chain seen
+/// to be gone ends the wait at once.
+const TUBE_SETTLE: Duration = Duration::from_secs(3);
+
+/// What the unit looked like when the chain was started with the tube node.
+#[derive(Debug, Clone, PartialEq)]
+struct UnitFacts {
+    active: bool,
+    pid: String,
+    restarts: String,
+}
 
 /// What `apply` is asked to put in front of the sink.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +131,11 @@ pub struct ApplyRequest {
     /// flat chain under the last preamp sent, never a curve under a preamp that rose. `None`
     /// writes the points into the config, for a PipeWire that takes no live changes.
     pub identity: Option<f64>,
+    /// The tube node the config holds, last in the chain, with its ports at these settings and
+    /// `on` as 0: the plugin file is written first ([`Host::apply`]), and a chain that cannot be
+    /// started with it is started without. `None` is a chain with no tube node, which is every
+    /// chain until the tube is first switched on.
+    pub tube: Option<TubeConf>,
 }
 
 /// The virtual speakers' stage in a config (see [`ApplyRequest::speakers`]).
@@ -293,6 +313,17 @@ pub(crate) const CONFIG_STAGE_RATES: [u32; 10] = [
 /// shown up to it, so above it the stage is turned off with a note, and turning it on there is
 /// refused.
 pub const STAGE_RATE_MAX_HZ: u32 = 384_000;
+
+/// The headroom a chain holds while its config has the tube node, in dB: the stage's gain is at
+/// most this (flat, worst case), so a preamp that pays it keeps the played gain at or under unity
+/// with the stage on or off. 0 for a chain with no node, so the preamp of a user who never loaded
+/// the tube is today's to the bit.
+pub fn tube_reserve_db(loaded: bool) -> f64 {
+    match loaded {
+        true => f64::from(svolder_tube::presets::RESERVE_DB),
+        false => 0.0,
+    }
+}
 
 /// How many answers of [`config_stage_cost_db`] each thread keeps: a drag asks for the same
 /// settings several times an update (the view, the send, the save), the view asks on every tick
@@ -577,6 +608,14 @@ pub struct Host {
     autostart_dir: PathBuf,
     /// The pid file of a process, `None` where the private runtime directory cannot be used.
     pid_file: Option<PathBuf>,
+    /// Where the tube plugin is written: `svolder/plugins` in the state directory.
+    plugins: PathBuf,
+    /// The graph's dump, which says whether a chain that holds the tube node came up with it.
+    dump: Option<PwDump>,
+    /// What the last apply said about the tube stage when it left it out of the chain.
+    tube_note: Mutex<Option<String>>,
+    /// The last [`Host::keep_conf`] asked for the tube node and wrote the config without it.
+    kept_without_tube: std::sync::atomic::AtomicBool,
     /// The chain the child manager started, which ends when this value is dropped.
     child: Mutex<Option<tokio::process::Child>>,
     /// Held by an apply or a remove from its start to its end, so two never interleave.
@@ -614,6 +653,10 @@ impl Host {
             unit_dir: absolute(&paths.unit_dir),
             autostart_dir: absolute(&paths.autostart_dir),
             pid_file: paths.pid_file.map(|file| absolute(&file)),
+            plugins: absolute(&paths.plugins_dir),
+            dump: PwDump::from_env(),
+            tube_note: Mutex::new(None),
+            kept_without_tube: std::sync::atomic::AtomicBool::new(false),
             child: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             epoch: tokio::sync::watch::Sender::new(0),
@@ -741,7 +784,21 @@ impl Host {
                 _ => previous.as_ref().and_then(|s| s.previous_default.clone()),
             },
         };
-        let state = HostEqState {
+        // The plugin the tube node loads is written before anything of a chain that is on is
+        // touched, and a plugin that cannot be written leaves the node out of the chain.
+        let mut tube_note = None;
+        if let Some(conf) = request.tube.as_mut() {
+            match tube::deliver(&self.plugins, conf.source.as_deref()).and_then(|path| {
+                live::TubeGraph::new(&path, &conf.settings.ports(false)).map(|_| path)
+            }) {
+                Ok(path) => conf.path = Some(path),
+                Err(why) => {
+                    tube_note = Some(format!("the tube stage could not be added: {why}"));
+                    request.tube = None;
+                }
+            }
+        }
+        let mut state = HostEqState {
             on: true,
             name: request.name.clone(),
             origin: request.origin.clone(),
@@ -775,6 +832,15 @@ impl Host {
                 .map(|speakers| speakers.id.clone()),
             // The loudness's settings stay across an apply.
             loudness: previous.as_ref().and_then(|s| s.loudness),
+            // The tube's settings stay; a chain starts with the node off, and holds it only
+            // when the request has it and the plugin was written.
+            tube: request
+                .tube
+                .as_ref()
+                .map(|conf| conf.settings)
+                .or_else(|| previous.as_ref().and_then(|s| s.tube)),
+            tube_on: false,
+            tube_loaded: request.tube.is_some(),
             // The bypass's held set stays too: a start over it drops it when a stage is on.
             bypass: previous.as_ref().and_then(|s| s.bypass),
         };
@@ -805,6 +871,73 @@ impl Host {
         for path in &touched {
             drop(stage(path, "")?);
         }
+        let mut brought = self
+            .bring_up(&request, &held, &state, manager, &pipewire, &wpctl)
+            .await?;
+        // A chain that does not come up with the tube node (a plugin PipeWire cannot load) is
+        // started again without it: the EQ plays, the node is not in the graph and the stage is
+        // reported as not loaded, with what was seen.
+        if let Err(failure) = &brought
+            && request.tube.is_some()
+        {
+            tube_note = Some(format!(
+                "{}; the chain was started without it",
+                failure.what
+            ));
+            request.tube = None;
+            state.tube_loaded = false;
+            if manager == Manager::Systemd {
+                // A unit whose process kept exiting may have hit its start limit, which a restart
+                // is refused under until the failure is forgotten.
+                let _ = self.ctl.systemctl(&["reset-failed", UNIT]).await;
+            }
+            // A failure of the second start's staging or of stopping what runs is cleaned up as
+            // a chain that did not start: the first start already replaced the chain.
+            brought = match self
+                .bring_up(&request, &held, &state, manager, &pipewire, &wpctl)
+                .await
+            {
+                Ok(started) => started,
+                Err(outer) => Err(outer),
+            };
+        }
+        if let Err(failure) = brought {
+            // The output that was the default goes back, what was written is taken away
+            // again, and a computer EQ that was on is recorded as off.
+            if state.route == Route::Default {
+                self.restore_default(&state).await;
+            }
+            let _ = self.stop_manager(manager).await;
+            self.delete_files();
+            if let Some(mut old) = previous {
+                old.on = false;
+                let _ = old.save(&self.state);
+            }
+            return Err(failure);
+        }
+        // The plugin files of earlier chains go once the new chain is up: the one it loads stays.
+        let loaded = request.tube.as_ref().and_then(|conf| conf.path.as_deref());
+        tube::sweep(&self.plugins, loaded);
+        *locked(&self.tube_note) = tube_note;
+        state
+            .save(&self.state)
+            .map_err(|e| cannot_write(&self.state, e))?;
+        Ok(state)
+    }
+
+    /// Stage the config and the manager's file, stop what the other manager runs and start the
+    /// chain for `state`. A file that cannot be staged or a manager that cannot be stopped is the
+    /// outer failure, before anything of the chain that is on was touched; the inner one is a
+    /// chain that did not start.
+    async fn bring_up(
+        &self,
+        request: &ApplyRequest,
+        held: &Points,
+        state: &HostEqState,
+        manager: Manager,
+        pipewire: &Path,
+        wpctl: &Wpctl,
+    ) -> Result<Result<(), EqFailure>, EqFailure> {
         // The files are written beside their places before anything of a computer EQ that is on
         // is touched: a write that is refused (a full disk, a directory that cannot be written)
         // fails the apply here, and the chain that is on runs on, on its own files.
@@ -816,14 +949,14 @@ impl Host {
         let files = Files {
             conf: stage(
                 &self.conf,
-                &conf_text(&held, state.preamp_db, &state.target, state.route, &request),
+                &conf_text(held, state.preamp_db, &state.target, state.route, request),
             )?,
             manager: match manager_file {
                 Some(file) => Some(stage(
                     &file,
                     &match manager {
-                        Manager::Systemd => render_unit(&pipewire, &self.conf),
-                        _ => render_desktop(&pipewire, &self.conf),
+                        Manager::Systemd => render_unit(pipewire, &self.conf),
+                        _ => render_desktop(pipewire, &self.conf),
                     },
                 )?),
                 None => None,
@@ -848,35 +981,27 @@ impl Host {
             // its to stop.
             Manager::Child => {}
         }
-        if let Err(failure) = self.start(&state, files, &pipewire, &wpctl).await {
-            // The output that was the default goes back, what was written is taken away
-            // again, and a computer EQ that was on is recorded as off.
-            if state.route == Route::Default {
-                self.restore_default(&state).await;
-            }
-            let _ = self.stop_manager(manager).await;
-            self.delete_files();
-            if let Some(mut old) = previous {
-                old.on = false;
-                let _ = old.save(&self.state);
-            }
-            return Err(failure);
-        }
-        state
-            .save(&self.state)
-            .map_err(|e| cannot_write(&self.state, e))?;
-        Ok(state)
+        Ok(self.start(state, files, pipewire, wpctl).await)
     }
 
     /// Write the config the chain starts from again, for `request`'s points and its safe
     /// preamp, without stopping or starting anything: a live edit's values are what a restart
     /// of the chain finds. Nothing is written when no computer EQ is on.
-    pub async fn keep_conf(&self, request: ApplyRequest) -> Result<(), EqFailure> {
+    pub async fn keep_conf(&self, mut request: ApplyRequest) -> Result<(), EqFailure> {
         let _gate = self.gate.lock().await;
         let Some(state) = self.state().filter(|state| state.on) else {
             return Ok(());
         };
         plain(&self.conf)?;
+        // The node names the plugin file the running chain loaded, which is written again when it
+        // is gone; a config that cannot name it has no node.
+        let mut without = false;
+        if let Some(conf) = request.tube.as_mut() {
+            conf.path = tube::deliver(&self.plugins, conf.source.as_deref()).ok();
+            without = conf.path.is_none();
+        }
+        self.kept_without_tube
+            .store(without, std::sync::atomic::Ordering::Relaxed);
         let conf = kept_conf(&state, request);
         write_atomically(&self.conf, conf.as_bytes()).map_err(|e| cannot_write(&self.conf, e))
     }
@@ -956,10 +1081,17 @@ impl Host {
             .conf
             .commit()
             .map_err(|e| cannot_write(&self.conf, e))?;
+        let mut unit = None;
         match (state.manager, files.manager) {
-            (Manager::Systemd, Some(staged)) => self.start_unit(staged).await?,
+            (Manager::Systemd, Some(staged)) => {
+                self.start_unit(staged).await?;
+                unit = self.unit_facts().await;
+            }
             (Manager::Process, Some(staged)) => self.start_process(pipewire, staged).await?,
             _ => self.start_child(pipewire).await?,
+        }
+        if state.tube_loaded {
+            self.tube_came_up(state.manager, unit.as_ref()).await?;
         }
         if state.route == Route::Default {
             let id = wpctl
@@ -1013,6 +1145,104 @@ impl Host {
             Some(false) => Err(trouble(format!("{UNIT} did not start"), next)),
             _ => Ok(()),
         }
+    }
+
+    /// Whether a chain that was started with the tube node came up with it: the node is in the
+    /// graph with every control of the stage, within [`TUBE_SETTLE`] (a chain seen to be gone ends
+    /// the wait at once). Under systemd the unit must also be the same process, not restarted,
+    /// after a short settle: a unit that is `active` the moment it forked says nothing of a
+    /// `pipewire` that exits while it loads its modules, and one that restarts itself goes on
+    /// doing so.
+    async fn tube_came_up(
+        &self,
+        manager: Manager,
+        unit: Option<&UnitFacts>,
+    ) -> Result<(), EqFailure> {
+        let fail = |why: &str| {
+            trouble(
+                format!("the chain did not come up with the tube stage: {why}"),
+                "Check the plugin file; the computer EQ can play without the tube stage",
+            )
+        };
+        let Some(dump) = &self.dump else {
+            return Err(fail("pw-dump is not available to look at the graph"));
+        };
+        let started = tokio::time::Instant::now();
+        loop {
+            if let Some(why) = self.chain_gone(manager, unit).await {
+                return Err(fail(&why));
+            }
+            let node = dump.read().await.and_then(|text| live::props_of(&text));
+            if node.is_some_and(|node| node.has_tube_controls()) {
+                break;
+            }
+            if started.elapsed() >= TUBE_SETTLE {
+                return Err(fail(
+                    "its node is not in the graph with the stage's controls",
+                ));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        if manager == Manager::Systemd {
+            tokio::time::sleep(START_WATCH).await;
+            if let Some(why) = self.chain_gone(manager, unit).await {
+                return Err(fail(&why));
+            }
+        }
+        Ok(())
+    }
+
+    /// Why the chain that was started is not the one that runs now, `None` while it is.
+    async fn chain_gone(&self, manager: Manager, unit: Option<&UnitFacts>) -> Option<String> {
+        match manager {
+            Manager::Systemd => {
+                let now = self.unit_facts().await?;
+                let then = unit?;
+                match (
+                    now.active,
+                    now.pid == then.pid,
+                    now.restarts == then.restarts,
+                ) {
+                    (false, _, _) => Some(format!("{UNIT} is not active")),
+                    (_, false, _) => Some(format!("{UNIT} runs another process")),
+                    (_, _, false) => Some(format!("{UNIT} restarted itself")),
+                    _ => None,
+                }
+            }
+            Manager::Process => self
+                .chains()
+                .is_empty()
+                .then(|| "pipewire exited".to_string()),
+            Manager::Child => (!self.child_running()).then(|| "pipewire exited".to_string()),
+        }
+    }
+
+    /// What `systemctl` says of the unit now: whether it is active, its main process and how
+    /// often it restarted by itself; `None` when systemd cannot be asked.
+    async fn unit_facts(&self) -> Option<UnitFacts> {
+        let text = self
+            .ctl
+            .show(&[
+                "show",
+                UNIT,
+                "-p",
+                "ActiveState",
+                "-p",
+                "MainPID",
+                "-p",
+                "NRestarts",
+            ])
+            .await?;
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
+                .map(str::to_string)
+        };
+        Some(UnitFacts {
+            active: field("ActiveState").as_deref() == Some("active"),
+            pid: field("MainPID").unwrap_or_default(),
+            restarts: field("NRestarts").unwrap_or_default(),
+        })
     }
 
     /// Whether the unit is active, `None` when systemd cannot be asked.
@@ -1305,6 +1535,8 @@ impl Host {
         self.stop_process().await?;
         self.stop_child().await;
         self.delete_files();
+        // No chain loads the plugin any more.
+        tube::sweep(&self.plugins, None);
         if let Some(mut state) = state {
             // With no chain there is no stage, no convolver and no flat EQ: the settings and the
             // chosen set stay.
@@ -1314,6 +1546,8 @@ impl Host {
             state.speakers_on = false;
             state.speakers_loaded = None;
             state.crossfeed_loaded = None;
+            state.tube_on = false;
+            state.tube_loaded = false;
             state
                 .save(&self.state)
                 .map_err(|e| cannot_write(&self.state, e))?;
@@ -1383,6 +1617,18 @@ pub trait Chain: Send + Sync {
     /// The saved state, `None` when there is none or it cannot be read.
     fn state(&self) -> Option<HostEqState>;
 
+    /// What the last apply said about leaving the tube stage out of the chain it asked for (a
+    /// plugin that could not be written or loaded), once.
+    fn take_tube_note(&self) -> Option<String> {
+        None
+    }
+
+    /// Whether the config the last [`Chain::keep_conf`] wrote holds no tube node although the
+    /// request asked for it (the plugin file could not be written).
+    fn kept_without_tube(&self) -> bool {
+        false
+    }
+
     /// Resolves when the chain this host is running ends without an apply or a remove having
     /// stopped it, as [`Host::exited`]. A chain that cannot be waited on never resolves, which
     /// is the default.
@@ -1415,6 +1661,15 @@ impl Chain for Host {
 
     fn state(&self) -> Option<HostEqState> {
         Host::state(self)
+    }
+
+    fn kept_without_tube(&self) -> bool {
+        self.kept_without_tube
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn take_tube_note(&self) -> Option<String> {
+        locked(&self.tube_note).take()
     }
 
     async fn exited(&self) {
@@ -1459,9 +1714,22 @@ pub(crate) fn checked_request(
         speakers_on: false,
         speakers_loaded: None,
         crossfeed_loaded: None,
+        tube: None,
+        tube_on: false,
+        tube_loaded: false,
         loudness: None,
         bypass: None,
     });
+    if let Some(why) = request
+        .tube
+        .as_ref()
+        .and_then(|conf| conf.settings.problem())
+    {
+        return Err(trouble(
+            format!("the tube stage cannot be applied: {why}"),
+            "Set the value inside its range",
+        ));
+    }
     if request.correction.filters.len() > SLOTS {
         return Err(trouble(
             format!(
@@ -1577,7 +1845,12 @@ pub(crate) fn conf_text(
         .speakers
         .as_ref()
         .and_then(|speakers| SpeakersGraph::new(&speakers.wav, speakers.on).ok());
-    render_live_conf_full(
+    // The node is written only once its plugin file was ([`Host::apply`]), and always off.
+    let tube = request.tube.as_ref().and_then(|conf| {
+        live::TubeGraph::new(conf.path.as_deref()?, &conf.settings.ports(false)).ok()
+    });
+    let preamp = preamp - tube_reserve_db(tube.is_some());
+    live::render_live_conf_with_tube(
         &points,
         preamp,
         target,
@@ -1585,6 +1858,7 @@ pub(crate) fn conf_text(
         rate,
         &stage,
         speakers.as_ref(),
+        tube.as_ref(),
     )
 }
 

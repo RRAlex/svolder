@@ -249,7 +249,7 @@ const READ_TOOLS: [&str; 6] = [
     "get_host",
     "list_scenes",
 ];
-const WRITE_TOOLS: [&str; 15] = [
+const WRITE_TOOLS: [&str; 16] = [
     "set_control",
     "load_preset",
     "mute",
@@ -261,6 +261,7 @@ const WRITE_TOOLS: [&str; 15] = [
     "set_host_speakers",
     "set_host_loudness",
     "set_host_bypass",
+    "set_host_tube",
     "load_scene",
     "save_scene",
     "rename_scene",

@@ -22,6 +22,18 @@
 //! loudness = { on = true, strength_pct = 50.0, reference_pct = 100.0 }
 //! crossfeed_on = false
 //! speakers_on = false
+//! tube_on = true
+//!
+//! [scene.computer.tube]
+//! voicing = 2
+//! drive_follows_volume = false
+//!
+//! [scene.computer.tube.set]
+//! amount = 3.0
+//! zout = 20.0
+//!
+//! [scene.computer.tube.load]
+//! zload = 32.0
 //!
 //! [[scene.device]]
 //! udid = "0102030405060708"
@@ -38,6 +50,11 @@
 //!   { f = 63.0, g = 1.0, q = 0.7 },
 //! ]
 //! ```
+//!
+//! The `tube` table holds the tube stage's settings under the names the fronts use (`amount`,
+//! `zload`, `t_sag_att`, ...): `voicing`, `drive_follows_volume`, the tables `load` and
+//! `imperfections`, and a table per voicing (`otl`, `hybrid`, `set`, `push_pull`) with its knobs;
+//! a key it lacks is the stock value, and a key it does not know is refused.
 //!
 //! - `read`: the checked reading of the blocks, every error naming the scene.
 //! - `write`: the writers.

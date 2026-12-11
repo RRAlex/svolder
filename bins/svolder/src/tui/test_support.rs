@@ -723,6 +723,7 @@ pub(crate) fn computer_eq(
     points: &[(&str, f64, f64, f64)],
 ) -> Box<svolder_host::eq::EqView> {
     Box::new(svolder_host::eq::EqView {
+        tube: Default::default(),
         on,
         points: points
             .iter()

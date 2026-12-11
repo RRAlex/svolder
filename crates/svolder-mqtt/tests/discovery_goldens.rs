@@ -250,3 +250,26 @@ fn the_computer_has_the_bypass_and_level_entities() {
         assert_golden(sorted_json(entries), golden);
     }
 }
+
+/// The computer's tube stage: a switch, a voicing select and a drive number (a binary sensor and
+/// two sensors with commands off).
+#[test]
+fn the_computer_has_the_tube_entities() {
+    let eq = svolder_host::eq::EqView::default();
+    for (commands, golden) in [
+        (true, "computer-tube-commands.json"),
+        (false, "computer-tube-read-only.json"),
+    ] {
+        let entries: Vec<_> = svolder_mqtt::computer::entries_of(
+            &Computer::new("Reframe"),
+            "svolder",
+            "homeassistant",
+            commands,
+            &eq,
+        )
+        .into_iter()
+        .filter(|e| e.topic.contains("computer_tube"))
+        .collect();
+        assert_golden(sorted_json(entries), golden);
+    }
+}

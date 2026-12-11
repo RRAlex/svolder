@@ -1,23 +1,24 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The Sound popup's wire: a strip of four tabs, EQ library, Loudness, Crossfeed and Virtual
-// speakers (the order of the filter chain), over the four parts that already draw into a popup's
+// The Sound popup's wire: a strip of five tabs, EQ library, Loudness, Crossfeed, Virtual speakers
+// and Tube (the order of the filter chain), over the five parts that already draw into a popup's
 // frame. The EQ library part (popups/eq-library) is today's popup, drawn into a view of the frame
 // that adds the tab strip, the pill bar of its three pages and one line naming what its page is
-// about; the other three parts (popups/loudness, popups/crossfeed, popups/speakers) draw into
-// views of their own. A view only draws while its tab is the one shown, so the part of a tab that
-// is not shown cannot paint over the other: the EQ library part is not closed when the person
-// goes to another tab (its search, its preview and what is typed stay and are drawn again on the
-// way back), the other three are.
+// about; the other four parts (popups/loudness, popups/crossfeed, popups/speakers, popups/tube)
+// draw into views of their own. A view only draws while its tab is the one shown, so the part of a
+// tab that is not shown cannot paint over the other: the EQ library part is not closed when the
+// person goes to another tab (its search, its preview and what is typed stay and are drawn again on
+// the way back), the other four are.
 //
-// The router's page says the tab: `loudness`, `crossfeed` and `speakers` are their tabs, any
-// other (an EQ library page or none) the EQ library's. The tab strip and the pills are buttons
+// The router's page says the tab: `loudness`, `crossfeed`, `speakers` and `tube` are their tabs,
+// any other (an EQ library page or none) the EQ library's. The tab strip and the pills are buttons
 // with `data-popup-page`, so the frame's click steps the router. Left and Right on a tab move to
 // the next or the previous tab.
 
-import { CROSSFEED, LOUDNESS, SPEAKERS } from '../listed.js';
+import { CROSSFEED, LOUDNESS, SPEAKERS, TUBE } from '../listed.js';
 import { wire as speakersWire } from '../speakers/wire.js';
 import { wire as crossfeedWire } from '../crossfeed/wire.js';
+import { wire as tubeWire } from '../tube/wire.js';
 import { wire as loudnessWire } from '../loudness/wire.js';
 import { wire as eqWire } from '../eq-library/wire.js';
 import { barId } from '../frame.js';
@@ -51,8 +52,12 @@ export function wire({ core, frame }) {
     const sp = store.page().host?.computer?.eq?.speakers;
     return sp ? sp.on === true : null;
   };
+  const tubeOn = () => {
+    const tb = store.page().host?.computer?.eq?.tube;
+    return tb ? tb.on === true : null;
+  };
   const bar = () => barHtml({
-    page, eqAt, loudnessOn: loudnessOn(), on: crossfeedOn(), speakersOn: speakersOn(),
+    page, eqAt, loudnessOn: loudnessOn(), on: crossfeedOn(), speakersOn: speakersOn(), tubeOn: tubeOn(),
   });
 
   /** A view of the frame for the part of `tab`: what it draws gets the strip and the title of the
@@ -86,6 +91,7 @@ export function wire({ core, frame }) {
     ld: loudnessWire({ core, frame: viewFor('ld') }),
     xf: crossfeedWire({ core, frame: viewFor('xf') }),
     sp: speakersWire({ core, frame: viewFor('sp') }),
+    tb: tubeWire({ core, frame: viewFor('tb') }),
   };
 
   /** Scroll the tab strip (it scrolls on a phone) so that `tab`, the one shown by default, is in
@@ -99,7 +105,7 @@ export function wire({ core, frame }) {
     else if (to > strip.scrollLeft + strip.clientWidth) strip.scrollLeft = to - strip.clientWidth + 8;
   }
 
-  /** The strip again, when what it says changed (a switch of loudness, crossfeed or speakers). */
+  /** The strip again, when what it says changed (a switch of loudness, crossfeed, speakers or the tube stage). */
   function putBar() {
     if (!open) return;
     frame.put(barId(frame.name), bar());
@@ -115,7 +121,7 @@ export function wire({ core, frame }) {
         open = true;
         offs = [store.on('host', putBar), store.on('model', putBar), core.computer.on(putBar)];
       }
-      for (const other of ['ld', 'xf', 'sp']) if (current === other && tab !== other) parts[other].hide();
+      for (const other of ['ld', 'xf', 'sp', 'tb']) if (current === other && tab !== other) parts[other].hide();
       current = tab;
       parts[tab].show(to);
       reveal();
@@ -126,6 +132,7 @@ export function wire({ core, frame }) {
       parts.ld.hide();
       parts.xf.hide();
       parts.sp.hide();
+      parts.tb.hide();
       open = false;
       current = null;
       for (const off of offs) off();
@@ -136,7 +143,7 @@ export function wire({ core, frame }) {
       const onTab = doc.activeElement?.closest?.('.fp-tabs');
       if (!onTab || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return false;
       const order = [eqAt, ...(loudnessOn() === null && current !== 'ld' ? [] : [LOUDNESS]),
-        CROSSFEED, SPEAKERS];
+        CROSSFEED, SPEAKERS, ...(tubeOn() === null && current !== 'tb' ? [] : [TUBE])];
       const at = order.findIndex((one) => tabOf(one) === current);
       const to = order[(at + (event.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length];
       event.preventDefault();

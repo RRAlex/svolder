@@ -14,9 +14,9 @@ use crate::eq::loudness::LoudnessSettings;
 
 impl EqControl {
     /// Whether the EQ or any stage plays or is asked to: the EQ, crossfeed, the virtual
-    /// speakers, loudness.
+    /// speakers, loudness, the tube.
     pub(super) fn any_stage_on(&self) -> bool {
-        self.eq_on() || self.xf_on || self.sp.on || self.ld.settings.on
+        self.eq_on() || self.xf_on || self.sp.on || self.ld.settings.on || self.tube_playing()
     }
 
     /// What the chain plays at; `speakers` is the view of the virtual speakers.
@@ -30,9 +30,15 @@ impl EqControl {
             (true, Some(view)) => view.loudness_db,
             _ => 0.0,
         };
-        let space = match self.sp.on {
-            true => speakers_db,
-            false => 0.0 - gain,
+        let tube = match self.legacy {
+            true => 0.0,
+            false => self.tube_reserve(),
+        };
+        // The space stage's own cost: the tube's headroom is `tube_db`, not Space's.
+        let space = match (self.sp.on, self.legacy) {
+            (true, _) => speakers_db,
+            (false, true) => 0.0,
+            (false, false) => 0.0 - self.crossfeed_gain(),
         };
         ChainLevels::of(
             true,
@@ -41,6 +47,7 @@ impl EqControl {
             preamp + speakers_db,
             self.passthrough(),
         )
+        .with_tube(0.0 - tube)
         .with_climb(self.climb_to_db(), self.untouched())
     }
 
@@ -82,6 +89,8 @@ impl EqControl {
 
     async fn bypass_inner(&mut self, on: bool) -> Result<(), EqFailure> {
         let mut part = self.computer_part();
+        // The bypass holds and returns the tube stage itself (below): the recall leaves it be.
+        part.tube = None;
         match (on, self.bypass) {
             (true, Some(_)) | (false, None) => Ok(()),
             (true, None) => {
@@ -90,20 +99,32 @@ impl EqControl {
                     loudness: self.ld.settings.on,
                     crossfeed: self.xf_on,
                     speakers: self.sp.on,
+                    // The tube is held by `tb.held`; the view names it from there.
+                    tube: false,
                 };
-                if held.is_empty() {
+                if held.is_empty() && !self.tube_playing() {
                     return Err(refusal(
                         "nothing plays on the computer to bypass",
                         "Turn the EQ or a stage on first",
                     ));
                 }
+                // The tube is turned off first: it goes with a line to the chain it plays in,
+                // which the others' change then leaves a pass-through.
+                self.tube_hold().await?;
                 part.eq_on = false;
                 part.crossfeed_on = false;
                 part.speakers_on = false;
                 part.loudness = part
                     .loudness
                     .map(|saved| LoudnessSettings { on: false, ..saved });
-                let recalled = self.recall_inner(part).await?;
+                let recalled = match self.recall_inner(part).await {
+                    Ok(recalled) => recalled,
+                    Err(failure) => {
+                        // The bypass did not take: the tube plays as it did.
+                        self.tube_unhold().await;
+                        return Err(failure);
+                    }
+                };
                 self.bypass = Some(held);
                 self.say(recalled);
                 self.save_state()
@@ -116,9 +137,20 @@ impl EqControl {
                     on: held.loudness,
                     ..saved
                 });
-                let recalled = self.recall_inner(part).await?;
+                // A held stage's node is in the config the recall applies, so the stage's return
+                // does not rebuild the chain again.
+                self.tb.asked = self.tb.held;
+                let recalled = self.recall_inner(part).await;
+                self.tb.asked = false;
+                let recalled = recalled?;
                 self.bypass = None;
                 self.say(recalled);
+                if let Some(said) = self.tube_unhold().await {
+                    self.note = Some(match self.note.take() {
+                        Some(standing) => format!("{standing}; {said}"),
+                        None => said,
+                    });
+                }
                 self.save_state()
             }
         }

@@ -275,6 +275,12 @@ pub fn speakers_dir() -> PathBuf {
     state_home().join("svolder").join("speakers")
 }
 
+/// Where the tube stage's plugin is written: `plugins` in svolder's state directory (the running
+/// chain loads it by path, so it is state and not cache).
+pub fn tube_plugins_dir() -> PathBuf {
+    state_home().join("svolder").join("plugins")
+}
+
 /// The environment variable that names where systemd unit files go.
 pub const UNITDIR_ENV: &str = "SVOLDER_UNITDIR";
 
@@ -292,6 +298,7 @@ pub fn host_eq_paths() -> svolder_host::eq::EqPaths {
         state: host_eq_state_path(),
         unit_dir,
         autostart_dir: config_home().join("autostart"),
+        plugins_dir: tube_plugins_dir(),
         pid_file: crate::socket::path::private_dir()
             .ok()
             .map(|dir| dir.join("svolder-host-eq.pid")),

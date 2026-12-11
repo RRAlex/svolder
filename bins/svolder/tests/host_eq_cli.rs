@@ -1304,6 +1304,95 @@ async fn crossfeed_verbs_go_through_a_running_daemon() {
     .expect("the case finishes in time");
 }
 
+// ---- svolder host tube ----
+
+/// With no daemon, `show` reads the saved settings and says the live state is unknown, and every
+/// verb is refused with the code of no daemon and the way to start one; nothing is written.
+#[test]
+fn tube_without_a_daemon_says_unknown_and_refuses_every_verb() {
+    let home = Home::new();
+    let (code, out, err) = home.run(&["host", "tube"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.starts_with(
+            "tube: unknown: no daemon is running, so whether it plays now is unknown \
+             (the saved state says off)\n"
+        ),
+        "{out}"
+    );
+    let (code, out, _err) = home.run(&["host", "tube", "--json"]);
+    assert_eq!(code, 0);
+    let view: svolder_host::eq::TubeView = serde_json::from_str(&out).expect("one object");
+    assert!(!view.on);
+    for verb in [&["on"][..], &["set", "amount=6"], &["voicing", "set"]] {
+        let mut args = vec!["host", "tube"];
+        args.extend(verb);
+        let (code, out, err) = home.run(&args);
+        assert_eq!(code, 3, "{err}");
+        assert!(out.is_empty());
+        assert!(
+            err.contains("tube stage needs svolderd") && err.contains("svolder daemon install"),
+            "{err}"
+        );
+    }
+    assert!(!home.exists("svolder/host-eq.toml"), "nothing was written");
+}
+
+/// Against a running daemon the verbs change its tube stage and print what it holds: a knob set
+/// shows in `--json`, a value past the range is refused with the range and changes nothing.
+#[tokio::test]
+async fn tube_verbs_go_through_a_running_daemon() {
+    let svolderd = common::daemon_binary();
+    tokio::time::timeout(Duration::from_secs(90), async {
+        let mut home = Home::new();
+        home.start_daemon_on(&svolderd, "fake").await;
+        let (code, out, err) = home.run(&["host", "tube"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.starts_with("tube: off\n"), "{out}");
+
+        let (code, _out, err) = home.run(&["host", "tube", "on"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("tube on"), "{err}");
+
+        let (code, _out, err) = home.run(&["host", "tube", "set", "amount=6"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("tube amount: +6 dB"), "{err}");
+        let (code, out, err) = home.run(&["host", "tube", "--json"]);
+        assert_eq!(code, 0, "{err}");
+        let view: svolder_host::eq::TubeView = serde_json::from_str(&out).unwrap();
+        assert!(view.on);
+        assert_eq!(view.settings.knobs().amount_db, 6.0);
+
+        let (code, out, err) = home.run(&["host", "tube", "set", "zout=500"]);
+        assert_eq!(code, 1, "{err}");
+        assert!(out.is_empty());
+        assert!(err.contains("25 to 120 ohm for the otl voicing"), "{err}");
+        let (code, out, _err) = home.run(&["host", "tube", "--json"]);
+        assert_eq!(code, 0);
+        let view: svolder_host::eq::TubeView = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            view.settings.knobs().zout,
+            30.0,
+            "a refusal changes nothing"
+        );
+
+        let (code, _out, err) = home.run(&["host", "tube", "off"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("tube off"), "{err}");
+        let (code, out, _err) = home.run(&["host", "tube", "--json"]);
+        assert_eq!(code, 0);
+        let view: svolder_host::eq::TubeView = serde_json::from_str(&out).unwrap();
+        assert!(!view.on);
+        assert_eq!(
+            view.settings.knobs().amount_db,
+            6.0,
+            "off keeps the settings"
+        );
+    })
+    .await
+    .expect("the case finishes in time");
+}
+
 // ---- the bypass ----
 
 /// With a daemon, `host bypass` tells the levels, `on` holds the EQ and says what it brings back,

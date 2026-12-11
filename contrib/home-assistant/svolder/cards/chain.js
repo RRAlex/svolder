@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// `svolder-chain-card`: the computer's sound chain as four keyed modules, numbered 1 to 4 with a
-// coloured top edge: EQ, Loudness, Crossfeed, Speakers, under a line with the total level and the
-// Bypass key (each only while its entity exists). Each has its switch, one setting, a tiny
+// `svolder-chain-card`: the computer's sound chain as keyed modules, numbered 1 to 5 with a
+// coloured top edge: EQ, Loudness, Crossfeed, Speakers, Tube, under a line with the total level
+// and the Bypass key (each only while its entity exists). Each has its switch, one setting, a tiny
 // picture and a word of why. A control is writable only when its entity is (commands on); with
 // commands off the module shows the same words without a way to change them.
 import {
@@ -14,6 +14,7 @@ const PIC = {
   loud: '<svg viewBox="0 0 48 20" aria-hidden="true"><path d="M2 14 C8 14 8 10 14 6 L16 6 C22 8 32 12 46 12"/></svg>',
   xf: '<svg viewBox="0 0 48 20" aria-hidden="true"><path d="M4 4 C20 4 28 16 44 16 M4 16 C20 16 28 4 44 4"/></svg>',
   sp: '<svg viewBox="0 0 48 20" aria-hidden="true"><path d="M6 6 L14 6 L20 2 L20 18 L14 14 L6 14Z M30 6 L38 6 L44 2 L44 18 L38 14 L30 14Z"/></svg>',
+  tube: '<svg viewBox="0 0 48 20" aria-hidden="true"><path d="M2 16 C12 16 16 4 24 4 S36 16 46 16"/></svg>',
 };
 
 const CSS = `
@@ -24,6 +25,7 @@ const CSS = `
 .head .key[aria-pressed=true] { border-color: var(--sv-warn); }
 .mods { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 @container (min-width: 560px) { .mods { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@container (min-width: 780px) { .mods.five { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 .mod { border: 1px solid var(--sv-line); border-top: 3px solid var(--sv-faint); border-radius: 4px; padding: 8px 9px;
   display: grid; gap: 6px; align-content: start; min-width: 0; }
 .mod.on { border-top-color: var(--sv-on); }
@@ -60,6 +62,9 @@ export class SvolderChainCard extends SvolderCard {
       loudness: pick(/^(switch|binary_sensor)\..*_loudness$/),
       crossfeed: pick(/^(switch|binary_sensor)\..*_crossfeed$/),
       speakers: pick(/^(switch|binary_sensor)\..*_virtual_speakers$/),
+      tube: pick(/^(switch|binary_sensor)\..*_tube$/),
+      tube_voicing: pick(/^(select|sensor)\..*_tube_voicing$/),
+      tube_amount: pick(/^(number|sensor)\..*_tube_amount$/),
     };
     for (const k of Object.keys(entities)) if (!entities[k]) delete entities[k];
     return { type: 'custom:svolder-chain-card', name: 'Chain', entities };
@@ -76,6 +81,7 @@ export class SvolderChainCard extends SvolderCard {
       loud: { sw: sw(E.loudness), n: numberOf(h, E.loudness_strength, { min: 0, max: 127, step: 1 }) },
       xf: { sw: sw(E.crossfeed), sel: selectOf(h, E.crossfeed_preset) },
       sp: { sw: sw(E.speakers), sel: selectOf(h, E.speakers_set) },
+      tube: { sw: sw(E.tube), sel: selectOf(h, E.tube_voicing), n: numberOf(h, E.tube_amount) },
       bypass: sw(E.bypass),
       // The daemon's own words for the chain's levels, the attribute of the Chain level sensor.
       words: (() => {
@@ -99,7 +105,8 @@ export class SvolderChainCard extends SvolderCard {
       : (m.eq.preset ? `<span class="val">Preset <b>${esc(m.eq.preset.state)}</b></span>` : '');
     const loudSetting = m.loud.n ? (m.loud.n.writable ? this.range('strength', m.loud.n, pct(m.loud.n))
       : `<span class="val">Strength <b>${esc(pct(m.loud.n))}</b></span>`) : '';
-    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${key === 'xf' ? 'Crossfeed level' : 'Speakers'}">${
+    const SEL_LABEL = { xf: 'Crossfeed level', sp: 'Speakers', tube: 'Tube voicing' };
+    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${SEL_LABEL[key]}">${
       s.options.includes(s.state) ? '' : `<option value="" disabled selected>${esc(s.state)}</option>`}${s.options.map((o) => `<option value="${esc(o)}"${o === s.state ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
       : `<span class="val"><b>${esc(s.state)}</b></span>`) : '');
     const add = (no, name, pic, sw, setting, why, clash) => {
@@ -112,11 +119,14 @@ export class SvolderChainCard extends SvolderCard {
     add(2, 'Loudness', PIC.loud, m.loud.sw, loudSetting, 'follows the volume');
     add(3, 'Crossfeed', PIC.xf, m.xf.sw, sel('xf', m.xf.sel), both ? 'on with speakers: pick one' : 'exclusive with speakers', both);
     add(4, 'Speakers', PIC.sp, m.sp.sw, sel('sp', m.sp.sel), both ? 'on with crossfeed: pick one' : 'exclusive with crossfeed', both);
+    const tubeSetting = `${sel('tube', m.tube.sel)}${m.tube.n ? (m.tube.n.writable ? this.range('amount', m.tube.n, have(m.tube.n) ? `${m.tube.n.value} dB` : '\u2014')
+      : `<span class="val">Amount <b>${have(m.tube.n) ? `${esc(m.tube.n.value)} dB` : '\u2014'}</b></span>`) : ''}`;
+    add(5, 'Tube', PIC.tube, m.tube.sw, tubeSetting, 'colours the sound');
     const total = m.words ? `<span class="total"><b>${esc(m.words)}</b></span>` : '';
     const byp = m.bypass ? `<button type="button" class="key" data-bypass aria-label="Bypass" aria-pressed="${m.bypass.on}"${
       m.bypass.writable && m.bypass.known ? '' : ' disabled'}>${m.bypass.known ? (m.bypass.on ? 'Bypass on' : 'Bypass off') : 'Bypass \u2014'}</button>` : '';
     const head = total || byp ? `<div class="head">${total || '<span></span>'}${byp}</div>` : '';
-    const root = this.draw(`${head}<div class="mods">${mods.join('')}</div>${m.path !== null || m.config !== null
+    const root = this.draw(`${head}<div class="mods${mods.length === 5 ? ' five' : ''}">${mods.join('')}</div>${m.path !== null || m.config !== null
       ? `<div class="foot"><span>${m.path !== null ? `Path <b>${esc(m.path)}</b>` : ''}</span><span>${m.config !== null ? `Config <b>${esc(m.config)}</b>` : ''}</span></div>` : ''}`, CSS);
     const bypassKey = root.querySelector('[data-bypass]');
     if (bypassKey) {
@@ -125,7 +135,7 @@ export class SvolderChainCard extends SvolderCard {
         this.call('switch', m.bypass.on ? 'turn_off' : 'turn_on', { entity_id: m.bypass.id });
       });
     }
-    const src = { 1: m.eq.sw, 2: m.loud.sw, 3: m.xf.sw, 4: m.sp.sw };
+    const src = { 1: m.eq.sw, 2: m.loud.sw, 3: m.xf.sw, 4: m.sp.sw, 5: m.tube.sw };
     for (const b of root.querySelectorAll('[data-sw]')) {
       b.addEventListener('click', () => {
         const sw = src[b.dataset.sw];
@@ -135,12 +145,12 @@ export class SvolderChainCard extends SvolderCard {
     }
     for (const s of root.querySelectorAll('[data-sel]')) {
       s.addEventListener('change', () => {
-        const sel = s.dataset.sel === 'xf' ? m.xf.sel : m.sp.sel;
+        const sel = { xf: m.xf.sel, sp: m.sp.sel, tube: m.tube.sel }[s.dataset.sel];
         this.call('select', 'select_option', { entity_id: sel.id, option: s.value });
       });
     }
     for (const r of root.querySelectorAll('input[type=range]')) {
-      const n = r.dataset.range === 'pre' ? m.eq.pre : m.loud.n;
+      const n = { pre: m.eq.pre, strength: m.loud.n, amount: m.tube.n }[r.dataset.range];
       let holding = false;
       const hold = () => { if (!holding) { holding = true; this.hold(); } };
       const drop = () => { if (holding) { holding = false; this.release(); } };
@@ -149,7 +159,7 @@ export class SvolderChainCard extends SvolderCard {
       r.addEventListener('lostpointercapture', drop);
       r.addEventListener('input', () => {
         const label = r.parentElement.querySelector('b');
-        label.textContent = r.dataset.range === 'pre' ? `${r.value} dB` : `${Math.round((Number(r.value) / (n.max || 127)) * 100)}%`;
+        label.textContent = r.dataset.range === 'strength' ? `${Math.round((Number(r.value) / (n.max || 127)) * 100)}%` : `${r.value} dB`;
       });
       // one write when the gesture ends (the range's change event)
       r.addEventListener('change', () => {
@@ -164,10 +174,12 @@ export class SvolderChainCard extends SvolderCard {
   range(key, n, label) {
     const ok = Number.isFinite(n.value);
     const v = ok ? n.value : n.min;
-    return `<div class="val"><span>${key === 'pre' ? 'Preamp' : 'Strength'}</span> <b>${esc(label)}</b><input type="range" data-range="${key}" min="${n.min}" max="${n.max}" step="${n.step}" value="${v}"${ok ? '' : ' disabled'} aria-label="${key === 'pre' ? 'EQ preamp' : 'Loudness strength'}"></div>`;
+    const word = { pre: 'Preamp', strength: 'Strength', amount: 'Amount' }[key];
+    const aria = { pre: 'EQ preamp', strength: 'Loudness strength', amount: 'Tube amount' }[key];
+    return `<div class="val"><span>${word}</span> <b>${esc(label)}</b><input type="range" data-range="${key}" min="${n.min}" max="${n.max}" step="${n.step}" value="${v}"${ok ? '' : ' disabled'} aria-label="${aria}"></div>`;
   }
 
   getCardSize() { return 4; }
 }
 
-register('svolder-chain-card', SvolderChainCard, 'svolder chain', "The computer's chain: EQ, loudness, crossfeed, speakers.");
+register('svolder-chain-card', SvolderChainCard, 'svolder chain', "The computer's chain: EQ, loudness, crossfeed, speakers, tube.");

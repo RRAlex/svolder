@@ -118,13 +118,18 @@ band = [
 
 `[scene.computer]` is the computer's part: the EQ on or off with its curve (`filter`, the same
 inline array an imported preset uses) and stated `preamp`, `loudness`, `crossfeed` and `speakers`
-(the id of the virtual speakers set). Each `[[scene.device]]` is one device's part, by its `udid`
-(its `name` is the name it had when saved, shown for a device no longer configured): `tone` is its
-tone control as a preset (named after the preset that was on, else `Custom`), `controls` its plain
-sound settings as `{ key, step }` lists in the profile's order, and a device with built-in settings
-and no tone control (the Loki Max) holds `raw_bands` in the same list form instead of `tone`. A part
-never holds both a tone and `raw_bands`, and a key twice in one part is refused when the file loads,
-naming the scene. The volume, a gain select, a mute and a power switch are never in a scene.
+(the id of the virtual speakers set), and the tube stage as `tube_on` with a `[scene.computer.tube]`
+table (the same keys as the `[tube]` table of the state file, named as the [tube stage's
+knobs](eq.md#the-knobs-and-their-ranges) are: `amount`, `zload`, `t_sag_att` and so on; its
+sub-tables are tables of their own and a key it does not know is refused; `tube_on` needs the table,
+and a scene without a `tube` table leaves the stage as it is). Each `[[scene.device]]` is one
+device's part, by its `udid` (its `name` is the name it had when saved, shown for a device no longer
+configured): `tone` is its tone control as a preset (named after the preset that was on, else
+`Custom`), `controls` its plain sound settings as `{ key, step }` lists in the profile's order, and
+a device with built-in settings and no tone control (the Loki Max) holds `raw_bands` in the same
+list form instead of `tone`. A part never holds both a tone and `raw_bands`, and a key twice in one
+part is refused when the file loads, naming the scene. The volume, a gain select, a mute and a power
+switch are never in a scene.
 
 The rules a scene follows are the daemon's, so the same on every front end. A scene's name is
 trimmed, at most 40 characters and compared without regard to case; a scene may share a preset's

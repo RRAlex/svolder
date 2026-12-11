@@ -16,6 +16,9 @@ pub struct ChainLevels {
     /// What the space stage does: crossfeed's cost (negative), or the chosen set's level
     /// against Off while the virtual speakers play; 0 with neither.
     pub space_db: f64,
+    /// The headroom the tube node holds while the config has it (negative), 0 with none. Not in
+    /// `space_db`: it is the tube's, not the space stage's.
+    pub tube_db: f64,
     /// The whole chain: the preamp sent plus the speakers' level. Loudness is left out (it
     /// follows the computer's volume).
     pub total_db: f64,
@@ -42,6 +45,12 @@ impl ChainLevels {
         };
         levels.words = levels.words_for(chain);
         levels
+    }
+
+    /// These levels with the tube's headroom `tube_db` (negative or 0).
+    pub fn with_tube(mut self, tube_db: f64) -> Self {
+        self.tube_db = tube_db;
+        self
     }
 
     /// These levels with a climb in progress that ends at `climb_to_db` and the chain's
@@ -100,6 +109,8 @@ pub struct HeldStages {
     pub crossfeed: bool,
     /// The virtual speakers.
     pub speakers: bool,
+    /// The tube stage.
+    pub tube: bool,
 }
 
 impl HeldStages {

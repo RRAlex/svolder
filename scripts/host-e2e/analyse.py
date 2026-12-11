@@ -1890,7 +1890,7 @@ def p_host_check(sock, player='Fixture Player'):
     return json.loads(r.stdout)
 
 
-P_STAGE_WORDS = ('host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'EQ pass-through')
+P_STAGE_WORDS = ('host EQ on', 'loudness on', 'crossfeed on', 'virtual speakers on', 'tube on', 'EQ pass-through')
 
 
 def p_chain_words(j):
@@ -2033,7 +2033,8 @@ def p4_bypass(conn, base):
     heard = p_view(conn)['levels']['total_db']
     conn.eq({'op': 'bypass', 'on': True})
     mid = p_view(conn)
-    check(mid['bypass']['on'] and mid['bypass']['held'] == {'eq': True, 'loudness': True, 'crossfeed': False, 'speakers': True},
+    check(mid['bypass']['on'] and mid['bypass']['held'] == {'eq': True, 'loudness': True, 'crossfeed': False, 'speakers': True,
+                                              'tube': False},
           'P4 the bypass holds the EQ, loudness and the speakers (%s)' % (mid['bypass'],))
     check(mid['levels']['climb_to_db'] is not None and mid['levels']['total_db'] <= heard + 0.5,
           'P4 the level starts where it was heard (%+.2f dB) and climbs to %s' % (mid['levels']['total_db'], mid['levels']['climb_to_db']))

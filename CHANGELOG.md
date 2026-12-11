@@ -8,6 +8,70 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.45.0
+
+A tube stage for the computer's sound. svolder can now end the computer's chain with a modelled tube
+output stage: the even and odd harmonics, the soft compression and the bass bloom of a tube amp
+driving your headphones, built into the chain as its own small plugin, with nothing extra to
+install.
+
+- **The tube stage.** `svolder host tube on` adds it at the end of the computer's chain. Four
+  voicings: OTL, Hybrid, SET and Push-pull, each with three tube types to choose from, a tube
+  number (0 to 65535) that picks one tube's own spread, and Reset to put its knobs back at stock.
+  Roll draws a new number; to go back to one you liked, type it: in the web Tube tab Enter or
+  leaving the field sets it, in the TUI's Tubes row Enter opens the field and Enter sets it, and a
+  number that is not a whole number in range is refused in words.
+- **Presets.** Modern OTL and Classic OTL set the voicing; 300 Ω dynamic, 32 Ω dynamic and Planar
+  set the headphone load, which sets how much the amp's output impedance lifts the bass resonance
+  (the bloom).
+- **Knobs.** Amount (from cleaner than the measured amp to an exaggerated colour), even/odd
+  balance, warmth, sag, the amp's output impedance and the headphone's rating, resonance and peak.
+  Imperfections (grid memory, heat, channel mismatch and drift, at a real amp's own amount by
+  default) and an optional noise floor. "Drive follows volume" lets the colour follow the
+  computer's volume as well as the music.
+- **A fair level.** While the stage is in the chain, the whole chain plays 4.5 dB lower (the
+  reserve), on or off, so its peaks never clip and switching the tube compares colour, not
+  loudness. The first switch-on rebuilds the chain once; after that, on and off are instant.
+- **Everywhere svolder is.** `svolder host tube` (on, off, voicing, tube, set, preset, roll,
+  number, reset, drive-follows-volume, `--json`); the TUI's Tube stop and Tube panel; the web Sound
+  popup's Tube tab; MCP `set_host_tube` and the tube in `get_host`, which asks first before a
+  change, a scene or the end of a bypass that would bring back a tube whose quiet passages rise
+  more than 6 dB; Home Assistant's switch, voicing select and Amount number, and a Tube module on
+  the chain card. Scenes keep the tube, and Bypass holds it.
+- **Fixed: Home Assistant never sees a control before svolder can hear its commands.** The MQTT
+  bridge now subscribes to its command topics first and announces its entities only once the
+  broker has answered, on every connect; a broker that does not answer within 10 seconds is named
+  in the log and the bridge goes on. A dragged Amount or loudness slider now always lands on its
+  last value.
+- **The computer EQ's points fit on one line each** in Device controls, with the column names once
+  above them.
+- **A virtual-speakers file path that is relative or holds a quote, backslash or control
+  character is refused** instead of being written into the chain's configuration.
+- **For people who build it.** Releases are built in a build image stored on ghcr.io (built once
+  from `packaging/Dockerfile.build`, keyed by its hash) instead of being rebuilt from the Ubuntu
+  snapshot on every release; Rust 1.100.1; every crate at its newest compatible version.
+  `make tube-release-check` runs the tube's no-clip and real-time proofs in a release build. The
+  preamp lab caps the rise on a chain's first line at the set's level. The README's pictures are
+  in the Void Garden theme.
+- **0.44.0's build failed** (the Ubuntu snapshot was unreachable for a day), so it has no downloads
+  of its own: its notes follow these.
+- **Known issues** (all in `docs/known-issues.md`):
+  - The voicings ship at first values: the SET and Push-pull levels are estimates, not yet tuned
+    by ear.
+  - The stage's node, its 4.5 dB reserve and its delay (about 1.5 ms at 48 kHz, 2.7 ms at
+    44.1 kHz) stay in the chain while the tube is off, until the computer EQ and every other stage
+    are off (with music playing, until it pauses).
+  - At a high Amount quiet passages come up by several dB (the exaggerated end compresses); there
+    is no automatic gain control.
+  - A change of voicing, tube type or even/odd lands about 150 ms after the last move of a drag.
+  - The tube is never on after the daemon restarts, and a tube held by Bypass is forgotten then.
+  - Above 384 kHz the tube is refused and the sound passes through untouched.
+  - An older daemon shows a Tube stop that refuses every change.
+  - A knob changed elsewhere redraws the web Tube tab and closes a list that was open.
+  - The tube's CPU cost on aarch64 was measured under emulation only.
+  - The TLS library deprecates the provider svolder uses for AutoEQ and speaker downloads; it
+    still works.
+
 ## 0.44.0
 
 Special is the new normal. Void Garden now spends most of its time away from the plain ground, the river and the

@@ -376,6 +376,11 @@ pub(super) async fn apply_action<O: Open, M: MouseCapture>(
             watching.app.touched(&intents);
             take_intents(intents, opener, watching, mouse, look, screen).await
         }
+        MouseAction::Tube { row, step } => {
+            let intents = watching.app.click_tube(row, step);
+            watching.app.touched(&intents);
+            take_intents(intents, opener, watching, mouse, look, screen).await
+        }
         MouseAction::Ld { row, step } => {
             let intents = watching.app.click_ld(row, step);
             watching.app.touched(&intents);

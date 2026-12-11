@@ -540,6 +540,32 @@ const ENV_VARS: &[EnvVar] = &[
                the daemon into `target/test-daemon`, apart from `target/debug`.",
     },
     EnvVar {
+        name: "SVOLDER_TUBE_SO_BUILT",
+        read_by: "make, the tube plugin's build script",
+        dev_only: true,
+        what: "A file to embed as the tube stage's LADSPA plugin instead of running the nested \
+               build of the shim: for a build that must make the shared object in a step of its \
+               own. Unset, the build script builds it. The build reruns when the file changes.",
+    },
+    EnvVar {
+        name: "SVOLDER_TUBE_PLUGIN",
+        read_by: "the daemon and the TUI (the computer EQ)",
+        dev_only: false,
+        what: "The absolute path of a file to load as the tube stage's plugin in place of the one \
+               svolder embeds. It is a test hook: it is how the failed-load path and a plugin \
+               under development are tried, and a user has no need to set it. The chain names a \
+               copy of it under the state directory. A file PipeWire cannot load makes the chain \
+               start without the tube stage.",
+    },
+    EnvVar {
+        name: "SVOLDER_TUBE_DLOPEN_FILE",
+        read_by: "the tube plugin's load test",
+        dev_only: true,
+        what: "Another build of the tube plugin (a release container's musl build, say) for \
+               `cargo test -p svolder-tube-so` to load and run every test against, in place of \
+               the embedded bytes.",
+    },
+    EnvVar {
         name: "SVOLDER_BLESS",
         read_by: "svolder-ipc test suite",
         dev_only: true,

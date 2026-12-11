@@ -111,12 +111,17 @@ state, so the answer (sent, or inside the gap) is only logged.
 
 Retained messages are the bridge's memory on the broker, and `Client` replays them. It keeps the
 latest payload of every retained topic it was handed and every subscription it was asked for, and on
-each connect, the first and every one after a drop, replays them in order: `online` for the bridge,
-every discovery config, every other retained topic, then the subscriptions. The bridge just hands
-over what changed, whether or not the broker is there. A message that is not retained (the meters)
-is sent only while connected and dropped otherwise. A failed connection retries after `retry_delay`:
-2 s doubling to 60 s (`RETRY_MIN`, `RETRY_MAX`), logged at `warn` the first time and when the reason
-changes, and at `debug` after.
+each connect, the first and every one after a drop, asks for the subscriptions first. Once the
+broker has answered every one of them (a refusal counts as an answer; `SUBACK_WAIT`, 10 s, is the
+longest it waits, and each filter still unanswered then is reported as refused) it replays the
+retained topics in order: `online` for the bridge, every discovery config, every other retained
+topic. Only then does it report the connection as connected. Nothing is announced that a command
+could not yet reach; a subscription added while connected holds back the retained topics asked for
+after it in the same way. A stop puts out what is still held before its `offline`. The bridge just
+hands over what changed, whether or not the broker is there. A message that is not retained (the
+meters) is sent only while connected and dropped otherwise. A failed connection retries after
+`retry_delay`: 2 s doubling to 60 s (`RETRY_MIN`, `RETRY_MAX`), logged at `warn` the first time and
+when the reason changes, and at `debug` after.
 
 The client id defaults to `svolder-<host>-<tag>`, the tag being a hash of the socket path
 (`socket_tag`). A broker drops a connection when another client presents its id, so two daemons on
@@ -172,7 +177,12 @@ unit into every entry and topic function. `svolder_mqtt::computer` builds one sw
 sensor (and, while the controller serves loudness, a loudness switch and a strength number,
 `computer::loudness`, whose range and step come from the view; while it serves crossfeed, a
 crossfeed switch and a crossfeed preset select, `computer::crossfeed`, whose options are the view's
-model table and whose `Custom` is a state, not a command; while the view carries `bypass`, a
+model table and whose `Custom` is a state, not a command; while the controller has started, a
+tube switch, a voicing select and a drive number (`computer::tube`: the voicings' labels from
+`svolder_host::eq::tube::voicing_label`, and the drive's range from the plugin's port table, step 1
+dB; the state is the number's shortest text), every command one per-field `HostEqOp::Tube` change
+through `EqSwitch::tube`;
+while the view carries `bypass`, a
 `Bypass` switch, and while it carries `levels`, the `Chain level`, `EQ level` and `Space level` dB
 sensors, `computer::bypass`, the daemon's own numbers to one decimal) under the Home Assistant
 device `{identifiers: [svolder_computer_H], name: <host name as read>, manufacturer: svolder, model:

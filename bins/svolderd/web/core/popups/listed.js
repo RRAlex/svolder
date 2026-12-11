@@ -34,7 +34,7 @@ export const HELP = 'help';
 export const DEVICES = 'devices';
 
 /** The name of the Sound popup: its tabs, in the order of the filter chain, are the EQ library,
- * Loudness, Crossfeed and Virtual speakers. */
+ * Loudness, Crossfeed, Virtual speakers and Tube. */
 export const SOUND = 'sound';
 
 /** The router's page of the Sound popup's Loudness tab. */
@@ -46,6 +46,9 @@ export const CROSSFEED = 'crossfeed';
 
 /** The router's page of the Sound popup's Virtual speakers tab. */
 export const SPEAKERS = 'speakers';
+
+/** The router's page of the Sound popup's Tube tab. */
+export const TUBE = 'tube';
 
 /** The name of the Scenes popup: the scenes saved on the daemon, recalled, saved, renamed and
  * deleted from one list (a writer's only). */

@@ -30,7 +30,7 @@ async fn get_host_carries_the_bypass_and_the_levels() {
     let reply = structured(&run(&fleet, None, call("get_host", json!({})), false).await);
     assert_eq!(
         reply["bypass"],
-        json!({"on": true, "held": {"eq": true, "loudness": true, "crossfeed": false, "speakers": false}})
+        json!({"on": true, "held": {"eq": true, "loudness": true, "crossfeed": false, "speakers": false, "tube": false}})
     );
     assert_eq!(reply["levels"]["total_db"], -14.8);
     assert_eq!(reply["levels"]["words"], "plays \u{2212}14.8 dB in all");
@@ -43,10 +43,11 @@ async fn get_host_carries_the_bypass_and_the_levels() {
 }
 
 #[tokio::test]
-async fn set_host_bypass_sends_one_op_never_asks_and_answers_with_the_view() {
+async fn set_host_bypass_sends_one_op_and_answers_with_the_view() {
     let fleet = computer_fleet(20);
     *fleet.host.lock().unwrap() = bypass_view(true);
-    // A caller that cannot be asked goes through: the bypass never asks.
+    // Turning the bypass on never asks, and the bypass of a computer holding no tube does not
+    // either.
     let reply = run(
         &fleet,
         None,

@@ -1628,7 +1628,9 @@ async fn a_reload_republishes_the_preset_options() {
                 .map(|o| o.as_str().expect("a name").to_string())
                 .collect()
         };
-        let first = watcher.wait_for(&topic, STEP, |s| s.retained).await;
+        // The config may still be on its way when the watcher subscribes: it then arrives live,
+        // and a live copy is not marked retained.
+        let first = watcher.wait_for(&topic, STEP, |_| true).await;
         assert!(!options(&first).contains(&"Evening".to_string()));
 
         let preset = Preset {
@@ -2343,7 +2345,11 @@ async fn a_recall_through_the_select_names_the_computers_part() {
             .await
             .expect("an answer");
         assert!(matches!(saved, Response::Scene { .. }), "{saved:?}");
-        let watcher = watch(&broker).await;
+        // Any retained topic from the bridge proves its subscriptions are answered.
+        let mut watcher = watch(&broker).await;
+        watcher
+            .wait_for(&computer_config("select", "scene"), STEP, |_| true)
+            .await;
         watcher.publish(&computer_topic("scene/set"), "Desk").await;
         let seen = watch(&broker)
             .await

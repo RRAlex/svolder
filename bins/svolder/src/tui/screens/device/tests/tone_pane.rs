@@ -231,22 +231,24 @@ fn a_short_tone_pane_gives_up_the_model_and_preset_rows_first_and_the_row_stays(
         let plain: Vec<String> = pane.lines.iter().map(|l| l.to_string()).collect();
         (pane.lines.len(), plain, pane.crossfeed.map(|row| row.line))
     };
-    // tall: blank, row, Model, Preset follow the two points; the spare rows fall below
+    // tall: blank, row, Model, Preset follow the two points, then the Tube row; the spare rows
+    // fall below
     let (len, plain, row) = kinds(14);
-    assert_eq!(len, 10, "{plain:#?}");
+    assert_eq!(len, 11, "{plain:#?}");
     assert_eq!(row, Some(7));
     assert!(
         plain[8].contains("Model") && plain[8].contains("Bauer"),
         "{plain:#?}"
     );
     assert!(plain[9].contains("Preset"), "{plain:#?}");
-    // 9 rows is the least that keeps them: 4 of head, a point, a blank, row, Model, Preset
-    let (len, plain, _) = kinds(9);
-    assert_eq!((len, plain[7].contains("Model")), (9, true), "{plain:#?}");
-    // one row fewer: they go, the row stays at the bottom, the point stays
-    let (len, plain, row) = kinds(8);
-    assert_eq!((len, row), (8, Some(7)), "{plain:#?}");
+    // 10 rows is the least that keeps them: 4 of head, a point, a blank, row, Model, Preset, Tube
+    let (len, plain, _) = kinds(10);
+    assert_eq!((len, plain[7].contains("Model")), (10, true), "{plain:#?}");
+    // one row fewer: they go, the rows stay at the bottom, the point stays
+    let (len, plain, row) = kinds(9);
+    assert_eq!((len, row), (9, Some(7)), "{plain:#?}");
     assert!(plain[7].contains("Crossfeed"), "{plain:#?}");
+    assert!(plain[8].contains("Tube"), "{plain:#?}");
     assert!(!plain.iter().any(|l| l.contains("Model")));
     assert!(
         plain[4].contains("1000"),
@@ -741,11 +743,11 @@ fn lines_at(app: &App, size: (usize, usize)) -> Vec<String> {
 }
 
 /// The fold counts exactly the rows the layout draws: with no Crossfeed row there is no blank row
-/// over what is under the table, so the table folds only below `6 + points` rows (Loudness and its
-/// readout) and, with a Crossfeed row and no Loudness, below `4 + points + 4`.
+/// over what is under the table, so the table folds only below `7 + points` rows (Loudness, its
+/// readout and the Tube row) and, with a Crossfeed row and no Loudness, below `4 + points + 5`.
 #[test]
 fn the_fold_is_decided_at_the_exact_height_the_rows_need() {
-    for (loudness, crossfeed, need) in [(true, false, 6 + 8), (false, true, 4 + 8 + 4)] {
+    for (loudness, crossfeed, need) in [(true, false, 7 + 8), (false, true, 4 + 8 + 5)] {
         let mut app = fold_app(false, 8, (80, 24));
         let mut eq = app.host.computer.eq.as_deref().cloned().expect("eq");
         if !loudness {
@@ -821,8 +823,9 @@ fn the_rows_under_the_table_follow_it_and_the_spare_rows_fall_at_the_bottom() {
         .iter()
         .rposition(|row| row.contains("Preset"))
         .expect("the crossfeed Preset row");
+    assert!(rows[preset + 1].contains("Tube"), "{rows:#?}");
     assert!(
-        rows[preset + 1..preset + 3]
+        rows[preset + 2..preset + 4]
             .iter()
             .all(|row| row.trim().is_empty()),
         "the pane's last rows are blank: {rows:#?}"
@@ -830,7 +833,7 @@ fn the_rows_under_the_table_follow_it_and_the_spare_rows_fall_at_the_bottom() {
     // the lines themselves stop at the last row they hold
     let lines = lines_at(&app, (38, 18));
     assert!(lines.len() < 18, "{lines:#?}");
-    assert!(lines[lines.len() - 1].contains("Preset"), "{lines:#?}");
+    assert!(lines[lines.len() - 1].contains("Tube"), "{lines:#?}");
 }
 
 /// In a tall pane with the EQ on and the Space off, the bottom-right corner of the Tone pane is
@@ -864,12 +867,13 @@ fn a_table_longer_than_the_pane_still_fills_it_with_the_rows_under_it() {
     let app = fold_app(true, 8, (80, 24));
     let lines = lines_at(&app, (38, 16));
     assert_eq!(lines.len(), 16, "{lines:#?}");
-    let tail: Vec<&String> = lines[lines.len() - 5..].iter().collect();
+    let tail: Vec<&String> = lines[lines.len() - 6..].iter().collect();
     assert!(tail[0].trim().is_empty(), "{lines:#?}");
     assert!(tail[1].contains("Loudness"), "{lines:#?}");
     assert!(tail[2].contains("Space"), "{lines:#?}");
     assert!(tail[3].contains("Model"), "{lines:#?}");
     assert!(tail[4].contains("Preset"), "{lines:#?}");
+    assert!(tail[5].contains("Tube"), "{lines:#?}");
 }
 
 /// A click on the Loudness row and on the Space row, where the rows now sit, reaches them.
@@ -903,6 +907,24 @@ fn a_click_on_the_loudness_and_space_rows_at_their_new_lines_acts_on_them() {
         .map(|y| u16::try_from(y).expect("row"))
         .expect("the Space row");
     assert!(matches!(hits.hit_at(x, space), Some(Hit::Crossfeed(_))));
+    // the Tube row follows the Space rows, and a click on its arrows steps it
+    let tube = at("Tube");
+    assert!(
+        rows[usize::from(tube)].contains("Tube      \u{2039} off \u{203a}"),
+        "{rows:#?}"
+    );
+    assert!(matches!(
+        hits.hit_at(x, tube),
+        Some(Hit::Tube(crate::tui::app::TubeRow::On))
+    ));
+    let arrow = rows[usize::from(tube)]
+        .chars()
+        .position(|c| c == '\u{203a}')
+        .expect("the right arrow");
+    assert!(matches!(
+        hits.hit_at(u16::try_from(arrow).expect("col"), tube),
+        Some(Hit::TubeStep(crate::tui::app::TubeRow::On, 1))
+    ));
     for y in [loudness, space] {
         let action = crate::tui::mouse::resolve(&hits, crate::tui::test_support::click(x, y), &app);
         assert!(
