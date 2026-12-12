@@ -239,6 +239,11 @@ alone.
   `confirm: true`, a guest and a read-only page refused, `controls/recall` a 404) is proved by the
   Rust tests `a_slot_save_without_confirm_true_is_refused_and_sends_nothing`,
   `a_slot_save_needs_writes` and `the_control_route_refuses_an_action_key`.
+- In a browser whose `getContext('webgl2')` gives null while `WebGL2RenderingContext` is still named
+  (Chromium launched without `--enable-unsafe-swiftshader`; Firefox with `webgl.disabled`), Void
+  Garden reports tier `none`, shows its still and the quiet line, says why from the measured context
+  (not an engine TypeError), the smoke page shows Glow with no canvas, the other themes mount, and
+  no page has an error, a warning or a CSP violation. Proved by `no_webgl.py` (both browsers).
 
 ## The tone curve's maths
 

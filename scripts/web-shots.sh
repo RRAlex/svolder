@@ -153,6 +153,11 @@ env -i PATH="$PATH" HOME="$HOME" $(homes "$scratch/dac") SVOLDER_TRANSPORT=fake 
     "$svolder" eq import "$correction" >/dev/null
 api "$dac_port" "$dac/presets/recall" '{"name":"Sennheiser HD 800 S"}'
 api "$dac_port" "$dac/controls/volume" '{"value":-24}'
+# The computer's chain has the tube stage on, so the pictures show it next to the other stages.
+# shellcheck disable=SC2046
+env -i PATH="$PATH" HOME="$HOME" $(homes "$scratch/dac") SVOLDER_TRANSPORT=fake \
+    "$svolder" --socket "$scratch/dac/run/svolder.sock" --transport daemon host tube on >/dev/null \
+    || { echo "web-shots: svolder host tube on failed on the DAC's daemon" >&2; exit 1; }
 sleep 25
 api "$dac_port" "$dac/controls/input" '{"value":"Coaxial"}'
 sleep 20
@@ -224,8 +229,8 @@ for browser in firefox chromium; do
     done
 done
 
-# The Sound popup on its EQ library tab, the default theme, a headphone searched for and one
-# measurement previewed (a daemon and an AutoEq fixture of its own, made by web-shot.py).
+# The Sound popup on its Tube tab, the default theme, the tube stage on in the computer's chain (a
+# daemon of its own, made by web-shot.py, which runs `svolder host tube on` on it).
 timeout 180 python3 "$root/scripts/web-shot.py" --sound "$out/chromium-desk-sound.png" 1280 1000 \
     || { echo "web-shots: chromium failed on the Sound popup" >&2; exit 1; }
 [ -s "$out/chromium-desk-sound.png" ] || { echo "web-shots: chromium drew no Sound popup" >&2; exit 1; }

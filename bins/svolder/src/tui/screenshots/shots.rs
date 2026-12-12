@@ -25,6 +25,7 @@ use crate::tui::screenshots::world::{
     feed_host_history, feed_meter, feed_meter_history, gungnir, on_usb_with_path, rise, runtime,
     set_volume, vis_frame,
 };
+use svolder_host::eq::ChainLevels;
 
 mod record;
 
@@ -179,9 +180,14 @@ pub(in crate::tui::screenshots) fn still_sized(
         };
         feed_host_history(&mut app, signal_start, t0);
         if still == Still::Computer {
-            app.host.computer.eq = Some(crate::tui::test_support::computer_eq_stages(
-                Space::Speakers,
-            ));
+            let mut eq = crate::tui::test_support::computer_eq_stages(Space::Speakers);
+            // The tube stage plays, as a loaded chain says it: its 4.5 dB reserve is in the levels.
+            eq.tube.on = true;
+            eq.tube.loaded = true;
+            eq.tube.reserve_db = 4.5;
+            // the parts add up: EQ -7.8, Space -7.0 and the tube's -4.5 are -19.3 in all
+            eq.levels = Some(ChainLevels::of(true, -7.8, -7.0, -19.3, false).with_tube(-4.5));
+            app.host.computer.eq = Some(eq);
             app.key(KeyEvent::from(KeyCode::Char('C')));
         }
         app.show(still.screen());

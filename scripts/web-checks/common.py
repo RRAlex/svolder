@@ -405,7 +405,7 @@ class Chromium:
     name = 'chromium'
 
     def __init__(self, size=(1280, 900), reduced=False, block_cookies=False, dpr=1, args=(),
-                 touch=False):
+                 touch=False, swiftshader=True):
         import websockets  # noqa: F401
         self.profile = scratch('chromium-')
         if block_cookies:
@@ -416,7 +416,10 @@ class Chromium:
             [CHROMIUM, '--headless', '--remote-debugging-port=0',
              f'--user-data-dir={self.profile}', '--no-first-run', '--no-default-browser-check',
              '--hide-scrollbars',
-             f'--window-size={size[0]},{size[1]}', *args, 'about:blank'],
+             f'--window-size={size[0]},{size[1]}',
+             # Chromium 159 (snap rev 3614) gives headless no software WebGL2 unless asked; the checks that
+             # want none (no_webgl.py) pass swiftshader=False
+             *(['--enable-unsafe-swiftshader'] if swiftshader else []), *args, 'about:blank'],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         # From here close() can reap the process, so an exit (or a TERM) while the port is awaited,
         # or a failure while it connects, leaves nothing behind.

@@ -2782,9 +2782,9 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qrcode"
-version = "0.14.1"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quanta"
@@ -2961,9 +2961,9 @@ dependencies = [
 
 [[package]]
 name = "ratatui-image"
-version = "11.1.0"
+version = "12.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9593d10c61ec2007f429d1fafc4f4a19fecdbae4d06b531a2d505227fb82f5ea"
+checksum = "0be0d5b279af3c6d1b269feeaa9a8faddb36a85944c6881b0b509a103e6953d7"
 dependencies = [
  "base64-simd",
  "flate2",
@@ -3834,11 +3834,11 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svolder"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "ab_glyph",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "crossterm",
  "flate2",
@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-autoeq"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "percent-encoding",
  "rustls",
@@ -3879,7 +3879,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-ble"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "async-trait",
  "btleplug",
@@ -3895,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-fake"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "svolder-profiles",
  "svolder-proto",
@@ -3903,7 +3903,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-host"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "async-trait",
  "dbus",
@@ -3923,7 +3923,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-ipc"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "async-trait",
  "dbus",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-mqtt"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "rumqttc",
  "rumqttd",
@@ -3955,7 +3955,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-profiles"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "levenberg-marquardt",
  "nalgebra",
@@ -3968,7 +3968,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-proto"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "hex",
  "serde",
@@ -3977,7 +3977,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-sim"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "bluer",
  "clap",
@@ -3993,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-speakers"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "ring",
  "rustls",
@@ -4021,7 +4021,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-tube-so"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "libc",
  "ring",
@@ -4030,7 +4030,7 @@ dependencies = [
 
 [[package]]
 name = "svolder-walk"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "svolderd"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "askama",
  "async-trait",

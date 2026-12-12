@@ -353,11 +353,12 @@ shoot() {
     # Pleasant state (the USB plugged in and the DAC's loudness strength at 60 come from
     # SVOLDER_FAKE_READINGS): the DAC on USB at -24 dB with the Warm tone preset, the computer's EQ
     # on with a preset, the crossfeed on, a speakers set chosen and the computer's loudness strength
-    # at 60, and two scenes, "Late night" the one that is on.
+    # at 60, the computer's tube stage on, and two scenes, "Late night" the one that is on.
     sv eq load Warm >/dev/null && sv eq mode eq >/dev/null && sv set input USB >/dev/null &&
         sv host eq preset Bass >/dev/null && sv host eq on >/dev/null &&
         sv host crossfeed on >/dev/null &&
         sv host speakers use fake-with-room >/dev/null && sv host loudness strength 60 >/dev/null &&
+        sv host tube on >/dev/null &&
         sv scene save "Late night" >/dev/null &&
         sv host crossfeed off >/dev/null && sv host eq preset Presence >/dev/null &&
         sv scene save "Focus" >/dev/null && sv scene load "Late night" >/dev/null &&

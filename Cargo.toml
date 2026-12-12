@@ -8,7 +8,7 @@ members = ["crates/*", "bins/*"]
 exclude = ["crates/svolder-tube-ladspa"]
 
 [workspace.package]
-version = "0.45.0"
+version = "0.45.1"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -20,7 +20,7 @@ publish = false
 thiserror = "2"
 hex = "0.4"
 libc = "0.2"
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -93,12 +93,12 @@ tachyonfx = "0.25"
 # Cover art in the TUI: ratatui-image probes the terminal (kitty graphics, sixel, half-blocks)
 # and draws a picture; no default features (they pull a C library, libchafa, and every image
 # format). `image` decodes the three formats the daemon sniffs a cover as, and nothing else.
-ratatui-image = { version = "=11.1.0", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "=12.0.0", default-features = false, features = ["crossterm"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # The Visualizer's own kitty transmission (bins/svolder/src/tui/visualizer/kitty.rs): zlib for
 # the `o=z` payload (the zlib-rs backend `zip` already builds) and base64 for the chunks.
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-base64 = "0.22"
+base64 = "0.23"
 # The Model Context Protocol server svolderd hosts on `/mcp`: rmcp's streamable-HTTP service
 # (stateless, JSON responses), served over plain HTTP/1 by hyper on the daemon's own runtime.
 # TLS and an HTTP client live in svolder-autoeq's `net` feature only, which svolderd enables

@@ -9,6 +9,7 @@
 // come in with a dynamic `import()` at mount, so the other themes load none of them; a canvas
 // with neither tier throws at `createGpu`, and the wire shows its still.
 //
+//   givesWebGL2(canvas)         whether a scratch canvas really gets a WebGL2 context (the API's names are no proof)
 //   loadThree()                 the two vendored namespaces `{ T, S }`
 //   createGpu({ canvas, forceWebGL, why, load, firefox })  -> gpu (`why`: the WebGL2 floor's
 //                               reason, when it was not the viewer's choice: 'faster'; `firefox`:
@@ -70,6 +71,26 @@ async function probeAdapter() {
     return { adapter: (await api?.requestAdapter?.()) ?? null, hasApi: Boolean(api), secure };
   } catch {
     return { adapter: null, hasApi: Boolean(api), secure };
+  }
+}
+
+/** Whether the browser really gives a WebGL2 context (a scratch canvas's, let go at once): in a
+ * browser with its GPU blocked and no software fallback the API's names are there and `getContext`
+ * answers null. True where nothing can be measured (no document). */
+export function givesWebGL2(canvas) {
+  let probe = null;
+  try {
+    probe = canvas?.ownerDocument?.createElement?.('canvas') ?? null;
+  } catch {
+    probe = null;
+  }
+  if (!probe?.getContext) return true;
+  try {
+    const gl = probe.getContext('webgl2');
+    gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    return Boolean(gl);
+  } catch {
+    return false;
   }
 }
 
@@ -340,6 +361,10 @@ export async function createGpu({
 }) {
   const { T, S } = await load();
   const { adapter, hasApi, secure } = await probeAdapter();
+  // the WebGL2 floor needs its context: say so here, not by the TypeError the engine throws for a null one
+  if ((floor || !adapter) && !givesWebGL2(canvas)) {
+    throw new Error('neither WebGPU nor WebGL2 gives a context');
+  }
   const renderer = new T.WebGPURenderer({
     canvas,
     antialias: false,

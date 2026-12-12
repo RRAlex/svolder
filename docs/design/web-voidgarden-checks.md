@@ -35,7 +35,10 @@ the mesa snap's lavapipe (`/snap/mesa-*/current/mesa-*/usr/share/vulkan/icd.d/lv
 `LIBGL_ALWAYS_SOFTWARE=1` (llvmpipe, WebGL2). With no lavapipe ICD found, the launch fails with a message
 rather than running on the GPU. `voidgarden_adapter.py` reads the WebGPU adapter info and the WebGL2
 renderer string in every cell of both engines and fails on anything that is not a software renderer.
-Firefox's rate is therefore low, as Chromium's is.
+Firefox's rate is therefore low, as Chromium's is. Chromium 159 (snap rev 3614, 12-10) has no software
+WebGL2 in headless unless launched with `--enable-unsafe-swiftshader`, so `common.Chromium` passes it
+by default; `common.Chromium(swiftshader=False)` is the browser with no WebGL2 at all, which
+`no_webgl.py` loads (Void Garden's still and quiet line, the smoke's Glow, no error) in both engines.
 
 Every check that is not about the scene loads the theme in the `none` cell: on software rendering a
 live scene blocks the page's main thread for seconds at each draw, even in Still, and a sweep loads the

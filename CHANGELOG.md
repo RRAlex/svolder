@@ -8,6 +8,25 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.45.1
+
+A maintenance release: the README shows the tube stage, Void Garden checks its graphics context
+before it draws, and the Home Assistant chain card reads long choices.
+
+- **Void Garden without WebGL2.** Void Garden now checks that the browser really gives it a WebGL2
+  context before it builds its scene. A browser with no WebGL2 (its GPU blocked and no software
+  fallback) shows the still and the quiet line, with no page error.
+- **Home Assistant chain card.** A long choice in the crossfeed, speakers or tube list ends in an
+  ellipsis, with the whole name on hover, instead of being cut mid-word. Copy the new
+  `svolder/cards/chain.js`, or move a jsDelivr resource link to `@v0.45.1`, then reload the page.
+- **The README pictures show the tube stage:** the web Sound popup on its Tube tab, the TUI's
+  stages strip and both Home Assistant pictures.
+- **Dependencies:** ratatui-image 12, base64 0.23 and qrcode 0.15. nalgebra stays on 0.34, the
+  version the AutoEq fitter's solver builds on.
+- **For people who build it.** `make screenshots` no longer writes the two Visualizer pictures
+  (`make screenshots-kitty` makes them). The browser checks give headless Chromium its software
+  WebGL again (Chromium 159 needs asking), and a new check runs both browsers with no WebGL2 at all.
+
 ## 0.45.0
 
 A tube stage for the computer's sound. svolder can now end the computer's chain with a modelled tube

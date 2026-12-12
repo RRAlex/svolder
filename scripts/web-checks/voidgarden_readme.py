@@ -55,6 +55,9 @@ def shoot(out, names):
             vb.forget(b, d)
             if vb.load(b, d, f'?theme=voidgarden&vg-debug={words},nohud,nodash,nopanel') != 'voidgarden':
                 raise RuntimeError('Void Garden did not mount')
+            if not b.page("!!document.createElement('canvas').getContext('webgl2')"):
+                raise RuntimeError('this Chromium gives no WebGL2 in headless (no GPU, and no software '
+                                   'fallback): the Void Garden stills need one')
             poll(lambda: b.page(f'{DRIVER}.tier()') == 'webgl2', 40.0, 0.3)
             poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 90.0)
             b.page(LOOK % (seed, t))

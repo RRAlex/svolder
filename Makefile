@@ -644,6 +644,7 @@ sim-app-test:
 
 ##@ Pictures and generated docs
 #: Needs ffmpeg, fonts-ubuntu and fonts-dejavu-core; downloads one AutoEq file once.
+#: The two Visualizer pictures come from make screenshots-kitty.
 screenshots: deps-build ## Draw the README's TUI pictures into docs/images
 	@bash scripts/screenshots.sh
 

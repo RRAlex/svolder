@@ -11,10 +11,9 @@ seen beforehand, so no chip covers its corner.
 With --expect-card the page must have the card: one that is missing, or never draws within 20 s,
 is a failure with no picture. Without it a page with no card is shot as it is.
 
-With --sound the picture is the Sound popup, open on its EQ library tab (the default page) with a search
-done and one measurement previewed: a fake daemon of its own (the fake host, homes under a scratch
-dir) whose AutoEq is the loopback fixture of the web checks, so nothing reaches the internet. Usage
-then: python3 web-shot.py --sound OUT.png WIDTH HEIGHT.
+With --sound the picture is the Sound popup, open on its Tube tab with the tube stage on in the
+computer's chain: a fake daemon of its own (the fake host, homes under a scratch dir), on which
+`svolder host tube on` is run first. Usage then: python3 web-shot.py --sound OUT.png WIDTH HEIGHT.
 
 Exits 1, with no picture, when the page logs an error or a Content Security Policy report.
 
@@ -60,12 +59,16 @@ def until(b, js, secs=15):
 
 
 def sound(out, width, height):
-    """The Sound popup on its EQ library tab: opened by the menu's row, a headphone searched for, the
-    first measurement previewed. The page is the default theme with the glow, as the other pictures."""
-    fixture = common.AutoEqFixture()
-    d = common.Daemon('gungnir2-v2', host='fake', env={'SVOLDER_AUTOEQ_URL': fixture.url})
+    """The Sound popup on its Tube tab: the daemon's computer chain has the tube stage on (`svolder
+    host tube on`, which loads it into the chain), the popup is opened by the menu's row and the
+    Tube tab picked. The page is the default theme with the glow, as the other pictures."""
+    d = common.Daemon('gungnir2-v2', host='fake')
     b = common.Chromium(size=(width, height), dpr=2)
     try:
+        said = d.cli('--socket', f'{d.dir}/run/svolder.sock', '--transport', 'daemon', 'host', 'tube', 'on')
+        if said.startswith('exit'):
+            print(f'web-shot: svolder host tube on failed: {said}', file=sys.stderr)
+            return 1
         b.preload(HINTED)
         b.goto(f'{d.url}?effects=glow', settle=1.0)
         b.click(*centre(b, '#fx-button'))
@@ -76,14 +79,9 @@ def sound(out, width, height):
         if not until(b, "document.getElementById('popup-sound')?.querySelector('.fp-box')?.dataset.state === 'ready'", 8):
             print('web-shot: the Sound popup never opened', file=sys.stderr)
             return 1
-        b.ev("(() => { const f = document.getElementById('popup-eq-library-query'); f.focus(); f.value = 'hd 650';"
-             " f.dispatchEvent(new Event('input', { bubbles: true })); })()")
-        if not until(b, "document.querySelectorAll('.fpe-group').length === 1", 10):
-            print('web-shot: the search found no headphone', file=sys.stderr)
-            return 1
-        b.click(*centre(b, '#popup-eq-library-v-0-0'))
-        if not until(b, "!!document.querySelector('#popup-eq-library-preview .fp-graph')", 15):
-            print('web-shot: no preview was drawn', file=sys.stderr)
+        b.click(*centre(b, '#popup-sound-tab-tb'))
+        if not until(b, "!!document.getElementById('popup-sound-tb-switch')", 8):
+            print('web-shot: the Tube tab never opened', file=sys.stderr)
             return 1
         b.ev("(document.activeElement && document.activeElement.blur(), 1)")
         b.sleep(1.0)
@@ -95,7 +93,6 @@ def sound(out, width, height):
     finally:
         b.close()
         d.stop()
-        fixture.stop()
     return 0
 
 

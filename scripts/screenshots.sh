@@ -6,6 +6,8 @@
 # (the #[ignore] test tui::screenshots::generate), encode them into docs/images/, and say each
 # file's size against its budget. A second run on the same code, the same ffmpeg and the same
 # cached AutoEq file under target/screenshots/autoeq/ writes the same bytes.
+# The two Visualizer pictures are not encoded here: the README's come from make screenshots-kitty
+# (kitty-picture mode). This script copies only their .txt twins.
 # The one AutoEq file comes from AutoEq's repository, or from SVOLDER_SCREENSHOTS_AUTOEQ_URL (a
 # mirror).
 set -euo pipefail
@@ -58,7 +60,7 @@ meta=(-map_metadata -1 -flags:v +bitexact -fflags +bitexact)
 # (-compression_level 6) 195 KB, PNG (-pred mixed) 591 KB. A lossless encoder takes no -crf; if the
 # pre-commit hook refuses a still over a byte run in the compressed data, move -compression_level
 # to 5 and say so here.
-for name in dac amp tone computer telemetry devices visualizer-studio visualizer-meters; do
+for name in dac amp tone computer telemetry devices; do
     ffmpeg "${still[@]}" -i "$out/$name.ppm" "${meta[@]}" \
       -c:v libwebp -lossless 1 -compression_level 6 "$encoded/$name.webp"
 done
@@ -92,7 +94,7 @@ check() {
         printf 'ok: %s is %d bytes, the budget is %d\n' "$file" "$size" "$budget"
     fi
 }
-for name in dac amp tone computer telemetry devices visualizer-studio visualizer-meters; do
+for name in dac amp tone computer telemetry devices; do
     check "$name.webp" 300000
 done
 check svolder.avif 2000000

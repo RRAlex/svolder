@@ -52,11 +52,12 @@ knob, its buttons and its controls on the left and the tone control in EQ mode o
 curve, the band table and the preset list; and under the footer a strip of recent volume bars with
 the marks of a Warm and a Sennheiser HD 800 S recall">
 
-<img src="docs/images/web-sound.webp" width="66%" alt="The web UI's Sound popup open on its EQ
-library tab, over the dimmed page: the tabs EQ library, Loudness, Crossfeed and Virtual speakers,
-the pills AutoEq, Upload a file and Saved presets, a search for hd 650 with its one headphone and
-three measurements (the recommended one chosen), and under them the preview graph of the target,
-the fit and the shaded gap, with the fit and worst-miss numbers below">
+<img src="docs/images/web-sound.webp" width="66%" alt="The web UI's Sound popup open on its Tube
+tab, over the dimmed page: the tabs EQ library, Loudness, Crossfeed, Virtual speakers and Tube (with
+a green dot), the stage switched On, the note that the whole chain plays 4.5 dB lower, the Voicing
+OTL and the Modern OTL preset, the tubes 6N1P into 6N6P with the tube number 1 and Roll a new one,
+the Amount slider, Drive follows volume, the Even/odd, Warmth and Sag sliders, Back to stock values,
+and the folds Headphone load and Imperfections">
 
 ### Web themes on a phone
 
@@ -103,8 +104,8 @@ its filters">
 
 <img src="docs/images/computer.webp" width="49%" alt="The tone-control screen on the computer side,
 the target switch set to Computer: the response curve of the Bass preset with its correction pane, the
-stages strip under it with EQ, Loudness, Space and Bypass and the EQ's panel open on its table of
-nine points, the first one selected"> <img src="docs/images/amp.webp" width="49%" alt="The device
+stages strip under it with EQ, Loudness, Space, Tube (on, at -4.5 dB) and Bypass and the EQ's
+panel open on its table of nine points, the first one selected"> <img src="docs/images/amp.webp" width="49%" alt="The device
 screen of an Aegir 2 amplifier, powered on: its controls, its L and R meters as bars with a class-A
 block, the live part filled and a percentage beside each, five minutes of their mirrored history, and
 the host's audio">
@@ -185,10 +186,11 @@ dashboard to paste in, and [MQTT and Home Assistant](docs/usage/mqtt.md) has eve
 <img src="docs/images/ha-dashboard.webp" width="78%" alt="The svolder dashboard in Home Assistant
 for a Bifrost 3 on a computer called Desk, in the svolder theme: the faceplate with the volume dial,
 the input and the tone preset, and the EQ card with its curve, the five bands and the typed Hz, dB
-and Q fields of the selected band on the left; the scenes, the computer's EQ, loudness, crossfeed
-and speakers, and the device's other controls on the right"> <img src="docs/images/ha-phone.webp"
+and Q fields of the selected band on the left; the scenes, the computer's chain of EQ, loudness,
+crossfeed, speakers and tube (with its on key, voicing list and Amount slider), and the device's
+other controls on the right"> <img src="docs/images/ha-phone.webp"
 width="19%" alt="The same dashboard on a phone: the faceplate, the EQ card with its typed Hz, dB and
-Q fields, the scenes and the computer's chain in one column">
+Q fields, the scenes and the computer's chain, tube module included, in one column">
 
 ### AI assistants (MCP)
 

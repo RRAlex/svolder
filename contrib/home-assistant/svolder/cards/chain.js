@@ -35,7 +35,7 @@ const CSS = `
 .mod .nm { font-weight: 500; }
 .mod .key { min-height: 30px; padding: 0 10px; font-size: 12px; justify-content: center; }
 .mod .set { width: 100%; min-width: 0; min-height: 30px; border: 1px solid var(--sv-line); border-radius: 4px;
-  background: var(--sv-field); padding: 0 6px; }
+  background: var(--sv-field); padding: 0 4px; font-size: 12px; text-overflow: ellipsis; }
 .mod input[type=range] { width: 100%; accent-color: var(--sv-on); }
 .mod .val { font-size: 12px; }
 .mod .val b { font-weight: 500; }
@@ -106,7 +106,7 @@ export class SvolderChainCard extends SvolderCard {
     const loudSetting = m.loud.n ? (m.loud.n.writable ? this.range('strength', m.loud.n, pct(m.loud.n))
       : `<span class="val">Strength <b>${esc(pct(m.loud.n))}</b></span>`) : '';
     const SEL_LABEL = { xf: 'Crossfeed level', sp: 'Speakers', tube: 'Tube voicing' };
-    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${SEL_LABEL[key]}">${
+    const sel = (key, s) => (s ? (s.writable ? `<select class="set" data-sel="${key}" aria-label="${SEL_LABEL[key]}" title="${esc(s.state)}">${
       s.options.includes(s.state) ? '' : `<option value="" disabled selected>${esc(s.state)}</option>`}${s.options.map((o) => `<option value="${esc(o)}"${o === s.state ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
       : `<span class="val"><b>${esc(s.state)}</b></span>`) : '');
     const add = (no, name, pic, sw, setting, why, clash) => {
