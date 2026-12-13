@@ -457,8 +457,15 @@ Nothing below the curve moves in any mode.
 **The switch to this computer.** One switch on the page flips the volume and the tone control from
 the device you are looking at to the computer `svolderd` runs on: the volume then sets the computer's
 volume (1 % a press, 0 to 100 %, never a boost) and its mute, and the tone control is the computer
-EQ. It is drawn on every device's page, an amp's too, while the daemon serves the computer; with
-no device shown there is none. Ember puts a pill with the device's name and `This computer` beside
+EQ. It is drawn on every device's page, an amp's too, while the daemon serves the computer, and a
+device out of reach does not take it away: on the computer's side the page carries none of the
+device's card, dimming or blocking, and Void Garden draws as usual, so the computer's volume, EQ,
+crossfeed, speakers, tube and scenes work with the Bifrost 3 off or out of range (the device's
+side keeps its card, `Looking for NAME…` or `NAME is out of reach`, with the retry). A page that
+finds its device out of reach, with no side kept in the browser, opens on the computer's side (for that
+page only, nothing stored) and stays there when the device comes back; a side you kept wins. With no device
+configured the switch's other side is `No device`, a stand-in whose side holds the `No devices` card,
+and the page opens on the computer's side. Ember puts a pill with the device's name and `This computer` beside
 the name, Paper writes `showing: the DAC · this computer` under the title, Signal makes the
 computer's hop the switch and keeps its facts (format, other sounds, the path verdict) below, and
 Night drive keeps two keys left of the menu button (on a phone one `DAC │ PC` pill in the top left).

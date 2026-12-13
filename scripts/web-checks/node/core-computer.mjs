@@ -147,6 +147,30 @@ await ok('the_side_is_kept_per_viewer_and_defaults_to_the_dac', async () => {
   assert.equal(shut.computer.side(), 'computer', 'a word that is no side is ignored');
 });
 
+await ok('a_device_out_of_reach_opens_the_computer_side_and_a_late_device_takes_over', async () => {
+  const gone = { name: 'Gone', url: 'Gone', away: true, card: { title: 'x', kind: 'dim' } };
+  // an absent device and no side kept: the computer's side, nothing stored; it stays when the device returns
+  const storage = memory();
+  const absent = rig({ device: gone, storage });
+  assert.equal(absent.computer.side(), 'computer');
+  assert.equal(storage.map.size, 0, 'nothing is stored');
+  absent.store.replace({ ...absent.store.page(true), device: { ...gone, away: false, card: null } });
+  assert.equal(absent.computer.side(), 'computer', 'the page stays where it is');
+  // a kept side wins
+  const kept = memory();
+  kept.setItem('svolder.side', 'dac');
+  assert.equal(rig({ device: gone, storage: kept }).computer.side(), 'dac');
+  // a device that reaches a page opened on no device takes over: the choice made beside the stand-in ends
+  const late = rig({ device: null });
+  assert.equal(late.computer.side(), 'computer');
+  late.computer.flip('dac');
+  assert.equal(late.computer.side(), 'dac');
+  late.store.replace({ ...late.store.page(true), shown: 'Gungnir%202', device: { name: 'Gungnir 2', url: 'Gungnir%202', away: false } });
+  assert.equal(late.computer.side(), 'dac', 'the stored choice (none: dac) applies to the real device');
+  late.store.replace({ ...late.store.page(true), shown: null, device: null });
+  assert.equal(late.computer.side(), 'computer', 'a stale choice of the stand-in does not return');
+});
+
 await ok('no_switch_without_a_dac_or_without_the_computer', async () => {
   const none = rig({ computer: null });
   assert.equal(none.computer.drawable(none.store.page()), false);
@@ -157,7 +181,21 @@ await ok('no_switch_without_a_dac_or_without_the_computer', async () => {
   noHost.store.replace({ ...noHost.store.page(), host: null });
   assert.equal(noHost.computer.switchOf(noHost.store.page()), null);
   const noDevice = rig({ device: null });
-  assert.equal(noDevice.computer.switchOf(noDevice.store.page()), null, 'no device shown');
+  // no device configured: the computer's side is there, beside a stand-in that opens on it
+  assert.deepEqual(noDevice.computer.switchOf(noDevice.store.page()),
+    { dac: 'No device', computer: 'This computer', side: 'computer', unavailable: null }, 'no device shown');
+  assert.equal(noDevice.store.page().device.card, null);
+  assert.equal(noDevice.store.page().card, null, 'the computer side holds no card');
+  noDevice.computer.flip('dac');
+  assert.equal(noDevice.store.page().device.card.title, 'No devices');
+  assert.equal(noDevice.computer.side(), 'dac');
+  // a device with no link: its card and its dimming belong to its own side
+  const away = rig({ device: { name: 'Gone', url: 'Gone', away: true, locked: true, card: { title: 'x' } } });
+  away.computer.flip('computer');
+  assert.equal(away.store.page().device.card, null);
+  assert.equal(away.store.page().device.away, false);
+  away.computer.flip('dac');
+  assert.equal(away.store.page().device.card.title, 'x');
   const dac = rig();
   assert.deepEqual(dac.computer.switchOf(dac.store.page()),
     { dac: 'Gungnir 2', computer: 'This computer', side: 'dac', unavailable: null });
@@ -641,7 +679,7 @@ await ok('the_contract_lists_the_computers_targets', async () => {
   assert.deepEqual(targets.filter((t) => t.computer === 'preset'), [{ computer: 'preset', name: 'Warm' }],
     'a preset the computer cannot play is not a target');
   assert.deepEqual(computerTargetsOf(rig({ computer: null }).store.page()), []);
-  assert.deepEqual(computerTargetsOf(rig({ device: null }).store.page()), []);
+  assert.equal(computerTargetsOf(rig({ device: null }).store.page())[0]?.computer, 'flip', 'the computer alone has its targets');
 });
 
 const LEVELS = {

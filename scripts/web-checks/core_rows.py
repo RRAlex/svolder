@@ -330,6 +330,16 @@ def mounted_while_lost(b, d):
     d.proc.wait(5)
     check('ember_mounted_while_lost_recovers: the page says lost',
           poll(lambda: b.page("document.body.classList.contains('lost')"), 40))
+    # Picking the probe took Ember's style sheet out of the page (the switch drops the files of the
+    # theme left), and the daemon that serves it is down: Firefox 162 no longer shows a sheet put back
+    # in the page from what it loaded before (the assets are `no-cache`), so the pick would end in
+    # `Ember could not start here` and the case would never reach what it is for, Ember mounted
+    # while the stream is lost. The sheet is marked as held, as `has` in core/switch.js reads it (by
+    # its `href`, not fetched: `rel` is not `stylesheet`), so the mount goes on with Ember's files
+    # in place; the smoke, the knobs and `inert` are what the case reads, not Ember's looks.
+    b.page("(() => { for (const href of __core.registry.get('ember').styles ?? []) {"
+           " const l = document.createElement('link'); l.rel = 'x-held'; l.href = 'assets/' + href;"
+           " l.dataset.sheet = 'ember'; document.head.append(l); } return 1; })()")
     b.press('T')
     b.page("document.querySelector('#picker .tcard[data-theme=ember]').click()")
     poll(lambda: b.page("!!document.querySelector('#screen sv-knob')"))

@@ -2722,6 +2722,8 @@ def a_lost_device():
     try:
         gone.drop()
         forget(b, gone)
+        # the device's side (a page that opens on a lost device shows the computer's unless a side is kept)
+        b.page("(localStorage.setItem('svolder.side', 'dac'), 1)")
         load(b, gone)
         b.page(POSTS)
         check('a_lost_device_shows_try_now_and_the_seconds: the card is in the open area',
@@ -2762,6 +2764,7 @@ def a_lost_device():
         r = make(reduced=True)
         try:
             forget(r, gone)
+            r.page("(localStorage.setItem('svolder.side', 'dac'), 1)")
             load(r, gone, route=True)
             poll(lambda: r.page("!!document.getElementById('sg-card')"), 20.0)
             one = r.page(OFFSET)
@@ -3597,6 +3600,7 @@ def a_lost_card_on_a_phone():
     try:
         d.drop()
         forget(b, d)
+        b.page("(localStorage.setItem('svolder.side', 'dac'), 1)")
         load(b, d)
         poll(lambda: b.page("!!document.getElementById('sg-try')"), 20.0)
         found = small_targets(b)

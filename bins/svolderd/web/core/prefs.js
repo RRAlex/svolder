@@ -115,6 +115,12 @@ export function readSide(storage) {
   return guarded(storage).read(SIDE_KEY) === 'computer' ? 'computer' : 'dac';
 }
 
+/** The side this browser kept, or `null` when it kept none. */
+export function storedSide(storage) {
+  const side = guarded(storage).read(SIDE_KEY);
+  return side === 'computer' || side === 'dac' ? side : null;
+}
+
 /** Keep the side (`'dac'` or `'computer'`); whether storage took it. */
 export function writeSide(side, storage) {
   return guarded(storage).write(SIDE_KEY, side === 'computer' ? 'computer' : 'dac');

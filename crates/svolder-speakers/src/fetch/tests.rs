@@ -486,3 +486,14 @@ fn the_catalogue_entries_are_not_fetched_by_the_tests() {
         );
     }
 }
+
+#[test]
+fn tls_provider_prefers_the_post_quantum_hybrid_group() {
+    let provider = tls_provider();
+    let first = provider
+        .kx_groups
+        .first()
+        .expect("a key-exchange group")
+        .name();
+    assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+}

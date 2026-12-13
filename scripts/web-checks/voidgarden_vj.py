@@ -79,7 +79,10 @@ HELD = """(() => { const post = __core.theme.driver.post(); if (!post) return nu
   const widthBefore = post.held[0].width;
   post.held.capture();
   for (const target of post.held) target.addEventListener('dispose', () => { window.__held.disposed++; });
-  window.__held.textures = [before, __core.theme.driver.textures(), post.held[0].width, widthBefore];
+  // what capture() sizes them to, read in the same tick: the drawing buffer's width x the share (the scene's
+  // budget may have resized the buffer since the targets were last sized, so no old width is the one to hold)
+  const wanted = Math.max(1, Math.floor(document.querySelector('#vg-scene').width * post.held.share));
+  window.__held.textures = [before, __core.theme.driver.textures(), post.held[0].width, widthBefore, wanted];
   return window.__held.textures; })()"""
 # the theme picked from the frame's picker (what a person does), then what the held targets and the page say
 PICK = """(() => { __core.frame.openPicker();
@@ -134,9 +137,10 @@ def switch_theme_mid_drift_and_mid_hold(b, d, cell):
         held = b.page(HELD)
         # the moment stage's held-frame sampler already makes the two targets' 1 x 1 textures; the capture
         # sizes them (and makes them, where nothing samples them)
-        # (a drift's own capture may have sized them already: then the width holds)
+        # (a drift's own capture may have sized them already; either way the width is the buffer's now, never an
+        # older one: the scene's budget resizes the buffer under load, 861 -> 384 in the 0.45.3 gate)
         check(f'[{cell}] [{what}] the capture makes the held targets (textures {held[:2]}, width {held[3]} before, {held[2]} after)',
-              bool(held) and (held[1] > held[0] or (held[3] == 1 and held[2] > 1) or (held[3] > 1 and held[2] == held[3])), held)
+              bool(held) and held[2] == held[4] and (held[1] > held[0] or (held[3] == 1 and held[2] > 1) or held[3] > 1), held)
         b.page(PICK.replace('THEME', 'nightdrive'))
         poll(lambda: b.page('__core.theme.id') == 'nightdrive', 20.0, 0.1)
         left = b.page(LEFT)

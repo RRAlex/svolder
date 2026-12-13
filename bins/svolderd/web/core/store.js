@@ -45,6 +45,11 @@ const empty = () => ({
 export function createStore(page, { fetch, signedOut = apiSignedOut }) {
   let model = page ?? empty();
   let state = 'open';
+  // What a view of the page says of it (the computer's side drops the device's state): set once by
+  // the computer. Its answer reads the page live (a proxy) and is kept until the page, its device
+  // or the mask's key changes, so a theme sees one page until something changes.
+  let mask = null;
+  let masked = { key: [], page: null };
   const listeners = new Map();
 
   const shown = () => model.shown ?? null;
@@ -123,8 +128,27 @@ export function createStore(page, { fetch, signedOut = apiSignedOut }) {
     return get(`api/v1/devices/${url}/model${strip ? '?strip=1' : ''}`, { fetch, signedOut });
   }
 
+  /** The page as the viewer's side shows it; `raw` is the page as the daemon gave it. */
+  function seen(raw = false) {
+    if (raw || !mask) return model;
+    const key = [model, model.device, mask.key()];
+    if (key.length === masked.key.length && key.every((value, i) => value === masked.key[i])) {
+      return masked.page;
+    }
+    masked = { key, page: mask.view(model) };
+    return masked.page;
+  }
+
   return {
-    page: () => model,
+    page: seen,
+    /** The page as the daemon gave it, read without `page` (the mask reads it from inside `page`). */
+    raw: () => model,
+    /** Whether the page is shown as the computer's side (the mask says so). */
+    onComputer: () => Boolean(mask?.on?.()),
+    /** `view(page)` gives the page as shown; `key()` changes whenever `view`'s answer would. */
+    setMask(next) {
+      mask = next;
+    },
     shown,
     device,
     part,

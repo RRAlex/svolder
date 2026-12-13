@@ -372,10 +372,7 @@ impl Client {
             true => system_roots(),
             false => Arc::new(Vec::new()),
         };
-        // The ring provider is the one the build links; it has no post-quantum groups, and the
-        // download needs none.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = tls_provider();
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .root_certs(RootCerts::Specific(roots))
@@ -455,6 +452,12 @@ fn is_loopback(url: &str) -> bool {
     };
     let host = rest.split(['/', ':']).next().unwrap_or_default();
     host == "localhost" || host.starts_with("127.") || rest.starts_with("[::1]")
+}
+
+/// The TLS crypto provider of the fetch: aws-lc-rs, which prefers the hybrid post-quantum key
+/// exchange (X25519MLKEM768).
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 #[cfg(test)]

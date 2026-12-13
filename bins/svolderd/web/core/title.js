@@ -41,7 +41,7 @@ export function createTitle({ store, document }) {
 
   function refresh() {
     if (!document) return;
-    const page = store.page();
+    const page = store.page(true);
     const name = (page?.fleet?.devices ?? []).find((d) => d.url === store.shown())?.name;
     const more = [];
     for (const fn of parts) {

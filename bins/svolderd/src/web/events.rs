@@ -26,9 +26,8 @@
 //! - `walk` (with `needs=walk`, for a viewer who may write): a state of the device walk,
 //!   `{job, state}`, each whole: the walk's last state when the stream opens, then each change.
 //!
-//! A keep-alive comment goes out every 15 s. While the stream lives, with `needs=host` and a device
-//! shown, it holds the host's reads on (the route, and the computer's volume). A rotated token ends
-//! the stream.
+//! A keep-alive comment goes out every 15 s. While the stream lives, with `needs=host`, it holds the host's reads on
+//! (the route, and the computer's volume). A rotated token ends the stream.
 //!
 //! - `device`: the task that follows one device.
 //! - `page`: the task that follows the fleet and the host.
@@ -193,9 +192,10 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
             followed.push(tracked);
         }
     }
-    // The computer's controls sit on every shown device's page, a DAC's and an amp's, and the
-    // daemon reads the computer's volume only while someone holds it.
-    let route = asked.needs.host && shown.is_some();
+    // The computer's controls sit on every shown device's page, a DAC's and an amp's, and on the
+    // page of a configuration with no device; the daemon reads the computer's volume only while
+    // someone holds it.
+    let route = asked.needs.host;
     let cx = Arc::new(Context {
         access: access(&web, viewer),
         viewer,

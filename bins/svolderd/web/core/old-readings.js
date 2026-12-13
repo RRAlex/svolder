@@ -18,6 +18,7 @@ export const OLD_SHORT = 'old readings';
  * the page's stream is lost while the device is shown. A device with no readings (the `Looking for...`
  * card, a refused passphrase) has none to be old. `store` is the page's store. */
 export function readingsOld(store, url = store.shown()) {
+  if (store.onComputer?.()) return false;
   const device = store.device(url);
   if (url === store.shown() && store.state() === 'lost' && deviceHeard(device)) return true;
   return deviceOld(device);

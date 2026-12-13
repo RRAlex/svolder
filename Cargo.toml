@@ -8,7 +8,7 @@ members = ["crates/*", "bins/*"]
 exclude = ["crates/svolder-tube-ladspa"]
 
 [workspace.package]
-version = "0.45.1"
+version = "0.45.4"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -57,10 +57,11 @@ sofar = { version = "=0.4.0", default-features = false }
 # zlib-rs, reading only, no compressor and none of the default features.
 zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 svolder-walk = { path = "crates/svolder-walk" }
-# The HTTP client the AutoEq download speaks through: rustls with the ring provider, no gzip,
-# and never the baked-in Mozilla roots (`webpki-roots`, a CDLA-Permissive-2.0 data licence this
-# project does not allow). ureq's own `platform-verifier` feature would do, but it lists
-# `webpki-root-certs` (the same licence) for wasm and android, which the licence check reads.
+# The HTTP client the AutoEq download speaks through: rustls with the aws-lc-rs provider
+# (post-quantum key exchange preferred), no gzip, and never the baked-in Mozilla roots
+# (`webpki-roots`, a CDLA-Permissive-2.0 data licence this project does not allow). ureq's own
+# `platform-verifier` feature would do, but it lists `webpki-root-certs` (the same licence) for
+# wasm and android, which the licence check reads.
 # The roots come from the operating system through `rustls-native-certs` instead.
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
 rustls-native-certs = "0.8"
@@ -70,7 +71,7 @@ ab_glyph = "0.2"
 # The screen parser of the TUI's pty harness (bins/svolder/tests/tui_pty), a dev-dependency of
 # bins/svolder only: it turns the bytes the real binary writes into cells.
 vt100 = "0.18.1"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 percent-encoding = "2"
 # The MQTT client svolderd's Home Assistant bridge speaks through (3.1.1), without TLS: plain
 # TCP with a username and password. `rumqttd` is the in-process broker the bridge's tests run
@@ -117,8 +118,8 @@ axum = { version = "0.8.9", default-features = false, features = [
 ] }
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
-# HMAC-SHA256 for the web UI's sign-in cookie and SHA-256 for its assets' ETags; the same ring
-# the AutoEq download's TLS already builds.
+# HMAC-SHA256 for the web UI's sign-in cookie and SHA-256 for its assets' ETags; ring stays
+# for those (the downloads' TLS runs on aws-lc-rs).
 ring = "0.17"
 
 # The AutoEq fitter solves hundreds of least-squares problems in its tests; unoptimised, that

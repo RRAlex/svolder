@@ -373,3 +373,14 @@ fn the_off_client_still_serves_a_cached_index() {
     let off = Client::new("http://127.0.0.1:9/".into(), dir.cache(), short());
     assert_eq!(off.index(Refresh::Never).unwrap().entries.len(), 2);
 }
+
+#[test]
+fn tls_provider_prefers_the_post_quantum_hybrid_group() {
+    let provider = tls_provider();
+    let first = provider
+        .kx_groups
+        .first()
+        .expect("a key-exchange group")
+        .name();
+    assert_eq!(first, rustls::NamedGroup::X25519MLKEM768);
+}

@@ -769,6 +769,11 @@ repository. Outside a git checkout the gate runs and says it could not tell.
   reload with no write, the bypass round trip (`setBypass`, `bypassOf`, `levelsOf`), a stale table (and a 409 for a point that moved), an unavailable computer
   (`SVOLDER_FAKE_HOST_EQ=off`), the question card's keys and buttons, and the same preset on both sides with
   its yes. Each theme's check also proves that Enter on an untouched cell writes nothing.
+- `no_device.py`: the computer side and Void Garden with no Schiit device in reach (both browsers, `SVOLDER_HOST=fake`,
+  no PipeWire): in every theme, a configured device nobody advertises opens on the computer side and a configuration with
+  no device has the computer beside the `No device` stand-in; nothing blocks the computer's side (no card, dimming, inert
+  part or out-of-reach mood), a volume write lands, the device's side keeps its own card, a stored side wins, and the
+  page stays where it is when the device comes back.
 - `computer_ember.py`: Ember's computer side in a real page (both browsers, `SVOLDER_HOST=fake`, no PipeWire):
   the switch, the knob in %, the points' table, the curve under the mouse (tap, drag, wheel, right drag), a
   flip mid-drag, a guest, the side kept, the both-sides question, an amp page; a finger and a pinch in Chromium.

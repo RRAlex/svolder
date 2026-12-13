@@ -2478,6 +2478,10 @@ def the_phone_top_link():
         for size in [(1280, 800), (412, 915), (360, 780)]:
             b = make(size=size, dpr=3)
             try:
+                # the line of the device's side: a page that opens on a lost device shows the computer's, so
+                # this viewer keeps the device's side first
+                b.goto(f'{g.url}assets/core/frame.css', settle=0.2)
+                b.page("(localStorage.setItem('svolder.side', 'dac'), 1)")
                 b.goto(f'{g.url}?theme=nightdrive', settle=1.0)
                 b.page(BOOT)
                 said = poll(lambda: 'not connected' in (b.page("document.querySelector('.nd-left').textContent") or ''), 12.0)

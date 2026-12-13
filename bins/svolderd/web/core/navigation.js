@@ -50,7 +50,7 @@ export function createNavigation({ store, post, toast, history, location, needs 
         if (!quiet) toast(words);
         return { ok: false, status: answer.status, error: words };
       }
-      const page = store.page();
+      const page = store.page(true);
       const { [url]: _, ...followed } = page.followed ?? {};
       store.replace({
         ...page,

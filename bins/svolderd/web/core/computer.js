@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The computer's side of the page, for every theme: which side this viewer looks at (the device or
-// the computer, kept in the browser and never written to the daemon), and the computer's volume and
+// the computer; a device's side is kept in the browser, a page with no device or an absent device
+// holds its own side for the page alone; never written to the daemon), and the computer's volume and
 // tone control as the parts a theme draws, read out of the page's `host.computer` (the host event
 // carries it for any shown device). The curve, the points' markers, the line that counts the
 // points and the preamp, and the point a tap or `+ Add point` makes are plain data here; the writes
@@ -10,10 +11,11 @@
 // What this viewer is changing is pending: a value asked for (the volume, a point's frequency, gain
 // or Q) is drawn as asked and is not moved by a host update meanwhile; once the writes have
 // settled the host's own model is read again and the pending values go. Flipping to the other side
-// writes nothing: it ends any drag or hold a theme has registered with `track`, and keeps the
-// side in storage.
+// writes nothing to the daemon: it ends any drag or hold a theme has registered with `track`, and
+// keeps the side in storage (not on a page with no device).
 
-import { readSide, writeSide } from './prefs.js';
+import { storedSide, writeSide } from './prefs.js';
+import { NO_DEVICES } from './stream.js';
 import { dbText } from './words.js';
 import { F_MAX, F_MIN, logFreqs, POINTS, responseDb, xOf, yOf } from './tone-curve.js';
 
@@ -21,6 +23,8 @@ import { F_MAX, F_MIN, logFreqs, POINTS, responseDb, xOf, yOf } from './tone-cur
 const POINTS_MAX = 16;
 /** What the switch calls the computer. */
 export const THIS_COMPUTER = 'This computer';
+/** What the switch calls the place of a computer with no device. */
+const STUB_NAME = 'No device';
 /** The ranges of a hand by field, `[low, high, places]`: what the daemon holds a typed or dragged
  * value to (`HAND` in crates/svolder-host/src/eq/points.rs, pinned by core-computer.mjs), and the
  * decimal places a typed value is rounded to before it is written. */
@@ -318,7 +322,12 @@ export function createPending({ store, fetch }) {
 /** The core's `computer` over `store`: the kept side (in `storage`), the parts of the computer's
  * controls, and the points a tap makes. `pending` is the values this viewer is changing. */
 export function createComputer({ store, storage, pending }) {
-  let kept = readSide(storage);
+  // the page as the daemon gave it: the store's own model (a store with no mask holds just one page)
+  const rawOf = () => (typeof store.raw === 'function' ? store.raw() : store.page());
+  const stored = storedSide(storage);
+  let kept = stored ?? 'dac';
+  // whether the viewer chose a side (kept in storage, or flipped here)
+  let chosenKept = stored !== null;
   const listeners = new Set();
   const open = new Set();
 
@@ -334,10 +343,78 @@ export function createComputer({ store, storage, pending }) {
 
   const modelOf = (page) => page?.host?.computer ?? null;
   const drawable = (page = store.page()) => Boolean(modelOf(page) && page?.device);
-  const effective = (page = store.page()) => {
+  // A page whose configuration names no device has the computer alone: its device is a stand-in
+  // (`stub`) that draws as a device out of reach, with the no-device card, so every theme draws
+  // the computer's side as it does beside a device. The side shown there is the computer's unless
+  // this page's viewer flipped to the stand-in (`sessionSide`; the kept side belongs to devices).
+  // A configured device out of reach, at the page's first sight of a device and with no side chosen,
+  // opens the page on the computer's side (`openSide`, for this page alone; the page stays there when
+  // the device comes back).
+  let sessionSide = null;
+  let openSide = null;
+  let seenDevice = false;
+  const lone = (page) => Boolean(page?.device?.stub) || (!page?.device && (page?.shown ?? null) === null);
+  const sideFor = (page) => {
     const model = modelOf(page);
-    return kept === 'computer' && drawable(page) && !model.unavailable ? 'computer' : 'dac';
+    if (!model || (!page.device && !lone(page))) return 'dac';
+    if (!lone(page) && !seenDevice) {
+      seenDevice = true;
+      if (!chosenKept && page.device.away === true) openSide = 'computer';
+    }
+    const chosen = lone(page) ? (sessionSide ?? 'computer') : (chosenKept ? kept : (openSide ?? kept));
+    return chosen === 'computer' && !model.unavailable ? 'computer' : 'dac';
   };
+  const effective = (page = store.page()) => sideFor(page);
+
+  // On the computer's side the device's state (a card, a link out of reach, a lost link) is the
+  // device's side's own: the computer's controls and the visualizer are not dimmed or blocked by it.
+  const stubs = new WeakMap();
+  const stubOf = (model) => {
+    if (!stubs.has(model)) {
+      stubs.set(model, {
+        stub: true, name: STUB_NAME, url: '', dom: '', family: 'dac', family_word: 'DAC', layout: 'dac',
+        lone: false, shape: '', inert: !model.viewer?.writes, away: true, locked: true, glow: 0,
+        link: { word: 'no device', state: 'off', old: true }, card: NO_DEVICES, volume: null,
+        controls: [], meters: null, power: null, tone: null, tone_steps: null, presets: null,
+        device_presets: null,
+        facts: {
+          product: null, product_id: 0, unit: '', firmware: '—', dsp: null, profile: '', link: '',
+          signal: '—', signal_age: null, passphrase_note: null, rows: [], now_ms: 0, identify: false,
+          identify_offered: false, identify_gap_secs: 0,
+        },
+        get playing() {
+          const host = model.host;
+          return host
+            ? { buttons: host.buttons, now_ms: host.now_ms, path: host.path, sink_label: host.sink_label, track: host.track }
+            : null;
+        },
+      });
+    }
+    return stubs.get(model);
+  };
+  const calm = (device) => new Proxy(device, {
+    get: (target, key) => (key === 'card' ? null : key === 'away' || key === 'locked' ? false : Reflect.get(target, key)),
+  });
+  // a real device taking over from the stand-in ends the choice made beside the stand-in
+  store.on?.('model', () => {
+    if (rawOf().device) sessionSide = null;
+  });
+  store.setMask?.({
+    on: () => sideFor(rawOf()) === 'computer',
+    key: () => {
+      const page = rawOf();
+      return `${sideFor(page)}${lone(page) ? ' lone' : ''}`;
+    },
+    view(model) {
+      const device = model.device ?? (lone(model) && modelOf(model) ? stubOf(model) : null);
+      if (!device) return model;
+      const on = sideFor({ ...model, device }) === 'computer';
+      const shown = on ? calm(device) : device;
+      return new Proxy(model, {
+        get: (target, key) => (key === 'device' ? shown : key === 'card' && on ? null : Reflect.get(target, key)),
+      });
+    },
+  });
 
   // The point in hand in the table (1-based) and the device it was picked on: a page's own, which
   // goes with the side or the device and follows a point the daemon lists elsewhere.
@@ -398,9 +475,14 @@ export function createComputer({ store, storage, pending }) {
         else handle.end?.();
       }
       open.clear();
-      kept = side;
+      sessionSide = side;
+      // a stand-in's side is this page's own: the side kept for devices is left as it was
+      if (!lone(rawOf())) {
+        kept = side;
+        chosenKept = true;
+        writeSide(side, storage);
+      }
       computer.pick(null);
-      writeSide(side, storage);
       notify('flip');
     },
     /** `fn({ type: 'flip' | 'held' | 'settled' | 'moved' | 'picked' | 'gone', side })` hears what
@@ -419,8 +501,9 @@ export function createComputer({ store, storage, pending }) {
       open.add(handle);
       return () => open.delete(handle);
     },
-    /** Whether the page has a computer side to look at: a device is shown and the computer's
-     * controls are in the model (any kind of device, an amp too). */
+    /** Whether the page has a computer side to look at: a device is shown (the stand-in of a page
+     * with no device counts) and the computer's controls are in the model (any kind of device, an
+     * amp too). */
     drawable,
 
     /** The switch: the shown device's name, the computer's, the side shown, and the words of why

@@ -8,6 +8,37 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.45.4
+
+A test patch: the browser checks pass on Firefox 162.
+
+- **Firefox 162.** Three web checks were reading Firefox 162 wrongly, not the page: one looked
+  under the page's scrollbar, one needed a theme's files with svolder stopped, and one compared the
+  capture's size with a size from before the scene resized. Nothing in the web page changed.
+
+## 0.45.3
+
+The web page works without a Schiit device in reach.
+
+- **No device, no wait.** When the configured device is out of reach, the computer's side and Void
+  Garden stay fully usable: nothing is dimmed or blocked while svolder looks for the device, and the
+  device's side keeps its "Looking for…" card and its retry. A page whose device is out of reach, and
+  where you have not chosen a side before, opens on the computer's side; a side you chose still wins,
+  and the page stays where it is when the device comes back.
+- **No device configured.** With no device in the configuration at all, the page opens on the
+  computer's side: the volume, the tone control and every theme, Void Garden included.
+
+## 0.45.2
+
+A security patch: the downloads use post-quantum key exchange.
+
+- **Post-quantum TLS.** The AutoEq and speaker-measurement downloads now use the aws-lc-rs
+  crypto provider in place of ring, which rustls 0.23.48 deprecated because it has no
+  post-quantum algorithms. A connection now offers the hybrid X25519MLKEM768 key exchange first,
+  and falls back to the classic groups when a server does not support it.
+- **Dependencies:** owned_ttf_parser 0.25.3, as the version before it was yanked, and ab_glyph
+  0.2.33 to go with it.
+
 ## 0.45.1
 
 A maintenance release: the README shows the tube stage, Void Garden checks its graphics context

@@ -328,10 +328,7 @@ impl Client {
             true => system_roots(),
             false => Arc::new(Vec::new()),
         };
-        // The ring provider is the one the build links; it has no post-quantum groups, and the
-        // download needs none.
-        #[allow(deprecated)]
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = tls_provider();
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
             .root_certs(RootCerts::Specific(roots))
@@ -438,6 +435,12 @@ fn date(time: SystemTime) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The TLS crypto provider of the download: aws-lc-rs, which prefers the hybrid post-quantum
+/// key exchange (X25519MLKEM768).
+fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 #[cfg(test)]

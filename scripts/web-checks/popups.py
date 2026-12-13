@@ -1334,7 +1334,10 @@ def phone(b, theme, name, hook):
           abs(box['x']) <= 1 and abs(box['y']) <= 1 and abs(box['w'] - win[0]) <= 1 and abs(box['h'] - win[1]) <= 1, r)
     check(f'{tag}: nothing scrolls sideways', r['over'] == [0, 0], r['over'])
     check(f'{tag}: the page behind is inert', b.page(INERT) == [True, True, False], b.page(INERT))
-    top = b.page(f"[{AT_POINT}({win[0] / 2}, {win[1] / 2}), {AT_POINT}(4, {win[1] - 4}), {AT_POINT}({win[0] - 4}, 60)]")
+    # the third point is clear of the page's own scrollbar: Firefox 162 answers `elementFromPoint` with
+    # the root over the scrollbar's strip (12 px at the right edge, drawn over the popup as before),
+    # whatever stands there, so a point inside the strip says nothing about the popup
+    top = b.page(f"[{AT_POINT}({win[0] / 2}, {win[1] / 2}), {AT_POINT}(4, {win[1] - 4}), {AT_POINT}({win[0] - 24}, 60)]")
     check(f'{tag}: the box is on top everywhere', top == ['box', 'box', 'box'], top)
     if hook['entries']:
         check(f'{tag}: at the list the list is shown and the page pane is not',

@@ -1575,10 +1575,6 @@ that branch rather than listed here.
 - [debt] **A failed web check is re-run whole.** A check that fails is run again as a whole, in its
   browser; there is no way to re-run only the failed case of a check, so a late case costs the
   check's full time again (`scripts/web-checks/run-all.sh`).
-- [debt] **The rustls `ring` provider call warns as deprecated.** The AutoEq download and the
-  speakers fetch build their TLS configuration from `rustls::crypto::ring::default_provider()` under
-  `#[allow(deprecated)]` (`crates/svolder-autoeq/src/client.rs`,
-  `crates/svolder-speakers/src/fetch.rs`).
 - [test, with hardware] **An unnamed run takes BlueZ's first adapter, which no dongle test can steer.** With no
   `--adapter`, no configured `adapter` and no remembered one, the transport opens the first adapter
   BlueZ lists, which on a machine with a built-in controller need not be the one that hears the

@@ -298,3 +298,20 @@ and float readbacks, never a screenshot; screenshots of the smoke are for tuning
   [scripts/web-checks/README.md](../../scripts/web-checks/README.md).
 
 [Back to the map](../architecture.md).
+
+## The computer without a device
+
+The computer's side does not depend on a device being in reach. The daemon follows the computer's
+volume for any page that asks for the host (`route` in `web/events.rs` no longer needs a shown
+device), and the core's store (`core/store.js`) hands the themes a masked page (`setMask`, set by
+`createComputer` in `core/computer.js`): on the computer's side the shown device's `card`, `away`
+and `locked` read as empty, so no theme dims or blocks the computer's controls or the Void Garden
+for a device that is out of reach, and a theme still reads the device's own state on the device's
+side. A configuration with no device gets a stand-in device (`stub`, named `No device`, laid out as
+a DAC, with the `No devices` card and no controls) so every theme draws the computer's side as it
+does beside a device; the page opens on the computer's side there (`sessionSide`: this page's own
+choice, never kept in the browser as a device's side is, and ended when a real device takes over). A configured
+device that is away at the page's first sight of a device, with no side kept, opens the page on the computer's
+side (`openSide`, for the page alone; it stays when the device returns, and a kept side wins). The title, the
+stream's no-device replacement and the router's device switch read the page as the daemon gave it
+(`store.page(true)`), and the old-readings badge is off while the computer's side shows. `scripts/web-checks/no_device.py` holds it.

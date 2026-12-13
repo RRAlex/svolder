@@ -1231,7 +1231,9 @@ ok('no_pill_without_a_dac_or_the_computer', () => {
   const store = createStore({ ...noDevice.page, host: { track: null, route: null, computer: computerModel() } },
     { signedOut: () => {}, fetch: async () => ({}) });
   const core = createComputer({ store, storage: memory(), pending: createPending({ store, fetch: async () => ({}) }) });
-  assert.equal(core.view(), null);
+  // a configuration with no device has the computer alone, beside a stand-in
+  assert.equal(core.view().sw.dac, 'No device');
+  assert.equal(core.view().side, 'computer');
 });
 
 ok('the_dial_reads_percent_with_ticks_0_25_50_75_100', () => {

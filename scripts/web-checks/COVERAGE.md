@@ -782,6 +782,11 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   `the_same_preset_on_both_asks_and_yes_flattens_the_dac`, `the_contract_lists_the_computers_targets`,
   `every_point_set_and_remove_names_the_point_by_its_slot`, `a_re_sort_the_page_has_not_read_yet_still_lands_on_the_point_that_was_dragged`,
   `a_409_for_a_point_that_moved_ends_the_drag_toasts_once_and_sends_nothing_more`).
+- No device in reach (`no_device.py`, both browsers, `SVOLDER_HOST=fake`, every theme): `the_computer_side_is_not_blocked`
+  (a configured device nobody advertises, and a configuration with none: on the computer side no card, lost body, away
+  view, inert part or out-of-reach mood stands over the page, and a volume write lands), `none_opens_on_the_computer`
+  (the stand-in `No device` is the switch's other side), `the_device_side_says_its_state` (the daemon's card on the
+  device's side; a flip back is the computer again), `void_garden_mounts` (its page, a canvas, mood `ok`).
 - The computer in a real page (`computer_core.py`, both browsers, `SVOLDER_HOST=fake`):
   `the_host_event_carries_the_computer` (a DAC's page and an amp's), `each_action_reaches_its_route` (the
   request log's routes, all answered 200, and the model read back; the bodies, the slots (1 to 16), the tone's

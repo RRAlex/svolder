@@ -339,14 +339,20 @@ async fn a_page_with_no_device_gets_the_model_fleet_and_host() {
                 .await;
         });
     };
-    let host_sent = |seen: &[(String, String)]| seen.iter().any(|(n, _)| n == "host");
+    // The computer's volume is followed for this page too (its first reading may come as a `host`
+    // event of its own), so the event waited for is the one that says the press.
+    let host_sent = |seen: &[(String, String)]| {
+        seen.iter()
+            .any(|(n, body)| n == "host" && body.contains("\"paused\""))
+    };
     let seen = events_until(body, after_model(press, host_sent)).await;
     let model = data(&seen, "model");
     assert_eq!(model["device"], Value::Null, "{model}");
     assert_eq!(model["shown"], Value::Null);
     assert_eq!(model["fleet"]["devices"][0]["name"], "Gungnir 2");
     assert_eq!(model["host"]["track"]["status"], "playing");
-    let host = data(&seen, "host");
+    let hosts = all(&seen, "host");
+    let host = hosts.last().expect("a host event");
     assert_eq!(host["track"]["status"], "paused", "{host}");
     assert!(host["path"].is_null(), "no device, no path: {host}");
     assert!(

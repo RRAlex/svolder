@@ -28,7 +28,7 @@ import { pageShown } from './visible.js';
 
 /** The card the daemon gives a page whose configuration names no device (web/view.rs `no_devices`):
  * the page shows it as it does at a load, when the last device goes while it is open. */
-const NO_DEVICES = Object.freeze({
+export const NO_DEVICES = Object.freeze({
   kind: 'dim',
   title: 'No devices',
   detail: 'No devices yet. `svolder setup` adds one.',
@@ -273,7 +273,7 @@ export function createStream({
         if (first) show?.(first);
         else {
           store.replace({
-            ...store.page(), shown: null, device: null, card: NO_DEVICES, strip: null,
+            ...store.page(true), shown: null, device: null, card: NO_DEVICES, strip: null,
           });
         }
       } else if (!shown && data.devices?.length > 0) {
