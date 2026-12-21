@@ -876,6 +876,8 @@ fn the_reserved_keys_are_the_bridges_own() {
             "firmware",
             "dsp_firmware",
             "identify",
+            "volume_up",
+            "volume_down",
             "eq_mode",
             "eq_preset",
             "eq_loudness"

@@ -1253,6 +1253,60 @@ async fn identify_press_reaches_the_device() {
     assert_eq!(*stand.log.lock().expect("the log"), ["identify"]);
 }
 
+/// A Kara behind a [`Stand`] with commands on, reading its volume at raw step `raw`.
+async fn kara_reading_volume(raw: u8) -> (BridgeTask, Stand) {
+    let (mut task, stand) = published_stand_on("kara").await;
+    task.config.commands = true;
+    stand.feed.send_modify(|feed| {
+        let id = svolder_profiles::roles::volume(feed.profile.as_deref().expect("a profile"))
+            .expect("kara has a volume")
+            .id;
+        feed.readings.retain(|m| m.id != id);
+        feed.readings
+            .push(svolder_proto::Message::status(id, Value::U8(raw)));
+    });
+    (task, stand)
+}
+
+#[tokio::test]
+async fn a_volume_button_press_steps_the_volume_from_its_reading() {
+    let (mut task, stand) = kara_reading_volume(60).await;
+    task.message(&topic("volume_up/set"), b"PRESS", false);
+    settle(&mut task).await;
+    let (mut down, down_stand) = kara_reading_volume(60).await;
+    down.message(&topic("volume_down/set"), b"PRESS", false);
+    settle(&mut down).await;
+    assert_eq!(*stand.log.lock().expect("the log"), ["set volume 61"]);
+    assert_eq!(*down_stand.log.lock().expect("the log"), ["set volume 59"]);
+}
+
+#[tokio::test]
+async fn a_volume_button_sends_nothing_past_the_cap_an_end_or_without_a_press() {
+    let (mut task, stand) = kara_reading_volume(127).await;
+    task.message(&topic("volume_up/set"), b"PRESS", false);
+    // Anything but a press, a retained press, and a press with commands off.
+    task.message(&topic("volume_down/set"), b"ON", false);
+    task.message(&topic("volume_down/set"), b"PRESS", true);
+    task.config.commands = false;
+    task.message(&topic("volume_down/set"), b"PRESS", false);
+    settle(&mut task).await;
+    assert!(stand.log.lock().expect("the log").is_empty());
+
+    // -20 dB is raw 95 on a Kara's linear -80 to 0 dB scale: up from there would pass it, down
+    // still goes.
+    let (mut capped, capped_stand) = kara_reading_volume(95).await;
+    capped.config.max_volume_db = Some(-20.0);
+    capped.message(&topic("volume_up/set"), b"PRESS", false);
+    settle(&mut capped).await;
+    assert!(capped_stand.log.lock().expect("the log").is_empty());
+    capped.message(&topic("volume_down/set"), b"PRESS", false);
+    settle(&mut capped).await;
+    assert_eq!(
+        *capped_stand.log.lock().expect("the log"),
+        ["set volume 94"]
+    );
+}
+
 #[tokio::test]
 async fn anything_but_a_press_or_without_commands_sends_no_identify() {
     let (mut task, stand) = published_stand().await;

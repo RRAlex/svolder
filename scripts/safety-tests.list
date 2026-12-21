@@ -127,6 +127,8 @@ bins/svolderd/src/mcp/tools/tests/presets.rs|load_preset_refuses_a_save
 bins/svolderd/src/mcp/tools/tests/presets.rs|a_name_that_merely_starts_with_save_is_not_refused_as_a_save
 bins/svolderd/src/mcp/tools/tests/presets.rs|set_control_refuses_an_action_key
 bins/svolderd/src/mqtt_bridge/tests.rs|a_command_on_an_action_topic_is_dropped
+bins/svolderd/src/mqtt_bridge/tests.rs|a_volume_button_sends_nothing_past_the_cap_an_end_or_without_a_press
+crates/svolder-mqtt/src/command.rs|a_volume_press_up_never_passes_the_cap_and_down_always_goes
 bins/svolderd/src/web/writes/tests.rs|a_slot_save_without_confirm_true_is_refused_and_sends_nothing
 bins/svolderd/src/web/writes/tests.rs|a_slot_save_needs_writes
 bins/svolderd/src/web/writes/tests.rs|the_control_route_refuses_an_action_key

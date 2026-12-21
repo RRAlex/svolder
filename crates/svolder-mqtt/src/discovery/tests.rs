@@ -600,6 +600,8 @@ fn the_bridges_own_keys_are_the_ones_profiles_may_not_take() {
         FIRMWARE_KEY,
         DSP_FIRMWARE_KEY,
         IDENTIFY_KEY,
+        VOLUME_UP_KEY,
+        VOLUME_DOWN_KEY,
         EQ_MODE_KEY,
         crate::eq::PRESET_KEY,
         crate::eq::LOUDNESS_KEY,
@@ -612,6 +614,76 @@ fn the_bridges_own_keys_are_the_ones_profiles_may_not_take() {
     for control in profile("gungnir2-v2").controls {
         assert!(!reserved.contains(&control.key.as_str()), "{}", control.key);
     }
+}
+
+#[test]
+fn the_volume_has_step_buttons_only_with_commands() {
+    let kara = profile("kara");
+    let entries = |commands| {
+        configs(
+            "svolder",
+            "homeassistant",
+            &kara,
+            &device("0102030405060708"),
+            commands,
+            &[],
+        )
+    };
+    let read_only = entries(false);
+    for key in [VOLUME_UP_KEY, VOLUME_DOWN_KEY] {
+        assert!(
+            !read_only
+                .iter()
+                .any(|e| e.topic.contains(&format!("/{key}/"))),
+            "read-only offers no {key}"
+        );
+    }
+    let with = entries(true);
+    for (key, name, icon) in [
+        (VOLUME_UP_KEY, "Volume up", "mdi:volume-plus"),
+        (VOLUME_DOWN_KEY, "Volume down", "mdi:volume-minus"),
+    ] {
+        let button = with
+            .iter()
+            .find(|e| e.topic.ends_with(&format!("/{key}/config")))
+            .unwrap_or_else(|| panic!("a {key} button"));
+        assert_eq!(
+            button.topic,
+            format!("homeassistant/button/svolder_0102030405060708/{key}/config")
+        );
+        let p = &button.payload;
+        assert_eq!(p["name"], name);
+        assert_eq!(p["unique_id"], format!("svolder_0102030405060708_{key}"));
+        assert_eq!(
+            p["command_topic"],
+            format!("svolder/0102030405060708/{key}/set")
+        );
+        assert_eq!(p["payload_press"], "PRESS");
+        assert_eq!(p["icon"], icon);
+        assert!(p.get("state_topic").is_none(), "a button has no state: {p}");
+        assert!(p.get("entity_category").is_none(), "a primary control: {p}");
+    }
+    // The slider stays beside them.
+    assert!(
+        with.iter()
+            .any(|e| e.topic == "homeassistant/number/svolder_0102030405060708/volume/config")
+    );
+}
+
+#[test]
+fn a_profile_with_no_volume_has_no_step_buttons() {
+    let mut kara = profile("kara");
+    kara.controls
+        .retain(|c| !svolder_profiles::roles::is_volume(c));
+    let entries = configs(
+        "svolder",
+        "homeassistant",
+        &kara,
+        &device("0102030405060708"),
+        true,
+        &[],
+    );
+    assert!(!entries.iter().any(|e| e.topic.contains("/volume_")));
 }
 
 /// Discovery off still offers nothing, the new entities included.
