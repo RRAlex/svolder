@@ -28,6 +28,11 @@ import { mine, orderOf, shown } from './bind.js';
 const SWAPPED = ['link', 'card', 'controls', 'power', 'tone', 'presets', 'device_presets', 'facts',
   'playing'];
 
+/** The parts drawn as kept elements (hx-preserve, no hx-swap-oob): a swap by id must never reach
+ * them. htmx takes the element in place out to keep it, finds no place in the page to put it back
+ * (the incoming copy is not swapped in) and drops it, and the part is gone from the screen. */
+const KEPT = ['volume', 'meters'];
+
 /** The parts the computer's side draws from its own model, not the device's. */
 const COMPUTER_PARTS = ['tone', 'presets'];
 
@@ -94,7 +99,7 @@ function partsHtml(core, names, given = {}) {
   const device = { ...page.device, ...given };
   const computer = withStages(core, core.computer.view());
   return names
-    .filter((name) => document.getElementById(idOf(name)))
+    .filter((name) => !KEPT.includes(name) && document.getElementById(idOf(name)))
     .map((name) => PARTS[idOf(name).slice(5)]?.(device, page, { oob: true, computer }) ?? '')
     .join('');
 }
@@ -259,11 +264,28 @@ export function installLive(core, hooks, signal) {
   }
 
   /** A part of the shown device changed. */
-  function partChanged({ device, name }) {
+  function partChanged({ device, name, data, before }) {
     if (device !== shown()) return;
+    if (KEPT.includes(name)) {
+      keptChanged(name, data, before);
+      return;
+    }
     if (COMPUTER_PARTS.includes(name) && onComputer()) return;
     swap([name]);
     if (name === 'link') paintLost();
+  }
+
+  /** A kept part of the shown device read again (the model read after a refused write): the
+   * component reads it in place, as it reads its event; one that comes or goes draws the screen
+   * anew, since the part's section changes kind. */
+  function keptChanged(name, data, before) {
+    if ((data === null || data === undefined) !== (before === null || before === undefined)) {
+      swapScreen();
+      return;
+    }
+    if (data === null || data === undefined) return;
+    if (name === 'volume') volumeRead({ ...data, device: shown() });
+    else metersRead({ ...data, device: shown() });
   }
 
   /** A volume reading of the shown device: the knob repaints; a change between two readings is a

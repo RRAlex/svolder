@@ -8,6 +8,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## Unreleased
+
+- **Ember's volume no longer vanishes.** After a volume write was refused (pressing `+` quickly
+  several times could do it), the page read the device again and the volume dial and the meters
+  disappeared until a reload. They now take the new reading in place.
+
 ## 0.45.4
 
 A test patch: the browser checks pass on Firefox 162.
