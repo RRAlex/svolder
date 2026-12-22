@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  ASK_MS, ackAsk, askExpiry, baseOf, createVolumeAsker, noteReading, shownRaw,
+  ASK_MS, LEAD_STEPS, ackAsk, askExpiry, baseOf, createVolumeAsker, noteReading, shownRaw,
 } from '../../../bins/svolderd/web/core/volume-ask.js';
 import { page as domPage } from './dom.mjs';
 import { DAC, computerRig } from './nightdrive-rig.mjs';
@@ -201,7 +201,7 @@ await ok('a_reading_of_another_step_before_the_answer_keeps_the_ask_and_a_later_
 
 /** The core's asker over a volume reading `vol` (mutable), a clock `t.at`, and writes that wait for
  * `release(answer)`. */
-function askerRig(vol, { guest = false } = {}) {
+function askerRig(vol, { guest = false, held = false } = {}) {
   const t = { at: 1000 };
   const view = { asked: null };
   const sent = [];
@@ -221,6 +221,7 @@ function askerRig(vol, { guest = false } = {}) {
     show: () => shows.push(view.asked?.raw ?? null),
     now: () => t.at,
     shown: () => 'dac',
+    held: () => held,
   });
   return {
     asker, view, sent, refused, shows, t, answer: (a, i = releases.length - 1) => releases[i](a),
@@ -331,6 +332,30 @@ await ok('asker_nudge_starts_from_the_ask_and_the_clock_is_handed_in', () => {
   none.asker.nudge(1);
   none.asker.ask(5);
   assert.equal(none.sent.length, 0, 'an unread volume asks nothing');
+});
+
+await ok('asker_a_held_raise_runs_no_more_than_lead_steps_ahead_of_the_device', () => {
+  // A held + on a device that has not moved: the asks stop LEAD_STEPS above its reading.
+  const r = askerRig(reading(50), { held: true });
+  for (let i = 0; i < LEAD_STEPS + 5; i++) r.asker.nudge(1);
+  assert.equal(r.view.asked.raw, 50 + LEAD_STEPS, 'the ask waits for the device');
+  assert.equal(r.sent.at(-1)[0], 50 + LEAD_STEPS);
+  // A nudge bigger than the lead asks its own size.
+  const page = askerRig(reading(50), { held: true });
+  page.asker.nudge(8);
+  assert.equal(page.sent.at(-1)[0], 58, 'a page key is one ask of its size');
+  // A lowering is never held back.
+  const down = askerRig(reading(50), { held: true });
+  for (let i = 0; i < LEAD_STEPS + 5; i++) down.asker.nudge(-1);
+  assert.equal(down.view.asked.raw, 50 - LEAD_STEPS - 5);
+  // While the device glides, the lead counts from the climb's target.
+  const climb = askerRig({ ...reading(50), target: 70 }, { held: true });
+  for (let i = 0; i < LEAD_STEPS + 5; i++) climb.asker.nudge(1);
+  assert.equal(climb.view.asked.raw, 70 + LEAD_STEPS);
+  // Taps are never held back, however far ahead of the device they run: each one counts.
+  const taps = askerRig(reading(50));
+  for (let i = 0; i < LEAD_STEPS + 5; i++) taps.asker.nudge(1);
+  assert.equal(taps.view.asked.raw, 50 + LEAD_STEPS + 5, 'every tap is a step');
 });
 
 await ok('asker_never_writes_a_theme_view_but_its_asked_a_getter_only_now_is_fine', async () => {

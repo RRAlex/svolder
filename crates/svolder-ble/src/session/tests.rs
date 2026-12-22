@@ -60,11 +60,20 @@ impl Link for StampedLink {
 
 /// A connected session whose writes are stamped, with the connect's own writes cleared.
 async fn stamped_session(config: SessionConfig) -> (Session, Arc<Mutex<Vec<Instant>>>) {
-    let profile = Registry::builtin()
+    stamped_session_with(config, |_| {}).await
+}
+
+/// [`stamped_session`] with the gungnir2-v2 profile changed by `tweak` first.
+async fn stamped_session_with(
+    config: SessionConfig,
+    tweak: impl FnOnce(&mut Profile),
+) -> (Session, Arc<Mutex<Vec<Instant>>>) {
+    let mut profile = Registry::builtin()
         .unwrap()
         .get("gungnir2-v2")
         .unwrap()
         .clone();
+    tweak(&mut profile);
     let unit = "0102030405060708".parse::<UnitId>().unwrap();
     let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
     let advert = Advertisement {
@@ -1762,6 +1771,104 @@ async fn no_echo_after_a_report_of_another_value_says_what_it_last_reported() {
     // The device's last report is still there for the stream's readers.
     let queued = s.recv().await.expect("the held report");
     assert_eq!(queued.value, Value::U8(40));
+}
+
+/// A device that walks its volume to the value written, a step at a time (as a Kara does), is on
+/// its way while each report comes closer: every closer report gives the wait another
+/// `set_timeout`, so a walk longer than one is answered by the echo at its end.
+#[tokio::test(start_paused = true)]
+async fn a_walk_toward_the_value_written_keeps_the_wait_open() {
+    let (mut s, fake) = deaf_volume_session().await;
+    let start = s
+        .state()
+        .get(FunctionId::one(10))
+        .and_then(|m| m.value.as_i64())
+        .unwrap();
+    let to = u8::try_from(start + 6).unwrap();
+    // One step every 900 ms: the echo comes 5.4 s after the write, well past one timeout.
+    let walk: Vec<(Duration, u8)> = (1..=6u8)
+        .map(|n| {
+            (
+                Duration::from_millis(900 * u64::from(n)),
+                u8::try_from(start).unwrap() + n,
+            )
+        })
+        .collect();
+    let say = say_volume(&fake, &walk);
+    let began = Instant::now();
+    let answer = s.set(volume(to)).await.expect("the echo at the walk's end");
+    say.await.unwrap();
+    assert_eq!(answer.value, Value::U8(to));
+    assert_eq!(began.elapsed(), Duration::from_millis(5400));
+}
+
+/// A walk that stops short of the value written ends the wait one `set_timeout` after its last
+/// closer report; a report that comes no closer gives no more time.
+#[tokio::test(start_paused = true)]
+async fn a_walk_that_stops_short_ends_a_timeout_after_its_last_step() {
+    let (mut s, fake) = deaf_volume_session().await;
+    let start = u8::try_from(
+        s.state()
+            .get(FunctionId::one(10))
+            .and_then(|m| m.value.as_i64())
+            .unwrap(),
+    )
+    .unwrap();
+    let say = say_volume(
+        &fake,
+        &[
+            (Duration::from_millis(500), start + 1),
+            (Duration::from_millis(1000), start + 2),
+            // No closer: no more time.
+            (Duration::from_millis(1500), start + 1),
+        ],
+    );
+    let began = Instant::now();
+    let err = s.set(volume(start + 10)).await.expect_err("not confirmed");
+    say.await.unwrap();
+    assert!(matches!(err, BleError::Unconfirmed { .. }), "got {err:?}");
+    assert_eq!(
+        began.elapsed(),
+        Duration::from_millis(1000) + s.config.set_timeout
+    );
+}
+
+/// A device that asks for quiet after it confirms a write gets it: the next write waits out
+/// `write_settle_ms` from the echo, not just the write spacing.
+#[tokio::test(start_paused = true)]
+async fn the_write_after_an_echo_waits_out_the_devices_settle() {
+    let (mut s, writes) =
+        stamped_session_with(SessionConfig::default(), |p| p.write_settle_ms = 250).await;
+    s.set(volume(40)).await.expect("the echo");
+    s.set(volume(41)).await.expect("the echo");
+    let w = writes.lock().unwrap().clone();
+    assert_eq!(w.len(), 2, "one write each");
+    let gap = w[1] - w[0];
+    assert!(
+        gap >= Duration::from_millis(250) && gap < Duration::from_millis(300),
+        "gap {gap:?}"
+    );
+}
+
+/// A device that says nothing to a write of the value it holds is not written that value: its
+/// own last report is the answer, at once. One that does answer is written as before.
+#[tokio::test(start_paused = true)]
+async fn a_write_of_the_value_held_is_answered_without_writing_where_the_device_is_silent() {
+    for echoes in [false, true] {
+        let (mut s, writes) =
+            stamped_session_with(SessionConfig::default(), |p| p.echoes_unchanged = echoes).await;
+        s.set(volume(40)).await.expect("the echo");
+        let began = Instant::now();
+        let answer = s.set(volume(40)).await.expect("an answer");
+        assert_eq!(answer.value, Value::U8(40));
+        let w = writes.lock().unwrap().len();
+        if echoes {
+            assert_eq!(w, 2, "written again");
+        } else {
+            assert_eq!(w, 1, "not written again");
+            assert_eq!(began.elapsed(), Duration::ZERO);
+        }
+    }
 }
 
 /// In a frame carrying a report of another value and one of the value written, the written

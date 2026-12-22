@@ -8,6 +8,26 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## Unreleased
+
+- **Ember's volume no longer vanishes.** After a volume write was refused (pressing `+` quickly
+  several times could do it), the page read the device again and the volume dial and the meters
+  disappeared until a reload. They now take the new reading in place.
+- **A volume the device walks is no longer "sent, not confirmed".** Some devices (a Kara) step to
+  a new volume one step at a time, about 300 ms each. A change of more than a few steps took
+  longer than the 2 s the daemon waited, and was refused while the device was still on its way.
+  Each report that comes closer to the value written now gives the wait another 2 s.
+- **A held `+` keeps pace with the device.** On a device that walks its volume slowly, holding
+  `+` ran seconds ahead of it, and the volume kept rising after the release. While `+` is held, a
+  raise now asks at most 2 steps beyond where the device stands, in every theme. Taps are never
+  held back: each one is a step.
+- **Quick volume presses on a Kara no longer stall for 2 s.** A Kara silently ignores a write
+  that comes within about 200 ms of its last confirmation, and says nothing at all to a write of
+  the volume it already holds. Either left the press "sent, not confirmed" after a 2 s wait. The
+  daemon now leaves a Kara 250 ms of quiet after each confirmed write, and answers a write of the
+  value it already holds from its last report without sending it. Two new profile keys say this
+  for a device: `write_settle_ms` and `echoes_unchanged`.
+
 ## 0.45.4
 
 A test patch: the browser checks pass on Firefox 162.

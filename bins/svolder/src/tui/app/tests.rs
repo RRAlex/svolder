@@ -214,6 +214,8 @@ fn profile_with_a_scaled_and_an_unscaled_meter() -> Profile {
         identify: true,
         actions: Vec::new(),
         builtin_settings: None,
+        write_settle_ms: 0,
+        echoes_unchanged: true,
     }
 }
 

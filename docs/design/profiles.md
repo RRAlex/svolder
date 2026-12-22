@@ -37,6 +37,16 @@ session refuse the request in words (a usage error, link or not), and the TUI, t
 Assistant discovery and the MCP tool each leave the cue out, so no front end offers a button that
 sends nothing. `svolder raw 200` still sends the frame, for an owner who wants to see.
 
+`write_settle_ms` and `echoes_unchanged` describe how the device takes writes, and the session
+heeds them (`Profile::write_settle_ms`, `Profile::echoes_unchanged`); unset inherits the parent's,
+and a root has no settle and echoes. `write_settle_ms` is the quiet the device needs after it
+confirms a write: the session's next write waits that long from the echo, as well as the write
+spacing. `echoes_unchanged = false` says the device reports nothing to a write of the value it
+already holds, so `set` answers such a write from the session's last report of the function and
+writes nothing. The Kara profile sets both (250 ms, `false`): measured on a Kara, about one write in
+five that followed the echo within 100 ms was ignored, none past 200 ms, and a write of the volume
+it held was never answered.
+
 The eight keys the MQTT client's own entities take are reserved: `build_control` refuses a control
 keyed one of them, in any letter case, naming the key ([the bridge](mqtt-and-home-assistant.md)
 says why). It also refuses a control whose function id is not of the `Normal` class
