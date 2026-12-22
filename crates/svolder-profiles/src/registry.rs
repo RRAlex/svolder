@@ -176,6 +176,8 @@ impl Registry {
             firmware_subsystems: Vec::new(),
             identify: true,
             builtin_settings: None,
+            write_settle_ms: 0,
+            echoes_unchanged: true,
         }
     }
 }
@@ -214,6 +216,8 @@ fn merge_defs(base: ProfileFile, over: ProfileFile) -> ProfileFile {
         family: over.family.or(base.family),
         firmware_subsystems: over.firmware_subsystems.or(base.firmware_subsystems),
         identify: over.identify.or(base.identify),
+        write_settle_ms: over.write_settle_ms.or(base.write_settle_ms),
+        echoes_unchanged: over.echoes_unchanged.or(base.echoes_unchanged),
         controls,
         eq: over.eq.or(base.eq),
         builtin_settings: over.builtin_settings.or(base.builtin_settings),
@@ -253,6 +257,8 @@ fn resolve(
             firmware_subsystems: Vec::new(),
             identify: true,
             builtin_settings: None,
+            write_settle_ms: 0,
+            echoes_unchanged: true,
         },
     };
     merge(base, def)
@@ -280,6 +286,12 @@ fn merge(mut base: Profile, def: &ProfileFile) -> Result<Profile, ProfileError> 
     }
     if let Some(identify) = def.identify {
         base.identify = identify;
+    }
+    if let Some(settle) = def.write_settle_ms {
+        base.write_settle_ms = settle;
+    }
+    if let Some(echoes) = def.echoes_unchanged {
+        base.echoes_unchanged = echoes;
     }
     for control_def in &def.controls {
         let (key, id) = (control_def.key.clone(), FunctionId::new(&control_def.id)?);

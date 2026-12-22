@@ -7,6 +7,10 @@ display = "Kara"
 product_id = 1
 min_firmware = 0
 extends = "freya"
+# A Kara ignores a write that follows its echo by less than about 200 ms, and says nothing to a
+# write of the volume it already holds (measured on a Kara).
+write_settle_ms = 250
+echoes_unchanged = false
 
 [[control]]
 id = [2]

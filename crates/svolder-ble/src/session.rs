@@ -152,6 +152,9 @@ pub struct Session {
     /// When the last write the link took went out. The next write waits until `write_spacing`
     /// after it, whatever became of the call that made that write.
     last_write: Option<Instant>,
+    /// Until when the device wants no write: the profile's `write_settle_ms` after it last
+    /// confirmed one. A write before then is one a Kara ignores.
+    settle_until: Option<Instant>,
     /// Where the device's power state stands. It lives as long as the session, so a device
     /// that was in standby when the link dropped and is on when it comes back is noticed.
     power: PowerWatch,
@@ -235,6 +238,7 @@ impl Session {
             refresh_due: false,
             burst: None,
             last_write: None,
+            settle_until: None,
             overflowing: false,
             accepted: false,
             last_identify: None,
@@ -622,6 +626,18 @@ impl Session {
         let frame = encode_command(&message, self.passphrase)?;
         self.write_owed_refresh().await?;
         self.settle_burst().await?;
+        // A device that says nothing to a write of the value it holds would leave this one with
+        // no echo: its own last report already is the answer, and nothing is written.
+        if !self.profile.echoes_unchanged
+            && target == message.id
+            && !self.state.is_stale()
+            && let Some(holds) = self
+                .state
+                .get(target)
+                .filter(|m| same_value(&m.value, &message.value))
+        {
+            return Ok(holds.clone());
+        }
         // The deadline starts here, so the wait for the write spacing counts against it, and
         // the wait for a burst before it does not.
         let mut deadline = Instant::now() + self.config.set_timeout;
@@ -709,6 +725,14 @@ impl Session {
                                 continue;
                             }
                             self.accepted = true;
+                            if self.profile.write_settle_ms > 0 {
+                                self.settle_until = Some(
+                                    Instant::now()
+                                        + Duration::from_millis(
+                                            self.profile.write_settle_ms.into(),
+                                        ),
+                                );
+                            }
                             // Whatever of this function is queued was read before the echo.
                             self.pending.retain(|m| m.id != target);
                             if self.pending.is_empty() {
@@ -875,15 +899,19 @@ impl Session {
         no_connection(self.config.connect_deadline, last)
     }
 
-    /// Sleep until `write_spacing` after the last write that went out. The time of that write
-    /// is recorded when the link is handed the frame, so a call dropped during this sleep, or
-    /// inside the link's own write, leaves the spacing for the next write as it was.
+    /// Sleep until `write_spacing` after the last write that went out, and until the settle the
+    /// device asks after its last confirmed write is over. The time of that write is recorded
+    /// when the link is handed the frame, so a call dropped during this sleep, or inside the
+    /// link's own write, leaves the spacing for the next write as it was.
     ///
     /// Takes the session by `&mut` so the future holds no shared borrow of it across the sleep.
     fn wait_spacing(&mut self) -> tokio::time::Sleep {
-        let until = self
+        let spaced = self
             .last_write
             .map_or_else(Instant::now, |last| last + self.config.write_spacing);
+        let until = self
+            .settle_until
+            .map_or(spaced, |settle| settle.max(spaced));
         tokio::time::sleep_until(until)
     }
 

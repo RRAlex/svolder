@@ -21,6 +21,12 @@ downloads; the versions before it were source only.
   `+` ran seconds ahead of it, and the volume kept rising after the release. While `+` is held, a
   raise now asks at most 2 steps beyond where the device stands, in every theme. Taps are never
   held back: each one is a step.
+- **Quick volume presses on a Kara no longer stall for 2 s.** A Kara silently ignores a write
+  that comes within about 200 ms of its last confirmation, and says nothing at all to a write of
+  the volume it already holds. Either left the press "sent, not confirmed" after a 2 s wait. The
+  daemon now leaves a Kara 250 ms of quiet after each confirmed write, and answers a write of the
+  value it already holds from its last report without sending it. Two new profile keys say this
+  for a device: `write_settle_ms` and `echoes_unchanged`.
 
 ## 0.45.4
 

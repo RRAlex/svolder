@@ -345,6 +345,8 @@ mod tests {
             identify: true,
             actions: Vec::new(),
             builtin_settings: None,
+            write_settle_ms: 0,
+            echoes_unchanged: true,
         };
         p.controls.push(Control {
             id: FunctionId::one(10),

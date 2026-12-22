@@ -39,6 +39,14 @@ pub struct Profile {
     /// The named raw settings the device ships with, when it has any.
     #[cfg_attr(feature = "serde", serde(default))]
     pub builtin_settings: Option<BuiltinSettings>,
+    /// How long the device must be left alone after it confirms a write before it takes the
+    /// next, in milliseconds. A Kara silently ignores a write that follows its echo too closely.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub write_settle_ms: u16,
+    /// Whether the device reports a control written to the value it already holds. One that
+    /// does not (a Kara) leaves such a write with no echo at all.
+    #[cfg_attr(feature = "serde", serde(default = "yes"))]
+    pub echoes_unchanged: bool,
 }
 
 /// The default of [`Profile::identify`].

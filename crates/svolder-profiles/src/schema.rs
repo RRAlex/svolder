@@ -23,6 +23,11 @@ pub struct ProfileFile {
     pub firmware_subsystems: Option<Vec<u8>>,
     /// Whether svolder offers the identify cue; unset inherits the parent's, and a root offers it.
     pub identify: Option<bool>,
+    /// The quiet the device needs after it confirms a write, in ms; unset inherits the parent's.
+    pub write_settle_ms: Option<u16>,
+    /// Whether the device reports a write of the value it already holds; unset inherits the
+    /// parent's, and a root does.
+    pub echoes_unchanged: Option<bool>,
     #[serde(default, rename = "control")]
     pub controls: Vec<ControlDef>,
     pub eq: Option<EqDef>,

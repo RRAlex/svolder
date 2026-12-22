@@ -60,11 +60,20 @@ impl Link for StampedLink {
 
 /// A connected session whose writes are stamped, with the connect's own writes cleared.
 async fn stamped_session(config: SessionConfig) -> (Session, Arc<Mutex<Vec<Instant>>>) {
-    let profile = Registry::builtin()
+    stamped_session_with(config, |_| {}).await
+}
+
+/// [`stamped_session`] with the gungnir2-v2 profile changed by `tweak` first.
+async fn stamped_session_with(
+    config: SessionConfig,
+    tweak: impl FnOnce(&mut Profile),
+) -> (Session, Arc<Mutex<Vec<Instant>>>) {
+    let mut profile = Registry::builtin()
         .unwrap()
         .get("gungnir2-v2")
         .unwrap()
         .clone();
+    tweak(&mut profile);
     let unit = "0102030405060708".parse::<UnitId>().unwrap();
     let transport = FakeTransport::from_profile(&profile, unit, 3, Passphrase::NONE);
     let advert = Advertisement {
@@ -1822,6 +1831,44 @@ async fn a_walk_that_stops_short_ends_a_timeout_after_its_last_step() {
         began.elapsed(),
         Duration::from_millis(1000) + s.config.set_timeout
     );
+}
+
+/// A device that asks for quiet after it confirms a write gets it: the next write waits out
+/// `write_settle_ms` from the echo, not just the write spacing.
+#[tokio::test(start_paused = true)]
+async fn the_write_after_an_echo_waits_out_the_devices_settle() {
+    let (mut s, writes) =
+        stamped_session_with(SessionConfig::default(), |p| p.write_settle_ms = 250).await;
+    s.set(volume(40)).await.expect("the echo");
+    s.set(volume(41)).await.expect("the echo");
+    let w = writes.lock().unwrap().clone();
+    assert_eq!(w.len(), 2, "one write each");
+    let gap = w[1] - w[0];
+    assert!(
+        gap >= Duration::from_millis(250) && gap < Duration::from_millis(300),
+        "gap {gap:?}"
+    );
+}
+
+/// A device that says nothing to a write of the value it holds is not written that value: its
+/// own last report is the answer, at once. One that does answer is written as before.
+#[tokio::test(start_paused = true)]
+async fn a_write_of_the_value_held_is_answered_without_writing_where_the_device_is_silent() {
+    for echoes in [false, true] {
+        let (mut s, writes) =
+            stamped_session_with(SessionConfig::default(), |p| p.echoes_unchanged = echoes).await;
+        s.set(volume(40)).await.expect("the echo");
+        let began = Instant::now();
+        let answer = s.set(volume(40)).await.expect("an answer");
+        assert_eq!(answer.value, Value::U8(40));
+        let w = writes.lock().unwrap().len();
+        if echoes {
+            assert_eq!(w, 2, "written again");
+        } else {
+            assert_eq!(w, 1, "not written again");
+            assert_eq!(began.elapsed(), Duration::ZERO);
+        }
+    }
 }
 
 /// In a frame carrying a report of another value and one of the value written, the written
