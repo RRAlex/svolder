@@ -624,7 +624,18 @@ impl Session {
         self.settle_burst().await?;
         // The deadline starts here, so the wait for the write spacing counts against it, and
         // the wait for a burst before it does not.
-        let deadline = Instant::now() + self.config.set_timeout;
+        let mut deadline = Instant::now() + self.config.set_timeout;
+        // How far the device stood from the value written, by its last report of the function:
+        // a report that comes closer is the device on its way (a volume some devices walk step by
+        // step), which earns the wait another `set_timeout`. Only a closer report does, so the
+        // wait ends.
+        let wanted = message.value.as_i64();
+        let mut gap = self
+            .state
+            .get(target)
+            .and_then(|m| m.value.as_i64())
+            .zip(wanted)
+            .map(|(at, to)| at.abs_diff(to));
         if tokio::time::timeout_at(deadline, self.wait_spacing())
             .await
             .is_err()
@@ -683,6 +694,16 @@ impl Session {
                                 && !same_value(&confirmed.value, &message.value)
                                 && self.profile.reports_back(target)
                             {
+                                let closer = confirmed
+                                    .value
+                                    .as_i64()
+                                    .zip(wanted)
+                                    .map(|(at, to)| at.abs_diff(to))
+                                    .filter(|now| gap.is_none_or(|before| now < &before));
+                                if let Some(now) = closer {
+                                    gap = Some(now);
+                                    deadline = Instant::now() + self.config.set_timeout;
+                                }
                                 held = Some(confirmed);
                                 self.queue_pending(messages);
                                 continue;

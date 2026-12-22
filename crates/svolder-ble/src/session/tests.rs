@@ -1764,6 +1764,66 @@ async fn no_echo_after_a_report_of_another_value_says_what_it_last_reported() {
     assert_eq!(queued.value, Value::U8(40));
 }
 
+/// A device that walks its volume to the value written, a step at a time (as a Kara does), is on
+/// its way while each report comes closer: every closer report gives the wait another
+/// `set_timeout`, so a walk longer than one is answered by the echo at its end.
+#[tokio::test(start_paused = true)]
+async fn a_walk_toward_the_value_written_keeps_the_wait_open() {
+    let (mut s, fake) = deaf_volume_session().await;
+    let start = s
+        .state()
+        .get(FunctionId::one(10))
+        .and_then(|m| m.value.as_i64())
+        .unwrap();
+    let to = u8::try_from(start + 6).unwrap();
+    // One step every 900 ms: the echo comes 5.4 s after the write, well past one timeout.
+    let walk: Vec<(Duration, u8)> = (1..=6u8)
+        .map(|n| {
+            (
+                Duration::from_millis(900 * u64::from(n)),
+                u8::try_from(start).unwrap() + n,
+            )
+        })
+        .collect();
+    let say = say_volume(&fake, &walk);
+    let began = Instant::now();
+    let answer = s.set(volume(to)).await.expect("the echo at the walk's end");
+    say.await.unwrap();
+    assert_eq!(answer.value, Value::U8(to));
+    assert_eq!(began.elapsed(), Duration::from_millis(5400));
+}
+
+/// A walk that stops short of the value written ends the wait one `set_timeout` after its last
+/// closer report; a report that comes no closer gives no more time.
+#[tokio::test(start_paused = true)]
+async fn a_walk_that_stops_short_ends_a_timeout_after_its_last_step() {
+    let (mut s, fake) = deaf_volume_session().await;
+    let start = u8::try_from(
+        s.state()
+            .get(FunctionId::one(10))
+            .and_then(|m| m.value.as_i64())
+            .unwrap(),
+    )
+    .unwrap();
+    let say = say_volume(
+        &fake,
+        &[
+            (Duration::from_millis(500), start + 1),
+            (Duration::from_millis(1000), start + 2),
+            // No closer: no more time.
+            (Duration::from_millis(1500), start + 1),
+        ],
+    );
+    let began = Instant::now();
+    let err = s.set(volume(start + 10)).await.expect_err("not confirmed");
+    say.await.unwrap();
+    assert!(matches!(err, BleError::Unconfirmed { .. }), "got {err:?}");
+    assert_eq!(
+        began.elapsed(),
+        Duration::from_millis(1000) + s.config.set_timeout
+    );
+}
+
 /// In a frame carrying a report of another value and one of the value written, the written
 /// value wins, whichever comes first.
 #[tokio::test(start_paused = true)]

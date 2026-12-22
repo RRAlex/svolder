@@ -13,6 +13,10 @@ downloads; the versions before it were source only.
 - **Ember's volume no longer vanishes.** After a volume write was refused (pressing `+` quickly
   several times could do it), the page read the device again and the volume dial and the meters
   disappeared until a reload. They now take the new reading in place.
+- **A volume the device walks is no longer "sent, not confirmed".** Some devices (a Kara) step to
+  a new volume one step at a time, about 300 ms each. A change of more than a few steps took
+  longer than the 2 s the daemon waited, and was refused while the device was still on its way.
+  Each report that comes closer to the value written now gives the wait another 2 s.
 
 ## 0.45.4
 
