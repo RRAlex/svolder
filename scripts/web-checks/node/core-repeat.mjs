@@ -4,7 +4,9 @@
 // clock and fake event targets.
 // Run: node core-repeat.mjs
 import assert from 'node:assert/strict';
-import { REPEAT_AFTER_MS, REPEAT_CAP_MS, REPEAT_EVERY_MS, repeat } from '../../../bins/svolderd/web/core/repeat.js';
+import {
+  REPEAT_AFTER_MS, REPEAT_CAP_MS, REPEAT_EVERY_MS, repeat, repeating,
+} from '../../../bins/svolderd/web/core/repeat.js';
 
 let n = 0;
 
@@ -89,6 +91,26 @@ const ok = (name, fn) => {
   n++;
   console.log('ok', name);
 };
+
+// First: a press another case leaves held would count as repeating here.
+ok('repeating_is_true_only_while_a_held_press_steps_at_the_pace', () => {
+  const p = page();
+  assert.equal(repeating(), false);
+  // A tap: released before the repeat begins, never repeating.
+  p.press();
+  assert.equal(repeating(), false, 'the first step is a tap');
+  p.doc.dispatchEvent(pointer('pointerup'));
+  advance(1000);
+  assert.equal(repeating(), false);
+  // A hold: repeating once the pace begins, and not after the release, however it ends.
+  const { hold } = p.press();
+  advance(REPEAT_AFTER_MS);
+  assert.equal(repeating(), true);
+  p.doc.dispatchEvent(pointer('pointerup'));
+  assert.equal(repeating(), false);
+  hold.end();
+  assert.equal(repeating(), false, 'a second end counts nothing');
+});
 
 ok('a_press_steps_once_then_repeats_after_380_ms_every_70', () => {
   assert.equal([REPEAT_AFTER_MS, REPEAT_EVERY_MS, REPEAT_CAP_MS].join(), '380,70,10000');

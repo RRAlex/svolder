@@ -12,6 +12,12 @@ export const REPEAT_AFTER_MS = 380;
 export const REPEAT_EVERY_MS = 70;
 export const REPEAT_CAP_MS = 10_000;
 
+/** How many held presses are repeating now: their first step is past and they step at the pace. */
+let held = 0;
+
+/** Whether a held press is repeating now (past its first step), on any button. */
+export const repeating = () => held > 0;
+
 /** The button the repeat steps: the one of the pressed one's id under `root`, else the pressed one
  * while it is on the page. */
 function buttonOf(root, pressed) {
@@ -52,6 +58,7 @@ export function repeat(event, {
   const end = () => {
     if (over) return;
     over = true;
+    if (began) held -= 1;
     clearTimeout(first);
     clearInterval(every);
     done.abort();
@@ -67,6 +74,7 @@ export function repeat(event, {
   onStart?.();
   first = setTimeout(() => {
     began = Date.now();
+    held += 1;
     every = setInterval(again, REPEAT_EVERY_MS);
   }, REPEAT_AFTER_MS);
 

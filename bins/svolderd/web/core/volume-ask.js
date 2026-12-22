@@ -11,8 +11,18 @@
 // timer (`askExpiry`) that ends a stale ask, and the asker (`createVolumeAsker`) that holds them
 // together for every theme: the cap clamp, the "same ask" test, the landed fold.
 
+import { repeating } from './repeat.js';
+
 /** How long a step asked for stays the one shown while the device has not reported it (ms). */
 export const ASK_MS = 3000;
+
+/** How many steps a raise by `nudge` may ask beyond where the device stands (its reading, or the
+ * climb's target while it glides) while a held press repeats (`repeating`): a held `+` on a device
+ * that walks its volume slowly (a Kara takes about 300 ms a step) then goes at the device's pace and
+ * stops about where the press ended, where it would otherwise run seconds ahead and keep rising
+ * after the release. A device that keeps up never meets it. Taps are never held back: each one
+ * counts. A nudge bigger than this (a page key) still asks its own size. */
+export const LEAD_STEPS = 2;
 
 /** Whether the device is climbing to a step above where it is (a glide). */
 export const gliding = (volume) => volume.target !== null && volume.target !== undefined
@@ -105,7 +115,8 @@ export function askExpiry({ view, now, redraw, signal }) {
  * then makes the core say so and nothing is shown or sent. `write(step, device)` posts the step and
  * resolves with the core's answer; `show()` draws the ask (optional); `expiry` is an `askExpiry`
  * (optional); `shown()` names the device an ask goes to when the call names none (optional);
- * `now()` is the clock of `view.asked.at`; `signal` ends the wait for an answer. The asker never
+ * `now()` is the clock of `view.asked.at`; `signal` ends the wait for an answer. `held()` says
+ * whether a held press is repeating (default: `core/repeat.js`'s `repeating`). The asker never
  * writes into `view` but `view.asked`.
  * Returns `{ ask(raw, device), nudge(delta, device), base(v, delta) }`.
  *
@@ -118,7 +129,7 @@ export function askExpiry({ view, now, redraw, signal }) {
  */
 export function createVolumeAsker({
   view, signal, volume, inert, refuse, write, show = () => {}, expiry = null, now,
-  shown = () => undefined,
+  shown = () => undefined, held = repeating,
 }) {
   async function send(step, device) {
     const mine = view.asked;
@@ -173,10 +184,16 @@ export function createVolumeAsker({
     return baseOf(v, { asked: view.asked, now: now() }, delta);
   }
 
-  /** Ask for the step `delta` from the base. */
+  /** Ask for the step `delta` from the base; while a held press repeats, a raise no more than
+   * `LEAD_STEPS` (or `delta`, when that is more) beyond where the device stands. */
   function nudge(delta, device = shown()) {
     const v = volume();
-    if (v && v.raw !== null && v.raw !== undefined) ask(base(v, delta) + delta, device);
+    if (!v || v.raw === null || v.raw === undefined) return;
+    let step = base(v, delta) + delta;
+    if (delta > 0 && held()) {
+      step = Math.min(step, (gliding(v) ? v.target : v.raw) + Math.max(delta, LEAD_STEPS));
+    }
+    ask(step, device);
   }
 
   return { ask, nudge, base };

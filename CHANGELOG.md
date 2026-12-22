@@ -17,6 +17,10 @@ downloads; the versions before it were source only.
   a new volume one step at a time, about 300 ms each. A change of more than a few steps took
   longer than the 2 s the daemon waited, and was refused while the device was still on its way.
   Each report that comes closer to the value written now gives the wait another 2 s.
+- **A held `+` keeps pace with the device.** On a device that walks its volume slowly, holding
+  `+` ran seconds ahead of it, and the volume kept rising after the release. While `+` is held, a
+  raise now asks at most 2 steps beyond where the device stands, in every theme. Taps are never
+  held back: each one is a step.
 
 ## 0.45.4
 
