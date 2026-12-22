@@ -44,6 +44,17 @@ pub const IDENTIFY_KEY: &str = "identify";
 /// The payload Home Assistant sends when the identify button is pressed.
 pub const IDENTIFY_PRESS: &str = "PRESS";
 
+/// The key the volume's step-up button is exposed under; its press arrives on this key's command
+/// topic as [`BUTTON_PRESS`].
+pub const VOLUME_UP_KEY: &str = "volume_up";
+
+/// The key the volume's step-down button is exposed under; its press arrives on this key's
+/// command topic as [`BUTTON_PRESS`].
+pub const VOLUME_DOWN_KEY: &str = "volume_down";
+
+/// The payload Home Assistant sends when any of a device's buttons is pressed.
+pub const BUTTON_PRESS: &str = IDENTIFY_PRESS;
+
 /// The manufacturer every device's `device` block names.
 const MANUFACTURER: &str = "Schiit Audio";
 
@@ -103,6 +114,14 @@ pub fn configs(
             device,
             &control,
             commands,
+        ));
+    }
+    if commands {
+        out.extend(volume_buttons(
+            base_topic,
+            discovery_prefix,
+            profile,
+            device,
         ));
     }
     out.extend(crate::eq::entries(
@@ -190,6 +209,42 @@ fn diagnostic_entries(
         out.push(entry("button", IDENTIFY_KEY, button));
     }
     out
+}
+
+/// The volume's step buttons, `volume_up` and `volume_down`: one press moves the volume one raw
+/// step from the step the device reads, the way the web page's `+` and `−` do. Offered only for a
+/// profile whose volume has a range to step through; a bridge that takes no commands offers
+/// neither.
+fn volume_buttons(
+    base_topic: &str,
+    discovery_prefix: &str,
+    profile: &Profile,
+    device: &Device<'_>,
+) -> Vec<DiscoveryEntry> {
+    let Some(volume) = svolder_profiles::roles::volume(profile).filter(|v| v.range.is_some())
+    else {
+        return Vec::new();
+    };
+    [
+        (VOLUME_UP_KEY, "up", "mdi:volume-plus"),
+        (VOLUME_DOWN_KEY, "down", "mdi:volume-minus"),
+    ]
+    .into_iter()
+    .map(|(key, word, icon)| {
+        let name = format!("{} {word}", volume.label);
+        let mut button = entity_envelope(base_topic, profile, device, &name, key);
+        button.insert(
+            "command_topic".into(),
+            topics::command(base_topic, device.unit_id, key).into(),
+        );
+        button.insert("payload_press".into(), BUTTON_PRESS.into());
+        button.insert("icon".into(), icon.into());
+        DiscoveryEntry {
+            topic: topics::discovery_config(discovery_prefix, "button", device.unit_id, key),
+            payload: Json::Object(button),
+        }
+    })
+    .collect()
 }
 
 /// Every control a profile exposes over MQTT, in profile order, with the tone-control mode

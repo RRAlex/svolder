@@ -8,6 +8,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## Unreleased
+
+- **Volume up and down in Home Assistant.** With `commands = true`, every device with a volume
+  now has `Volume up` and `Volume down` buttons beside its volume slider, the web page's `+` and
+  `−`: a press moves the volume one step from where the device reads, and a step up that would
+  pass `max_volume_db` sends nothing. `volume_up` and `volume_down` are now reserved keys a
+  profile control may not take.
+
 ## 0.45.4
 
 A test patch: the browser checks pass on Firefox 162.

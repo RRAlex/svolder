@@ -89,6 +89,13 @@ impl BridgeTask {
         let Some(profile) = profile else {
             return drop("the device has not been seen yet");
         };
+        let up = key.eq_ignore_ascii_case(discovery::VOLUME_UP_KEY);
+        if up || key.eq_ignore_ascii_case(discovery::VOLUME_DOWN_KEY) {
+            if text != discovery::BUTTON_PRESS {
+                return drop(&format!("{text:?} is not {:?}", discovery::BUTTON_PRESS));
+            }
+            return self.volume_step(unit, &name, &profile, up);
+        }
         if svolder_mqtt::device_presets::target(&profile, key) {
             return self.device_preset_command(unit, &name, &profile, text);
         }
@@ -141,6 +148,63 @@ impl BridgeTask {
             },
         };
         self.enqueue((unit.to_string(), control.key), request);
+    }
+
+    /// One press of a volume step button: the volume one raw step from the step the device
+    /// reads, sent the way an absolute volume command is (a glide on the volume, newest wins),
+    /// or logged and dropped at the end of the range, at `max_volume_db`, or with no reading.
+    fn volume_step(&mut self, unit: &str, name: &str, profile: &Profile, up: bool) {
+        let key = match up {
+            true => discovery::VOLUME_UP_KEY,
+            false => discovery::VOLUME_DOWN_KEY,
+        };
+        let Some(volume) = roles::volume(profile) else {
+            return log::warn(&format!(
+                "mqtt: {name}: a command for {key} dropped: the device has no volume"
+            ));
+        };
+        let reading = self.devices.get(unit).and_then(|published| {
+            published
+                .feed
+                .borrow()
+                .readings
+                .iter()
+                .find(|m| m.id == volume.id)
+                .and_then(|m| m.value.as_i64())
+        });
+        let parsed =
+            match svolder_mqtt::step_volume(profile, reading, up, self.config.max_volume_db) {
+                Ok(svolder_mqtt::VolumeStep::Send(parsed)) => parsed,
+                Ok(svolder_mqtt::VolumeStep::AtEnd) => {
+                    return log::debug(&format!(
+                        "mqtt: {name}: {key}: the volume is already at the end of its range"
+                    ));
+                }
+                Ok(svolder_mqtt::VolumeStep::AtCap) => {
+                    let cap = self.config.max_volume_db.unwrap_or_default();
+                    return log::info(&format!(
+                        "mqtt: {name}: {key} not sent: a step up would play above max_volume_db, \
+                     {cap} dB"
+                    ));
+                }
+                Ok(svolder_mqtt::VolumeStep::NoReading) => {
+                    return log::warn(&format!(
+                        "mqtt: {name}: a command for {key} dropped: no volume reported yet to step \
+                     from"
+                    ));
+                }
+                Err(e) => {
+                    return log::warn(&format!("mqtt: {name}: a command for {key} dropped: {e}"));
+                }
+            };
+        // Coalesced with the volume's own commands: a press and a slider move are one write.
+        self.enqueue(
+            (unit.to_string(), volume.key.clone()),
+            WriteRequest::Set {
+                key: volume.key.clone(),
+                value: set_value(&parsed.message.value),
+            },
+        );
     }
 
     /// One command for a tone-control entity: parsed as `svolder eq set` parses a band value,

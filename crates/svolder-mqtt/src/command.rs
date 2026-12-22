@@ -93,6 +93,62 @@ pub fn parse(
     })
 }
 
+/// What one press of a volume step button comes to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VolumeStep {
+    /// Send this: the volume one raw step from the step it reads.
+    Send(ParsedCommand),
+    /// Nothing to send: the volume already reads the end of its range that way.
+    AtEnd,
+    /// Nothing to send: a step up would play above `max_volume_db`.
+    AtCap,
+    /// Nothing to send: the device has not reported its volume yet, so there is nothing to step
+    /// from.
+    NoReading,
+}
+
+/// One press of the volume's `up` (`up` true) or `down` button on a device whose volume reads
+/// `reading` (raw), worked out as the web page's `+` and `−` work it out: one raw step from the
+/// reading, held to the volume's range. With `max_volume_db`, a step up that would play above it
+/// is not sent at all, so a press never moves the volume louder than the cap, and a volume
+/// already above it can still be stepped down. A profile with no volume, or one with no range to
+/// step through, is refused, as is one in the firmware-update family.
+pub fn step_volume(
+    profile: &Profile,
+    reading: Option<i64>,
+    up: bool,
+    max_volume_db: Option<f64>,
+) -> Result<VolumeStep, ProfileError> {
+    let control = roles::volume(profile).ok_or_else(|| profile.unknown_key("volume"))?;
+    if let Some(refusal) = control.id.refusal() {
+        return Err(refusal.into());
+    }
+    let control = roles::steppable(profile, &control.key)?;
+    let (lo, hi) = control
+        .range
+        .ok_or_else(|| ProfileError::NotSteppable(control.key.clone()))?;
+    let Some(reading) = reading else {
+        return Ok(VolumeStep::NoReading);
+    };
+    let delta = if up { 1 } else { -1 };
+    let target = reading.saturating_add(delta).clamp(lo, hi);
+    if target == reading {
+        return Ok(VolumeStep::AtEnd);
+    }
+    if up
+        && let Some(cap) = roles::volume_cap(control, max_volume_db)
+        && roles::step_value(control, target).is_none_or(|value| value > cap)
+    {
+        return Ok(VolumeStep::AtCap);
+    }
+    let message = intent(profile, &control.key, &target.to_string())?;
+    Ok(VolumeStep::Send(ParsedCommand {
+        message,
+        clamped: false,
+        quietest: false,
+    }))
+}
+
 /// Parse the tone-control mode's own command: `flat`, `eq` or `loudness`.
 fn parse_eq_mode(profile: &Profile, payload: &str) -> Result<ParsedCommand, ProfileError> {
     let eq = profile.eq.as_ref().ok_or(ProfileError::NoEq)?;
@@ -114,6 +170,72 @@ mod tests {
     use crate::test_support::profile;
     use svolder_profiles::{Control, Convert, Family, convert, roles::capped_step};
     use svolder_proto::{FunctionId, Message, Value, ValueType};
+
+    /// The raw step a volume press sends, or what it comes to when it sends nothing.
+    fn pressed(p: &Profile, reading: Option<i64>, up: bool, cap: Option<f64>) -> VolumeStep {
+        step_volume(p, reading, up, cap).expect("a volume to step")
+    }
+
+    fn sent(step: VolumeStep) -> Value {
+        match step {
+            VolumeStep::Send(parsed) => parsed.message.value,
+            other => panic!("nothing sent: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_volume_press_moves_one_raw_step_from_the_reading() {
+        let p = profile("kara");
+        assert_eq!(sent(pressed(&p, Some(60), true, None)), Value::U8(61));
+        assert_eq!(sent(pressed(&p, Some(60), false, None)), Value::U8(59));
+    }
+
+    #[test]
+    fn a_volume_press_at_either_end_sends_nothing() {
+        let p = profile("kara");
+        assert_eq!(pressed(&p, Some(127), true, None), VolumeStep::AtEnd);
+        assert_eq!(pressed(&p, Some(0), false, None), VolumeStep::AtEnd);
+    }
+
+    #[test]
+    fn a_volume_press_with_no_reading_sends_nothing() {
+        let p = profile("kara");
+        assert_eq!(pressed(&p, None, true, None), VolumeStep::NoReading);
+        assert_eq!(pressed(&p, None, false, None), VolumeStep::NoReading);
+    }
+
+    #[test]
+    fn a_volume_press_up_never_passes_the_cap_and_down_always_goes() {
+        let p = profile("kara");
+        let volume = roles::volume(&p).expect("kara has a volume");
+        let ceiling = capped_step(volume, -20.0).expect("a step at or below -20 dB");
+        // Up to the ceiling goes; one past it is refused; down from above it goes.
+        assert_eq!(
+            sent(pressed(&p, Some(ceiling - 1), true, Some(-20.0))),
+            Value::U8(u8::try_from(ceiling).expect("a u8"))
+        );
+        assert_eq!(
+            pressed(&p, Some(ceiling), true, Some(-20.0)),
+            VolumeStep::AtCap
+        );
+        assert_eq!(
+            pressed(&p, Some(ceiling + 5), true, Some(-20.0)),
+            VolumeStep::AtCap
+        );
+        assert_eq!(
+            sent(pressed(&p, Some(ceiling + 5), false, Some(-20.0))),
+            Value::U8(u8::try_from(ceiling + 4).expect("a u8"))
+        );
+        // A cap below every step lets no press up through.
+        assert_eq!(pressed(&p, Some(0), true, Some(-200.0)), VolumeStep::AtCap);
+    }
+
+    #[test]
+    fn a_volume_press_on_a_profile_with_no_volume_is_refused() {
+        let mut p = profile("kara");
+        p.controls.retain(|c| !roles::is_volume(c));
+        assert!(step_volume(&p, Some(10), true, None).is_err());
+    }
 
     #[test]
     fn a_bare_number_snaps_to_the_nearest_raw_step() {

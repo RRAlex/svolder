@@ -72,6 +72,7 @@ punctuation. For a Gungnir 2 named `gungnir`:
 | `sensor.gungnir_signal` | the signal strength in dBm, with where and when it was heard as attributes (diagnostic) |
 | `sensor.gungnir_firmware`, `sensor.gungnir_dsp_firmware` | the main and the DSP firmware build the device reports (diagnostic) |
 | `button.gungnir_identify` | asks the unit to show itself; only with `commands = true` |
+| `button.gungnir_volume_up`, `button.gungnir_volume_down` | step the volume one raw step from where it reads, as the web page's `+` and `−` do; a step up past `max_volume_db` sends nothing; only with `commands = true` |
 
 The presets are the built-ins and your own `[[preset]]`s with as many bands as the device has. A
 preset saved, renamed or deleted from the TUI or with `svolder eq` tells the daemon to read the

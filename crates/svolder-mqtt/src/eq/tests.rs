@@ -37,8 +37,9 @@ fn entry<'a>(entries: &'a [DiscoveryEntry], key: &str) -> &'a DiscoveryEntry {
 fn a_five_band_profile_gets_two_plus_fifteen_more_entities() {
     let p = profile("gungnir2-v2");
     // The link, the eleven controls with the mode, the preset, the loudness and 5 x 3 bands,
-    // then the signal and the two firmware sensors, and with commands the identify button.
-    assert_eq!(entries_of(&p, true).len(), 33);
+    // then the signal and the two firmware sensors, and with commands the identify button and
+    // the volume up and down buttons.
+    assert_eq!(entries_of(&p, true).len(), 35);
     assert_eq!(entries_of(&p, false).len(), 32);
     assert_eq!(exposed_keys(&p).len(), 17);
 }

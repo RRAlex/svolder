@@ -23,14 +23,16 @@ const MAX_EXTENDS_DEPTH: usize = 8;
 
 /// The keys the MQTT client's own entities are published under, which no profile control may
 /// take: a control with one would replace the entity, duplicate its unique id or have its
-/// commands swallowed (the identify button's topic). `svolder-mqtt` asserts its own keys are
-/// these.
-pub const RESERVED_KEYS: [&str; 8] = [
+/// commands swallowed (the identify and volume step buttons' topics). `svolder-mqtt` asserts its
+/// own keys are these.
+pub const RESERVED_KEYS: [&str; 10] = [
     "link",
     "signal",
     "firmware",
     "dsp_firmware",
     "identify",
+    "volume_up",
+    "volume_down",
     "eq_mode",
     "eq_preset",
     "eq_loudness",

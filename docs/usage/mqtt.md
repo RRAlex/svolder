@@ -145,10 +145,11 @@ For a device with unit id `U` (its sixteen hex characters) and the default `base
   build the device reported, each a plain number (`3`), retained, published once the device has
   reported it.
 - `svolder/U/<key>/set` — the command topics, subscribed to only with `commands = true`: one per
-  writable control, one per tone-control entity and `identify`, the button's.
+  writable control, one per tone-control entity, `identify`, and `volume_up` and `volume_down`, the
+  buttons'.
 - `homeassistant/<component>/svolder_U/<key>/config` — one retained discovery config per control,
   one per tone-control entity, one for the link, the diagnostic sensors and, with
-  `commands = true`, the identify button.
+  `commands = true`, the identify button and the volume's step buttons.
 
 ### Watching it
 
@@ -168,7 +169,8 @@ The state lines in this section leave out the tone-control keys (`eq_preset`, `e
 `eq_band_…` ones, which sort among the others) for length; see "The tone control" below. Among the
 retained messages, in whatever order the broker keeps them, are the thirty-two discovery configs a
 Gungnir 2 announces read-only, twelve for its controls and the link, seventeen for the tone control
-and three diagnostic sensors (a thirty-third, the identify button, with `commands = true`). The
+and three diagnostic sensors (with `commands = true` there are thirty-five: the identify button
+and the volume's two step buttons join them). The
 twelve are: `homeassistant/sensor/svolder_0102030405060708/volume/config` and its like
 for `balance`, `input`, `eq_mode` and `sample_rate`, and `homeassistant/binary_sensor/…/config` for
 `mute`, `nos`, `phase`, `usb1_connected`, `usb2_connected`, `spdif_locked` and `link`; the seventeen
@@ -203,8 +205,8 @@ device with a tone control also gets the preset, the loudness strength and every
 frequency and Q (see "The tone control"). Nothing in the firmware-update family or the passphrase
 function can be written or commanded, and the only things published from that family are the two
 version readings (the `Firmware` and `DSP firmware` sensors of "Signal, firmware and Identify"),
-read-only. The eight keys `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `eq_mode`,
-`eq_preset` and `eq_loudness` belong to the MQTT client's own entities, so a profile file whose
+read-only. The ten keys `link`, `signal`, `firmware`, `dsp_firmware`, `identify`, `volume_up`,
+`volume_down`, `eq_mode`, `eq_preset` and `eq_loudness` belong to the MQTT client's own entities, so a profile file whose
 control takes one fails to load, naming the key.
 
 A device taken out of the configuration has its discovery configs, its state and its availability
@@ -259,7 +261,9 @@ writes to its own `svolder/U/<key>/set` topic:
 - a select takes one of its labels, `Coaxial` say, and the tone-control mode `flat`, `eq` or
   `loudness`;
 - the tone control's preset, loudness strength and bands take what "The tone control" below says;
-- the `Identify` button's topic takes `PRESS` (see "Signal, firmware and Identify").
+- the `Identify` button's topic takes `PRESS` (see "Signal, firmware and Identify");
+- the `Volume up` and `Volume down` buttons' topics, `volume_up` and `volume_down`, take `PRESS`
+  (see "Stepping the volume").
 
 A command is acted on only as it is published: one someone published retained, which the broker
 hands to the MQTT client's subscription on every connect, is never written to the device, and the
@@ -311,6 +315,20 @@ state it left the device in, as the `mosquitto_sub` above prints them:
 svolder/0102030405060708/volume/set -20
 svolder/0102030405060708/state {"balance":0,"eq_mode":"flat","input":"USB 1","mute":"OFF","nos":"OFF","phase":"OFF","sample_rate":"48 kHz","spdif_locked":"OFF","usb1_connected":"ON","usb2_connected":"OFF","volume":-20.069}
 ```
+
+### Stepping the volume
+
+A `number` entity is a slider (or a box) that takes a value, not a pair of buttons, so with
+`commands = true` a device whose volume has a range also gets two buttons beside the slider,
+`Volume up` and `Volume down` (`button.gungnir_volume_up`, `button.gungnir_volume_down`), the
+web page's `+` and `−`. A press publishes `PRESS` on `svolder/U/volume_up/set` or
+`svolder/U/volume_down/set`, and the daemon writes the volume one raw step from the step the device
+reads, through the same path a volume command takes, so a press and a slider move coalesce. A press
+up at the top of the range, or down at the bottom, sends nothing, and so does a press before the
+device has reported its volume. With `max_volume_db` set, a press up that would play above the cap
+sends nothing and the log says so; a press down always goes, from above the cap too. Each press is
+worked out from the reading, so two presses before the device echoes the first move one step.
+Anything but `PRESS` on those topics is dropped, and read-only neither button is offered.
 
 ### The tone control
 
