@@ -9,7 +9,7 @@ stock browser; `webgpu`: the engine's WebGPU switches); every cell is the softwa
                                identity and the picture is the plain composite (the same picture as the chain draws
                                with the hook set to the identity by hand); with the rung it is a hook of its own and
                                the picture differs from the plain one
-  the_mirror_draws_the_land_twice   `world:mirror,mirror:horizon` with `wfx` shed (the plain mirror): the rows under the horizon
+  the_mirror_draws_the_land_twice   `world:mirror,mirror:horizon,atmo:none` with `wfx` shed (the plain mirror): the rows under the horizon
                                are the scene's and the rows over it their reflection: the picture is far more
                                symmetrical about the horizon than the ground's own, which is measured the same way;
                                with the rung the reflection is the rippled one (a different picture)
@@ -39,8 +39,8 @@ from voidgarden_base import DRIVER, check, load, poll
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
 OUT = os.environ.get('VG_STILLS', '/tmp/svolder/2.6/stills')
-# the ladder step that has given up `wfx` (voidgarden_gpu.py's rung list: the fourth rung)
-SHED = 4
+# the rung that has given up `wfx`: its step is read from the budget's ladder by name (`start` resolves it)
+SHED = 'wfx'
 WAIT = 400.0
 
 SHOT = """const canvas = document.querySelector('#vg-scene'); const W = 160, H = 100;
@@ -106,6 +106,8 @@ REC = """(() => { window.__cam = []; const d = __core.theme.driver;
 def start(b, d, words, cell, step=None):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     if step is not None:
+        if isinstance(step, str):
+            step = vb.rung(b, step)
         b.page(f'{DRIVER}.hold({step}, 60)')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     return tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
@@ -135,7 +137,12 @@ def the_post_is_off_on_its_rung(b, d, cell):
     shed = b.page(POST)
     check(f'[{cell}] wfx shed: the world\'s post hook is the identity and the picture is the plain composite',
           shed['identity'] and shed['hook'] < 1.0, shed)
-    check(f'[{cell}] with the rung given up the world is still the sea', shed['mean'][1] > shed['mean'][0], shed)
+    # the underwater world has six colour moods by design (teal, violet, amber, midnight, kelp, red; seed 7 picks violet) and
+    # the six were kept as they are (user 12-17), so no colour bound: with the rung given up the picture is still the underwater
+    # world (the driver's world kind and its hidden parts, as the first case reads them), not the ground's
+    world = b.page(f'{DRIVER}.perf().world')
+    check(f'[{cell}] with the rung given up the world is still the sea: the underwater world hiding the sky, the river and the flora',
+          bool(world) and world['kind'] == 'underwater' and sorted(world['off']) == ['flora', 'river', 'sky'], world)
     check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,atmo:none', cell, 0))
     on = b.page(POST)
     check(f'[{cell}] wfx on: the world has a post hook of its own and it changes the picture', not on['identity'] and on['hook'] > 3.0, on)
@@ -146,9 +153,11 @@ def the_post_is_off_on_its_rung(b, d, cell):
 
 
 def the_mirror_draws_the_land_twice(b, d, cell):
-    check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground', cell, SHED))
+    # no atmosphere on either picture: a seeded one's own post pass (the blacklight's edges, a rain's smear) is drawn on the screen
+    # after the reflection, so it is not mirrored; the case reads the world's symmetry alone
+    check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground,atmo:none', cell, SHED))
     ground = b.page(SYMMETRY)
-    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon', cell, SHED))  # 0.44.0 4.9 hook
+    check(f'[{cell}] world:mirror: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, SHED))  # 0.44.0 4.9 hook
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] world:mirror shows the mirror world and hides nothing', bool(world) and world['kind'] == 'mirror' and world['off'] == [], world)
     plain = b.page(SYMMETRY)
@@ -157,7 +166,7 @@ def the_mirror_draws_the_land_twice(b, d, cell):
     ok = ground['asym'] is not None and plain['asym'] is not None and plain['rows'] > 5
     check(f'[{cell}] the picture is far more symmetrical about the horizon than the ground\'s (rows {ground["rows"] if ok else None})',
           ok and plain['corr'] > ground['corr'] + 0.2 and plain['asym'] < 0.6 * ground['asym'], [ground, plain])
-    check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon', cell, 0))  # 0.44.0 4.9 hook
+    check(f'[{cell}] wfx on: the scene is on the {cell} tier and drew', start(b, d, 'world:mirror,mirror:horizon,atmo:none', cell, 0))  # 0.44.0 4.9 hook
     rich = b.page(SYMMETRY)
     with open(f'{OUT}/mirror-rich-{vb.engine}-{cell}.png', 'wb') as f:
         f.write(b.shot())
@@ -207,12 +216,21 @@ PARITY = f"""(async () => {{ {REST_SETUP}
   const gap = (a, c) => {{ let w = 0; for (let i = 0; i < a.length; i += 4) for (let k = 0; k < 3; k++) w = Math.max(w, Math.abs(a[i + k] - c[i + k])); return w; }};
   return {{ worst: gap(full, lean), control: gap(full, again), world: ctx.world.kind }}; }})()"""
 
-HITCH = f"""(async () => {{ {REST_SETUP}
+# the hitch's own page call is split (a render takes seconds on a loaded software page, and one call may take 60 s): the world's
+# hook is taken off and put back, then the chain is drawn in three runs that bring it to rest on the lean composite (REST_RENDERS
+# renders in a row and three more), then the measure
+HITCH_HOOK = f"""(async () => {{ {REST_SETUP}
   const {{ IDENTITY }} = await import(base + 'worlds/index.js');
   for (let i = 0; i < 3; i++) await draw(null);
   const own = ctx.world.post;
   ctx.world.post = IDENTITY; ctx.chain.applyWorld(); ctx.world.post = own; ctx.chain.applyWorld();
-  for (let i = 0; i < REST_RENDERS + 3; i++) await draw(null);
+  return 1; }})()"""
+
+HITCH_REST = f"""(async () => {{ {REST_SETUP}
+  for (let i = 0; i < Math.ceil((REST_RENDERS + 3) / 3); i++) await draw(null);
+  return 1; }})()"""
+
+HITCH = f"""(async () => {{ {REST_SETUP}
   const rest = []; for (let i = 0; i < 5; i++) {{ await frame(); const t = performance.now(); P.setVj(createV(), {{ budget: {{ vjfx: true }} }}); still(); P.render(); shot(); rest.push(performance.now() - t); }}
   rest.sort((a, b) => a - b);
   const variant = P.variant;
@@ -227,7 +245,9 @@ HITCH = f"""(async () => {{ {REST_SETUP}
 
 def the_lean_world_picture_is_the_full_ones(b, d, cell):
     for word in ('underwater', 'mirror'):
-        check(f'[{cell}] world:{word}: the scene is on the {cell} tier and drew', start(b, d, f'world:{word}', cell, 0))
+        # the shafts' light (an overlay over either composite, drifting with the clock) and the edge pass (on WebGPU the SMAA pass
+        # takes it over once it has compiled, a picture 49/255 off along the edges) are no part of the composites' parity
+        check(f'[{cell}] world:{word}: the scene is on the {cell} tier and drew', start(b, d, f'world:{word},shafts:off,aa:none', cell, 0))
         got = b.page(PARITY)
         check(f'[{cell}] world:{word}: the lean composite under the hook is the full one\'s picture (worst channel {got["worst"]}/255)',
               got['world'] == word and got['worst'] <= 2, got)
@@ -266,7 +286,7 @@ LENS_IN_WORLD = f"""(async () => {{ {REST_SETUP}
 
 
 def the_lens_composite_in_a_world_is_the_full_ones(b, d, cell):
-    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater', cell, 0))
+    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,shafts:off,aa:none', cell, 0))
     got = b.page(LENS_IN_WORLD)
     if cell == 'webgl2':
         check(f'[{cell}] a forced lens reports the full composite on WebGL2', got['gl2'] == 'full', got)
@@ -291,6 +311,9 @@ def the_lens_composite_in_a_world_is_the_full_ones(b, d, cell):
 def a_hit_in_a_world_does_not_hitch(b, d, cell):
     for word in ('underwater', 'mirror'):
         check(f'[{cell}] world:{word}: the scene is on the {cell} tier and drew', start(b, d, f'world:{word}', cell, 0))
+        b.page(HITCH_HOOK)
+        for _ in range(3):
+            b.page(HITCH_REST)
         got = b.page(HITCH)
         check(f'[{cell}] world:{word}: rest draws the lean composite, the hit the full one', got['restVariant'] == 'lean' and got['hitVariant'] == 'full' and got['world'] == word, got)
         check(f'[{cell}] world:{word}: the hit\'s render is within 300 ms of the full composite\'s steady render ({got["hit"]:.0f} vs {got["median"]:.0f} ms)',

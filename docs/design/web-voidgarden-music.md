@@ -59,7 +59,7 @@ class has the same number of bands; what stands over the frame's mean, squared, 
 classes, a 7 s mean; an even or tilted spectrum names no key; a minor third that leads a major one says minor), and the genre reads the player's tags from
 `host.track.genre` (the player's `xesam:genre`; a track without one writes no mist). Lights
 are one instanced world-size sprite draw; letters are instanced quads over a signed-distance atlas of
-48 glyphs made once, when the layer is first built, from the page's mono face (the mist is the same glyph with a wider
+48 glyphs made once, when the layer is first built, from the page's mono face drawn four times larger each way (the distance is taken from that raster, so a letter drawn much larger than its cell keeps a smooth edge) (the mist is the same glyph with a wider
 threshold), so nothing is uploaded per frame but six small instance buffers (about 4.6 KB at full capacity). The layer sheds as a whole
 at the effects rung (`budget.grit`). It reads the conductor's events and the feed's step through the
 frame (`frame.live` and `frame.track`, one hook line in `scene-wire.js`); a still passes neither, so it shows only what

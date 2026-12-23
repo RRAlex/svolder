@@ -278,7 +278,7 @@ export function shading(ctx) {
     cloud: uniform(0),
     stars: uniform(0),
     lit: uniform(0),
-    exposure: uniform(1),
+    exposure: uniform(1), // 0.46.0 2.3 hook (the blackout cue's multiplier on the post's exposure)
     fogT: uniform(new T.Color(1, 1, 1)), // 0.41.0 4.2: the fog cue's colour (unit luma) and how far it takes the fog
     fogK: uniform(0),
     moonOn: uniform(0), // 0.41.0 3.4 fix 1 hook (the mood's own moon is up: objects skip theirs)
@@ -411,6 +411,7 @@ export function shading(ctx) {
     input.loud = rig.loud;
     input.level = Number.isFinite(rig.light) ? rig.light : 1;
     input.vj = frame.vj ?? null; // 0.43.0 1.1 hook
+    if (frame.stillAt !== undefined) light.rig.hold(frame.stillAt); // 0.46.0 2.8 hook (a still of the held blackout word)
     light.rig.step(sdt, input);
     light.events = events;
     // the palette cue turns u.colA and u.colB themselves (tsl/lib.js setUniforms, from this value the
@@ -457,7 +458,7 @@ export function shading(ctx) {
     env.sun2.value = M.sun2;
     env.ecl.value = M.ecl;
     env.blood.value = M.blood;
-    env.exposure.value = M.ex * (1 + 0.25 * flood) * L.exp; // 0.43.0 3.10 hook: the blackout pop
+    env.exposure.value = L.exp; // 0.46.0 2.3 hook: the blackout pop, read by the post layer
     // the sun follows the river's heading, slowly
     const t = ctx.terrain;
     const target = t ? Math.atan2(t.riverX(cam.z - 150) - t.riverX(cam.z), 150) : 0;

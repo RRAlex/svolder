@@ -8,7 +8,7 @@
 // at 140 to 200 bpm, an explore effect flashes on Full only. Run: node voidgarden-director.mjs
 import assert from 'node:assert/strict';
 import {
-  SECTION, WORLDS, createDirector, seedOf,
+  SECTION, createDirector, seedOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { Features } from '../../../bins/svolderd/web/themes/voidgarden/features.js';
 import { frame, rmsByte, within } from './voidgarden-rig.mjs';
@@ -418,7 +418,28 @@ ok('a_new_seed_and_the_next_scene_reseed_through_the_fade_the_same_at_any_step_r
   }
   assert.notEqual(landed(60, 'seed'), landed(60, 'scene'), 'a new set is not the next world of the old');
   assert.notEqual(landed(60, 'scene', 2), landed(60, 'scene', 1), 'the next scene walks on');
-  assert.equal(landed(60, 'scene', WORLDS), 12.34, 'after the set the track’s own world comes round');
+  assert.notEqual(landed(60, 'scene', 6), 12.34, 'the track’s own world does not come round again');
+});
+
+ok('the_scene_key_and_a_jump_carry_the_running_index_and_a_long_run_keeps_no_list', () => {
+  const d = createDirector();
+  d.state.seed = 12.34;
+  quiet(d, 1);
+  for (let i = 1; i <= 8; i++) {
+    d.explore('scene');
+    quiet(d, 4);
+    assert.equal(d.state.world, i);
+    assert.equal(d.state.seed, d.worldSeed(i));
+  }
+  const keys = Object.keys(d.state).join();
+  const size = () => JSON.stringify(d.state).length;
+  const before = size();
+  for (let i = 9; i < 600; i++) d.jump(i, 'warp');
+  quiet(d, 0.1);
+  assert.equal(d.state.world, 599);
+  assert.equal(d.state.seed, d.worldSeed(599));
+  assert.equal(Object.keys(d.state).join(), keys);
+  assert.ok(size() < before + 40, `the state does not grow with the worlds shown (${before} -> ${size()})`);
 });
 
 ok('a_seed_depends_only_on_the_track_the_set_and_the_world', () => {

@@ -9,6 +9,10 @@
 //   LAND_ROWS            the later rows a dry-land world may take (the kelp forest is the water's)
 //   KINDS                the plant kinds past the trees: mushroom, kelp, cable, lightpost, cactus
 //   KELP                 the kelp: `{ kind, word, row }` (the underwater world reads it by name)
+//   SPIRE_FORMS, SPIRE_COVERS, SPIRE_WORDS   the rock spires' three forms (needles, leaning slabs,
+//                        broken columns) and covers (bare, moss, frost), and their `spire:<word>` words
+//   spireOf(entry, snowLine)   -> `{ form, cover }` (indices) of a world's spires, from its archetype
+//                        and land type; a low snow line frosts a mossy world
 //   floraRowOf(word)     the row a word names, or -1
 
 /** The plant kinds past the seven trees (flora.js draws them): the numbers the table's rows use. */
@@ -56,3 +60,37 @@ export const floraRowOf = (word) => FLORA_WORDS.indexOf(word);
 export const KELP = Object.freeze({
   kind: KINDS.kelp, word: 'kelp', row: floraRowOf('kelp'),
 });
+
+/** The rock spires' forms and covers; a spire is `form * 4 + cover` in the instance buffer. */
+export const SPIRE_FORMS = Object.freeze(['needles', 'slabs', 'columns']);
+export const SPIRE_COVERS = Object.freeze(['bare', 'moss', 'frost']);
+/** The `spire:<word>` words: a form or a cover (both may be asked at once). */
+export const SPIRE_WORDS = Object.freeze([...SPIRE_FORMS, ...SPIRE_COVERS]);
+
+/** Each archetype's spires: needles on the high and cold worlds, leaning slabs on mesas and plateaus,
+ * broken columns on the coasts and the wet lowlands; moss where it is green, frost where it is
+ * cold, bare rock in the dry ones. `[form, cover]`. */
+export const SPIRE_ARCH = Object.freeze({
+  valley: [2, 1], canyon: [0, 0], 'braided delta': [2, 1], archipelago: [2, 1], mesas: [1, 0],
+  coast: [2, 1], 'gorge country': [0, 1], 'spire forest': [0, 1], 'highland woods': [1, 1],
+  fjord: [0, 2], 'twin rivers': [2, 1], tablelands: [1, 0], 'lake district': [2, 1],
+  badlands: [1, 0], 'sea cliffs': [2, 1], 'needle range': [0, 2],
+});
+
+/** The land types that set the cover whatever the archetype says. */
+export const SPIRE_LAND_COVER = Object.freeze({
+  'ice shelves': 2, dunes: 0, 'lava fields': 0, 'salt flats': 0, 'crater field': 0,
+});
+
+/** The snow line under which a mossy world's spires are frosted instead. */
+const FROST_LINE = 14;
+
+/** The spires of a world entry (`name`, `landName`) under a seed's snow line: `{ form, cover }`. */
+export function spireOf(entry, snowLine) {
+  const row = SPIRE_ARCH[entry.name];
+  if (!row) throw new Error(`no spire row for the archetype '${entry.name}'`);
+  const [form, base] = row;
+  let cover = SPIRE_LAND_COVER[entry.landName] ?? base;
+  if (cover === 1 && snowLine < FROST_LINE) cover = 2;
+  return { form, cover };
+}

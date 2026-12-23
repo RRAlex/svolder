@@ -12,9 +12,11 @@
 //   TRAITS                `{ life, size, sky, moving }` for the plan: a kind's life in seconds, its size
 //                         factor, the depth of a kind in the sky (it follows the camera) and the kinds that
 //                         move across the world on their own
-//   createLightshow()      `{ kinds, build(ctx), update(frame, out) }`: `build` makes what the module draws (it may
-//                         return a three object for the group) once for a mount; `update` runs after the plan's step
-//                         each frame and writes into the plan's tables through `out` (`out.put.light / puff /
+//   createLightshow()      `{ kinds, build(ctx), step(frame, out), late(frame, out), update(frame, out) }`:
+//                         `build` makes what the module draws (it may return a three object for the group) once for a
+//                         mount; `step` (clock, budget, terrain, pump) runs in the layer's update after the plan's step and
+//                         `late` (the beams, which read this frame's air) after every layer's update; `update` runs both,
+//                         for callers with no layer order. The module writes each frame into the plan's tables through `out` (`out.put.light / puff /
 //                         body / glyph`, `out.moment(kind)` the piece of a kind (`on`, `born`, `life`, `x`, `y`,
 //                         `z`, `size`, `side`, `k`), `out.vis(kind)` its fade and reach 0 to 1, `out.react`
 //                         `{ pulse, loud }`, `out.t`, `out.cam`, `out.qs` the budget's share of the count)
@@ -26,6 +28,7 @@
 // a clock that goes at the motion level (Calm half, Still stopped) and allocates nothing per step.
 import { hx } from '../marks-plan.js';
 import { lightCueOf } from '../light-cue.js';
+import { airReading, hazeOf } from '../beacon-kinds.js';
 
 export const KINDS = Object.freeze(['lasers', 'searchlights', 'mirrorball', 'ledwall']);
 export const READY = Object.freeze([...KINDS]);
@@ -78,11 +81,13 @@ export function columnLevels(bins, cols, out) {
  * Light along a ray from (x, y, z) in direction (dx, dy, dz): `n` lights out to `len`, growing from size `s0` to `s1`
  * (in the kind's unit, scaled by `k`). A sprite is never smaller than the spacing, so a thinned beam stays solid.
  */
-function beam(put, x, y, z, dx, dy, dz, len, n, hue, s0, s1, lit0, lit1, k) {
+function beam(put, x, y, z, dx, dy, dz, len, n, hue, s0, s1, lit0, lit1, k, haze = 0) {
   const floor = (len / n) * 2 / k;
   for (let j = 1; j <= n; j++) {
     const f = j / n;
-    put.light(x + dx * len * f, y + dy * len * f, z + dz * len * f, hue, Math.max(floor, s0 + (s1 - s0) * f), lit0 + (lit1 - lit0) * f);
+    // in haze the beam opens into a cone of scattered light: wider the farther along and the thicker the air, dimmer by what it spread
+    const open = 1 + haze * (0.5 + 1.6 * f);
+    put.light(x + dx * len * f, y + dy * len * f, z + dz * len * f, hue, Math.max(floor, (s0 + (s1 - s0) * f) * open), (lit0 + (lit1 - lit0) * f) / (1 + 0.45 * (open - 1)));
   }
 }
 
@@ -99,7 +104,7 @@ function fan(put, ox, oy, oz, v, st, cnt, seed) {
     const el = 0.85 + 0.3 * Math.sin(st.clock * 0.6 + i * 2.1);
     const ce = Math.cos(el);
     beam(put, ox, oy, oz, Math.sin(az) * ce, Math.sin(el), 0.3 * Math.cos(az) * ce, LASER_LEN, n,
-      i % 2 ? 0.95 : 0.05, 0.9, 1.3, v * flash, v * flash * 0.45, TRAITS.size.lasers);
+      i % 2 ? 0.95 : 0.05, 0.9, 1.3, v * flash, v * flash * 0.45, TRAITS.size.lasers, st.haze);
   }
   put.light(ox, oy + 0.5, oz, 1.6, 1.8 + st.pump, v * 0.8);
 }
@@ -117,7 +122,7 @@ function searchlights(put, m, v, st, cnt) {
     const ph = st.clock * (0.32 + 0.1 * i) * (i === 1 ? -1 : 1) + hx(7, m.k, 20 + i) * TAU;
     const tilt = 0.28 + 0.22 * Math.sin(st.clock * 0.27 + i * 2);
     beam(put, bx, by + 0.4, m.z, Math.sin(tilt) * Math.cos(ph), Math.cos(tilt), Math.sin(tilt) * Math.sin(ph), 80, n,
-      1.7, 1.2, 3.8, v * 0.4, v * 0.15, TRAITS.size.searchlights);
+      1.7, 1.2, 3.8, v * 0.4, v * 0.15, TRAITS.size.searchlights, st.haze);
     put.light(bx, by + 0.6, m.z, 1.9, 1.6 + 0.8 * st.pump, v * 0.8);
   }
 }
@@ -182,14 +187,16 @@ const DRAWS = { lasers, searchlights, mirrorball, ledwall };
 /** The group's drawing for one mount. */
 export const createLightshow = () => {
   const st = {
-    clock: 0, level: 1, pump: 0, kick: 0, terrain: null, qsHalf: false, wallLive: false,
+    clock: 0, level: 1, pump: 0, kick: 0, haze: 0, terrain: null, qsHalf: false, wallLive: false,
     cols: new Float32Array(WALL.cols), tgt: new Float32Array(WALL.cols),
   };
   let ctx = null;
+  const air = { fogD: 0, air: 0, mist: 0 };
   return {
     kinds: KINDS,
     build(c) { ctx = c; return null; },
-    update(frame, out) {
+    /** The clock, the budget and the terrain: what needs no other layer's number of this frame. */
+    step(frame, out) {
       st.level = clamp01(frame.u?.light ?? 1);
       st.clock += Math.min(0.1, frame.dt ?? 0) * st.level;
       st.qsHalf = out.qs < 0.6;
@@ -199,6 +206,12 @@ export const createLightshow = () => {
       const ev = frame.events;
       if (ev) for (let i = 0; i < ev.length; i++) if (ev[i].type === 'beat') st.kick = 1;
       st.pump = st.level * clamp01(0.6 * st.kick + 0.4 * clamp01(frame.u?.bass ?? 0));
+    },
+    /** After every layer's update (the air's layer comes later in the order and sets its level in its own update): the beams open
+     * by the air as this frame left it, never the last frame's, so a still of a seed draws the same beams each time. */
+    late(frame, out) {
+      // the beams open as the world's air is thick (its fog, mist and haze), never by the frame's status cue
+      st.haze = 0.35 + 0.65 * clamp01((hazeOf(airReading(ctx, air)) - 0.2) / 1.3);
       for (let i = 0; i < KINDS.length; i++) {
         const k = KINDS[i];
         const m = out.moment(k);
@@ -217,6 +230,11 @@ export const createLightshow = () => {
         fan(out.put, x, groundOf(st.terrain, x, z) + 0.5, z, cue.amp, st, out.cnt, hx(7, ctx.seed ?? 0, 31) * TAU);
       }
       out.size(null);
+    },
+    /** A caller with no layer order (a check) runs both halves in turn. */
+    update(frame, out) {
+      this.step(frame, out);
+      this.late(frame, out);
     },
   };
 };

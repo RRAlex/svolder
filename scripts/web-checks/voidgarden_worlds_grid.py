@@ -35,6 +35,11 @@ GRID = ['square', 'diamond', 'triangle', 'nodes']
 DATA = ['rain', 'ledger', 'static']
 ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const f = await d.frame(7, 20);
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
+# the grid's lattice lies in drifting patches of the ground mix, so one still can show almost none of it (seed 7 at 20 s
+# does, and then two styles' frames are the same): the styles are compared over three stills, and differ when any does
+THREE = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const out = [];
+  for (const [seed, t] of [[7, 20], [3, 9], [8, 2]]) {{ const f = await d.frame(seed, t); out.push({{ mean: f.mean, luma: f.luma, lit: f.lit }}); }}
+  return out; }})()"""
 # the terrain's height over a field of points in front of the camera: the most, and how many are above 3 u
 HEIGHTS = f"""(() => {{ const t = {DRIVER}.layerCtx().terrain; let top = 0, high = 0;
   for (let z = -300; z < 0; z += 6) for (let x = -90; x <= 90; x += 9) {{ const h = Math.max(0, t.height(x, z, 5));
@@ -75,12 +80,14 @@ def the_grid_world_draws_its_lines(b, d, cell):
     ground = b.page(ONE_FRAME)
     gh = b.page(HEIGHTS)
     frames = {}
+    threes = {}
     for style in GRID:
         ok = start(b, d, f'world:grid,grid:{style}', cell)
         world = b.page(f'{DRIVER}.perf().world') if ok else None
         check(f'[{cell}] grid:{style} shows the grid world hiding the flora',
               bool(world) and world['kind'] == 'grid' and world['off'] == ['flora'], world)
         frames[style] = b.page(ONE_FRAME)
+        threes[style] = b.page(THREE)
         snap(b, f'grid-{style}', cell)
         check(f'[{cell}] grid:{style}: the lines light the frame (lit pixels over 150)', frames[style]['lit'] > 150, frames[style])
         check(f'[{cell}] grid:{style}: not the ground\'s frame', differ(frames[style], ground), [frames[style], ground])
@@ -91,7 +98,7 @@ def the_grid_world_draws_its_lines(b, d, cell):
                   and h['high'] <= 0.4 * gh['high'], [h, gh])
     for i, a in enumerate(GRID):
         for c in GRID[i + 1:]:
-            check(f'[{cell}] grid:{a} and grid:{c} read differently', differ(frames[a], frames[c]), [frames[a], frames[c]])
+            check(f'[{cell}] grid:{a} and grid:{c} read differently', any(differ(x, y) for x, y in zip(threes[a], threes[c])), [threes[a], threes[c]])
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 

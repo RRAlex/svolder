@@ -16,26 +16,55 @@ low **chase** beside the flight line, a **dutch** (a held tilt of the horizon), 
 the line, the speed ramping up over the shot, fully on a drop, the lens opening with it) and a **slalom** (a
 weave to either side along the line, leaning to the lower ground ahead, the camera banking into each turn).
 A build or a drop favours the race (`rush`); `shot:race` and `shot:slalom` keep either on. A song has its own character from its seed (`songOf`: height, pace, field of
-view, orbit span, how often a drop is cut), so altitude runs about 1 to 60 and speed 0.3 to 2.2 times
-the loudness's own. A shot ends on a section change or when the music (loudness and flux over scene
-time) has given it a seeded amount, never on a clock. On Full only, a drop is cut now and then (whip-pan,
-snap to top-down, field-of-view punch, barrel roll, zoom-through, reverse: the view snaps round to look back
-at the hero from beyond it, then eases to the flight). The shot's turn, shift and push join the drag's swing: the drag and
+view, orbit span, how often a drop is cut), so altitude runs about 1 to 60. A shot ends on a section change or
+when the music (loudness and flux, per bar, whatever the tempo) has given it a seeded amount (3.4 to 5.6 bars at an ordinary loudness,
+`SHOT_BARS`), and then waits for a phrase boundary while beats are counted: a `section` event, or the downbeat of every fourth bar
+counted from the last section as the scene clock counts them (`vj/scenes.js`: the same bars, the same `barOf` grid of the director's
+beat phase, the scene's own 8-bar boundaries among them; the scene wire hands the rig the conductor's `scenes`). A world that lands (a
+journey) starts a shot of its own, with no cut. A world of 12 to 24 bars takes 3 or 4 shots, now and then 2 (`node/voidgarden-camera-moves.mjs` counts
+60 worlds at 128 and at 174 bpm); with no beat counted it changes at once, as the music asks. On Full only a hard
+cut lands (whip-pan, snap to top-down, field-of-view punch, barrel roll, zoom-through, reverse: the view snaps round to
+look back at the hero from beyond it, then eases to the flight): a big hit (a `peak` event) or a drop's start arms a
+seeded cut (the song's `cutRate`) for `CUT_ARM_S` and it lands on the next downbeat (a `beat` event while the director's beat phase is on a bar line, `barOf`), so
+never without a beat; a shot change on a phrase boundary is a cut too (its values land in a moment, not a glide). At
+most one hard cut lands per 4 bars (`CUT_BEATS` beats from the last, on the beat events' own numbers); the beatless
+and the stopped music cut nothing, and an armed cut whose downbeat never comes lapses. The shot's turn, shift and push join the drag's swing: the drag and
 a cut shrink at once where the clearance would be lost, the shot's share at a finite rate, the view stays
 under 85 degrees down, and the pivot is the hero's distance. Calm shows half a shot, Still none.
-`u.shock` is the camera's shake. `node/voidgarden-camera.mjs` proves it.
+`u.shock` is the camera's shake. `node/voidgarden-camera.mjs` and `node/voidgarden-camera-moves.mjs` prove it.
+
+**The speed** (`motion.js`). The flight's speed factor (times `5 + 11 * loudness` units a second) has a floor of 0.8
+(an orbit or a crane still drifts forward; a break's own is 0.9), a drop's base of 2 (`DROP_BASE`; a peak on a drop
+surges it by up to 30 % over 1.4 s) and a ceiling of 3.8 (`SPEED_MAX`; `SPEED_WEAK` 2.6 on the land budget's weakest
+step, `speedCap(rings)`). The tempo adds to it: from 100 bpm a loud passage flies up to 35 % faster by 130 bpm and
+up to 40 % more by 170 (`tempoGain(bpm, energy)`, the energy the loudness above 0.2), read from the `beat` events'
+own `bpm`; it is lost 3 s after the last beat, with a silence or a pause, so the music stopping unwinds it. A build
+dollies: while it lasts (the VJ's tension, or 4 bars of a seeded build) the flight speeds up by up to 25 % while the
+lens narrows by up to 16 %, and the drop lets both go at once. The climb over rising ground quickens above a factor
+of 2.2, so the faster flight keeps the clearance. Calm halves the speed as before. The ceiling also follows the frame rate: the camera moves no more in a frame than the land cache draws for (`moveLimit(rings)` in `layers/land-cache.js`, the move at which a frame draws its most tiles; 2.1 units a frame on the full steps, 1.4 on the weak ones, rings under `WEAK_RINGS`), so a slow frame rate lowers the speed and never shows a hole. A break holds a shot's own speed to 0.9 and an intro
+to 1.3 (`CALM_SHOT_V`), so the calm passages glide whatever the seeded shot; the floor holds after a live race's cruise. A punch, a
+dolly and a hard cut live only while the music is heard (beats counted, not muted, not paused, not silent): the armed cut, the landing
+a mid-bar section owes the next downbeat and the punch lapse on the page's clock, and the build's dolly eases on the music's. They
+read the Motion level the lights read (`levelOf`, and the V's level, 0 under reduced motion at any kept level): reduced motion has none of the three.
+
+**The composition** (`motion.js`). On a calm part (an intro or a break) the view tilts up by 3.5 degrees (the
+horizon sits about a fifth of the frame under the top, from about a ninth, at a break's height and lens) and turns 4 degrees off the hero (a seeded side per shot), eased and by the Motion
+level's share; a tube keeps its look down the axis. `?vg-debug=part:intro|build|drop|break` holds the camera in a
+song part (a still of the drop's wide lens or the build's dolly zoom).
 
 **The lens** (`motion.js`). The field of view follows the song's part (the VJ's, else the section): a drop opens
-to a wide band, 90 to 110 degrees (the shot's own number in it, from a stream of its own so the shots keep
-theirs), a break closes to a telephoto of 25 to 35, both eased (about 2 s) and by the Motion level's share
-(Calm half, Still none). On a strong beat (every fourth, and a peak) the lens breathes 2 to 4 degrees, at Full
+to a wide band, 85 to 95 degrees (the shot's own number in it, from a stream of its own so the shots keep
+theirs; it releases at about 0.55 s a time constant, faster than it narrows), a break closes to a telephoto of 33 to
+38, both eased (about 2 s) and by the Motion level's share (Calm half, Still none). On a kick event the lens
+punches open by 1.5 to 5 degrees (the kick's amp) and settles in a quarter of a second (`PUNCH_DEG`; Calm half,
+Still none); no kick, no punch. On a strong beat (every fourth, and a peak) the lens breathes 2 to 4 degrees, at Full
 only. Now and then (3 shots in 10, at a seeded point of the shot's music) a **vertigo** runs for about a bar of
 the tempo: the camera dollies in (or out) by 30 to 42 % of its distance to the hero while the lens opens
 (closes) by the same ratio, so the sphere keeps its size and the background stretches; it eases back over
 the next bar and a half. The dolly rides the swing, so a clearance that cuts it short cuts the lens' move
-with it. The lens is clamped to 14 to 120 degrees whatever adds to it in the rig (a punch, the shake, a tall
-screen), which the lens and hole maths read (`layers/objects.js`); a journey and the timewarp punch widen the lens
-after the rig, so `aimCamera` in `layers.js` clamps the camera's final lens to 120 too.
+with it. The rig keeps the lens in 32 to 98 degrees (`LENS_RANGE`) whatever adds to it in the rig (a punch, the shake, a tall
+screen); the top is a soft one (from 90 degrees the punch eases into it and shows scaled down on a wide drop lens, not cut off flat); the lens and hole maths read `FOV_MAX` (120, `layers/objects.js`); a journey and the timewarp punch widen the lens
+after the rig, so `aimCamera` in `layers.js` clamps the camera's final lens to 120.
 
 **The tunnel camera** (the seam's `tube`, set by `worlds/tunnel.js`). Inside a tube only the shots that look down
 it apply (`TUBE_SHOTS`: no aerial, crane, spiral or orbit; the cuts that turn the view, the whip, the
@@ -46,6 +75,26 @@ the half width and 50 % of the half height; the Motion level's share of it. It s
 point down the tube leaning 40 % of the way after the camera's offset, so the view stays within about 30
 degrees of the axis. The flight holds a mid height there (the tube follows it; a shot's altitude only matters
 on leaving) and the roam's lift fades over a second or two after a tube. The hero floats on the axis' height there.
+
+**The land tube's shape** (`worlds/tunnel-shape.js`, pure; the world steps it from each frame's events and puts it on the seam as
+`seam.shape`). The section is the bounding ellipse (`TUBE`, which the roam reads) scaled at each angle by a form: `round` (the
+ellipse, today's tube bit for bit), `square` and `hex` (rounded, flats at the floor) and `flower` (six petals), each reaching the
+ellipse at its corners or petals and no less than 84 / 87 / 76 % at its flats or notches (`FORM_MIN`). The form shapes the wall only:
+the flight's height reference (`tubeFloor`) is the round tube's in every form, so the camera does not climb. The forms morph into one
+another: at a phrase boundary (a `section` event, or the `GRID_BARS`th bar start after one, counted off the beats as the lenses
+do; before the first section the 8th bar start is taken as the entry) a seeded draw changes the form one time in two, to another form over 1 to 2 bars; with no events
+the form holds. `tubeform:<round|square|hex|flower>` holds one. The flight line takes a seeded bend (a third wave of 7 units that
+takes half of the first two waves' reach, so the line's drift stays inside the land ring's 72 units), a function of depth
+(`shape.bendAt(z)`): a turn at a phrase boundary starts 420 units ahead of the camera, past the fill's window, and eases over 210 units
+of depth, so the line the set pieces stand on never moves. Rings of the accent colour run down the tube on each kick (at most 3 alive, 1.2 s each, 240 units a second) and
+push the wall inward in a ripple of at most 12 % of the half height, scaled by the bass; streaks (the fill's `streaks` life) rush
+at the camera on each beat at the flight's speed times one plus the loudness (at most 24); Calm halves every launch, Still and
+reduced motion launch none, and a pause or a mute ends what is on show. One visit in three has windows: at a phrase
+boundary a patch of wall (at most 2 at once) opens onto the sky and land outside for 4 to 8 bars; `tubewin:on|off` shows two
+always (130 and 250 units ahead) or never. A side bore opens in the wall at a plan cell of 1152 units (seeded, a still shows it; about
+one in 37 to 55 s of flight, 2 to 3.5 phrases of 8 bars at 120 bpm); `tubefork:on|off` holds one 70 units ahead or none. The openings
+are patches of their own on the wall, not terms of the wall's shader (see `web-voidgarden-fill-worlds.md`). Streak speed and the camera's own pace are
+not tied: the camera's speed is `motion.js`'s.
 
 **The sphere's presence** (`layers/hero.js`). Each section draws from the seed whether the sphere is there (half of
 them it is away; Calm a quarter), where it stands (centred in about half, else off to a side or up and
@@ -70,7 +119,7 @@ light, so the two do not double. `?vg-debug=river:chase|strobe|spread|ripples|wa
 **Land types and the drift** (`layers/land.js`, `land-morph.js`). Each world has a land type from the
 seed (its own stream, so archetypes and trees are unchanged): plain, dunes, terraces, canyon, ice
 shelves, floating islands (tall plateaus; a height field has no underside), blocks, and the colour-only
-art modes wireframe, contour lines and glyph field. Eight cell types (`layers/land-types.js`) swap in for
+art modes wireframe, contour lines and glyph field (their lattice lies in drifting patches of a slow noise mask, `layers/ground-mix.js`: scale, threshold and drift drawn per world, the bass opens the ground, so a visit is mostly lattice or mostly ground). Eight cell types (`layers/land-types.js`) swap in for
 38 % of the picks from a stream and bag of their own (`createTerrain(seed, { newTypes: false })` is the
 ten-type draw, which the kept worlds equal): crater field, crystal, coral, lava fields, salt flats, stepped
 city grid, voxel and ribbon ridges. One gated block in the height shader serves all eight: a jittered
@@ -93,9 +142,11 @@ director's morph event draws a target from the song's lean (the seed) times what
 the knobs follow over 12 s. The mirror and
 shader read them rounded to 1/32, up to 4 quanta a step, one step per 1.2 s, only when the terrain cache
 has redrawn the last step and the budget has not thinned the rings; stale tiles keep their place and are
-redrawn nearest first, 8 a frame. The walls take a palette hue per section; `u.cross` lays a river mist.
+redrawn nearest first, a few a frame (8 at a plain pace; the cache draws more as the camera's move in a frame grows, up to 32,
+20 on the budget's weak land steps, and sits its windows further ahead, `fillOf` and `aheadOf` in `layers/land-cache.js`, so the flight
+at its ceiling draws no level at once and shows no hole: `node/voidgarden-camera-moves.mjs` flies the cache at the top speed of each step). The walls take a palette hue per section; `u.cross` lays a river mist.
 `?vg-debug=land:<type>` keeps one type, `arch:<name>` one of the sixteen archetypes in every world
 (valley, canyon, delta, archipelago, mesas, coast, gorge, spires, highlands, fjord, twins, tablelands,
-lakes, badlands, cliffs, needles), `morph:1` runs the drift fast.
+lakes, badlands, cliffs, needles), `morph:1` runs the drift fast, `ripple:<seconds>` holds the kick's light band at that age ahead of the camera.
 
 [Back to the theme](web-voidgarden.md).

@@ -21,7 +21,7 @@ import {
   rowText, sparkOf, topLine, vuBar,
 } from '../../../bins/svolderd/web/themes/voidgarden/hud.js';
 import { hudMarkup, metersInPlace, paintHud } from '../../../bins/svolderd/web/themes/voidgarden/draw/hud.js';
-import { PALETTES } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { PALETTES, spanOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
 import { DRIFT, TONE, panelInk, panelMarkup, paintPanel } from '../../../bins/svolderd/web/themes/voidgarden/draw/panel.js';
 import { wireHud } from '../../../bins/svolderd/web/themes/voidgarden/hud-wire.js';
 import { MODES, wirePanel } from '../../../bins/svolderd/web/themes/voidgarden/panel-wire.js';
@@ -1034,14 +1034,15 @@ await ok('the_drift_keeps_bass_and_high_apart_on_every_palette_of_the_scene', ()
   const arc = (a, b) => Math.abs(((b - a + 540) % 360) - 180);
   assert.equal(PALETTES.length, 16);
   for (const pair of PALETTES) {
-    const plain = panelInk(pair, base, 0);
+    const span = spanOf(pair);
+    const plain = panelInk(span, base, 0);
     const sep0 = arc(hue(plain.c0), hue(plain.c2));
     let least = 360;
     for (let t = 0; t <= 1271; t += 0.5) {
-      const k = panelInk(pair, base, t);
+      const k = panelInk(span, base, t);
       least = Math.min(least, arc(hue(k.c0), hue(k.c2)));
     }
-    // measured at reach 0.3 over the 16 pairs: at least 0.41 of the plain separation and 28 degrees
+    // measured at reach 0.3 over the 16 sets (the lit colour and the accent, 150 degrees apart at the start): at least 0.4 of the plain separation (the 0.4 x plain bound is what binds) and 27 degrees
     assert.ok(least >= 0.4 * sep0 - 1 && least >= 27, `${pair}: bass and high stay ${least} deg apart (plain ${sep0})`);
   }
   assert.equal(DRIFT.reach, 0.3);

@@ -20,7 +20,7 @@
 
 import { hashStr, mulberry } from '../rng.js';
 
-export const CENTRES = Object.freeze(['sphere', 'bars', 'ribbon', 'monolith', 'landbars']);
+export const CENTRES = Object.freeze(['sphere', 'ribbon', 'monolith', 'landbars']);
 export const ALTERNATIVES = Object.freeze(CENTRES.filter((name) => name !== 'sphere'));
 /** The world kinds with no ground under the flight line: the ground bars have nothing to rise from. */
 export const NO_LAND = Object.freeze(['sky', 'space', 'underwater', 'tunnel']);
@@ -62,8 +62,10 @@ export const centreWord = (word) => (typeof word === 'string' && word.startsWith
   && CENTRES.includes(word.slice(7)) ? word.slice(7) : null);
 
 /** The fields every kind's `record(out)` writes: `t` the frame's time, `sdt` the rig's step in seconds, `at` (`x`, `y`,
- * `z`, `size`) the kind's visual centre and radius, `pos` the same centre as an array, `hs` the size the swarm and the
- * hero's light read, and the sphere's own numbers the swarm reads (`form`, `swarm`, `kick`, `lift`, `px`, `foc`). */
+ * `z`, `size`) the kind's visual centre and radius (a size of 0 is no centre: the lens ring, the flash, the river's
+ * ripples and the grid's rings pass it by), `pos` the centre as an array (the slab's is its foot, sunk while it rises),
+ * `hs` the size the swarm and the hero's light read, and the sphere's own numbers the swarm reads (`form`, `swarm`,
+ * `kick`, `lift`, `px`, `foc`). */
 export const HERO_FIELDS = Object.freeze([
   't', 'sdt', 'at', 'pos', 'hs', 'form', 'swarm', 'kick', 'lift', 'px', 'foc',
 ]);

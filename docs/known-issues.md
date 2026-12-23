@@ -957,8 +957,6 @@ that branch rather than listed here.
   the top step at about half the rate of its WebGL2 (the time goes outside the render and compute
   passes), which is why *Auto* measures both on a first visit and keeps the faster
   (`tier-probe.js`, `budget.js`).
-- [trade-off] **A change of Renderer shows after the page is loaded again.** The row is read when
-  the scene starts, and no toast says so (`voidgarden.js`, `gpu.js`).
 - [trade-off] **A slow integrated GPU holds 60 with a softer far picture.** At 1080p on an integrated
   GPU the budget holds 60 only at the end of the far picture's steps (it drawn at half the window's
   size, the sphere and the front kept sharp), and the land's ring density never drops by default,
@@ -1000,6 +998,10 @@ that branch rather than listed here.
   bound on a jump between frames holds with a thin margin (`motion.js`).
 - [observed] **A forced reverse or top-down cut can bring the skim and chase shots close to a hillside.**
   The wall clearance can fall to about 0.9; it is to be retuned after a look run (`motion.js`).
+- [observed] **The old picture loses its air in a fold, a portal or a shatter.** The picture these hold is
+  the scene before the haze, the light shafts and the bloom are added, so those go from the old picture at
+  the switch, for the second or so that it is still seen. The dissolve holds the finished picture and
+  keeps them (`tsl/moments.js`, `tsl/post.js`).
 - [limit] **Leaving the tunnel has no cave mouth.** Going in flies into a mouth in a hillside; coming out
   is the old rush, lens and dark cover, with no daylight at the exit. The tunnel's walls take only the
   flat land's sun lighting while the lamps carry the light (`worlds/tunnel.js`, `worlds/cave-mouth.js`).
@@ -1037,9 +1039,9 @@ that branch rather than listed here.
   bar early and prepares it, but about one pick in eight is not the one named (the pick reads the energy as it is
   at the pick), and a section that begins on the pick's own bar misses that bar's prediction; those picks draw
   the full picture for a moment on WebGPU (`layers/lens.js`, `layers/post.js`).
-- [trade-off] **The phone's first compile is about a tenth longer than in 0.43.0, and its first draw later.** The
-  first compile is about 1.75 s against 1.55 to 1.65 s, and the first draw 430 to 460 ms against 330 to 380 ms,
-  on a 390 x 844 phone at DPR 3 on SwiftShader (`gpu.js`, `scene-wire.js`).
+- [trade-off] **The phone's first compile and first draw take longer than in 0.43.0.** The first compile is
+  about 1.85 s against 1.55 to 1.65 s, and the first draw about 635 ms against 330 to 380 ms, on a 390 x 844
+  phone at DPR 3 on SwiftShader (`gpu.js`, `scene-wire.js`).
 
 ### GNOME indicator
 

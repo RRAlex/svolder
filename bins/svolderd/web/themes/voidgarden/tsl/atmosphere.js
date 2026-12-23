@@ -8,7 +8,8 @@
 //   rainMesh(ctx, options)        -> { mesh, amount }: `count` streaks (`tintOf(h)` a colour node of the drop's
 //                                    hash `h`, `seedK` a number) that fall `speed` units a second through a box of
 //                                    `radius` and `height` round the camera, leaning by `slant`; `amount` (a uniform,
-//                                    0 to 1) is how many show and how bright
+//                                    0 to 1) is how many show and how bright, a drop at its full brightness from
+//                                    `fullAt` (1 by default) on; a quieter fall has fewer and dimmer drops
 //   cloudDeck(ctx, options)       -> { mesh, uniforms: { cover, lit, dark } }: a low ceiling of cloud on a dome in the
 //                                    backdrop (a sphere that follows the camera)
 //   forkMesh(ctx, segments)       -> { mesh, points, level }: a lightning fork of up to `segments` strips; `points` is
@@ -23,6 +24,8 @@
 //                                    (handing it the picture `tex` only when the world has no hook);
 //                                    one function for each pair, so a hook warmed for a pair is the one built for it
 
+import { rainStretch, streakEdges, streakTail } from './atmo/edge.js'; // 0.46.0 2.4 hook
+
 const SKY_DEPTH = 0.9999998;
 
 /** The luminance weights of a colour (the display's). */
@@ -32,6 +35,7 @@ const LUMA = [0.2126, 0.7152, 0.0722];
 export function rainMesh(ctx, {
   count, radius = 18, height = 16, speed = 24, slant = 0.22, length = 1.1, width = 0.016,
   tint = [0.62, 0.72, 0.88], seedK = 0, tintOf = null, // 0.44.0 2.3 hook (a per-drop colour, a seed of its own)
+  fullAt = 1,
 }) {
   const { T, S, lib, u } = ctx;
   const {
@@ -53,15 +57,17 @@ export function rainMesh(ctx, {
   const head = vec3(x0.add(fall.mul(height * slant)), y, z0);
   const along = positionGeometry.y.add(0.5);
   const size = h(4).mul(0.5).add(0.75);
-  const at = head.sub(dir.mul(length).mul(size).mul(along));
+  const stretch = rainStretch(S, head, speed, slant); // 0.46.0 2.4 hook
+  const at = head.sub(dir.mul(length).mul(size).mul(stretch).mul(along));
   const side = normalize(cross(dir, cam.sub(at)));
-  material.positionNode = at.add(side.mul(positionGeometry.x.mul(width).mul(size)));
+  const edges = streakEdges(S, at, size.mul(width), along, S.uv().x); // 0.46.0 2.4 hook
+  material.positionNode = at.add(side.mul(positionGeometry.x.mul(edges.width))); // 0.46.0 2.4 hook
   const dist = len(vec3(x0.sub(cam.x), 0, z0.sub(cam.z)));
   const near = float(1).sub(smoothstep(radius * 0.55, radius, dist)).mul(smoothstep(0.6, 2.2, dist));
   const alive = S.step(h(5), amount);
-  const tail = float(1).sub(along.mul(0.85));
+  const tail = streakTail(S, along, S.varying(stretch, 'rainStretch')); // 0.46.0 2.4 hook (the stretch is the vertex's, not recomputed per fragment)
   material.colorNode = vec4(
-    (tintOf ? tintOf(h) : vec3(...tint)).mul(near).mul(tail).mul(alive).mul(amount.mul(0.55).add(0.1)).mul(u.fade), 1,
+    (tintOf ? tintOf(h) : vec3(...tint)).mul(near).mul(tail).mul(edges.cover).mul(alive).mul(S.min(amount.div(fullAt), 1).mul(0.55).add(0.1)).mul(u.fade), 1, // 0.46.0 2.4 hook
   );
   material.transparent = true;
   material.depthWrite = false;

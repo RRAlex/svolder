@@ -78,6 +78,8 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     rolled: false,
     name: null,
     k: 0,
+    look: null,
+    ashLook: null,
     hook(name, make) {
       if (!hooks.has(name)) hooks.set(name, make());
       return hooks.get(name);
@@ -196,6 +198,12 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     name: 'atmosphere',
     group: 'base',
     object: root,
+
+    /** Take `on` as the budget's `wfx` now, for the visit that is built next (a still reads its own budget, not the page's). */
+    setWfx(on) { // 0.46.0 G1 fix A hook
+      wfxNow = on !== false;
+      atmo.wfx = wfxNow;
+    },
 
     /** The atmosphere of the world `seed` of the kind `ctx.world.kind` (the layers' build runs after the world is selected). */
     build(seed, still = false) {

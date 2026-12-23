@@ -60,7 +60,7 @@ export function createLooks(parts) {
   }
 
   function datamosh({
-    toned, lc, suv, sp, P, sdv, sgn, wrap,
+    toned, lc, suv, sp, P, sdv, sgn, wrap, glassShift,
   }) {
     const blkPx = px.mul(MOSH.block);
     const blk = floor(sp.div(blkPx));
@@ -71,16 +71,18 @@ export function createLooks(parts) {
     const held = step(float(1).sub(holdShare), h).toVar();
     const ang = sdv.mul(TAU).add(P.ph.mul(0.2));
     const dir = vec2(cos(ang), sin(ang).mul(sgn)).toVar();
+    // where this pixel reads the scene: moved by the cover's glass kaleidoscope while it shows (tsl/lens.js), else the pixel itself
+    const from = suv.add(glassShift).toVar();
     If(L.looks.fx.greaterThan(0.5), () => {
       // the kept previous picture: smeared along the direction where the scene changed (scene against scene, both raw),
       // frozen with its bloom in the held blocks
-      const act = clamp(abs(lum(at(sceneTex, suv).rgb).sub(lum(at(prevTex, suv).rgb))).mul(MOSH.act), 0, 1);
-      const smear = prevAt(wrap, suv.sub(dir.mul(act.mul(MOSH.smear).add(MOSH.smearBase))));
-      lc.assign(mix(mix(toned, smear, act.mul(0.85)), prevLit(wrap, centre), held));
+      const act = clamp(abs(lum(at(sceneTex, from).rgb).sub(lum(at(prevTex, from).rgb))).mul(MOSH.act), 0, 1);
+      const smear = prevAt(wrap, from.sub(dir.mul(act.mul(MOSH.smear).add(MOSH.smearBase))));
+      lc.assign(mix(mix(toned, smear, act.mul(0.85)), prevLit(wrap, centre.add(glassShift)), held));
     }).Else(() => {
       // no kept picture: one tap of this frame, displaced, or the block's centre where it holds
       const at1 = mix(suv.sub(dir.mul(h.mul(MOSH.cheap))), centre, held);
-      const tap = encode(tone(at(sceneTex, wrapped(wrap, at1)).rgb));
+      const tap = encode(tone(at(sceneTex, wrapped(wrap, at1.add(glassShift))).rgb));
       lc.assign(mix(toned, tap, mix(float(0.6), float(1), held)));
     });
   }

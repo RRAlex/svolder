@@ -64,7 +64,7 @@ SETUP = """
   const layers = createLayers(gpu, { seed: 7 });
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
-  const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));
+  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (w && w.includes('tube:') ? w : 'tube:land' + (w ? ',' + w : ''))); // 0.46.0 4.1 hook (half the seeds are the sponge corridor: the land tube unless a word names one)
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
   const cam = { x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };

@@ -11,8 +11,9 @@
 //                        point), the camera's goal `ex`, `ey`, `ez` inside the bore, the `floor` under it, the
 //                        `shape`, the `terrain` seam it reads and the rig speed it has measured
 //   shapeOf(seed, out)   -> the hill's numbers for a seed (`R` the opening's mean radius, `Ax`, `Ay`, `Az` the
-//                        semi-axes of the mound, the rim's three phases and the lumps' offset): pure
-//   rimAt(shape, theta)  the opening's radius at the angle `theta` round its axis
+//                        semi-axes of the mound, the rim's three phases and the lumps' offset, `form` 0: round): pure
+//   rimAt(shape, theta)  the opening's radius at the angle `theta` round its axis; `shape.form` 1 to 3 cuts the sponge corridor's
+//                        square, hex or flower section (the next tunnel visit's first form, tunnel-sponge.js `UPCOMING`)
 //   fillShape(shape, position, cm)
 //                        write the hill's vertices (`ROWS` x `AROUND`, x y z each, with `cm` = [rim, inside] for each:
 //                        0 at the rim, rising along the face; 0 at the rim, 1 at the bore's end) in the hill's own
@@ -36,6 +37,7 @@
 // dark toward the bore, coming out of the haze over the journey's first fifth. A phone gets the same mesh.
 
 import { hashStr, mulberry } from '../rng.js';
+import { UPCOMING, noteFrame } from './tunnel-sponge.js'; // 0.46.0 4.1 hook (the sponge visit's first form cuts the opening, and the budget it reads)
 
 const TAU = Math.PI * 2;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -128,11 +130,28 @@ export function shapeOf(seed, out = {}) {
   out.p2 = rng() * TAU;
   out.p3 = rng() * TAU;
   out.off = rng() * 100;
+  out.form = 0;
   return out;
 }
 
+/** The radius of the sponge corridor's section at `theta`, as a share of the mean radius: a square (form 1), a hexagon (2) or a flower (3). */
+const sectionAt = (form, theta) => {
+  if (form === 1) return 0.9 / Math.max(Math.abs(Math.cos(theta)), Math.abs(Math.sin(theta)));
+  if (form === 2) {
+    const edge = Math.PI / 3;
+    const phi = ((theta % edge) + edge) % edge - edge / 2;
+    return 0.92 / Math.cos(phi);
+  }
+  return 0.82 + 0.18 * Math.cos(5 * theta);
+};
+
 /** The opening's radius at the angle `theta`: the mean radius, three waves and a seeded rough edge (at least 0.7 of it). */
 export function rimAt(shape, theta) {
+  const form = shape.form ?? 0;
+  if (form > 0) {
+    const rough = (noise2(Math.cos(theta) * 3 + shape.off, Math.sin(theta) * 3 + shape.off) - 0.5) * 0.05;
+    return shape.R * clamp(sectionAt(form, theta) * (1 + rough), 0.7, 1.3);
+  }
   const w = 0.13 * Math.sin(3 * theta + shape.p1) + 0.08 * Math.sin(5 * theta + shape.p2) + 0.05 * Math.sin(9 * theta + shape.p3);
   const rough = (noise2(Math.cos(theta) * 3 + shape.off, Math.sin(theta) * 3 + shape.off) - 0.5) * 0.16;
   return shape.R * clamp(1 + w + rough, 0.7, 1.3);
@@ -301,7 +320,7 @@ export function caveMouthLayer(ctx) {
   const { env, fog, fogCol, nd2, mistI } = sh;
   const {
     float, vec2, vec3, vec4, mix, sin, max, normalize, dot, cross, length, pow, select, smoothstep, clamp: clampNode,
-    Fn, positionLocal, varying, dFdx, dFdy, cameraPosition, attribute, uniform,
+    Fn, positionLocal, varying, dFdx, dFdy, cameraPosition, attribute, uniform, abs, fract, step,
   } = S;
   const group = new T.Group();
   group.name = 'cave-mouth';
@@ -312,7 +331,7 @@ export function caveMouthLayer(ctx) {
   geometry.setAttribute('cm', new T.BufferAttribute(cm, 2));
   geometry.setIndex(new T.BufferAttribute(shapeIndex(), 1));
   geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
-  const U = { at: uniform(new T.Vector3()), appear: uniform(0) };
+  const U = { at: uniform(new T.Vector3()), appear: uniform(0), cells: uniform(0) };
 
   const material = new T.MeshBasicNodeMaterial();
   material.side = T.DoubleSide;
@@ -347,6 +366,26 @@ export function caveMouthLayer(ctx) {
     const lip = float(0.1).add(smoothstep(0, 0.03, vCm.x).mul(0.9));
     const bore = float(1).sub(smoothstep(0, 0.5, vCm.y));
     col = col.mul(lip).mul(bore);
+    // a sponge visit's opening shows Menger cells in the bore and on the lip: a carpet of square holes at three scales, three
+    // projections blended by the face's normal, the holes dark with the accent's glow in them
+    const rel = vW.sub(U.at);
+    const carpet = (uv) => {
+      let m = float(1);
+      let k = 1 / 4.4;
+      for (let l = 0; l < 3; l++) {
+        const q = fract(uv.mul(k));
+        const h = step(1 / 3, q.x).mul(step(q.x, 2 / 3)).mul(step(1 / 3, q.y)).mul(step(q.y, 2 / 3));
+        m = m.mul(float(1).sub(h));
+        k *= 3;
+      }
+      return m;
+    };
+    const wn = abs(n);
+    const solid = carpet(vec2(rel.y, rel.z)).mul(wn.x).add(carpet(vec2(rel.x, rel.z)).mul(wn.y)).add(carpet(vec2(rel.x, rel.y)).mul(wn.z))
+      .div(wn.x.add(wn.y).add(wn.z));
+    const area = max(smoothstep(0, 0.05, vCm.y), float(1).sub(smoothstep(0.02, 0.15, vCm.x)));
+    const cellCol = mix(col.mul(0.22).add(u.colAccent.mul(0.16).mul(bore)), col, solid);
+    col = mix(col, cellCol, U.cells.mul(area));
     col = fog(col, V, dist, vW.y, vMist);
     // the hill comes out of the haze over the journey's first fifth
     col = mix(fogCol(vd).mul(1.1), col, U.appear);
@@ -359,11 +398,14 @@ export function caveMouthLayer(ctx) {
   group.add(mesh);
 
   let made = null;
+  /** The form the opening is cut in: the next tunnel visit's first form when that visit is the sponge corridor, else round. */
+  const formNow = () => (UPCOMING.sponge ? UPCOMING.form : 0);
   const dress = (seed) => {
-    if (made === seed) return;
+    if (made === seed && MOUTH.shape.form === formNow()) return;
     made = seed;
     MOUTH.seed = seed;
     shapeOf(seed, MOUTH.shape);
+    MOUTH.shape.form = formNow();
     fillShape(MOUTH.shape, position, cm);
     geometry.attributes.position.needsUpdate = true;
   };
@@ -377,7 +419,7 @@ export function caveMouthLayer(ctx) {
     object: group,
     /** Probe for the checks: what the layer holds. */
     probe: () => ({
-      shown: mesh.count > 0, appear: U.appear.value, at: U.at.value, planted: MOUTH.planted, seed: made,
+      shown: mesh.count > 0, appear: U.appear.value, at: U.at.value, planted: MOUTH.planted, seed: made, form: MOUTH.shape.form, cells: U.cells.value,
     }),
     // a world change builds the layers under a running journey: the hill, its plan and its material stay
     build(seed) {
@@ -385,6 +427,9 @@ export function caveMouthLayer(ctx) {
       if (!MOUTH.planted) dress(seed);
     },
     update(frame) {
+      noteFrame(frame); // 0.46.0 4.1 hook (the budget the next tunnel visit's pick reads)
+      // the opening is cut for the next tunnel visit's first form while the hillside is not seen (hidden, or just appearing)
+      if ((mesh.count === 0 || U.appear.value < 0.04) && made !== null && MOUTH.shape.form !== formNow()) dress(made);
       const J = frame.vj?.journey ?? null;
       const mine = J !== null && J.kind === 'approach' && !J.reverse;
       if (!mine) {
@@ -397,6 +442,7 @@ export function caveMouthLayer(ctx) {
         return;
       }
       sh.sync(frame);
+      U.cells.value = UPCOMING.sponge ? 1 : 0;
       U.at.value.set(MOUTH.x, MOUTH.y, MOUTH.z);
       U.appear.value = smooth(0, 0.2, J.k);
       mesh.count = 1;

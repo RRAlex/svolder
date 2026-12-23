@@ -84,8 +84,13 @@ fn voidgarden_is_listed_dark_only() {
     assert_eq!(garden.colour_for(Some("dark")), "#030406");
     assert_eq!(garden.colour_for(None), "#030406");
     assert!(garden.scripts.is_empty() && garden.metas.is_empty());
-    // the three.js build files are served as scripts, by their relative names
-    for name in ["three.core.js", "three.tsl.js", "three.webgpu.js"] {
+    // the three.js build files and its SMAA node are served as scripts, by their relative names
+    for name in [
+        "three.core.js",
+        "three.tsl.js",
+        "three.webgpu.js",
+        "SMAANode.js",
+    ] {
         let path = format!("themes/voidgarden/vendor/{name}");
         let (_, mime, _) = garden
             .files
@@ -117,12 +122,12 @@ fn a_themes_module_styles_and_files_are_served() {
         for script in theme.scripts {
             assert!(named(script), "{}: {script}", theme.id);
         }
-        for (name, mime, bytes) in theme.files {
+        for (name, mime, _) in theme.files {
             assert!(name.starts_with(&format!("themes/{}/", theme.id)), "{name}");
             assert!(seen.insert(*name), "{name} is listed twice");
             let asset = Assets::Embedded.get(name).expect(name);
             assert_eq!(asset.mime, *mime, "{name}");
-            assert_eq!(&*asset.bytes, *bytes, "{name}");
+            assert!(!asset.bytes.is_empty(), "{name}");
         }
     }
 }

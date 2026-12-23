@@ -337,6 +337,19 @@ async function compileInto(renderer, scene, camera, targets, still) {
   }
 }
 
+/** Compile `scene` against the canvas (the tier that keys no pipeline by its target): a compile that ended before this one may have left
+ * a pass's target on the renderer (the edge pass's, which has no depth buffer), and a scene compiled against that is built again by its
+ * first draw. The renderer's target is the canvas while this compile starts, which is when it reads it, and put back at once. */
+function compileOnCanvas(renderer, scene, camera) {
+  const previous = renderer.getRenderTarget();
+  renderer.setRenderTarget(null);
+  try {
+    return renderer.compileAsync(scene, camera);
+  } finally {
+    renderer.setRenderTarget(previous);
+  }
+}
+
 /** What names the GPU: the WebGPU adapter's vendor, architecture and device, or the GL renderer's
  * (the unmasked strings where the browser gives them); empty when nothing says. */
 export function deviceOf(adapter, gl) {
@@ -436,7 +449,7 @@ export async function createGpu({
     compile(scene, camera) {
       return inLine(renderer, () => { // 0.44.0 1.4 hook
         const targets = tier === 'webgpu' ? (gpu.drawTargets?.() ?? []).filter((t) => t?.target) : [];
-        if (targets.length === 0) return renderer.compileAsync(scene, camera);
+        if (targets.length === 0) return compileOnCanvas(renderer, scene, camera);
         return compileInto(renderer, scene, camera, targets, () => gpu.drawTargets?.() ?? []);
       });
     },

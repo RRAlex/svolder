@@ -38,10 +38,11 @@ const ok = (name, fn) => {
   console.log('ok', name);
 };
 
-const step = (rig, terrain, i, section = 'build') => rig.step(1 / 30, {
+/** The journey as the page hands it to the rig: it owns the camera, no shot changes while it runs. */
+const step = (rig, terrain, i, section = 'build', journey = null) => rig.step(1 / 30, {
   motion: 'full', features: { loud: 0.45 }, cues: {},
   director: { section, groove: { energy: 0.4, bar: (i / 30) % 1, kick: 0 }, beat: i / 15 },
-  events: [], aspect: 1.6, terrain,
+  events: [], aspect: 1.6, terrain, vj: { ...createV(), journey: journey ?? { kind: null } },
 });
 
 const tubeRun = (seed) => {
@@ -55,13 +56,14 @@ const tubeRun = (seed) => {
 
 /** One approach as the page runs it: the ground's rig and terrain until the world's switch, then the real tunnel runtime. `look`
  * sees every camera: `{ o, k, i, entered, rig, ground }`. */
-function approach(seed, dur, look, { warm = 400 } = {}) {
+function approach(seed, dur, look, { warm = 400, form = 0 } = {}) {
   const gt = createTerrain(seed);
   const ground = { height: gt.height, riverX: gt.riverX, flightX: gt.riverX, flightY: () => 0 };
   const tube = tubeRun(seed + 1);
   resetMouth();
   MOUTH.terrain = ground;
   shapeOf(seed, MOUTH.shape);
+  MOUTH.shape.form = form; // 0.46.0 4.1: the sponge corridor's section the opening is cut in
   const rig = createRig({ seed });
   for (let i = 0; i < warm; i++) step(rig, ground, i);
   const cam = createJourneyCam();
@@ -80,8 +82,8 @@ function approach(seed, dur, look, { warm = 400 } = {}) {
     }
     J.age = i / 30;
     J.k = Math.min(1, J.age / dur);
-    step(rig, terrain, warm + i);
     const jn = J.k < 1 ? J : { kind: null };
+    step(rig, terrain, warm + i, 'build', jn);
     const o = cam.pose(rig.cam, jn, i / 30, epoch, terrain);
     if (terrain === tube.ctx.terrain) tube.rt.update({ cam: o, dt: 1 / 30, u: { light: 1 }, budget: {}, vj: { journey: jn } });
     if (J.k >= SWITCH && terrain === ground) swap = true;
@@ -160,6 +162,31 @@ ok('the_camera_passes_inside_the_rim_and_never_through_rock', () => {
   console.log(`   (${runs} runs, the least room inside the rim ${least.toFixed(2)} units)`);
 });
 
+ok('the_camera_passes_inside_a_sponge_opening_and_ends_in_the_bore', () => {
+  // the opening cut as the corridor's square, hex or flower: the camera keeps its room inside the rim, never meets rock, and is in the bore by the switch
+  let least = Infinity;
+  const ring = [[0, 0], [1.2, 0], [-1.2, 0], [0, 1.2], [0, -1.2], [0.85, 0.85], [-0.85, 0.85], [0.85, -0.85], [-0.85, -0.85]];
+  for (const form of [1, 2, 3]) {
+    for (const seed of SEEDS) {
+      let inside = null;
+      approach(seed, 8, ({ o, k, entered }) => {
+        if (entered) return;
+        for (const [dx, dy] of ring) {
+          assert.ok(!inRock(MOUTH.shape, o.x + dx - MOUTH.x, o.y + dy - MOUTH.y, o.z - MOUTH.z), `form ${form} seed ${seed} k ${k.toFixed(3)}: in the rock`);
+        }
+        if (o.z < MOUTH.z) {
+          const th = Math.atan2(o.y - MOUTH.y, o.x - MOUTH.x);
+          least = Math.min(least, rimAt(MOUTH.shape, th) - Math.hypot(o.x - MOUTH.x, o.y - MOUTH.y));
+        }
+        if (o.z <= MOUTH.z - IN_DEPTH / 2) inside = k;
+      }, { form });
+      assert.ok(inside !== null && inside <= SWITCH, `form ${form} seed ${seed}: in the bore by the switch (${inside})`);
+    }
+  }
+  assert.ok(least > 1.0, `the least room inside a sponge opening's rim ${least.toFixed(2)}`);
+  console.log(`   (the least room inside a sponge opening's rim ${least.toFixed(2)} units over three forms)`);
+});
+
 ok('the_cover_peaks_while_the_opening_covers_the_view', () => {
   assert.deepEqual([COVERS.approach.r, COVERS.approach.g, COVERS.approach.b], [0.02, 0.02, 0.03], 'the cover stays dark');
   assert.ok(COVERS.approach.from > 0.18 && COVERS.approach.from < 0.46, 'it rises late, so the hillside shows first');
@@ -186,20 +213,26 @@ ok('the_cover_peaks_while_the_opening_covers_the_view', () => {
 });
 
 ok('the_camera_is_continuous_through_the_approach_and_the_switch', () => {
+  // the step of the place, and the turn of the view (the point looked at may slide far ahead along the view with no turn at all)
   let worst = 0;
+  let turn = 0;
   for (const seed of SEEDS) {
     for (const dur of [8, 12]) {
       let prev = null;
       approach(seed, dur, ({ o }) => {
+        const len = Math.hypot(o.lookX - o.x, o.lookY - o.y, o.lookZ - o.z);
+        const now = { x: o.x, y: o.y, z: o.z, dx: (o.lookX - o.x) / len, dy: (o.lookY - o.y) / len, dz: (o.lookZ - o.z) / len };
         if (prev) {
-          worst = Math.max(worst, Math.hypot(o.x - prev.x, o.y - prev.y, o.z - prev.z), Math.hypot(o.lookX - prev.lookX, o.lookY - prev.lookY, o.lookZ - prev.lookZ));
+          worst = Math.max(worst, Math.hypot(now.x - prev.x, now.y - prev.y, now.z - prev.z));
+          turn = Math.max(turn, (2 * Math.asin(Math.min(1, Math.hypot(now.dx - prev.dx, now.dy - prev.dy, now.dz - prev.dz) / 2)) * 180) / Math.PI);
         }
-        prev = { x: o.x, y: o.y, z: o.z, lookX: o.lookX, lookY: o.lookY, lookZ: o.lookZ };
+        prev = now;
       });
     }
   }
   assert.ok(worst <= 2, `the camera stepped ${worst.toFixed(2)} units in a 30th of a second`);
-  console.log(`   (the longest step ${worst.toFixed(2)} units)`);
+  assert.ok(turn <= 2, `the view turned ${turn.toFixed(2)} degrees in a 30th of a second`);
+  console.log(`   (the longest step ${worst.toFixed(2)} units, the largest turn ${turn.toFixed(2)} degrees)`);
 });
 
 ok('the_moves_table_and_the_reverse_are_as_before', () => {

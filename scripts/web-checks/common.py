@@ -681,6 +681,29 @@ class Firefox:
         except Exception:
             self._report_start_failure()
             raise
+        try:
+            # a session that turns webgl off on purpose (the `none` tier) has nothing to check
+            if not any('webgl.disabled' in p and 'true' in p for p in extra_prefs):
+                self._require_webgl2()
+        except Exception:
+            self.close()
+            raise
+
+    def _require_webgl2(self):
+        """Fail at once, with the cause, when a page gets no webgl2 context. Headless snap Firefox
+        gets none when the shell has no desktop session named (a login over SSH has no
+        WAYLAND_DISPLAY); every later Firefox cell would then die far from the cause."""
+        try:
+            ok = self.ev("!!document.createElement('canvas').getContext('webgl2')")
+        except Exception as e:
+            ok = f'script error {e}'
+        if ok is True:
+            return
+        raise RuntimeError(
+            'firefox got no webgl2 context '
+            f'(WAYLAND_DISPLAY={os.environ.get("WAYLAND_DISPLAY")!r}, '
+            f'XDG_SESSION_TYPE={os.environ.get("XDG_SESSION_TYPE")!r}): run through capped.sh '
+            'or set WAYLAND_DISPLAY=wayland-0')
 
     def _report_start_failure(self):
         """Print the tail of geckodriver's log and whether the browser is still there."""

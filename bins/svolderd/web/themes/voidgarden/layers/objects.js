@@ -23,7 +23,8 @@
 // The six groups' own kinds are drawn by modules (objects/<group>.js: `{ kinds, build(ctx), update(frame,
 // out) }`): `build` runs with the layer's context and may return a three object for the layer's group;
 // `update` runs after the plan's step and writes into the plan's tables through `plan.draw`, so the four
-// instanced draws below show them with the old kinds. `lightCueOf(ctx)` (light-cue.js) is the light rig's running cue.
+// instanced draws below show them with the old kinds. A group with `step` runs that in the update and its `late(frame,
+// out)` in the layer's late step, after every layer's update (the light show's beams read this frame's air). `lightCueOf(ctx)` (light-cue.js) is the light rig's running cue.
 //
 //   objectsLayer(ctx)   the layer factory
 
@@ -177,6 +178,7 @@ export const objectsLayer = (ctx) => {
   }
 
   let terrain = null;
+  let pendingFrame = null; // the frame whose update ran and whose late step is due
   const world = {
     riverX: (z) => (terrain ? (terrain.flightX ?? terrain.riverX)(z) : 0), // 0.43.0 2.2a hook: the flight line
     half: (z) => (terrain ? terrain.riverS(z) + terrain.params.ter[3] * 1.05 : 6),
@@ -263,6 +265,7 @@ export const objectsLayer = (ctx) => {
         lensHole.on = false;
         for (const d of [bodiesDraw, dots, smoke, quads]) d.count = 0;
         for (const g of groups) g.shed?.(); // 0.43.0 3.6 hook (the eclipse's dimming goes with the layer)
+        pendingFrame = null;
         return;
       }
       terrain = ctx.land?.mirror ?? terrain;
@@ -283,9 +286,18 @@ export const objectsLayer = (ctx) => {
       input.eclUp = skyShown && (ctx.env?.ecl?.value ?? 0) > 0.5;
       input.worldKind = ctx.world?.kind ?? null;
       plan.step(input);
-      for (const g of groups) g.update(frame, plan.draw);
+      for (const g of groups) (g.step ?? g.update).call(g, frame, plan.draw);
       aimLight(frame.camera);
       aimHole(frame.camera);
+      pendingFrame = frame;
+    },
+    /** After every layer's update: a group that reads another layer's number of this frame (the light show's air) draws now, then the
+     * tables go to the GPU. */
+    late() {
+      const frame = pendingFrame;
+      if (!frame) return;
+      pendingFrame = null;
+      for (const g of groups) g.late?.(frame, plan.draw);
       if (lights.n > 0 || shown.lights > 0) {
         lib.upload(lPos, lights.pos);
         lib.upload(lSize, lights.size);

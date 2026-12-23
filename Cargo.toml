@@ -8,7 +8,7 @@ members = ["crates/*", "bins/*"]
 exclude = ["crates/svolder-tube-ladspa"]
 
 [workspace.package]
-version = "0.45.4"
+version = "0.46.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -130,6 +130,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.nalgebra]
 opt-level = 3
+
+# The release binaries carry no symbol table (about 6 MB of each): panic messages are strings in
+# the binary and stay as they are; only a backtrace shows addresses instead of names.
+[profile.release]
+strip = "symbols"
 
 # The preamp lab's short runs and the headroom checks in svolder-host are numeric loops: 3200 CPU
 # seconds unoptimised, 1700 at opt-level 1. Debug assertions and overflow checks stay on.

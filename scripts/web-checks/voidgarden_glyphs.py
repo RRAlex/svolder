@@ -1,15 +1,16 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's text lens in a browser (0.44.0 task 5.2): the glyphs style drawn by the post chain, in a lens of
-the full-frame shape. A cell is one engine at one tier (as voidgarden_lens.py); every cell is the software renderer. The pixel
-cases are mean absolute differences of two 640 x 400 readbacks (0 to 255).
-  glyphs_over_and_cutout_differ_from_rest   each mode (the use's seed picks it) changes the picture, the two differ, the cut-out is darker
-  glyphs_have_three_sizes                   a bright tile of the picture draws fewer letter edges a row than a dark one (big cells where it is bright)
-  a_still_with_a_title_equals_one_without   a frame with no VJ draws the same pixels with a track loaded and without, twice
-  live_title_letters_show                   a live frame (the VJ running) with a track differs from one without; at Motion Still it does not
-  a_snare_slips_rows / a_drop_sweeps        the live frame right after a snare, and after a drop's section event, differs from the same frame without it; none at Still
+"""The theme Void Garden's text lenses in a browser (0.44.0 task 5.2, reworked in 0.46.0 task 3.2): the type style (the track's words
+set large) and the ascii style (the scene as characters) drawn by the post chain, in a lens of the full-frame shape. A cell is one
+engine at one tier (as voidgarden_lens.py); every cell is the software renderer. The pixel cases are mean absolute differences of
+two 640 x 400 readbacks (0 to 255).
+  type_and_ascii_differ_from_rest           each style changes the picture, and the two differ
+  ascii_is_not_green_on_black, ascii_moves  the ascii picture's green share is no more than the red and blue mean's, and it differs from itself a second later
+  a_still_with_a_title_equals_one_without   a frame with no VJ draws the same pixels with a track loaded and without, twice, and draws the fixture title
+  live_title_letters_show                   a live frame (the VJ running) with a track differs from one without; at Motion Still it carries the fixture
+  a_snare_cuts / a_drop_turns               the live frame right after a snare, and after a drop's section event, differs from the same frame without it; none at Still
   the_lens_composite_is_compiled_before_its_draw  on a page of its own (WebGPU): the composite is built from the pick on, on the lens's first shown frame, which draws the full composite; once compiled the first draw that shows it builds no node; first draw cold and warmed, ms
-With WEB_CHECK_SHOTS=<dir>, stills (over, cut-out, live title, slip, sweep) are written there as glyphs-<engine>-<cell>-<name>.png.
+With WEB_CHECK_SHOTS=<dir>, stills (type, ascii, live title, cut, turn) are written there as glyphs-<engine>-<cell>-<name>.png.
 Usage: python3 voidgarden_glyphs.py chromium|firefox [webgl2,webgpu]"""
 import base64
 import os
@@ -69,7 +70,7 @@ CASES = """(async (withShots, mode) => {
   const cam = { x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const budget = { grit: true, bloom2: true, q: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build' };
-  const TRACK = { headline: 'Midnight Run', artist: 'The Fixtures' };
+  const TRACK = { headline: 'Aurora Borealis', artist: 'Kora' };
   const frame = (o = {}) => ({ t: 3, dt: 0, cam, u: { ...baseU }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], ...o });
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
   const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -79,22 +80,21 @@ CASES = """(async (withShots, mode) => {
   layers.update(frame({ dt: 0.05 }));
   await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   for (let i = 0; i < 3; i++) { layers.update(frame({ dt: 0.05 })); layers.draw(); await new Promise((r) => setTimeout(r, 150)); }
-  const SD = { over: 0.2, cut: 0.0 };
   // the lens in the full-frame shape, ramped on with live frames (dt > 0, the VJ running), then the last frame `last` drawn and read
-  const shot = async ({ sd = 'over', off = false, vj = vjOf(1), track = null, last = {}, ramp = true } = {}) => {
+  const shot = async ({ style = 'type', off = false, vj = vjOf(1), track = null, last = {}, ramp = true } = {}) => {
     post.setEffectsOff(off ? ['lens'] : []);
-    post.lens.reset(7); post.setLens('glyphs', 'full'); post.lens.state.sd = SD[sd];
+    post.lens.reset(7); post.setLens(style, 'full');
     if (ramp) for (let i = 0; i < 3; i++) layers.update(frame({ dt: 0.2, vj, track }));
     layers.update(frame({ vj, track, ...last })); layers.draw();
     const g = grab(); await tick(); return g;
   };
   if (mode) {
-    // made ahead, on a page of its own: the lens's first frames build the composite for style 3 (`glyphs`)
+    // made ahead, on a page of its own: the lens's first frames build the composite for style 3 (`type`)
     const nodes = gpu.renderer._nodes;
     let made = 0;
     const was = nodes._createNodeBuilderState.bind(nodes);
     nodes._createNodeBuilderState = (...a) => { made++; return was(...a); };
-    post.setEffectsOff([]); post.lens.reset(7); post.setLens('glyphs', 'full');
+    post.setEffectsOff([]); post.lens.reset(7); post.setLens('type', 'full');
     const vj = vjOf(1);
     const made0 = made;
     // cold: the app's own first frames, each updated and drawn, so the measure holds the composite's graph build in the first update;
@@ -116,30 +116,18 @@ CASES = """(async (withShots, mode) => {
     return { ms, first: made - before, waitMade, variant: P.variant, ready: P.lensReady(plan), tier: gpu.tier, drew, csp: window.__vg.csp };
   }
   const clean = await shot({ off: true });
-  const over = await shot({ sd: 'over' });
-  const cut = await shot({ sd: 'cut' });
-  out.modes = { over: diff(clean[1], over[1]), cut: diff(clean[1], cut[1]), between: diff(over[1], cut[1]), lOver: luma(over[1]), lCut: luma(cut[1]), lClean: luma(clean[1]) };
-  out.png.over = over[0].toDataURL('image/png'); out.png.cut = cut[0].toDataURL('image/png');
-  // three sizes: letter edges a row in the brightest and the darkest tiles of the picture (over mode: a letter is brighter than the dimmed picture)
-  { const T = 16, tx = W / T, ty = H / T;
-    const tiles = [];
-    for (let j = 0; j < ty; j++) for (let i = 0; i < tx; i++) {
-      let m = 0, ed = 0, rows = 0;
-      for (let y = j * T; y < (j + 1) * T; y++) { let prev = null; for (let x = i * T; x < (i + 1) * T; x++) { const k = (y * W + x) * 4;
-        const lc = 0.2126 * clean[1][k] + 0.7152 * clean[1][k + 1] + 0.0722 * clean[1][k + 2]; m += lc;
-        const lo = 0.2126 * over[1][k] + 0.7152 * over[1][k + 1] + 0.0722 * over[1][k + 2];
-        const ink = lo > lc * 0.75 + 40; if (prev !== null && ink !== prev) ed++; prev = ink; } rows++; }
-      tiles.push({ m: m / (T * T), e: ed / rows });
-    }
-    tiles.sort((a, b) => a.m - b.m);
-    const q = Math.floor(tiles.length / 4);
-    const mean = (xs) => xs.reduce((s, t) => s + t.e, 0) / xs.length;
-    out.sizes = { dark: mean(tiles.slice(0, q)), bright: mean(tiles.slice(-q)), darkM: tiles[0].m, brightM: tiles[tiles.length - 1].m }; }
+  const typed = await shot({ style: 'type' });
+  const ascii = await shot({ style: 'ascii' });
+  const ascii2 = await shot({ style: 'ascii', last: { t: 4.2, u: { ...baseU, time: 4.2, gt: 4.2 } } });
+  const ch = (d) => { let r = 0, g = 0, bl = 0; for (let i = 0; i < W * H * 4; i += 4) { r += d[i]; g += d[i + 1]; bl += d[i + 2]; } return [r / (W * H), g / (W * H), bl / (W * H)]; };
+  out.modes = { type: diff(clean[1], typed[1]), ascii: diff(clean[1], ascii[1]), between: diff(typed[1], ascii[1]), moves: diff(ascii[1], ascii2[1]), rgb: ch(ascii[1]), lType: luma(typed[1]), lClean: luma(clean[1]) };
+  out.png.type = typed[0].toDataURL('image/png'); out.png.ascii = ascii[0].toDataURL('image/png');
   // a still (no VJ) with a track loaded equals one without, twice
   const noVj = { vj: null };
   const sa = await shot({ ...noVj, ramp: false, last: { dt: 0 } });
   const sb = await shot({ ...noVj, ramp: false, track: TRACK, last: { dt: 0 } });
   const sc = await shot({ ...noVj, ramp: false, track: TRACK, last: { dt: 0 } });
+  const stillOff = await shot({ ...noVj, off: true, ramp: false, last: { dt: 0 } });
   // a VJ frame with no time passing keeps its letters (the lens is live while the VJ runs); a frame with no VJ has none
   const gl = P.uniforms.lens.glyph;
   await shot({ track: TRACK, last: { dt: 0.016 } });
@@ -148,42 +136,24 @@ CASES = """(async (withShots, mode) => {
   const frozenN = gl.n.value;
   await shot({ vj: null, track: TRACK, ramp: false, last: { dt: 0 } });
   const noVjN = gl.n.value;
-  out.still = { track: diff(sa[1], sb[1]), twice: diff(sb[1], sc[1]), frozenN, liveN, noVjN };
+  out.still = { track: diff(sa[1], sb[1]), fixture: diff(sa[1], stillOff[1]), twice: diff(sb[1], sc[1]), frozenN, liveN, noVjN };
   // live: the title letters
   const noTitle = await shot({ last: { dt: 0.016 } });
   const title = await shot({ track: TRACK, last: { dt: 0.016 } });
   out.live = { d: diff(noTitle[1], title[1]) };
   out.png.title = title[0].toDataURL('image/png');
-  // a snare slips rows, a drop sweeps (the frame right after the event)
+  // a snare cuts to the next words, a drop turns the layout (the frame right after the event)
   const snare = await shot({ track: TRACK, last: { dt: 0.016, events: [{ type: 'snare', amp: 1 }] } });
   const drop = await shot({ track: TRACK, last: { dt: 0.016, events: [{ type: 'section', section: 'drop' }] } });
   out.slip = { d: diff(title[1], snare[1]) };
   out.sweep = { d: diff(title[1], drop[1]) };
-  out.png.slip = snare[0].toDataURL('image/png'); out.png.sweep = drop[0].toDataURL('image/png');
+  out.png.cut = snare[0].toDataURL('image/png'); out.png.turn = drop[0].toDataURL('image/png');
   // after a live drop's scroll, a still leaves the lens uniforms at a fresh feed's zeros (other layers' own event accents move pixels, so the uniforms are the proof)
   const after = await shot({ vj: null, ramp: false, last: { dt: 0 } });
-  out.afterDrop = { n: gl.n.value, slip: gl.slip.value, sweep: gl.sweep.value, slipSeed: gl.slipSeed.value, sweepPh: gl.sweepPh.value };
-  // the letters stand upright: a title of T's adds bars (a bright horizontal run) with the stem below them, never above; the picture
-  // without the title is counted the same way and taken off, so the code symbols around it cancel
-  { const TT = { headline: 'TTTTTTTTTTTTTTTT', artist: '' };
-    const lt = await shot({ sd: 'over', track: TT, last: { dt: 0.016 } });
-    const base0 = await shot({ sd: 'over', track: null, last: { dt: 0.016 } });
-    out.png.tees = lt[0].toDataURL('image/png');
-    const TH = 90;
-    const bars = (px) => { let up = 0, down = 0;
-      const on = (x, y) => (0.2126 * px[(y * W + x) * 4] + 0.7152 * px[(y * W + x) * 4 + 1] + 0.0722 * px[(y * W + x) * 4 + 2]) > TH;
-      for (let y = 3; y < H - 3; y++) { let x = 0;
-        while (x < W) { if (!on(x, y)) { x++; continue; } let e = x; while (e < W && on(e, y)) e++;
-          if (e - x >= 3) { const c = (x + e) >> 1; let a = 0, d = 0;
-            for (let k = 1; k <= 3; k++) { if (on(c, y - k)) a++; if (on(c, y + k)) d++; }
-            if (a === 0 && d >= 2) up++; else if (d === 0 && a >= 2) down++; }
-          x = e; } }
-      return { up, down }; };
-    const t = bars(lt[1]), z = bars(base0[1]);
-    out.upright = { up: t.up - z.up, down: t.down - z.down, withTitle: t, without: z }; }
-  // Motion Still (the VJ at level 0): no text, no slip, no sweep, whatever arrives (the lens's own uniforms: the events move other layers too)
+  out.afterDrop = { n: gl.n.value, kick: gl.kick.value, cut: gl.cut.value, cutSeed: gl.cutSeed.value, fixtureN: noVjN };
+  // Motion Still (the VJ at level 0): the fixture title, no kick or cut, whatever arrives (the lens's own uniforms: the events move other layers too)
   await shot({ vj: vjOf(0), track: TRACK, last: { dt: 0.016, events: [{ type: 'snare' }, { type: 'section', section: 'drop' }] } });
-  out.motion = { n: gl.n.value, slip: gl.slip.value, sweep: gl.sweep.value };
+  out.motion = { n: gl.n.value, kick: gl.kick.value, cut: gl.cut.value, fixtureN: noVjN };
   out.csp = window.__vg.csp;
   return out;
 })"""
@@ -226,26 +196,23 @@ def cases(b, cell):
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
     m = got['modes']
     print(f'info [{cell}] modes {m}')
-    check(f'[{cell}] glyphs_over_and_cutout_differ_from_rest: over {m["over"]:.1f}, cut-out {m["cut"]:.1f}, between {m["between"]:.1f}',
-          m['over'] > 3 and m['cut'] > 3 and m['between'] > 5, m)
-    check(f'[{cell}] glyphs_over_and_cutout_differ_from_rest: the cut-out is darker than the text over the picture ({m["lCut"]:.1f} against {m["lOver"]:.1f}; picture {m["lClean"]:.1f})',
-          m['lCut'] < m['lOver'] - 3, m)
-    s = got['sizes']
-    print(f'info [{cell}] letter edges a row: dark tiles {s["dark"]:.2f} (light {s["darkM"]:.0f}), bright tiles {s["bright"]:.2f} (light {s["brightM"]:.0f})')
-    check(f'[{cell}] glyphs_have_three_sizes: bright tiles {s["bright"]:.2f} edges a row, dark tiles {s["dark"]:.2f}',
-          s['dark'] > 0.5 and s['bright'] < 0.85 * s['dark'], s)
+    check(f'[{cell}] type_and_ascii_differ_from_rest: type {m["type"]:.1f}, ascii {m["ascii"]:.1f}, between {m["between"]:.1f}',
+          m['type'] > 3 and m['ascii'] > 3 and m['between'] > 5, m)
+    r, g, bl = m['rgb']
+    check(f'[{cell}] ascii_is_not_green_on_black: mean r {r:.1f}, g {g:.1f}, b {bl:.1f}', g <= max(r, bl) + 2, m['rgb'])
+    check(f'[{cell}] ascii_moves: the same lens a second later differs by {m["moves"]:.2f}', m['moves'] > 0.3, m)
     st = got['still']
-    check(f'[{cell}] a_still_with_a_title_equals_one_without: with no VJ {st["track"]:.4f} apart, twice {st["twice"]:.4f}, a frame with no VJ has {st["noVjN"]} letters, a live one {st["liveN"]}, a live one in a moment that stops time {st["frozenN"]}',
-          st['track'] < 0.01 and st['twice'] < 0.01 and st['noVjN'] == 0 and st['liveN'] > 0 and st['frozenN'] == st['liveN'], st)
+    check(f'[{cell}] a_still_with_a_title_equals_one_without: with no VJ {st["track"]:.4f} apart, twice {st["twice"]:.4f}, a frame with no VJ has {st["noVjN"]} letters (the fixture), a live one {st["liveN"]}, a live one in a moment that stops time {st["frozenN"]}',
+          st['track'] < 0.01 and st['twice'] < 0.01 and st['noVjN'] == 11 and st['liveN'] > 0 and st['frozenN'] == st['liveN'], st)
+    check(f'[{cell}] the_still_draws_the_fixture: the no-VJ still differs from the lens-off still by {st["fixture"]:.2f} (the fixture letters, in pixels)', st['fixture'] > 3, st)
     ad = got['afterDrop']
-    check(f'[{cell}] a still after a live drop leaves the lens with no live state (n, slip, sweep, slipSeed, sweepPh all 0: {ad})', all(ad[k] == 0 for k in ('n', 'slip', 'sweep', 'slipSeed', 'sweepPh')), ad)
-    up = got['upright']
-    check(f'[{cell}] glyphs_are_upright: a title of T\'s adds {up["up"]} bars with the stem below and {up["down"]} with the stem above', up['up'] >= 20 and up['up'] > up['down'] * 1.5, up)
+    check(f'[{cell}] a still after a live drop leaves the lens with the fixture and no kick or cut ({ad})', ad['n'] == ad['fixtureN'] and ad['kick'] == 0 and ad['cut'] == 0 and ad['cutSeed'] == 0, ad)
     check(f'[{cell}] live_title_letters_show: the live frame with a track differs by {got["live"]["d"]:.2f}', got['live']['d'] > 0.4, got['live'])
-    check(f'[{cell}] a_snare_slips_rows: the frame after a snare differs by {got["slip"]["d"]:.2f}', got['slip']['d'] > 0.4, got['slip'])
-    check(f'[{cell}] a_drop_sweeps: the frame after a drop differs by {got["sweep"]["d"]:.2f}', got['sweep']['d'] > 1.5, got['sweep'])
-    check(f'[{cell}] at Motion Still no title, slip or sweep: letters {got["motion"]["n"]}, slip {got["motion"]["slip"]}, sweep {got["motion"]["sweep"]}',
-          got['motion'] == {'n': 0, 'slip': 0, 'sweep': 0}, got['motion'])
+    check(f'[{cell}] a_snare_cuts: the frame after a snare differs by {got["slip"]["d"]:.2f}', got['slip']['d'] > 0.4, got['slip'])
+    check(f'[{cell}] a_drop_turns: the frame after a drop differs by {got["sweep"]["d"]:.2f}', got['sweep']['d'] > 1.5, got['sweep'])
+    mo = got['motion']
+    check(f'[{cell}] at Motion Still the fixture title, no kick or cut: letters {mo["n"]}, kick {mo["kick"]}, cut {mo["cut"]}',
+          mo['n'] == mo['fixtureN'] and mo['kick'] == 0 and mo['cut'] == 0, mo)
     if SHOTS:
         for name, png in got['png'].items():
             save(f'glyphs-{engine}-{cell}-{name}', png)

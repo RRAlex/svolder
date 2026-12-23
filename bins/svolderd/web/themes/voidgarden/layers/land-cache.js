@@ -12,7 +12,10 @@
 // outer tile, so no edge shows.
 //
 //   CACHE, RES                 the layout: levels, texels per tile, tiles per side, finest texel
-//   FILL_PER_FRAME             the most tiles a frame draws while the land shows
+//   FILL_PER_FRAME             the least tiles a frame draws while the land shows
+//   fillOf(move, rings)        the tiles a frame draws when the camera moved `move` units since the
+//                              last frame (more at speed, fewer on the budget's weak steps)
+//   aheadOf(move)              how far ahead of the camera the windows sit at that move
 //   levelTexel(k), levelTile(k)   a level's texel and tile, units
 //   levelOct(top, k)           a level's octaves at the most `top` (the cache always draws at TOP)
 //   levelStep(k, z)            a level's normal step at depth `z` (never under 16 ulps of z)
@@ -41,9 +44,42 @@ export const CACHE = Object.freeze({
 /** Texels per window side. */
 export const RES = CACHE.tile * CACHE.tiles;
 
-/** The most tiles drawn in a frame while the land shows (a seek or a new seed draws what is in
- * view at once). */
+/** The tiles drawn in a frame while the land shows at a plain pace (a seek or a new seed draws what is
+ * in view at once). At speed a frame draws more (`fillOf`). */
 export const FILL_PER_FRAME = 8;
+
+/** The camera's move in a frame (units) under which a frame draws `FILL_PER_FRAME`; over it each unit
+ * more adds `FILL_PER_UNIT` tiles, to at most `FILL_MAX` (`FILL_WEAK` on the budget's weak land steps,
+ * `rings` under `WEAK_RINGS`: the flight there is capped lower, motion.js `speedCap`). The windows sit
+ * further ahead as the move grows, from `CACHE.ahead` to `AHEAD_FAST` of the shown half over `AHEAD_SPAN`
+ * units of move. */
+export const FILL_FROM = 0.75;
+export const FILL_PER_UNIT = 18;
+export const FILL_MAX = 32;
+export const FILL_WEAK = 20;
+export const WEAK_RINGS = 0.6;
+export const AHEAD_FAST = 0.8;
+export const AHEAD_SPAN = 1.25;
+
+/** The tiles a frame draws for a camera that moved `move` units since the last frame, on the land
+ * budget's `rings` share. */
+export function fillOf(move, rings = 1) {
+  const more = Math.ceil(Math.max(0, move - FILL_FROM) * FILL_PER_UNIT);
+  return Math.min(FILL_PER_FRAME + more, rings < WEAK_RINGS ? FILL_WEAK : FILL_MAX);
+}
+
+/** The most the camera may move in a frame (units) for the cache to keep up on the budget's `rings` share: the move at which a frame
+ * draws its most tiles. The flight's speed holds under it (the rig reads it with the frame's own length), so a slow frame rate lowers the
+ * speed and never shows a hole. */
+export function moveLimit(rings = 1) {
+  return FILL_FROM + ((rings < WEAK_RINGS ? FILL_WEAK : FILL_MAX) - FILL_PER_FRAME) / FILL_PER_UNIT;
+}
+
+/** How far ahead of the camera the windows sit (a share of a window's shown half) for that move. */
+export function aheadOf(move) {
+  const q = Math.min(1, Math.max(0, (move - FILL_FROM) / AHEAD_SPAN));
+  return CACHE.ahead + (AHEAD_FAST - CACHE.ahead) * q;
+}
 
 /** The most tiles a frame draws into the second set while the next world's land is made ahead. */
 export const PREFILL_PER_FRAME = 32;
@@ -53,6 +89,14 @@ export const PREFILL_PER_FRAME = 32;
  * so no patchwork of two counts shows. The steps lighten the land through the detail normals, the
  * rings and the fill rate. */
 export const TOP = 8;
+
+/** The share of the way to its target the windows' reach eases per update. */
+const REACH_EASE = 0.04;
+
+/** The share of the way to the camera's heading the windows' heading eases per update, and the move (units)
+ * in one update that counts as a seek. */
+const HEADING_EASE = 0.1;
+const SEEK = 40;
 
 /** The distance between two flips of the world (land.js SEGMENT). */
 const SEGMENT = 1800;
@@ -89,13 +133,13 @@ export const levelOct = (top, k) => clamp(top - OCT_DROP[k], 3, top);
 export const levelStep = (k, z) => Math.max(levelTexel(k) / 2, Math.abs(z) * 2e-6);
 
 /** The tile at the centre of level `k`'s window for a camera at (x, z) looking along (fx, fz)
- * (unit, in the xz plane): the window sits ahead, by `CACHE.ahead` of its shown half. Written into
+ * (unit, in the xz plane): the window sits ahead, by `ahead` (`CACHE.ahead`) of its shown half. Written into
  * `out` (`{ cx, cz }`, a new one when none is handed in). */
-export function windowOf(k, x, z, fx, fz, out = { cx: 0, cz: 0 }) {
+export function windowOf(k, x, z, fx, fz, out = { cx: 0, cz: 0 }, ahead = CACHE.ahead) {
   const tau = levelTile(k);
   const half = (CACHE.shown / 2) * tau;
-  out.cx = Math.round((x + fx * CACHE.ahead * half) / tau);
-  out.cz = Math.round((z + fz * CACHE.ahead * half) / tau);
+  out.cx = Math.round((x + fx * ahead * half) / tau);
+  out.cz = Math.round((z + fz * ahead * half) / tau);
   return out;
 }
 
@@ -204,6 +248,7 @@ const SLOTS = CACHE.tiles * CACHE.tiles;
  * `update(frame, terrain)` moves the windows with the camera and draws the tiles they need:
  * a level whose shown tiles are not all drawn and whose last shown ones left the window (a seek, a
  * new seed) draws them at once; else a few a frame, the nearest first, then the ring ahead.
+ * With `frame.whole` (a still) nothing is left for later frames: the ring ahead is drawn too.
  * `sample(rel)` gives, for the camera-relative place `rel` (vec2 node), the shading's nodes
  * `{ h, n, r1, rs, st, snow, gc, cl }`.
  */
@@ -476,6 +521,14 @@ export function createLandCache(ctx, nodes, sh, write = null) {
   // frame; what shows is the old tile until then, a step off
   let epoch = 0;
   let pending = 0;
+  // how far ahead the windows sit now (eased: a window that jumped would redraw its tiles at once) and
+  // where the camera was at the last update
+  let reach = CACHE.ahead;
+  let lastX = NaN;
+  let lastZ = NaN;
+  let lastT = NaN;
+  let headX = NaN;
+  let headZ = NaN;
 
   /** Fill level `L`'s tile record `t` for tile (tx, tz): its slot, whether its slot holds it
    * (`held`) at this drift (`fresh`). */
@@ -513,7 +566,7 @@ export function createLandCache(ctx, nodes, sh, write = null) {
    * first), added to `queue`; how many. A level with nothing left to show (a seek, a new seed)
    * draws its shown tiles at once. Nothing is allocated: the level's records are rewritten. */
   const plan = (L, cam, fx, fz) => {
-    const { cx, cz } = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
+    const { cx, cz } = windowOf(L.k, cam.x, cam.z, fx, fz, L.win, reach);
     L.cx = cx;
     L.cz = cz;
     prepare(L, cx, cz);
@@ -644,7 +697,7 @@ export function createLandCache(ctx, nodes, sh, write = null) {
       if (!L.rts) makeTargets(L);
       // a level whose window holds every tile it needs at these octaves has nothing to do
       // until the window moves
-      const at = windowOf(L.k, cam.x, cam.z, fx, fz, L.win);
+      const at = windowOf(L.k, cam.x, cam.z, fx, fz, L.win, reach);
       if (L.idle && L.idleX === at.cx && L.idleZ === at.cz) continue;
       L.idle = plan(L, cam, fx, fz) === 0;
       L.idleX = L.cx;
@@ -765,10 +818,12 @@ export function createLandCache(ctx, nodes, sh, write = null) {
         epoch = drift;
         for (const L of levels) L.idle = false;
       }
+      let reseeded = false;
       if ((next.key ?? next.seed) !== seed) {
         // another seed (or another chain of worlds of it: a check's forced land): no tile of the
         // last one is kept
         seed = next.key ?? next.seed; // 0.43.0 2.2b hook
+        reseeded = true;
         if (spare?.sets && spare.key === seed) {
           // the second set was drawn for this chain: it takes the place of the first, no tile is drawn now
           for (let k = 0; k < levels.length; k++) {
@@ -803,8 +858,35 @@ export function createLandCache(ctx, nodes, sh, write = null) {
       const wasTarget = renderer.getRenderTarget();
       const wasClear = renderer.autoClear;
       renderer.autoClear = false;
+      // a seek (a first frame, a new place or seed, a still) starts the windows from rest: the plain reach, the camera's own
+      // heading, so the same place always gets the same windows; in flight the heading eases (a bend of the flight line would turn
+      // a window's offset, which is longer at speed, by tiles in a frame) and the camera's move sets the tiles drawn and the reach
+      const moved = Number.isFinite(lastX) ? Math.hypot(cam.x - lastX, cam.z - lastZ) : Infinity;
+      let move = 0;
+      // (a still, drawn with no time step at another time, is a seek whatever the distance)
+      // (and so is the first frame of another seed: the heading and the reach of the seed before it are not kept)
+      const still = (frame.dt === 0 && frame.t !== lastT) || reseeded;
+      lastT = frame.t;
+      if (moved > SEEK || still) {
+        headX = fx;
+        headZ = fz;
+        reach = CACHE.ahead;
+      } else {
+        move = moved;
+        headX += (fx - headX) * HEADING_EASE;
+        headZ += (fz - headZ) * HEADING_EASE;
+        const hl = Math.hypot(headX, headZ) || 1;
+        headX /= hl;
+        headZ /= hl;
+        reach += (aheadOf(move) - reach) * REACH_EASE;
+      }
+      lastX = cam.x;
+      lastZ = cam.z;
       // the best few, drawn level by level in the order their first tile ranks
-      work(cam, fx, fz, FILL_PER_FRAME);
+      work(cam, headX, headZ, fillOf(move, frame.budget?.rings ?? 1));
+      // a still draws its whole windows, the ring around the shown squares too: land past the coarsest window reads that ring
+      // (the texture wraps), and would show the tiles of the still before
+      for (let i = 0; frame.whole && pending > 0 && i < CACHE.levels * SLOTS; i++) work(cam, headX, headZ, FILL_PER_FRAME);
       renderer.setRenderTarget(wasTarget);
       renderer.autoClear = wasClear;
       // the shading's uniforms: the camera's place in each window's texture, the shown square
@@ -921,6 +1003,10 @@ export function createLandCache(ctx, nodes, sh, write = null) {
       }
       seed = null;
       pending = 0;
+      lastX = NaN;
+      lastT = NaN;
+      headX = NaN;
+      reach = CACHE.ahead;
     },
 
     dispose() {

@@ -12,9 +12,10 @@
 //                                  the picture's point `x, y` (0 to 1 each, y up) with `p`: `{ cx, cy,
 //                                  r, rot, ph, sd, asp }`
 //   spiralOf(sd)                   the spiral's look for a use's seed `sd` (0 to 1, the lens's `sd`): `{ arms
-//                                  1 to 6, dir 1 / -1 (winding and spin turn together), tw (the radial
-//                                  twist), w (the arm's half width, a share of a turn), spin }`; the shader
-//                                  writes the same arithmetic
+//                                  1 to 6, dir 1 / -1 (the sense of the turn), tw (how closely the arms wind
+//                                  at most), w (the arm's half width, a share of its period when wound),
+//                                  speed, half, psi (the turn: see `shapeSdf`) }`; the shader writes the same
+//                                  arithmetic
 //   noisyOf(flat, flux)            how noisy and dense the music reads, 0 to 1
 //   pickLens(input)                the lens of a seed, a section's number and the music:
 //                                  `{ style, shape, pure, r }` or null for none
@@ -24,7 +25,15 @@
 //   lensPlanKey(plan)              a number per set of styles drawn at once (a style per slot, -1: none)
 //   IKEDA_PURE_ALPHA, STRIPS_ALPHA the most opaque the pure black-and-white Ikeda and the side strips get
 //   stayBars(style, section, u)    how many bars a lens of a style runs, `u` 0 to 1 the pick's draw
-//   lensCount(input)               the most lenses a section of this music shows at once (1 to 3)
+//   lensCount(input)               the most lenses a section of this music shows at once (1 or 2: one main, one accent)
+//   plainShapeWeights(style)       the weight of each shape for a style (before the flower's and the strips' scales)
+//   drawShape(weights, rnd, bar)   the shape number a draw gives: a draw that lands on a barred one goes to the next of a seeded order
+//   FLOWER_WEIGHT, STRIPS_WEIGHT   the shares of the flower (`star`) and the side strips against the other shapes
+//   KALEIDO_WEIGHT                 the share of the kaleidoscope and the mirror against the other styles
+//   FLAT_WORLDS, detailOf(kind), FLAT_KALEIDO  the flat colour-blend worlds, how detailed the scene of a world kind is (0 or 1), and the
+//                                  share of the kaleidoscope's and the mirror's weight a flat backdrop keeps
+//   GRID_BARS                      the grid a lens enters and leaves on, in bars from its section's entry
+//   onGridBars, restBars, runBars  a run's and a rest's length on the grid (a rest may be no steps at all)
 //   pickExtraLens(input)           the lens of slot 2 or 3 for its pick (never pure, never the sphere's)
 //   createMotion(), seedMotion(m, rnd), stepMotion(m, dt, input)
 //                                  a lens's motion: the beat's size bounce, the energy's faster drift
@@ -34,16 +43,27 @@
 //                                  (slots 2 and 3, two records) are what the shader reads; `next` is the
 //                                  plan of the styles the lenses will draw when the next pick starts (a
 //                                  style's number per slot, -1 none; all -1 while no pick is a bar away),
-//                                  made on the bar before from the pick's own functions
+//                                  made on the bar before from the pick's own functions; each slot's state also
+//                                  carries `form` (layers/lens-forms.js: the outline the soft shapes draw, its
+//                                  morph on the beats), `axes` (the kaleidoscope's 1 to 6: drawn at a section's entry
+//                                  and a pick's start, eased over a beat), `axesGoal` and `fold` (0 to 1: how far the
+//                                  picture is folded, 0 while the axes change); `holdMorph(on)` keeps the forms morphing with no beat (`formmorph:1`)
 
 import { hashStr, mulberry } from '../rng.js';
 import { LOOKS } from './lens-looks.js'; // 0.44.0 5.3 hook
+import { bandsSdf } from './bands.js'; // 0.46.0 3.4 hook
+import { TEXT_STYLES } from './glyph-lens.js'; // 0.46.0 3.2 hook
+import { TUNING as CADENCE, createBurst, isGlitchStyle } from '../vj/cadence.js';
+import {
+  FORM_FLOATS, FORM_SHAPES, createForm, formFill, formOutline, holdForm, outlineR, rv, startForm, stepForm,
+} from './lens-forms.js';
 
 /** The styles: the number of each is its place (the shader's `lensStyle`). */
 export const STYLES = Object.freeze([
-  'ikeda', 'thermal', 'dither', 'glyphs', 'kaleidoscope', 'mirror', 'split', 'crt', 'sort', 'slit',
+  'ikeda', 'thermal', 'dither', 'type', // 0.46.0 3.2 hook
+  'kaleidoscope', 'mirror', 'split', 'crt', 'sort', 'slit',
   'posterize', 'toon', 'halftone', 'fisheye', 'shatter',
-  'trails', 'liquid', 'melt', 'rain', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo', 'mosaic',
+  'trails', 'liquid', 'melt', 'ascii', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo', 'mosaic', // 0.46.0 3.2 hook
   'ripple', 'emboss', 'duotone', 'swirl',
   ...LOOKS, // 0.44.0 5.3 hook (colorsplit, datamosh, vhs, prism)
 ]);
@@ -78,6 +98,7 @@ export const STRIPS_ALPHA = 0.5;
 export const SHAPES = Object.freeze([
   'ring', 'circle', 'triangle', 'hexagon', 'band', 'blob', 'sphere', 'strips', 'full',
   'spiral', 'star', 'diagonal', 'concentric', 'letterbox',
+  'ink', 'leaf', 'shards', 'smoke', 'arms',
 ]);
 
 /** The shapes that sit on the sphere, and the ones that drift over the picture. */
@@ -87,20 +108,51 @@ const ON_SPHERE = new Set(['ring', 'sphere']);
 const THIN = new Set(['strips', 'letterbox']);
 
 const TAU = 6.28318530718;
+
+/** No shape barred from a draw. */
+const NO_SHAPES = Object.freeze([]);
+
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
 const fract = (v) => v - Math.floor(v);
 
-/** The spiral lens's look for the seed `sd` of one use: 1 to 6 arms, clockwise or counter-clockwise (the arms
- * wind and the spin turns that way), a twist, an arm width and a spin speed. */
+/** The spiral lens's look for the seed `sd` of one use: 1 to 6 arms, the sense of its turn, how closely the arms
+ * wind, an arm width, and the turn: its top speed (the arm's periods per unit of the lens's phase), the time
+ * between two reversals (phase units) and the offset of its second wave. */
 export function spiralOf(sd) {
   return {
     arms: 1 + Math.floor(sd * 6),
     dir: fract(sd * 7.31) < 0.5 ? 1 : -1,
-    tw: 0.7 + 0.8 * fract(sd * 13.7),
-    w: 0.14 + 0.2 * fract(sd * 29.1),
-    spin: 0.5 + 1.5 * fract(sd * 53.3),
+    tw: 0.8 + 0.5 * fract(sd * 13.7),
+    w: 0.11 + 0.13 * fract(sd * 29.1),
+    speed: 0.42 + 0.12 * fract(sd * 53.3),
+    half: 3.8 + 0.8 * fract(sd * 97.1),
+    psi: TAU * fract(sd * 71.9),
   };
+}
+
+/** The second wave of the spiral's turn: its share against the first, and its rate. */
+const SWAY = 0.15;
+const SWAY_RATE = 1.7;
+
+/** How much of the arm's width the spiral's turn rate is taken over, for the arm's width at an elbow. */
+const ELBOW = 0.8;
+
+/** The spiral's hub: the radius, in the lens's size, per arm, of the solid disc where the arms meet. */
+const HUB = 0.04;
+
+const FORM_OUT = new Float32Array(FORM_FLOATS);
+const FORM_DRIVE = {
+  ph: 0, grow: 0.3, wph: 0, sph: 0, kick: 0, bass: 0.3, energy: 0.5,
+};
+
+/** The outline's radius of a form `shape` at the angle `a`: the record `p.form` when the use has one (its morph
+ * included), else the form of the use's seed `p.sd` and phase `p.ph` at rest. */
+function formRadius(shape, a, p) {
+  if (p.form?.on) return formOutline(p.form, a);
+  FORM_DRIVE.ph = p.ph ?? 0;
+  formFill(shape, p.sd ?? 0, FORM_DRIVE, FORM_OUT);
+  return outlineR(a, FORM_OUT);
 }
 
 /** The signed distance of `shape` at (`x`, `y`) of the picture (0 to 1, y up), in screen heights. */
@@ -108,7 +160,7 @@ export function shapeSdf(shape, x, y, p) {
   const { cx, cy, r, rot = 0, ph = 0, sd = 0, asp = 1.6 } = p;
   const dx = (x - cx) * asp;
   const dy = y - cy;
-  if (shape === 'strips') return Math.min(x, 1 - x) * asp - r;
+  if (shape === 'strips') return bandsSdf(x, y, p); // 0.46.0 3.4 hook
   if (shape === 'full') return -1;
   if (shape === 'letterbox') return Math.min(y, 1 - y) - r * 1.4;
   const c = Math.cos(rot);
@@ -120,10 +172,8 @@ export function shapeSdf(shape, x, y, p) {
     case 'ring': return Math.abs(Math.hypot(dx, dy) - r) - r * 0.3;
     case 'circle': case 'sphere': return Math.hypot(dx, dy) - r;
     case 'band': return Math.abs(qy) - r * 0.45;
-    case 'blob': {
-      const a = Math.atan2(qy, qx);
-      return len - r * (1 + 0.18 * Math.sin(5 * a + ph) + 0.1 * Math.sin(3 * a - ph * 1.7));
-    }
+    case 'blob': case 'star': case 'ink': case 'leaf': case 'shards': case 'smoke': case 'arms':
+      return len - r * formRadius(shape, Math.atan2(qy, qx), p);
     case 'triangle': {
       const k = Math.sqrt(3);
       let px = Math.abs(qx) - r;
@@ -150,16 +200,40 @@ export function shapeSdf(shape, x, y, p) {
       return Math.hypot(px, py) * Math.sign(py || 1);
     }
     case 'spiral': {
-      // arms wind out from the centre, a pitch apart; `spiralOf(sd)` varies them per use
+      // The turn flows out along the arms: an arm points where the centre pointed `lag` phase units per pitch
+      // ago. The turn speeds up, slows and reverses (two sines), so a reversal travels outward: the arms bend
+      // into an S, then wind the other way. `t` counts the arms' periods and `grad` is how fast it changes:
+      // the arm is `half` of a period either side of its middle, `half` in step with `grad`, so it keeps its
+      // width in screen heights, and tapers into the hub where its period grows too short for it. `grad` takes
+      // the turn's rate over the arm's own width, so the arm does not pinch at an elbow. The gradient of
+      // `|f - 0.5| - half`, the half width's own change included, makes it a distance: the edge stays clean.
       const sp = spiralOf(sd);
       const pitch = r * 0.9;
-      const t = (len * sp.tw) / pitch - (sp.dir * sp.arms * Math.atan2(qy, qx)) / TAU - sp.dir * sp.spin * ph * 0.1;
+      const lag = sp.tw / sp.speed;
+      const om = Math.PI / sp.half;
+      const x = ph - (lag * len) / pitch;
+      const amp = (sp.dir * sp.speed) / (1 + SWAY);
+      const turned = -amp * (Math.cos(om * x) / om + (SWAY * Math.cos(SWAY_RATE * om * x + sp.psi)) / (SWAY_RATE * om));
+      const rate = amp * (Math.sin(om * x) + SWAY * Math.sin(SWAY_RATE * om * x + sp.psi));
+      const t = (sp.arms * Math.atan2(qy, qx)) / TAU - turned;
       const f = t - Math.floor(t);
-      return Math.max((Math.abs(f - 0.5) - sp.w) * pitch, len - r * 2.2);
-    }
-    case 'star': {
-      const a = Math.atan2(qy, qx);
-      return len - r * (0.5 + 0.6 * Math.abs(Math.cos(2.5 * a)));
+      const reach = Math.max(len, 1e-4);
+      const step = lag / pitch;
+      const out = rate * step;
+      const round = sp.arms / (TAU * reach);
+      // the half width in periods, and how it changes with the distance from the centre
+      const wide = (sp.w * pitch) / sp.tw;
+      const drate = amp * om * (Math.cos(om * x) + SWAY * SWAY_RATE * Math.cos(SWAY_RATE * om * x + sp.psi));
+      const ddrate = -amp * om * om
+        * (Math.sin(om * x) + SWAY * SWAY_RATE * SWAY_RATE * Math.sin(SWAY_RATE * om * x + sp.psi));
+      const over = wide * step * ELBOW;
+      const near = drate * over;
+      const grad = Math.hypot(rate * step, near * step, round);
+      const thin = wide * grad < sp.w;
+      const dgrad = (-(rate + ddrate * over * over) * drate * step ** 3 - (round * round) / reach) / grad;
+      const radial = (f < 0.5 ? -out : out) - (thin ? wide * dgrad : 0);
+      const arm = (Math.abs(f - 0.5) - (thin ? wide * grad : sp.w)) / Math.hypot(radial, round);
+      return Math.max(Math.min(arm, len - r * HUB * sp.arms), len - r * 2.2);
     }
     case 'diagonal': {
       const w = r * 0.9;
@@ -177,31 +251,47 @@ export function shapeSdf(shape, x, y, p) {
 /** How noisy and dense the music reads (0 to 1): the spectral flatness, with the flux's share. */
 export const noisyOf = (flat, flux) => clamp(0.65 * clamp(flat) + 0.35 * clamp(flux * 2));
 
+/** The kaleidoscope's and the mirror's weight against the other styles: the liked looks come more often (they come
+ * in more of the scenes than the 8-bar grid would otherwise leave them). */
+export const KALEIDO_WEIGHT = 1.5;
+
+/** The world kinds whose backdrop is a flat colour blend (the cloud sea, the nebula): the kaleidoscope and the mirror are
+ * rare there; every other world (the ground, the sea, the tunnel, the grid, the glyph land, the mirrored land) has terrain or a
+ * complex background for them to fold. */
+export const FLAT_WORLDS = Object.freeze(['sky', 'space']);
+
+/** How detailed the scene is, 0 or 1, from the kind of the world on show (none: the ground, detailed). */
+export const detailOf = (kind) => (FLAT_WORLDS.includes(kind) ? 0 : 1);
+
+/** The share of the kaleidoscope's and the mirror's weight a flat backdrop keeps (a detailed scene keeps all of it). */
+export const FLAT_KALEIDO = 0.12;
+
 /** The weight of each style for a section of a music, so a noisy dense track draws the Ikeda and
  * the harsh ones, and a quiet one the soft ones. */
-function styleWeights(section, noisy, energy) {
+function styleWeights(section, noisy, energy, detail = 1) {
   const soft = 1 - noisy;
+  const fold = KALEIDO_WEIGHT * (FLAT_KALEIDO + (1 - FLAT_KALEIDO) * clamp(detail));
   const drop = section === 'drop' ? 1 : 0;
   const w = {
     ikeda: 0.2 + 14 * noisy * noisy + 6 * drop * noisy,
     thermal: 0.7 + 0.8 * soft,
     dither: 0.5 + 0.6 * noisy,
-    glyphs: 0.6 + 0.5 * noisy,
-    kaleidoscope: 0.7 + 0.9 * soft,
-    mirror: 0.7 + 0.9 * soft,
+    type: 0.6 + 0.5 * noisy, // 0.46.0 3.2 hook
+    kaleidoscope: fold * (0.7 + 0.9 * soft),
+    mirror: fold * (0.7 + 0.9 * soft),
     split: 0.5 + 0.8 * energy,
     crt: 0.5 + 0.5 * noisy,
     sort: 0.3 + 0.9 * energy * noisy,
     slit: 0.6 + 0.4 * soft,
     posterize: 0.6 + 0.6 * soft,
-    toon: 0.6 + 0.4 * soft,
+    toon: 0.6 * (0.6 + 0.4 * soft),
     halftone: 0.6 + 0.7 * soft,
     fisheye: 0.6 + 0.9 * soft,
     shatter: 0.3 + 0.9 * energy * noisy + 0.4 * drop,
     trails: 0.5 + 0.8 * energy,
     liquid: 0.7 + 0.6 * soft,
     melt: 0.4 + 0.6 * energy,
-    rain: 0.4 + 0.8 * noisy,
+    ascii: 0.4 + 0.8 * noisy, // 0.46.0 3.2 hook
     tear: 0.4 + 0.9 * noisy * energy + 0.3 * drop,
     voronoi: 0.6 + 0.5 * soft,
     neon: 0.7 + 0.4 * noisy,
@@ -218,18 +308,71 @@ function styleWeights(section, noisy, energy) {
     vhs: 0.5 + 0.5 * soft + 0.2 * noisy, // 0.44.0 5.3 hook
     prism: 0.5 + 0.7 * soft, // 0.44.0 5.3 hook
   };
-  return STYLES.map((name) => w[name]);
+  // the glitch family (the noisy blocks, the CRT lines, the tear, the sort) is picked rarely, and follows the snare
+  return STYLES.map((name) => (isGlitchStyle(name) ? w[name] * CADENCE.lensWeight : w[name]));
+}
+
+/** The flower's weight against the other shapes, and the side strips': tuned on the share of 32-bar scenes that show one
+ * (the flower in about one in six, the strips in about half as many as before the 8-bar grid; the numbers multiply the
+ * shape's plain weight in every style). */
+export const FLOWER_WEIGHT = 0.65;
+export const STRIPS_WEIGHT = 1.35;
+const STAR = 10;
+const STRIPS = 7;
+
+/** The weight of each shape for a style, with the flower's and the strips' scaled. */
+function shapeWeights(style) {
+  const w = plainShapeWeights(style).slice();
+  w[STAR] *= FLOWER_WEIGHT;
+  w[STRIPS] *= STRIPS_WEIGHT;
+  return w;
+}
+
+/**
+ * The shape drawn from the weights `w` by `rnd`. Every weight stays what it is: only when the draw lands on a shape of `bar`
+ * (the shape numbers that must not come again, a form on show or shown last) is the next one taken, the next of the order a
+ * draw of `rnd` seeds among the shapes that have a weight and are not barred. Nothing is barred: the plain draw.
+ */
+export function drawShape(w, rnd, bar) {
+  const i = pickIndex(w, rnd);
+  if (!bar.includes(i)) return i;
+  const key = rnd();
+  const at = rv(key, i);
+  let best = -1;
+  let bestAt = 2;
+  let low = -1;
+  let lowAt = 2;
+  for (let j = 0; j < w.length; j++) {
+    if (!(w[j] > 0) || bar.includes(j)) continue;
+    const v = rv(key, j);
+    if (v > at && v < bestAt) { best = j; bestAt = v; }
+    if (v < lowAt) { low = j; lowAt = v; }
+  }
+  return best >= 0 ? best : low >= 0 ? low : i;
 }
 
 /** The weight of each shape for a style: the Ikeda likes the ring and the side strips. */
-function shapeWeights(style) {
-  const base = [1, 1, 1, 1, 1, 1, 0.7, 0.5, 0.35, 0.7, 0.8, 0.7, 0.6, 0.5];
-  if (style === 'ikeda') return [6, 0.6, 1, 1, 1.2, 0.8, 0.6, 1.8, 0.3, 0.5, 0.6, 1, 0.6, 1.4];
-  if (style === 'fisheye') return [0.5, 3, 0.3, 1, 0.2, 1.5, 2, 0, 0, 0.2, 0.5, 0, 0.2, 0];
-  if (style === 'kaleidoscope') return [1, 2, 1.2, 2, 0.4, 1.4, 1, 0.2, 1, 0.8, 1.6, 0.3, 0.8, 0.2];
-  if (style === 'swirl') return [0.8, 2, 0.6, 1, 0.3, 1.2, 1.5, 0, 0, 0.3, 0.8, 0, 0.2, 0];
-  if (style === 'tunnel') return [1.4, 2, 0.6, 1, 0.3, 1, 1.5, 0, 0.4, 0.4, 0.8, 0, 0.8, 0.3];
+export function plainShapeWeights(style) {
+  const base = [1, 1, 1, 1, 1, 1, 0.7, 0.5, 0.35, 0.7, 0.8, 0.7, 0.6, 0.5, 0.9, 0.9, 0.8, 0.9, 0.8];
+  if (style === 'ikeda') return [6, 0.6, 1, 1, 1.2, 0.8, 0.6, 1.8, 0.3, 0.5, 0.6, 1, 0.6, 1.4, 0.2, 0.2, 0.2, 0.2, 0.2];
+  if (style === 'type') return [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // 0.46.0 3.2 hook: the block sits in the middle, so the whole frame holds it
+  if (style === 'fisheye') return [0.5, 3, 0.3, 1, 0.2, 1.5, 2, 0, 0, 0.2, 0.5, 0, 0.2, 0, 1, 1.5, 0.2, 1, 0.2];
+  if (style === 'kaleidoscope') return [1, 2, 1.2, 2, 0.4, 1.4, 1, 0.2, 1, 0.8, 1.6, 0.3, 0.8, 0.2, 1, 1, 1, 1, 1.2];
+  if (style === 'swirl') return [0.8, 2, 0.6, 1, 0.3, 1.2, 1.5, 0, 0, 0.3, 0.8, 0, 0.2, 0, 1, 1.4, 0.3, 1, 0.3];
+  if (style === 'tunnel') return [1.4, 2, 0.6, 1, 0.3, 1, 1.5, 0, 0.4, 0.4, 0.8, 0, 0.8, 0.3, 0.7, 1, 0.5, 0.8, 0.6];
   return base;
+}
+
+/** The two text styles take turns: a draw that lands on the text style shown last takes the other one (every style keeps
+ * its weight, and no other draw moves); where `weights` has the other at 0 (an extra's avoid list) the draw is made again
+ * among the rest. */
+function turnOfText(i, lastText, weights, rnd) { // 0.46.0 3.2 hook
+  if (lastText === null || STYLES[i] !== lastText) return i;
+  const other = STYLES.indexOf(TEXT_STYLES.find((t) => t !== lastText));
+  if (weights[other] > 0) return other;
+  const rest = weights.slice();
+  rest[i] = 0;
+  return pickIndex(rest, rnd);
 }
 
 const pickIndex = (weights, rnd) => {
@@ -247,19 +390,20 @@ const pickIndex = (weights, rnd) => {
 const CHANCE = { intro: 0.4, build: 0.7, drop: 1, break: 0.5 };
 
 /**
- * The lens of the `index`-th pick of a seed: pure from the seed, the pick's number, the section and
- * the music (`noisy` from `noisyOf`, `energy` 0 to 1). Returns `{ style, shape, pure, r }` (the
+ * The lens of the `index`-th pick of a seed: pure from the seed, the pick's number, the section, the text style shown
+ * last (`lastText`, the rotation of the two text styles) and the music (`noisy` from `noisyOf`, `energy` 0 to 1). Returns `{ style, shape, pure, r }` (the
  * names, whether the Ikeda is pure black and white, the shape's size in screen heights) or null for
  * a pick that runs no lens. The Ikeda goes pure black and white for a drop on a noisy track.
  */
 export function pickLens({
-  seed = 0, index = 0, section = 'build', noisy = 0.3, energy = 0.5,
+  seed = 0, index = 0, section = 'build', noisy = 0.3, energy = 0.5, detail = 1, lastText = null, bar = NO_SHAPES, // 0.46.0 3.2 hook (lastText)
 }) {
   const rnd = mulberry(hashStr(`lens:${seed}:${index}`) ^ Math.imul(index + 1, 2654435761));
   const chance = (CHANCE[section] ?? CHANCE.build) * (0.6 + 0.8 * noisy);
   if (rnd() >= chance) return null;
-  const style = STYLES[pickIndex(styleWeights(section, noisy, energy), rnd)];
-  const shape = SHAPES[pickIndex(shapeWeights(style), rnd)];
+  const weights = styleWeights(section, noisy, energy, detail);
+  const style = STYLES[turnOfText(pickIndex(weights, rnd), lastText, weights, rnd)]; // 0.46.0 3.2 hook
+  const shape = SHAPES[drawShape(shapeWeights(style), rnd, bar)];
   const pure = style === 'ikeda' && section === 'drop' && noisy > 0.55;
   const r = THIN.has(shape) ? 0.07 + 0.05 * rnd() : 0.16 + 0.14 * rnd();
   return { style, shape, pure, r };
@@ -268,10 +412,10 @@ export function pickLens({
 /** The lens of the style `style` for the `index`-th pick (the shape and the size drawn for it from a
  * stream of its own): the VJ's choice among the ranked styles; today's pick keeps its own shape. */
 export function lensOfStyle({
-  seed = 0, index = 0, section = 'build', noisy = 0.3, style,
+  seed = 0, index = 0, section = 'build', noisy = 0.3, style, bar = NO_SHAPES,
 }) {
   const rnd = mulberry(hashStr(`lensalt:${seed}:${index}:${style}`));
-  const shape = SHAPES[pickIndex(shapeWeights(style), rnd)];
+  const shape = SHAPES[drawShape(shapeWeights(style), rnd, bar)];
   const pure = style === 'ikeda' && section === 'drop' && noisy > 0.55;
   const r = THIN.has(shape) ? 0.07 + 0.05 * rnd() : 0.16 + 0.14 * rnd();
   return { style, shape, pure, r };
@@ -283,15 +427,15 @@ export function lensOfStyle({
  * no lens.
  */
 export function rankLenses({
-  seed = 0, index = 0, section = 'build', noisy = 0.3, energy = 0.5,
+  seed = 0, index = 0, section = 'build', noisy = 0.3, energy = 0.5, detail = 1, lastText = null, bar = NO_SHAPES, // 0.46.0 3.2 hook (lastText)
 }) {
   const first = pickLens({
-    seed, index, section, noisy, energy,
+    seed, index, section, noisy, energy, detail, lastText, bar, // 0.46.0 3.2 hook (lastText)
   });
   if (!first) return [];
   const rnd = mulberry(hashStr(`lensrank:${seed}:${index}`));
-  const weights = styleWeights(section, noisy, energy);
-  const rest = STYLES.filter((s) => s !== first.style);
+  const weights = styleWeights(section, noisy, energy, detail);
+  const rest = STYLES.filter((s) => s !== first.style && s !== lastText); // 0.46.0 3.2 hook
   const ranked = [first.style];
   while (rest.length) {
     const w = rest.map((s) => weights[STYLES.indexOf(s)]);
@@ -321,30 +465,68 @@ export function stayBars(style, section, u) {
   return Math.max(1, Math.round(style === 'toon' ? bars * TOON_STAY : bars));
 }
 
-/** The most lenses a section of this music may show at once (slot 1 included): a calm section one, a
- * build one or two, a drop two or three (three for a dense, loud one), drawn once from `u` (0 to 1,
+/** Where a slot's envelope heads (0 to 1): 0 for a lens that is off, in Calm or muted (`live` false), or under a main
+ * moment (`mainBusy`) or, for an extra lens, a hit (`accentBusy`); a glitch style under a live VJ follows the snare's
+ * `burst`; else 1. */
+function goalOf(st, live, mainBusy, accentBusy, vj, k, burst) {
+  if (!live || !st.on || mainBusy || accentBusy) return 0;
+  if (vj && isGlitchStyle(st.name)) return k > 0 ? burst : 0;
+  return 1;
+}
+
+/** The grid a lens enters and leaves on: bars from its section's entry (a section's entry is bar 0). */
+export const GRID_BARS = CADENCE.gridBars;
+
+/** The picks tried at a grid bar before the next one: a pick can be "no lens" (a section's chance), and the next grid bar is
+ * a whole step away. Only a section that mostly has a lens (build, drop) retries; an intro or a break draws once, so its
+ * chance keeps its meaning. */
+const gridTries = (section) => ((CHANCE[section] ?? CHANCE.build) >= 0.7 ? 3 : 1);
+
+/** `bars` (a run's or a rest's length) on the grid: whole steps of `GRID_BARS`, at least one, and one more with the
+ * chance `0.25` of `u` (0 to 1, a seeded draw): so a lens runs 8 bars or sometimes 16, and rests the same. */
+export function onGridBars(bars, u) {
+  return GRID_BARS * Math.max(1, Math.round(bars / GRID_BARS) + (u < 0.25 ? 1 : 0));
+}
+
+/** A rest on the grid: whole steps of `GRID_BARS`, none at all for a short one (the next lens then takes over on the grid
+ * bar the last one leaves on). `bars` is the rest's length before the grid; a seeded draw `u` (0 to 1) rounds it up or
+ * down, so the rests keep their average. */
+export function restBars(bars, u) {
+  return GRID_BARS * Math.floor(bars / GRID_BARS + u);
+}
+
+/** How many bars a lens of `style` runs in `section` (`u` 0 to 1 the pick's draw, `scale` shortens it) on the grid: 8, or
+ * 16 on a seeded draw of `u`. The toon, the busiest style, is always the one step of 8. */
+export function runBars(style, section, u, scale = 1) {
+  return onGridBars(stayBars(style, section, u) * scale, style === 'toon' ? 1 : (u * 7.7) % 1);
+}
+
+/** The most lenses a section of this music may show at once (slot 1 included): one main and at most one accent. A calm
+ * section and a breakdown one, a build one or two, a drop two (one for a sparse, quiet one), drawn once from `u` (0 to 1,
  * the section's seeded draw). */
 export function lensCount({
   section = 'build', noisy = 0.3, energy = 0.5, u = 0.5,
 }) {
   const dense = clamp(0.5 * energy + 0.5 * noisy);
-  if (section === 'drop') return u < 0.15 + 0.7 * dense ? 3 : 2;
+  if (section === 'drop') return u < 0.25 + 0.7 * dense ? 2 : 1;
   if (section === 'build') return u < 0.25 + 0.5 * energy ? 2 : 1;
   return 1;
 }
 
 /** The lens of an extra slot (2 or 3) for its `index`-th pick: a style not in `avoid` (the styles already
  * on), a shape that is not the sphere's, the whole frame's or a pure Ikeda; pure from the seed, the slot,
- * the pick's number and the music. */
+ * the pick's number, the text style shown last (`lastText`) and the music. */
 export function pickExtraLens({
-  seed = 0, slot = 1, index = 0, section = 'build', noisy = 0.3, energy = 0.5, avoid = [],
+  seed = 0, slot = 1, index = 0, section = 'build', noisy = 0.3, energy = 0.5, avoid = [], detail = 1, lastText = null, bar = NO_SHAPES, // 0.46.0 3.2 hook (lastText)
 }) {
   const rnd = mulberry(hashStr(`lensx:${seed}:${slot}:${index}`));
-  const weights = styleWeights(section, noisy, energy).map((w, i) => (avoid.includes(STYLES[i]) ? 0 : w));
+  const weights = styleWeights(section, noisy, energy, detail).map((w, i) => (avoid.includes(STYLES[i]) ? 0 : w));
   weights[0] *= 0.4;
-  const style = STYLES[pickIndex(weights, rnd)];
+  // a style whose only shape an extra never takes (the type: the whole frame) is not drawn in an extra slot
+  for (let i = 0; i < STYLES.length; i++) if (!EXTRA_STYLES[i]) weights[i] = 0;
+  const style = STYLES[turnOfText(pickIndex(weights, rnd), lastText, weights, rnd)]; // 0.46.0 3.2 hook
   const shapes = shapeWeights(style).map((w, i) => (EXTRA_NOT.has(SHAPES[i]) ? 0 : w));
-  const shape = SHAPES[pickIndex(shapes, rnd)];
+  const shape = SHAPES[drawShape(shapes, rnd, bar)];
   const r = THIN.has(shape) ? 0.07 + 0.05 * rnd() : 0.14 + 0.12 * rnd();
   return { style, shape, pure: false, r };
 }
@@ -352,6 +534,10 @@ export function pickExtraLens({
 /** The shapes an extra slot never takes: they would sit on the sphere under slot 1's ring or cover the
  * frame whole. */
 const EXTRA_NOT = new Set(['ring', 'sphere', 'full']);
+
+/** Per style number: whether an extra slot can draw it (the style has a shape with a weight that the extras take; the type has
+ * only the whole frame, so it is slot 1's alone). */
+const EXTRA_STYLES = Object.freeze(STYLES.map((style) => plainShapeWeights(style).some((w, j) => w > 0 && !EXTRA_NOT.has(SHAPES[j]))));
 
 /** How much of the seeded motion's reach the energy and the beat give: see `stepMotion`. */
 const ACCENT_DECAY = 3.5;
@@ -426,6 +612,13 @@ function drift(st, m, a, b, dir) {
   st.cy = clamp(0.5 + 0.16 * Math.sin(m.tp * 0.23 + b * 6.28) + m.jy, 0.08, 0.92);
 }
 
+/** A lens's angle: its own start, a turn that runs faster with the energy, and an accent's kick. The spiral
+ * turns by its own arms (`shapeSdf`), so it takes no steady turn: that would hide its reversals. */
+function turnOf(st, m, b, c, dir) {
+  const steady = st.shapeName === 'spiral' ? 0 : dir * m.sp * 0.35 * (0.5 + b);
+  return steady + c * 6.28 + m.jr;
+}
+
 /** How long an extra slot rests between lenses, in bars: `[least, most]`. */
 const EXTRA_REST = [1, 3];
 
@@ -441,31 +634,110 @@ const EXTRA_REST = [1, 3];
 export function createLens() {
   const state = {
     style: 1, shape: 8, amt: 0, pure: 0, r: 0.2, cx: 0.5, cy: 0.5, rot: 0, ph: 0, pulse: 0, sd: 0,
-    on: false, name: null, shapeName: null,
+    on: false, name: null, shapeName: null, form: createForm(), axes: 1, axesGoal: 1, fold: 1,
   };
   const run = {
     seed: 0, index: 0, section: null, bars: 0, rest: 0, since: 0, age: 0, noisy: 0.3, dir: 1, a: 0, b: 0,
     c: 0, forced: null, anchor: null, r: 0.2, m: createMotion(), count: 1, want: 0, rung: 3, mi: { kick: 0, energy: 0.5, accent: 0, k: 1 },
+    gridBar: -1, pending: null, burst: createBurst(), restPlan: 0, detail: 1, axes: 1, lastForm: null, lastForm2: null, formRnd: null, morphClock: false,
+    fd: {
+      ph: 0, kick: 0, bass: 0.3, mid: 0.3, energy: 0.5,
+    },
+    bar: [],
+    lastText: null, // 0.46.0 3.2 hook
   };
   // slots 2 and 3: each a lens of its own (state as the shader reads it), its run counted in bars
   const makeExtra = (slot) => ({
     slot,
     state: {
       style: 1, shape: 8, amt: 0, pure: 0, r: 0.2, cx: 0.5, cy: 0.5, rot: 0, ph: 0, pulse: 0, sd: 0,
-      on: false, name: null, shapeName: null,
+      on: false, name: null, shapeName: null, form: createForm(), axes: 1, axesGoal: 1, fold: 1,
     },
-    m: createMotion(), bars: 0, rest: 0, index: 0, age: 0, dir: 1, a: 0, b: 0, c: 0, r: 0.2,
+    m: createMotion(), bars: 0, rest: 0, restPlan: 0, index: 0, age: 0, dir: 1, a: 0, b: 0, c: 0, r: 0.2,
+    lastForm: null, lastForm2: null, formRnd: null, bar: [],
   });
   const extras = [makeExtra(1), makeExtra(2)];
 
+  /** A rest on the grid, in bars, drawn from `u` (0 to 1) in `range` (`[least, most]`), shorter for a noisy track; the draw
+   * is made when a run starts, so the plan knows whether the next lens follows at once. */
+  const restOf = (u, range) => restBars((range[0] + (range[1] - range[0]) * u) * (1.3 - 0.6 * run.noisy), (u * 9.1) % 1);
+
   /** A stream of its own for a pick and a salt, made only when a pick is made (never per frame). */
   const rngFor = (salt) => mulberry(hashStr(`${salt}:${run.seed}:${run.index}`) + 1);
+
+  /** The axes of the kaleidoscope for a slot (0 the main one): the section's draw, each slot a different one of the six. */
+  const axesOf = (slot) => 1 + ((run.axes - 1 + 2 * slot) % 6);
+
+  /** The form a slot draws now (the end a morph is heading to), or null: a form record that is not on, or a lens that is
+   * hidden, shows nothing. `drawnFrom` is the end a morph in flight is leaving, else null. */
+  const drawnForm = (st) => (st.form.on && (st.on || st.amt > 0) ? shownForm(st.form) : null);
+  const drawnFrom = (st) => (st.form.on && (st.on || st.amt > 0) && st.form.morphing ? st.form.shapeA : null);
+
+  /** What a record `rec` (the run's, or an extra's) drew last: the form shown, and while a morph was in flight the one it was
+   * leaving too (a lens that ends mid-morph showed both). */
+  function noteForm(rec, f) {
+    rec.lastForm = shownForm(f);
+    rec.lastForm2 = f.morphing ? f.shapeA : null;
+  }
+
+  /** The shape numbers a pick of a slot must not draw (`out`, filled in place): the forms the record `rec` drew last (both ends
+   * of a morph that was in flight) and the forms the other two slots (`a`, `b`: states) show now, both ends of theirs too, so no
+   * form comes twice in a row, nor on two slots. */
+  function barOf(out, rec, a, b) {
+    out.length = 0;
+    if (rec.lastForm !== null) out.push(SHAPES.indexOf(rec.lastForm));
+    if (rec.lastForm2 !== null) out.push(SHAPES.indexOf(rec.lastForm2));
+    for (const st of [a, b]) {
+      const f = drawnForm(st);
+      if (f !== null) out.push(SHAPES.indexOf(f));
+      const g = drawnFrom(st);
+      if (g !== null) out.push(SHAPES.indexOf(g));
+    }
+    return out;
+  }
+
+  /** The other extra slot. */
+  const otherExtra = (x) => (x === extras[0] ? extras[1] : extras[0]);
+
+  /** Where the kaleidoscope's axes are at a pick's start: the slot's, at once (the lens fades in with them). */
+  function latchAxes(st, slot) {
+    st.axesGoal = axesOf(slot);
+    st.axes = st.axesGoal;
+    st.fold = 1;
+  }
+
+  /** The axes of a slot ease to their goal over a beat: the fold goes down, the axes change at 0, the fold comes up. */
+  function easeAxes(st, dt, bpm) {
+    const rate = Math.max(40, bpm) / 30;
+    if (st.axes !== st.axesGoal) {
+      st.fold -= dt * rate;
+      if (st.fold <= 0) {
+        st.fold = 0;
+        st.axes = st.axesGoal;
+      }
+    } else if (st.fold < 1) {
+      st.fold = Math.min(1, st.fold + dt * rate);
+    }
+  }
+
+  /** Start the form record of a slot on `shape` (a name; a shape the outline does not draw leaves it off). `rnd` is a
+   * stream of the pick's own, made once for the pick. */
+  function startFormOf(st, shape, rnd) {
+    const form = FORM_SHAPES.includes(shape) ? shape : null;
+    startForm(st.form, form, st.sd, 8 + Math.floor(rnd() * 17));
+  }
+
+  /** The form a slot shows now (the end a morph is heading to), kept as the one the next pick must not repeat. */
+  const shownForm = (f) => (f.morphing ? f.shapeB : f.shapeA);
 
   /** Start slot 1 on `pick`: its spins and offsets from `rnd`, its motion from `motion` (a stream of its own, so the
    * run lengths drawn from `rnd` after it stay as they were). */
   function setPick(pick, rnd, motion = rnd) {
     state.on = true;
+    // a glitch lens that takes over from another on the same bar starts with no strength: it is shown only with a snare
+    if (isGlitchStyle(pick.style)) state.amt = 0;
     state.name = pick.style;
+    if (TEXT_STYLES.includes(pick.style)) run.lastText = pick.style; // 0.46.0 3.2 hook
     state.shapeName = pick.shape;
     state.style = STYLES.indexOf(pick.style);
     state.shape = SHAPES.indexOf(pick.shape);
@@ -479,6 +751,10 @@ export function createLens() {
     run.c = rnd();
     state.sd = rnd();
     seedMotion(run.m, motion);
+    run.formRnd = rngFor('lens-form');
+    startFormOf(state, pick.shape, run.formRnd);
+    if (state.form.on) noteForm(run, state.form);
+    latchAxes(state, 0);
   }
 
   /** The names of the styles on now, in every slot. */
@@ -489,7 +765,8 @@ export function createLens() {
   /** The lens slot 1 starts for `args`: the pick, the one a count asked for, the VJ's fresh style, cleared of the
    * styles `taken` (names) shows (`extrasShow(name)`: whether an extra slot shows it). Nothing is kept: the step's pick
    * and `predict` both ask it. */
-  function slotOnePick(args, vj, taken, extrasShow) {
+  function slotOnePick(args0, vj, taken, extrasShow, last = run.lastText) {
+    const args = { ...args0, lastText: last }; // 0.46.0 3.2 hook
     let from = args; // what the pick came from (the count's fallback draws from another section and number)
     let pick = pickLens(args);
     // a count asked for keeps the first lens on too
@@ -514,12 +791,14 @@ export function createLens() {
   function pickExtra(x, section, energy) {
     const index = x.index++;
     const pick = pickExtraLens({
-      seed: run.seed, slot: x.slot, index, section, noisy: run.noisy, energy, avoid: styleNames(),
+      seed: run.seed, slot: x.slot, index, section, noisy: run.noisy, energy, avoid: styleNames(), detail: run.detail, lastText: run.lastText, bar: barOf(x.bar, x, state, otherExtra(x).state), // 0.46.0 3.2 hook (lastText)
     });
     const rnd = mulberry(hashStr(`lensx-run:${run.seed}:${x.slot}:${index}`) + 1);
     const st = x.state;
     st.on = true;
+    if (isGlitchStyle(pick.style)) st.amt = 0;
     st.name = pick.style;
+    if (TEXT_STYLES.includes(pick.style)) run.lastText = pick.style; // 0.46.0 3.2 hook
     st.shapeName = pick.shape;
     st.style = STYLES.indexOf(pick.style);
     st.shape = SHAPES.indexOf(pick.shape);
@@ -532,25 +811,29 @@ export function createLens() {
     x.b = rnd();
     x.c = rnd();
     st.sd = rnd();
-    x.bars = Math.max(1, Math.round(stayBars(pick.style, section, rnd()) * 0.75));
+    x.formRnd = mulberry(hashStr(`lensx-form:${run.seed}:${x.slot}:${index}`) + 1);
+    startFormOf(st, pick.shape, x.formRnd);
+    if (st.form.on) noteForm(x, st.form);
+    latchAxes(st, x.slot);
+    const u = rnd();
+    x.bars = runBars(pick.style, section, u, 0.75);
+    x.restPlan = restOf(rngFor(`lensx-rest${x.slot}`)(), EXTRA_REST);
     seedMotion(x.m, mulberry(hashStr(`lensx-motion:${run.seed}:${x.slot}:${index}`) + 1));
   }
 
   /** The extra slots on a bar's start: run out, rest, and start again while the count allows. */
-  function stepExtras(section, energy) {
+  function stepExtras(section, energy, onGrid) {
     for (const x of extras) {
       const wasOn = x.state.on;
       if (x.state.on) {
         if (--x.bars <= 0) {
           x.state.on = false;
-          const [lo, hi] = EXTRA_REST;
-          x.rest = run.want ? 0
-            : Math.max(1, Math.round((lo + (hi - lo) * rngFor(`lensx-rest${x.slot}`)()) * (1.3 - 0.6 * run.noisy)));
+          x.rest = run.want ? 0 : x.restPlan;
         }
       }
-      if (!x.state.on && (wasOn ? run.want > 0 : --x.rest <= 0)) {
-        // a rung given up (the budget's `lenses`) stops new extras only: a running one finishes
-        if ((run.want || run.count) > x.slot && x.slot < run.rung) pickExtra(x, section, energy);
+      if (!x.state.on && (wasOn ? run.want > 0 || x.rest <= 0 : --x.rest <= 0)) {
+        // a rung given up (the budget's `lenses`) stops new extras only: a running one finishes; a lens starts on the grid
+        if ((run.want || run.count) > x.slot && x.slot < run.rung && (run.want || onGrid)) pickExtra(x, section, energy);
         else x.rest = 1;
       }
     }
@@ -580,12 +863,18 @@ export function createLens() {
     gone[1] = shownAt(extras[0].state, fade) ? extras[0].state.name : null;
     gone[2] = shownAt(extras[1].state, fade) ? extras[1].state.name : null;
     let any = false;
+    let last = run.lastText; // 0.46.0 3.2 hook
     next[0] = shownAt(state, fade) ? state.style : -1;
-    if (slotOn ? run.bars <= 1 && run.want > 0 : run.rest <= 1) {
-      const pick = slotOnePick({
-        seed: run.seed, index: run.index + (slotOn ? 1 : 0), section: run.section, noisy: run.noisy, energy,
-      }, vj, gone, shownAhead);
+    const nextOnGrid = (run.gridBar + 1) % GRID_BARS === 0;
+    if (slotOn ? run.bars <= 1 && (run.want > 0 || (run.restPlan <= 0 && nextOnGrid)) : run.rest <= 1 && (run.want || nextOnGrid)) {
+      let pick = null;
+      for (let tries = 0; !pick && tries < (run.want ? 1 : gridTries(run.section)); tries++) {
+        pick = slotOnePick({
+          seed: run.seed, index: run.index + (slotOn ? 1 : 0) + tries, section: run.section, noisy: run.noisy, energy, detail: run.detail, bar: barOf(run.bar, run, extras[0].state, extras[1].state),
+        }, vj, gone, shownAhead, last);
+      }
       if (pick) {
+        if (TEXT_STYLES.includes(pick.style)) last = pick.style; // 0.46.0 3.2 hook
         next[0] = STYLES.indexOf(pick.style);
         gone[0] = pick.style;
         any = true;
@@ -595,12 +884,13 @@ export function createLens() {
       const x = extras[k];
       const st = x.state;
       next[x.slot] = shownAt(st, fade) ? st.style : -1;
-      const starts = st.on ? x.bars <= 1 && run.want > 0 : x.rest <= 1;
+      const starts = st.on ? x.bars <= 1 && (run.want > 0 || (x.restPlan <= 0 && nextOnGrid)) : x.rest <= 1 && (run.want || nextOnGrid);
       if (starts && (run.want || run.count) > x.slot && x.slot < run.rung) {
         const pick = pickExtraLens({
-          seed: run.seed, slot: x.slot, index: x.index, section: run.section, noisy: run.noisy, energy, avoid: gone,
+          seed: run.seed, slot: x.slot, index: x.index, section: run.section, noisy: run.noisy, energy, avoid: gone, detail: run.detail, lastText: last, bar: barOf(x.bar, x, state, otherExtra(x).state), // 0.46.0 3.2 hook (lastText)
         });
         next[x.slot] = STYLES.indexOf(pick.style);
+        if (TEXT_STYLES.includes(pick.style)) last = pick.style; // 0.46.0 3.2 hook
         gone[x.slot] = pick.style;
         any = true;
       }
@@ -608,11 +898,10 @@ export function createLens() {
     if (!any) next.fill(-1);
   }
 
-  /** The envelope of a slot: up in a tenth of a second, down in a third. */
-  function envelope(st, live, dt) {
-    const goal = live ? 1 : 0;
+  /** The envelope of a slot toward `goal` (0 to 1): up in a tenth of a second, down in a third. */
+  function envelope(st, goal, dt) {
     st.amt += (goal - st.amt) * (1 - Math.exp(-dt * (goal > st.amt ? 14 : 7)));
-    if (st.amt < 0.003 && !live) st.amt = 0;
+    if (st.amt < 0.003 && goal === 0) st.amt = 0;
   }
 
   return {
@@ -621,19 +910,33 @@ export function createLens() {
     /** A seed's start: nothing carried over. */
     reset(seed = 0) {
       Object.assign(run, {
-        seed, index: 0, section: null, bars: 0, rest: 0, since: 0, age: 0, noisy: 0.3,
+        seed, index: 0, lastText: null, section: null, bars: 0, rest: 0, restPlan: 0, since: 0, age: 0, noisy: 0.3, gridBar: -1, pending: null, // 0.46.0 3.2 hook (lastText)
+        lastForm: null, lastForm2: null, formRnd: null, detail: 1,
       });
+      run.axes = 1 + Math.floor(mulberry(hashStr(`lens-axes0:${seed}`))() * 6);
+      latchAxes(state, 0);
+      state.form.on = false;
+      run.burst.reset();
       Object.assign(state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
       run.count = 1;
       next.fill(-1);
       for (const x of extras) {
-        Object.assign(x, { bars: 0, rest: 0, index: 0, age: 0 });
+        Object.assign(x, {
+          bars: 0, rest: 0, index: 0, age: 0, lastForm: null, lastForm2: null, formRnd: null,
+        });
+        x.state.form.on = false;
+        latchAxes(x.state, x.slot);
         Object.assign(x.state, { amt: 0, on: false, pulse: 0, name: null, shapeName: null });
       }
     },
     /** The lenses kept on at once (1 to 3; `debug.js`'s `lenses:<n>`), or 0 for the music's count. */
     want(n = 0) {
       run.want = n >= 1 ? Math.min(3, n) : 0;
+    },
+    /** Keep the forms morphing by the time `t` of the step alone (`holdForm`; the debug word `formmorph:1`): a still has no beat
+     * events to advance a morph and no history. */
+    holdMorph(on = false) {
+      run.morphClock = on;
     },
     /** The rung the post chain draws the extra slots at: the budget's `rung` (the slots drawn at once, 3, 2, 1), or
      * more while an extra lens is still running or fading out, so a rung given up applies at the next start. */
@@ -676,13 +979,15 @@ export function createLens() {
      * `mute` (muted or paused), `kick` (0 to 1, the beat's hit), `sphere`: `{ x, y, r }` the
      * sphere's place in the picture (y up, r in screen heights) or null, `vj` (the live VJ's state: a
      * build's tension tightens the shape, its fresh-first choice and swaps pick the style) and `events`
-     * (this step's, for the VJ's `vj-swap` of `lens`) and `rung` (the budget's `lenses` rung: no extra starts at a slot past it).
+     * (this step's, for the VJ's `vj-swap` of `lens`; the forms read the `kick` and `beat` events) and `rung` (the budget's `lenses` rung: no
+     * extra starts at a slot past it), `bass` (0 to 1: the drop's wobble), `mid` (0 to 1: the forms' breathing), `detail` (0 or 1, `detailOf` the world on show) and `t` (the frame's time, for `holdMorph` only).
      */
     step(dt, {
       section = 'build', bpm = 120, energy = 0.5, flat = 0.2, flux = 0, entered = false, bar = false,
-      calm = false, mute = false, kick = 0, sphere = null, vj = null, events = null, rung = 3,
+      calm = false, mute = false, kick = 0, sphere = null, vj = null, events = null, rung = 3, bass = 0.3, mid = 0.3, detail = 1, t = 0,
     }) {
       run.rung = rung;
+      run.detail = detail;
       const noisy = noisyOf(flat, flux);
       run.noisy += (noisy - run.noisy) * (1 - Math.exp(-dt * 0.4));
       const barS = 240 / Math.max(40, bpm);
@@ -698,62 +1003,96 @@ export function createLens() {
           state.on = false;
           run.bars = 0;
           run.rest = 0;
+          // a section's entry draws the kaleidoscope's axes: a lens on eases to them, a pick after takes them at its start
+          if (entered) {
+            run.axes = 1 + Math.floor(rngFor('lens-axes')() * 6);
+            state.axesGoal = axesOf(0);
+            for (const x of extras) x.state.axesGoal = axesOf(x.slot);
+          }
+          run.gridBar = -1; // the entry is the grid's bar 0: the first bar start from here is on it
+          run.pending = null;
           run.count = lensCount({
             section: run.section, noisy: run.noisy, energy, u: rngFor('lens-count')(),
           });
-          // a count that shrinks lets the extra lenses out within a bar
-          for (const x of extras) if (x.slot >= run.count && x.bars > 1) x.bars = 1;
+          // a count that shrinks (a breakdown) lets the extra lenses out at once: the scene and one accent are what is left
+          for (const x of extras) {
+            if (x.slot < run.count || !x.state.on) continue;
+            x.state.on = false;
+            x.bars = 0;
+            x.rest = GRID_BARS;
+          }
         }
         if (barNow) {
+          run.gridBar++;
           const wasOn = state.on;
           if (state.on) {
             run.bars--;
             if (run.bars <= 0) {
               state.on = false;
-              const [, [lo, hi]] = BARS[run.section] ?? BARS.build;
-              run.rest = run.want ? 0 : Math.max(1, Math.round(
-                (lo + (hi - lo) * rngFor('lens-rest')()) * (1.3 - 0.6 * run.noisy),
-              ));
+              run.rest = run.want ? 0 : run.restPlan;
               run.index++;
             }
           }
-          // a lens just run out is replaced at once only where a count is asked for
-          if (!state.on && (wasOn ? run.want > 0 : --run.rest <= 0)) {
+          // a lens just run out is replaced at once only where a count is asked for; a lens starts on the grid
+          if (!state.on && (wasOn ? run.want > 0 || run.rest <= 0 : --run.rest <= 0) && (run.want || run.gridBar % GRID_BARS === 0)) {
             const args = {
-              seed: run.seed, index: run.index, section: run.section, noisy: run.noisy, energy,
+              seed: run.seed, index: run.index, section: run.section, noisy: run.noisy, energy, detail: run.detail, bar: barOf(run.bar, run, extras[0].state, extras[1].state),
             };
-            const pick = slotOnePick(args, vj, styleNames(), shownByExtra);
+            let pick = slotOnePick(args, vj, styleNames(), shownByExtra);
+            // no lens for this pick: the next picks are tried at once (the next grid bar is a step away)
+            for (let tries = 1; !pick && !run.want && tries < gridTries(run.section); tries++) {
+              run.index++;
+              args.index = run.index;
+              pick = slotOnePick(args, vj, styleNames(), shownByExtra);
+            }
             if (pick && vj) vj.seen('lens', pick.style);
             if (pick) {
               const rnd = rngFor('lens-run');
               setPick(pick, rnd, rngFor('lens-motion'));
+              // a lens that takes over on the bar the last one leaves fades in from nothing: style, shape and place never swap at full strength
+              if (wasOn) state.amt = 0;
               // a full frame covers the whole scene: one bar
-              run.bars = pick.shape === 'full' ? 1 : stayBars(pick.style, run.section, rnd());
+              const u = rnd();
+              run.bars = pick.shape === 'full' ? 1 : runBars(pick.style, run.section, u);
+              run.restPlan = restOf(rngFor('lens-rest')(), (BARS[run.section] ?? BARS.build)[1]);
             } else {
-              // no lens for this pick: look again in a bar or two, with the next pick
+              // no lens for these picks: look again with the next pick, on the grid
               run.index++;
-              run.rest = 2;
+              run.rest = GRID_BARS;
             }
           }
         }
       }
       if (barNow || run.forced) {
         if (run.forced) run.count = run.want || 1;
-        if (barNow) stepExtras(run.section ?? section, energy);
+        if (barNow) stepExtras(run.section ?? section, energy, run.gridBar % GRID_BARS === 0);
       }
       if (barNow || began) predict(energy, vj, !calm && !mute, Math.max(0, barS - run.since));
       else if (calm || mute) next.fill(-1);
-      // the VJ's swap: the style it names, with its own shape, until the lens's next pick
+      // the VJ's swap: the style it names, with its own shape, until the lens's next pick; it enters on the grid, so
+      // one that arrives between two grid bars waits for the next
       let swapped = false;
-      if (vj && events && !run.forced) {
-        for (const e of events) {
-          if (e.type !== 'vj-swap' || e.cat !== 'lens' || !STYLES.includes(e.item)) continue;
-          if (shownByExtra(e.item)) continue;
+      if (vj && !run.forced) {
+        if (events) {
+          for (const e of events) {
+            if (e.type !== 'vj-swap' || e.cat !== 'lens' || !STYLES.includes(e.item)) continue;
+            run.pending = e.item;
+          }
+        }
+        if (run.pending !== null && barNow && run.gridBar % GRID_BARS === 0) {
+          // checked here, when the swap applies: an extra may have taken the style since, or it may be the text style
+          // shown last
+          if (shownByExtra(run.pending) || run.pending === run.lastText) run.pending = null; // 0.46.0 3.2 hook
+        }
+        if (run.pending !== null && barNow && run.gridBar % GRID_BARS === 0) {
           const pick = lensOfStyle({
-            seed: run.seed, index: run.index, section: run.section ?? section, noisy: run.noisy, style: e.item,
+            seed: run.seed, index: run.index, section: run.section ?? section, noisy: run.noisy, style: run.pending, bar: barOf(run.bar, run, extras[0].state, extras[1].state),
           });
+          run.pending = null;
           setPick(pick, rngFor('lens-run'), rngFor('lens-motion'));
-          run.bars = pick.shape === 'full' ? 1 : stayBars(pick.style, run.section ?? section, rngFor('lens-run')());
+          const u = rngFor('lens-run')();
+          run.bars = pick.shape === 'full' ? 1 : runBars(pick.style, run.section ?? section, u);
+          run.restPlan = restOf(rngFor('lens-rest')(), (BARS[run.section ?? section] ?? BARS.build)[1]);
           run.rest = 0;
           swapped = true;
         }
@@ -761,9 +1100,18 @@ export function createLens() {
       // a swap changes what runs and when the next pick comes: the plan is made again
       if (swapped) predict(energy, vj, !calm && !mute, Math.max(0, barS - run.since));
       const live = !calm && !mute;
-      envelope(state, state.on && live, dt);
       // the motion: Full 1, Calm 0.5, Still and reduced motion 0 (the V's level)
       const k = vj ? clamp(vj.level ?? 1) : 1;
+      // the glitch family follows the snare: its burst rises on a hit and falls away, and the lens is on only with it
+      let snare = 0;
+      if (events) for (const e of events) if (e.type === 'snare') snare = Math.max(snare, e.amp ?? 1);
+      const burst = run.burst.step(dt, live && k > 0 ? snare : 0);
+      // the focus: a moment, a warp or a journey is the main thing on screen, so the lenses give way to it; a hit is the
+      // accent, so the extra lenses do
+      const mainBusy = vj ? Boolean(vj.moment?.kind || vj.warp?.kind || vj.journey?.kind) : false;
+      const accentBusy = vj ? Boolean(vj.hit?.kind) : false;
+      envelope(state, goalOf(state, live, mainBusy, false, vj, k, burst), dt);
+      if (run.forced && !vj && dt === 0) state.amt = 1; // 0.46.0 3.2 hook: a still (no VJ, no time) shows a lens a debug word holds
       let accent = 0;
       if (events) for (const e of events) if (e.type === 'vj-accent') accent = Math.max(accent, e.amp ?? 0);
       const motion = run.mi;
@@ -775,7 +1123,22 @@ export function createLens() {
       run.age += dt;
       state.ph = run.age * 0.7 + run.a * 6.28;
       state.pulse = clamp(kick);
-      state.rot = run.dir * run.m.sp * 0.35 * (0.5 + run.b) + run.c * 6.28 + run.m.jr;
+      const fd = run.fd;
+      fd.ph = state.ph;
+      fd.kick = clamp(kick);
+      fd.bass = clamp(bass);
+      fd.mid = clamp(mid);
+      fd.energy = clamp(energy);
+      const kf = live ? k : 0;
+      const held = run.morphClock && live;
+      // a slot that is not drawn has no form that moves and none that counts as shown
+      if (state.on || state.amt > 0) {
+        if (held) holdForm(state.form, t, fd);
+        else stepForm(state.form, dt, fd, events, kf, run.formRnd, drawnForm(extras[0].state), drawnForm(extras[1].state));
+        if (state.form.on) noteForm(run, state.form);
+        easeAxes(state, dt, bpm);
+      }
+      state.rot = turnOf(state, run.m, run.b, run.c, run.dir);
       // the place: on the sphere for the ring and the sphere's own shape, else a drift that the
       // energy speeds and an accent hops
       if (ON_SPHERE.has(state.shapeName) && sphere) {
@@ -795,12 +1158,19 @@ export function createLens() {
       // the extra slots: the same motion, each its own
       for (const x of extras) {
         const st = x.state;
-        envelope(st, st.on && live, dt);
+        envelope(st, goalOf(st, live, mainBusy, accentBusy, vj, k, burst), dt);
         stepMotion(x.m, dt, motion);
         x.age += dt;
         st.ph = x.age * 0.7 + x.a * 6.28;
         st.pulse = clamp(kick);
-        st.rot = x.dir * x.m.sp * 0.35 * (0.5 + x.b) + x.c * 6.28 + x.m.jr;
+        fd.ph = st.ph;
+        if (st.on || st.amt > 0) {
+          if (held) holdForm(st.form, t, fd);
+          else stepForm(st.form, dt, fd, events, kf, x.formRnd, drawnForm(state), drawnForm(otherExtra(x).state));
+          if (st.form.on) noteForm(x, st.form);
+          easeAxes(st, dt, bpm);
+        }
+        st.rot = turnOf(st, x.m, x.b, x.c, x.dir);
         drift(st, x.m, x.a, x.b, x.dir);
         st.r = x.r * x.m.size;
       }

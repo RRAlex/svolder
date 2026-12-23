@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The scene's layer list: which layers draw, in which order, and the context they are built
-// with. A layer is a factory `(ctx) => { name, group, object, build(seed), update(frame),
+// with. A layer is a factory `(ctx) => { name, group, object, build(seed), update(frame), late()?,
 // dispose() }` (layers/*.js); this module makes the context (the vendored namespaces, the shared
 // shading `lib` and `sprites`, the capability bag, the uniform block, the audio buffers, the scene
 // and the camera), builds the layers in order under the scene, moves the camera and the uniforms
@@ -42,6 +42,7 @@ import { postLayer } from './layers/post.js';
 import { riverLayer } from './layers/river.js';
 import { skyLayer } from './layers/sky.js';
 import { flashLayer } from './layers/flash.js'; // 0.44.0 5.1 hook
+import { shaftsLayer } from './layers/shafts.js'; // 0.46.0 2.5 hook
 import { blurLayer } from './layers/whipblur.js'; // 0.44.0 5.6 hook
 import { veilLayer } from './layers/veil.js'; // 0.44.0 5.1 hook
 import { BACK_LAYER } from './tsl/post.js';
@@ -60,6 +61,7 @@ const FACTORIES = [
   ['whipblur', blurLayer], // 0.44.0 5.6 hook (the camera moves' blur pass)
   ['coverlens', coverLensLayer], // 0.44.0 1.5 hook
   ['atmosphere', atmosphereLayer], // 0.44.0 2.1 hook
+  ['shafts', shaftsLayer], // 0.46.0 2.5 hook (the air: writes the post composite's depth haze and draws the light shafts' pass)
   ['flash', flashLayer], // 0.44.0 5.1 hook (the flash patterns' pass)
   ['veil', veilLayer], // 0.44.0 5.1 hook (a pass over the post chain's picture, as the cover lens)
   ['post', postLayer],
@@ -249,7 +251,7 @@ export function createLayers(gpu, {
     update(frame) {
       lastFrame = frame; // 0.44.0 1.4 hook
       aimCamera(camera, frame.cam);
-      lib.setUniforms(ctx.u, frame.u, frame.palette ?? null);
+      lib.setUniforms(ctx.u, frame.u, frame.palette ?? null, frame.vj?.part === 'drop' ? 'drop' : frame.section); // 0.46.0 2.2 hook
       if (worlds.kind !== 'ground') {
         Object.assign(worldFrame, frame);
         worldFrame.camera = camera;
@@ -261,6 +263,7 @@ export function createLayers(gpu, {
       for (const layer of list) {
         if (!hidden.has(layer.name)) layer.update({ ...frame, camera, caps: gpu.caps });
       }
+      for (const layer of list) if (!hidden.has(layer.name)) layer.late?.(); // 0.46.0 4.3 hook (what reads another layer's update of this frame)
     },
 
     /** The canvas has a new size: the layers that read it (the post chain's size uniforms and its

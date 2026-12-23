@@ -512,8 +512,8 @@ export function createMomentStage(parts) {
     const ease = (k) => k.mul(k).mul(float(3).sub(k.mul(2)));
     const hash = (a, b, c) => lib.h13(vec3(float(a), float(b), float(c)));
 
-    // the held frame (the scene as it was captured), toned (at the exposure it was captured with) and
-    // encoded as the composite's `tone` and `encode` (tsl/post.js) do; it has no bloom
+    // the held frame (the scene as it was captured), shown as the composite shows a scene colour (`parts.display`: tone with
+    // the roll-off, encode, the S-curve and the grade, at the exposure it was captured with); it has no bloom
     heldBase = SS.texture(held[0].texture);
     const heldAt = (p) => {
       const node = heldBase.sample(p).level(0);
@@ -524,6 +524,7 @@ export function createMomentStage(parts) {
       x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0, 1,
     );
     const heldColour = (p) => {
+      if (parts.display) return parts.display(heldAt(SS.clamp(p, 0, 1)).rgb, params.heldExp);
       const c = SS.pow(aces(heldAt(SS.clamp(p, 0, 1)).rgb.mul(params.heldExp)), vec3(0.4545));
       return mix(c, c.mul(c).mul(float(3).sub(c.mul(2))), 0.3);
     };

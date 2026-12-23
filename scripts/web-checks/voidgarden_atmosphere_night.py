@@ -109,7 +109,9 @@ CASES = """(async (withShots, mode, kind) => {
   const out = { stats: {}, pulse: {}, extras: {}, pass: {}, still: {}, phone: {}, halo: {}, sheen: {}, look: {} };
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(W, H);
-  const layers = createLayers(gpu, { seed: 7 });
+  // the centre piece pinned: seed 7's section pick changes whenever the kinds' list does, and the landbars' halo (a piece as
+  // big as a hill) lights the far land, which the land cases below would read as the hook's
+  const layers = createLayers(gpu, { seed: 7, centre: 'monolith' });
   out.tier = gpu.tier;
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
@@ -227,7 +229,8 @@ CASES = """(async (withShots, mode, kind) => {
   const share = (d, y0) => { let n = 0, t = 0; for (let y = Math.floor(H * y0); y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; t++; if (fluor(d[i], d[i + 1], d[i + 2])) n++; } return n / t; };
   // the columns of the lower half with a run of at least 14 px that the hook lit: dark without it (luma under 30), 40 or more brighter
   // with it in some channel (the grade can only scale a dark pixel by a third, so a run like that is a light smeared down)
-  const addedStreaks = (on, off) => { let cols = 0; for (let x = 0; x < W; x++) { let run = 0, best = 0; for (let y = Math.floor(H * 0.5); y < H; y++) { const i = (y * W + x) * 4; const add = Math.max(on[i] - off[i], on[i + 1] - off[i + 1], on[i + 2] - off[i + 2]); if (luma(off, i) < 30 && add > 40) { run++; if (run > best) best = run; } else run = 0; } if (best >= 14) cols++; } return cols; };
+  // `cols` (optional) gathers the columns over several pictures: a column counts once, whichever picture lit it
+  const addedStreaks = (on, off, cols = new Uint8Array(W)) => { for (let x = 0; x < W; x++) { let run = 0, best = 0; for (let y = Math.floor(H * 0.5); y < H; y++) { const i = (y * W + x) * 4; const add = Math.max(on[i] - off[i], on[i + 1] - off[i + 1], on[i + 2] - off[i + 2]); if (luma(off, i) < 30 && add > 40) { run++; if (run > best) best = run; } else run = 0; } if (best >= 14) cols[x] = 1; } return cols.reduce((n, c) => n + c, 0); };
   // the correlation of the lower half's luma in two pictures (a flat picture has none with the land's)
   const corr = (a, b) => { let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0; for (let y = Math.floor(H * 0.5); y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; const p = luma(a, i), q = luma(b, i); n++; sa += p; sb += q; saa += p * p; sbb += q * q; sab += p * q; } const va = saa / n - (sa / n) ** 2, vb = sbb / n - (sb / n) ** 2; return va > 1e-6 && vb > 1e-6 ? (sab / n - (sa / n) * (sb / n)) / Math.sqrt(va * vb) : 0; };
   const offB = (o = {}) => frame({ budget: { grit: true, bloom2: true, q: 1, wfx: false }, ...o });
@@ -236,8 +239,36 @@ CASES = """(async (withShots, mode, kind) => {
   for (const world of ['ground', 'grid']) {
     const on = await shot('neonrain', { world });
     const off = await shot('neonrain', { world, f: offB });
+    // the streaks are the drops' smear (the lamps light their own ground): the picture against the same frame with the rain's mesh
+    // hidden, the world effects on in both, so the pair differs by the rain alone and not by the pinned slab's wear. The rain is
+    // light (few drops), so the columns are counted at five moments of the fall; each moment must show its own, and the
+    // union is the number
+    const hideRain = async (f) => {
+      atmo.force('neonrain'); layers.update(f({ dt: 0 })); layers.build(7, world);
+      for (let i = 0; i < 3; i++) layers.update(f());
+      layers.update(f({ dt: 0.02 }));
+      for (const o of layers.ctx.atmo.root.children) if (o.name === 'atmo:neonrain:rain') o.visible = false;
+      layers.draw(); layers.draw();
+      const g = grab(); await tick();
+      for (const o of layers.ctx.atmo.root.children) if (o.name === 'atmo:neonrain:rain') o.visible = true;
+      return g;
+    };
+    const cols = new Uint8Array(W);
+    const moments = [];
+    for (const tt of [3, 3.35, 3.7, 4.05, 4.4]) {
+      const at = (f) => (o = {}) => f({ ...o, t: tt, u: { ...(o.u || {}), time: tt, gt: tt } });
+      const onT = tt === 3 ? on : await shot('neonrain', { world, f: at(frame) });
+      const noRain = await hideRain(at(frame));
+      moments.push(addedStreaks(onT[1], noRain[1], cols));
+    }
+    const streaks = cols.reduce((n, c) => n + c, 0);
+    // the same count between the effects-on and effects-off pictures with the rain hidden in both (printed: what the old pair counted
+    // that is not the rain's, the pinned slab's wear and the lamps' hook)
+    const hiddenOn = await hideRain(frame);
+    const hiddenOff = await hideRain(offB);
+    const noRainCount = addedStreaks(hiddenOn[1], hiddenOff[1]);
     out.look.neon[world] = {
-      streaks: addedStreaks(on[1], off[1]), low: lumaRows(on[1], 0.5, 1) - lumaRows(off[1], 0.5, 1),
+      streaks, moments, noRainCount, low: lumaRows(on[1], 0.5, 1) - lumaRows(off[1], 0.5, 1),
     };
     const bl = await shot('blacklight', { world });
     const blOff = await shot('blacklight', { world, f: offB });
@@ -259,6 +290,8 @@ CASES = """(async (withShots, mode, kind) => {
       for (const z of [-25, -40, -55, -70]) bed += t.height(t.riverX(z), z);
       if (bed < deepest) { deepest = bed; riverSeed = sd; }
     }
+    // the river frame holds the slab to a tinted pane (its form is seeded): a ring or a ground of bars in the lower picture lifts the beat's pair unevenly; the halo case below is the seed-7 pick
+    layers.ctx.slabAsk = { form: 'pane', body: 'tinted' };
     layers.build(riverSeed, 'ground');
     const rz = (z) => layers.ctx.terrain.riverX(z);
     const T0 = layers.ctx.terrain;
@@ -272,6 +305,7 @@ CASES = """(async (withShots, mode, kind) => {
     out.look.black.river = { share: share(blR[1], 0.4), offShare: share(blROff[1], 0.4), restShare: share(restR[1], 0.4), beat: share(pulseR[1], 0.4), land: lumaRows(blR[1], 0.5, 1), restLand: lumaRows(restR[1], 0.5, 1), corr: corr(blR[1], restR[1]), landDiff: diffRows(blR[1], restR[1], 0.5, 1) };
     if (withShots) out.look.black.png = blR[0].toDataURL('image/png');
     // the halo: the same frame with the halo's mesh hidden; the luma in a box about the projected centre piece
+    layers.ctx.slabAsk = undefined;
     atmo.force('blacklight'); layers.update(haloF({ dt: 0 })); layers.build(7, 'ground');
     for (let i = 0; i < 3; i++) layers.update(haloF());
     layers.update(haloF({ dt: 0.02, events: [{ type: 'beat', beat: 1, bpm: 120 }] }));
@@ -352,9 +386,9 @@ def cases(b, cell):
     lk = got['look']
     hh = lk['halo']
     for world, nn in lk['neon'].items():
-        print(f'info [{cell}] neon over the {world}: lit columns {nn["streaks"]}; lower-half luma lift {nn["low"]:+.2f}')
-        check(f'[{cell}] neon_rain_smears_light_down: over the {world} the hook lights {nn["streaks"]} columns of the lower half with a run of dark ground (rest has no hook: none)',
-              streak_ok(nn['streaks']), nn)
+        print(f'info [{cell}] neon over the {world}: lit columns {nn["streaks"]} (per moment {nn["moments"]}; with the rain hidden in both pictures {nn["noRainCount"]}); lower-half luma lift {nn["low"]:+.2f}')
+        check(f'[{cell}] neon_rain_smears_light_down: over the {world} the rain lights {nn["streaks"]} columns of the lower half with a run of dark ground over five moments of the fall, each moment {nn["moments"]}',
+              streak_ok(nn['streaks']) and min(nn['moments']) >= 1, nn)
         check(f'[{cell}] neon_rain_has_a_wet_ground: over the {world} the lower half is {nn["low"]:+.2f} luma against the effects off',
               wet_ok(nn['low']), nn)
     for world, bb in lk['black'].items():

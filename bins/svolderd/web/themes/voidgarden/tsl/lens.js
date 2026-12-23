@@ -15,7 +15,7 @@
 // strips, drawn on its own after the lens.
 //
 //   createLensUniforms(T, S, atlas) the lens's uniforms (`atlas`: the marks layer's glyph atlas for the text style; its // 0.44.0 5.2 hook
-//                                  `glyph` field is tsl/lens-glyphs.js's): `{ style, shape, pure, r, c, rot, ph, pulse,
+//                                  `glyph` field is tsl/lens-type.js's): `{ style, shape, pure, r, c, rot, ph, pulse,
 //                                  seed }` (slot 1's, today's lens) and `slots`, the same fields as arrays of
 //                                  `LENS_SLOTS` (index 0 unused: slot 1 reads the scalars) with `amt` (each
 //                                  slot's strength) and `more` (the largest of slots 2 and 3, 0 at rest)
@@ -28,18 +28,20 @@
 //                                  unless the VJ's stages warp it); `parts` are the composite's own
 //                                  helpers (see there)
 
-import { IKEDA_PURE_ALPHA, STRIPS_ALPHA } from '../layers/lens.js';
+import { IKEDA_PURE_ALPHA } from '../layers/lens.js';
 import { STYLES } from '../layers/lens.js'; // 0.44.0 5.3 hook
 import { LOOKS } from '../layers/lens-looks.js'; // 0.44.0 5.3 hook
 import { createLooks, createLooksUniforms } from './lens-looks.js'; // 0.44.0 5.3 hook
-import { createGlyphUniforms, glyphsStyle } from './lens-glyphs.js'; // 0.44.0 5.2 hook
+import { createGlyphUniforms, typeStyle } from './lens-type.js'; // 0.46.0 3.2 hook
+import { asciiStyle } from './lens-ascii.js'; // 0.46.0 3.2 hook
+import { bandsSd, createBandsUniforms, createStrips } from './bands.js'; // 0.46.0 3.4 hook
+import {
+  FORM_VEC4, GLASS_ON, createFormUniforms, formReader, outlineNode,
+} from './lens-forms.js';
 
 /** Whether the picture's y is down (screenUV starts at the top on this renderer): the lens works
  * with y up, as the layer's numbers do. */
 const FLIP_Y = true;
-
-/** The accent's strips: the width, in screen heights, of the side strips of the old barcode. */
-const STRIP_W = 0.058;
 
 /** The lenses at once, at most. Slot 1 is the one lens the director has always run; slots 2 and 3 read their
  * own uniform arrays and draw only while their strength is above 0 (the Ikeda is never pure in them, so the
@@ -59,6 +61,8 @@ export function createLensUniforms(T, S, atlas = null) { // 0.44.0 5.2 hook
     more: uniform(0),
     looks: createLooksUniforms(S), // 0.44.0 5.3 hook
     glyph: createGlyphUniforms(T, S, atlas), // 0.44.0 5.2 hook
+    form: createFormUniforms(T, S, LENS_SLOTS),
+    bands: createBandsUniforms(T, S), // 0.46.0 3.4 hook
     style: uniform(1),
     shape: uniform(8),
     pure: uniform(0),
@@ -99,13 +103,23 @@ export function createLens(parts) {
     const ch = px.mul(float(6).add(floor(lib.h11(col.mul(0.37).add(7.3)).mul(24))));
     const y = sp.y.add(dir.mul(t).mul(hh.mul(900).add(120)).mul(px));
     const cell = floor(y.div(ch));
-    const bar = step(0.5, lib.h11(col.mul(0.613).add(cell.mul(0.31)).add(sdv.mul(7))));
+    // the columns scroll by fractions of a pixel: a bar's top and bottom edges are filtered one device pixel wide, each pixel
+    // taking its neighbour cell's bar by the share of it that edge covers; the 0.7 and 0.55 edges of a bit are filtered the
+    // same way, and the columns' and bands' own edges lie on whole pixels while `px` is a whole number
+    const barOf = (c) => step(0.5, lib.h11(col.mul(0.613).add(c.mul(0.31)).add(sdv.mul(7))));
+    const rowPx = y.sub(cell.mul(ch));
+    const topPx = ch.sub(rowPx);
+    const bar = barOf(cell)
+      .add(barOf(cell.sub(1)).sub(barOf(cell)).mul(clamp(float(0.5).sub(rowPx), 0, 0.5)))
+      .add(barOf(cell.add(1)).sub(barOf(cell)).mul(clamp(float(0.5).sub(topPx), 0, 0.5)));
     const band = floor(sp.y.div(px.mul(26)));
     const isData = step(lib.h11(band.mul(0.91).add(sdv.mul(5))), 0.34);
     const bw = px.mul(4);
-    const bit = step(0.5, lib.h13(vec3(floor(sp.x.div(bw)), band, floor(u.gt.mul(45)))))
-      .mul(step(fract(sp.x.div(bw)), 0.7))
-      .mul(step(fract(sp.y.div(px.mul(26))), 0.55));
+    const bx = sp.x.div(bw);
+    const by = sp.y.div(px.mul(26));
+    const bit = step(0.5, lib.h13(vec3(floor(bx), band, floor(u.gt.mul(45)))))
+      .mul(float(1).sub(clamp(fract(bx).sub(0.7).mul(bw).add(0.5), 0, 1)))
+      .mul(float(1).sub(clamp(fract(by).sub(0.55).mul(px.mul(26)).add(0.5), 0, 1)));
     return mix(bar, bit, isData);
   }
 
@@ -115,6 +129,8 @@ export function createLens(parts) {
    * a style's number, makes it a compile-time constant: only that style's code is written, with no branch.
    */
   function apply(toned, amount, suv = screenUV, slot = null, style0 = null) {
+    // the picture the styles read (`picture`): the lens's own copy, folded by the cover's glass kaleidoscope while it shows
+    const picture = toned.toVar();
     // slot 1 reads the scalars; the loop's other slots their arrays (a slot's Ikeda is never pure)
     const fixedSlot = typeof slot === 'number';
     const arr = (scalar, a) => {
@@ -156,6 +172,14 @@ export function createLens(parts) {
     const toUV = (dx, dy) => vec2(cUV.x.add(dx.div(asp)), cUV.y.add(dy.mul(sgn)));
     const sp = suv.mul(res);
 
+    // the outline's two ends and the morph between them, and the kaleidoscope's axes, of this slot
+    const F = L.form;
+    const formAt = formReader(S, F, slot);
+    const outlineAt = (base) => (k) => formAt(base + k);
+    const morph = formAt(2 * FORM_VEC4).x;
+    const axes = formAt(2 * FORM_VEC4).y;
+    const fold = formAt(2 * FORM_VEC4).z;
+
     // the shapes' signed distances (negative inside)
     const sd = float(1).toVar();
     const dl = length(d);
@@ -194,33 +218,58 @@ export function createLens(parts) {
     If(shape.equal(4), () => {
       sd.assign(abs(q.y).sub(r.mul(0.45)));
     });
-    If(shape.equal(5), () => {
+    // the forms (the blob, the flower, the ink, the drop, the shards, the smoke, the star): one outline, two ends mixed
+    const soft = float(0).toVar();
+    If(shape.equal(5).or(shape.equal(10)).or(shape.greaterThan(13.5)), () => {
       const a = S.atan(q.y, q.x);
-      sd.assign(length(q).sub(r.mul(float(1)
-        .add(sin(a.mul(5).add(P.ph)).mul(0.18))
-        .add(sin(a.mul(3).sub(P.ph.mul(1.7))).mul(0.1)))));
+      // the second outline only while a morph runs
+      const out = outlineNode(S, a, outlineAt(0)).toVar();
+      soft.assign(outlineAt(0)(3).y);
+      If(morph.greaterThan(0.0005), () => {
+        out.assign(mix(out, outlineNode(S, a, outlineAt(FORM_VEC4)), morph));
+        soft.assign(mix(soft, outlineAt(FORM_VEC4)(3).y, morph));
+      });
+      sd.assign(length(q).sub(r.mul(out)));
     });
     If(shape.equal(7), () => {
-      sd.assign(min(suv.x, float(1).sub(suv.x)).mul(asp).sub(r));
+      sd.assign(bandsSd(S, suv, asp, L.bands.lens, slot === null ? 0 : slot)); // 0.46.0 3.4 hook
     });
     If(shape.equal(8), () => {
       sd.assign(-1);
     });
     If(shape.equal(9), () => {
-      // the spiral: `spiralOf(sd)`'s arms, direction, twist, width and spin (the same arithmetic)
+      // the spiral: `shapeSdf`'s arms, turn and hub (layers/lens.js, the same arithmetic)
       const pitch = r.mul(0.9);
       const arms = float(1).add(floor(P.seed.mul(6)));
       const dir = float(1).sub(step(0.5, fract(P.seed.mul(7.31))).mul(2));
-      const tw = float(0.7).add(fract(P.seed.mul(13.7)).mul(0.8));
-      const sw = float(0.14).add(fract(P.seed.mul(29.1)).mul(0.2));
-      const spin = float(0.5).add(fract(P.seed.mul(53.3)).mul(1.5));
-      const f = fract(dl.mul(tw).div(pitch).sub(dir.mul(arms).mul(S.atan(q.y, q.x)).div(TAU))
-        .sub(dir.mul(spin).mul(P.ph).mul(0.1)));
-      sd.assign(max(abs(f.sub(0.5)).sub(sw).mul(pitch), dl.sub(r.mul(2.2))));
-    });
-    If(shape.equal(10), () => {
-      // the star: five points
-      sd.assign(dl.sub(r.mul(float(0.5).add(abs(cos(S.atan(q.y, q.x).mul(2.5))).mul(0.6)))));
+      const tw = float(0.8).add(fract(P.seed.mul(13.7)).mul(0.5));
+      const sw = float(0.11).add(fract(P.seed.mul(29.1)).mul(0.13));
+      const speed = float(0.42).add(fract(P.seed.mul(53.3)).mul(0.12));
+      const om = float(Math.PI).div(float(3.8).add(fract(P.seed.mul(97.1)).mul(0.8)));
+      const psi = fract(P.seed.mul(71.9)).mul(TAU);
+      const lag = tw.div(speed);
+      const x = P.ph.sub(lag.mul(dl).div(pitch));
+      const a1 = om.mul(x);
+      const a2 = a1.mul(1.7).add(psi);
+      const amp = dir.mul(speed).div(1.15);
+      const turned = amp.negate().mul(cos(a1).div(om).add(cos(a2).mul(0.15).div(om.mul(1.7))));
+      const rate = amp.mul(sin(a1).add(sin(a2).mul(0.15)));
+      const f = fract(arms.mul(S.atan(q.y, q.x)).div(TAU).sub(turned));
+      const reach = max(dl, 1e-4);
+      const per = lag.div(pitch);
+      const out = rate.mul(per);
+      const round = arms.div(reach.mul(TAU));
+      const wide = sw.mul(pitch).div(tw);
+      const drate = amp.mul(om).mul(cos(a1).add(cos(a2).mul(0.15 * 1.7)));
+      const ddrate = amp.negate().mul(om).mul(om).mul(sin(a1).add(sin(a2).mul(0.15 * 1.7 * 1.7)));
+      const over = wide.mul(per).mul(0.8);
+      const grad = length(vec3(out, drate.mul(over).mul(per), round)).toVar();
+      const thin = step(wide.mul(grad), sw);
+      const dgrad = rate.add(ddrate.mul(over).mul(over)).negate().mul(drate).mul(per.mul(per).mul(per))
+        .sub(round.mul(round).div(reach)).div(grad);
+      const radial = out.mul(step(0.5, f).mul(2).sub(1)).sub(thin.mul(wide).mul(dgrad));
+      const arm = abs(f.sub(0.5)).sub(min(sw, wide.mul(grad))).div(length(vec2(radial, round)));
+      sd.assign(max(min(arm, dl.sub(r.mul(arms).mul(0.04))), dl.sub(r.mul(2.2))));
     });
     If(shape.equal(11), () => {
       // diagonal bars across the lens's reach
@@ -237,23 +286,52 @@ export function createLens(parts) {
       // the letterbox: bars along the top and the bottom of the picture
       sd.assign(min(yy, float(1).sub(yy)).sub(r.mul(1.4)));
     });
-    const mask = float(1).sub(smoothstep(aa.negate(), aa, sd));
+    // a soft form (the smoke, the ink) has an edge wider than a pixel
+    const reach = max(aa, soft);
+    const mask = float(1).sub(smoothstep(reach.negate(), reach, sd));
 
     // the picture as the chain shows it (the bloom with it), at another point
     // (a point outside the picture is mirrored back in, so no edge streaks into the corners)
     const wrap = (p) => float(1).sub(abs(mod(p, 2).sub(1)));
+    // the cover's glass kaleidoscope (slot 1: `w` of the mix vec4 is GLASS_ON plus the turn, `axes` and `fold` its wedges' count and
+    // share): this pixel is folded once into the cover's turning wedges about the lens's centre, mirrored the way tsl/cover-lens.js
+    // folds the cover (so the scene and the cover's pieces lie in the same wedges), and every read of the picture below is moved
+    // by the same shift; with no glass the shift is 0
+    const glassW = formAt(2 * FORM_VEC4).w;
+    const glassOn = step(GLASS_ON - 0.5, glassW);
+    const glassTurn = glassW.sub(GLASS_ON);
+    const glassSec = float(TAU).div(max(axes, 1));
+    // the shift of the read at the point `p` (a point of the picture, as `suv` is)
+    const glassAt = (p) => {
+      const shift = vec2(0, 0).toVar();
+      If(glassOn.greaterThan(0.5), () => {
+        const gx = p.x.sub(cUV.x).mul(asp);
+        const gy = p.y.sub(cUV.y).mul(sgn);
+        const ga = abs(mod(S.atan(gy, gx).add(glassTurn), glassSec).sub(glassSec.mul(0.5))).sub(glassTurn);
+        const gr = length(vec2(gx, gy));
+        shift.assign(vec2(cUV.x.add(cos(ga).mul(gr).div(asp)), cUV.y.add(sin(ga).mul(gr).mul(sgn))).sub(p).mul(fold));
+      });
+      return shift;
+    };
+    const glassShift = glassAt(suv);
     const tcb = (p0) => {
-      const p = vec2(wrap(p0.x), wrap(p0.y));
+      const p = vec2(wrap(p0.x.add(glassShift.x)), wrap(p0.y.add(glassShift.y)));
       return encode(tone(at(sceneTex, p).rgb.add(at(bloomTex, p).rgb.mul(st.bloom))));
     };
-    const lc = toned.toVar();
+    // the last picture (raw, with no bloom) at a point, moved by the same shift
+    const prevAt = (p) => encode(tone(at(prevTex, vec2(wrap(p.x.add(glassShift.x)), wrap(p.y.add(glassShift.y)))).rgb));
+    // the folded picture inside the shape, eased in with the fold's share
+    If(glassOn.greaterThan(0.5).and(sd.lessThan(reach)), () => {
+      picture.assign(mix(toned, tcb(suv), smoothstep(0, 0.15, fold)));
+    });
+    const lc = picture.toVar();
     const sa = float(1).toVar();
     const light = mix(u.colA, white, 0.55);
     const ink = u.colB.mul(0.06);
     const t = u.time;
 
     // the styles run only inside the shape
-    If(sd.lessThan(aa), () => {
+    If(sd.lessThan(reach), () => {
     // the Ikeda inside: the field, tinted with the land through it, or pure black and white
     styleIf(0, () => {
       const v = ikedaField(sdv, sp);
@@ -262,14 +340,14 @@ export function createLens(parts) {
         lc.assign(vec3(v));
         sa.assign(IKEDA_PURE_ALPHA);
       }).Else(() => {
-        lc.assign(mix(toned.mul(0.4), mix(toned, light.mul(pulse), 0.8), v));
+        lc.assign(mix(picture.mul(0.4), mix(picture, light.mul(pulse), 0.8), v));
         sa.assign(0.88);
       });
     });
 
     // thermal: the lightness through a heat ramp, tinted a little to the palette
     styleIf(1, () => {
-      const l = clamp(lum(toned).mul(1.25), 0, 1);
+      const l = clamp(lum(picture).mul(1.25), 0, 1);
       const s0 = vec3(0.02, 0, 0.12);
       const s1 = vec3(0.5, 0.05, 0.55);
       const s2 = vec3(0.95, 0.25, 0.1);
@@ -286,24 +364,26 @@ export function createLens(parts) {
     // the 1-bit dither: ink and paper from the palette
     styleIf(2, () => {
       const paper = mix(u.colA, white, 0.7);
-      lc.assign(mix(ink, paper, step(bayer4(sp.div(px.mul(2))), lum(toned).mul(1.15).add(0.03))));
+      lc.assign(mix(ink, paper, step(bayer4(sp.div(px.mul(2))), lum(picture).mul(1.15).add(0.03))));
     });
 
-    // glyphs: the text lens (tsl/lens-glyphs.js) // 0.44.0 5.2 hook
-    styleIf(3, () => { // 0.44.0 5.2 hook
-      glyphsStyle({ // 0.44.0 5.2 hook
-        S, lib, u, G: L.glyph, seed: sdv, sp, res, px, sceneTex, at, lum, toned, lc, sa, ink, white, wrap, // 0.44.0 5.2 hook
-      }); // 0.44.0 5.2 hook
-    }); // 0.44.0 5.2 hook
+    // type: the track's words set large (tsl/lens-type.js) // 0.46.0 3.2 hook
+    styleIf(3, () => { // 0.46.0 3.2 hook
+      typeStyle({ // 0.46.0 3.2 hook
+        S, lib, u, G: L.glyph, sp, res, toned: picture, lc, sa, ink, white, // 0.46.0 3.2 hook
+      }); // 0.46.0 3.2 hook
+    }); // 0.46.0 3.2 hook
 
     // the kaleidoscope: the picture folded into the sectors of a wheel
     styleIf(4, () => {
-      const n = floor(float(5).add(P.seed.mul(4)));
+      const n = axes;
       const sec = float(TAU).div(n);
       const a = S.atan(q.y, q.x);
       const a2 = abs(mod(a, sec).sub(sec.mul(0.5))).add(P.ph.mul(0.15));
       const rad = length(q);
-      lc.assign(tcb(toUV(rad.mul(cos(a2)), rad.mul(sin(a2)))));
+      // the fold eases in and out when the axes change (a = the picture unfolded)
+      const a3 = mix(a, a2, fold);
+      lc.assign(tcb(toUV(rad.mul(cos(a3)), rad.mul(sin(a3)))));
     });
 
     // the mirror: one side of a line laid over the other
@@ -321,7 +401,7 @@ export function createLens(parts) {
         .mul(float(0.012).add(P.pulse.mul(0.02)));
       lc.assign(vec3(
         tcb(suv.add(off)).r,
-        toned.g,
+        picture.g,
         tcb(suv.sub(off)).b,
       ));
     });
@@ -348,8 +428,8 @@ export function createLens(parts) {
       const cx = floor(sp.x.div(px.mul(3)));
       const act = step(0.45, lib.h11(cx.mul(0.37).add(P.seed.mul(9))));
       const reach = float(0.2).mul(lib.h11(cx.add(P.seed)).mul(0.6).add(0.4)).mul(float(0.5).add(P.pulse));
-      const best = toned.toVar();
-      const bestL = lum(toned).toVar();
+      const best = picture.toVar();
+      const bestL = lum(picture).toVar();
       Loop(10, ({ i }) => {
         const f = float(i).add(1).div(10);
         const s = tcb(vec2(suv.x, suv.y.add(f.mul(reach).mul(sgn))));
@@ -359,7 +439,7 @@ export function createLens(parts) {
           best.assign(s.mul(float(1).sub(f.mul(0.35))));
         });
       });
-      lc.assign(mix(toned, best, act.mul(smoothstep(0.05, 0.25, bestL))));
+      lc.assign(mix(picture, best, act.mul(smoothstep(0.05, 0.25, bestL))));
     });
 
     // the slit-scan: rows slide sideways and stretch about the lens's centre, with the last picture
@@ -372,24 +452,24 @@ export function createLens(parts) {
         suv.y,
       );
       const now = tcb(p);
-      const old = encode(tone(at(prevTex, vec2(wrap(p.x), wrap(p.y))).rgb));
+      const old = prevAt(p);
       lc.assign(mix(now, old, 0.4));
     });
 
     // posterize: a few flat levels per channel, a little more saturated
     styleIf(10, () => {
-      const q4 = floor(toned.mul(3.5).add(0.5)).div(3.5);
+      const q4 = floor(picture.mul(3.5).add(0.5)).div(3.5);
       lc.assign(mix(vec3(lum(q4)), q4, 1.3));
     });
 
     // toon outlines: flat levels and an ink line along every edge
     styleIf(11, () => {
       const e = vec2(px.mul(1.5).div(res.x), px.mul(1.5).div(res.y));
-      const ll = (p) => sqrt(lum(at(sceneTex, p).rgb));
+      const ll = (p) => sqrt(lum(at(sceneTex, p.add(glassShift)).rgb));
       const gx = ll(suv.add(vec2(e.x, 0))).sub(ll(suv.sub(vec2(e.x, 0))));
       const gy = ll(suv.add(vec2(0, e.y))).sub(ll(suv.sub(vec2(0, e.y))));
       const line = smoothstep(0.12, 0.3, abs(gx).add(abs(gy)).mul(1.5));
-      lc.assign(mix(floor(toned.mul(4).add(0.5)).div(4), vec3(0.02, 0.02, 0.03), line));
+      lc.assign(mix(floor(picture.mul(4).add(0.5)).div(4), vec3(0.02, 0.02, 0.03), line));
     });
 
     // halftone: dots of the palette's light on a turned grid, sized by the picture's light
@@ -406,7 +486,7 @@ export function createLens(parts) {
       const l = lum(tcb(centre));
       const rad = sqrt(clamp(l, 0, 1)).mul(0.78);
       const dot0 = float(1).sub(smoothstep(rad.sub(0.1), rad.add(0.1), length(loc)));
-      lc.assign(mix(toned.mul(0.06).add(ink), mix(u.colA, white, 0.3), dot0));
+      lc.assign(mix(picture.mul(0.06).add(ink), mix(u.colA, white, 0.3), dot0));
       sa.assign(0.96);
     });
 
@@ -453,9 +533,9 @@ export function createLens(parts) {
     // feedback trails: the last picture dragged toward the lens's centre, streaking what is bright
     styleIf(15, () => {
       const toward = suv.sub(cUV).mul(float(0.035).add(P.pulse.mul(0.02)));
-      const old1 = encode(tone(at(prevTex, vec2(wrap(suv.x.sub(toward.x)), wrap(suv.y.sub(toward.y)))).rgb));
-      const old2 = encode(tone(at(prevTex, vec2(wrap(suv.x.sub(toward.x.mul(2.4))), wrap(suv.y.sub(toward.y.mul(2.4))))).rgb));
-      lc.assign(max(toned, max(old1.mul(0.92), old2.mul(0.8))).add(light.mul(0.03)));
+      const old1 = prevAt(suv.sub(toward));
+      const old2 = prevAt(suv.sub(toward.mul(2.4)));
+      lc.assign(max(picture, max(old1.mul(0.92), old2.mul(0.8))).add(light.mul(0.03)));
     });
 
     // liquid warp: the picture sways like water
@@ -476,23 +556,12 @@ export function createLens(parts) {
       lc.assign(tcb(vec2(suv.x, sy.add(off.mul(sgn)))));
     });
 
-    // rain: columns of marks falling over a dimmed picture, bright at the head
-    styleIf(18, () => {
-      const cs = vec2(px.mul(9), px.mul(16));
-      const cell = floor(sp.div(cs));
-      const g = fract(sp.div(cs));
-      const fall = lib.h11(cell.x.mul(0.7).add(P.seed.mul(5))).mul(5).add(3);
-      const head = mod(t.mul(fall).add(lib.h11(cell.x.mul(1.3).add(2)).mul(40)), 34);
-      const delta = mod(head.sub(cell.y), 34);
-      const tl = max(float(1).sub(delta.div(16)), 0);
-      const trail = tl.mul(sqrt(tl)).mul(step(delta, 16));
-      const mk = step(0.5, lib.h13(vec3(floor(g.mul(vec2(3, 5))), cell.x.add(cell.y.mul(31)).add(floor(t.mul(3).add(cell.x))))))
-        .mul(step(abs(g.x.sub(0.5)), 0.38)).mul(step(abs(g.y.sub(0.5)), 0.4));
-      const tip = step(delta, 1);
-      const fg = mix(u.colA, white, 0.35).mul(1.4);
-      lc.assign(toned.mul(0.22).add(fg.mul(trail.mul(mk))).add(white.mul(tip.mul(mk))));
-      sa.assign(0.96);
-    });
+    // ascii: the scene as a grid of atlas characters (tsl/lens-ascii.js) // 0.46.0 3.2 hook
+    styleIf(18, () => { // 0.46.0 3.2 hook
+      asciiStyle({ // 0.46.0 3.2 hook
+        S, lib, u, G: L.glyph, P, seed: sdv, sp, res, px, tcb, lc, sa, // 0.46.0 3.2 hook
+      }); // 0.46.0 3.2 hook
+    }); // 0.46.0 3.2 hook
 
     // scanline tear: bands of rows slide sideways in bursts, their colours parting
     styleIf(19, () => {
@@ -532,29 +601,31 @@ export function createLens(parts) {
         }
       }
       const edge = float(1).sub(smoothstep(0.02, 0.09, second.sub(best)));
-      const src = tcb(toUV(cenB.x.mul(0.09), cenB.y.mul(0.09)));
+      // a cell reads one point: its centre under the glass's shift there (not this pixel's, which `tcb` adds)
+      const cell = toUV(cenB.x.mul(0.09), cenB.y.mul(0.09));
+      const src = tcb(cell.add(glassAt(cell)).sub(glassShift));
       lc.assign(src.mul(float(1).sub(edge.mul(0.55))).add(light.mul(edge.mul(0.14))));
     });
 
     // neon edge: the picture's outlines glowing in the palette's two colours over a dark ground
     styleIf(21, () => {
       const e = vec2(px.mul(2).div(res.x), px.mul(2).div(res.y));
-      const ll = (p) => sqrt(lum(at(sceneTex, p).rgb));
+      const ll = (p) => sqrt(lum(at(sceneTex, p.add(glassShift)).rgb));
       const gx = ll(suv.add(vec2(e.x, 0))).sub(ll(suv.sub(vec2(e.x, 0))));
       const gy = ll(suv.add(vec2(0, e.y))).sub(ll(suv.sub(vec2(0, e.y))));
       const edge = clamp(abs(gx).add(abs(gy)).mul(float(3.2).add(P.pulse.mul(1.5))), 0, 1);
       const glow = mix(u.colA, u.colB, sin(yy.mul(6).add(t)).mul(0.5).add(0.5)).mul(2.2).add(0.1);
-      lc.assign(toned.mul(0.12).add(glow.mul(edge)));
+      lc.assign(picture.mul(0.12).add(glow.mul(edge)));
       sa.assign(0.95);
     });
 
     // infrared: the channels crossed so greens turn pale, the brights bloom white
     styleIf(22, () => {
-      const l = lum(toned);
+      const l = lum(picture);
       const ir = vec3(
-        toned.g.mul(1.1).add(toned.r.mul(0.2)),
-        toned.g.mul(0.55).add(toned.r.mul(0.35)).add(toned.b.mul(0.1)),
-        toned.r.mul(0.6).add(toned.b.mul(0.5)),
+        picture.g.mul(1.1).add(picture.r.mul(0.2)),
+        picture.g.mul(0.55).add(picture.r.mul(0.35)).add(picture.b.mul(0.1)),
+        picture.r.mul(0.6).add(picture.b.mul(0.5)),
       );
       lc.assign(mix(ir, vec3(l), 0.35).add(white.mul(smoothstep(0.7, 1, l).mul(0.25))));
     });
@@ -576,14 +647,16 @@ export function createLens(parts) {
       const e1 = tcb(toUV(d.x.add(o.x), d.y.add(o.y)));
       const e2 = tcb(toUV(d.x.add(o.x.mul(2)), d.y.add(o.y.mul(2))));
       const e3 = tcb(toUV(d.x.add(o.x.mul(3)), d.y.add(o.y.mul(3))));
-      lc.assign(max(toned, max(e1.mul(0.75), max(e2.mul(0.55), e3.mul(0.38)))));
+      lc.assign(max(picture, max(e1.mul(0.75), max(e2.mul(0.55), e3.mul(0.38)))));
     });
 
     // mosaic: square tiles of the picture's colour with a thin grout
     styleIf(25, () => {
       const cz = px.mul(14);
       const cid = floor(sp.div(cz));
-      const src = tcb(cid.add(0.5).mul(cz).div(res));
+      // a tile reads one point, as a voronoi cell does
+      const tile = cid.add(0.5).mul(cz).div(res);
+      const src = tcb(tile.add(glassAt(tile)).sub(glassShift));
       const g = fract(sp.div(cz));
       const grout = step(0.07, g.x).mul(step(0.07, g.y));
       lc.assign(src.mul(mix(float(0.5), float(1), grout)));
@@ -599,14 +672,14 @@ export function createLens(parts) {
     // emboss: the picture as a relief, lit from a corner, in the palette's light
     styleIf(27, () => {
       const e = vec2(px.mul(1.5).div(res.x), px.mul(1.5).div(res.y));
-      const rel = lum(at(sceneTex, suv.add(e)).rgb).sub(lum(at(sceneTex, suv.sub(e)).rgb));
+      const rel = lum(at(sceneTex, suv.add(glassShift).add(e)).rgb).sub(lum(at(sceneTex, suv.add(glassShift).sub(e)).rgb));
       const v = clamp(rel.mul(6).add(0.5), 0, 1);
-      lc.assign(mix(toned.mul(0.25), vec3(v).mul(mix(white, u.colA.mul(1.4), 0.35)), 0.85));
+      lc.assign(mix(picture.mul(0.25), vec3(v).mul(mix(white, u.colA.mul(1.4), 0.35)), 0.85));
     });
 
     // duotone: the picture in two inks, the palette's dark and light
     styleIf(28, () => {
-      const l = smoothstep(0.1, 0.9, lum(toned).mul(1.2));
+      const l = smoothstep(0.1, 0.9, lum(picture).mul(1.2));
       lc.assign(mix(u.colB.mul(0.15), mix(u.colA, white, 0.5), l));
     });
 
@@ -619,29 +692,22 @@ export function createLens(parts) {
     });
 
     // the look lenses (tsl/lens-looks.js): colour split, datamosh, VHS and prism
-    const lookFrame = { toned, lc, suv, sp, P, sdv, asp, sgn, yy, d, dl, tcb, wrap }; // 0.44.0 5.3 hook
+    const lookFrame = { toned: picture, lc, suv, sp, P, sdv, asp, sgn, yy, d, dl, tcb, wrap, glassShift }; // 0.44.0 5.3 hook
     for (const name of LOOKS) styleIf(STYLES.indexOf(name), () => looks[name](lookFrame)); // 0.44.0 5.3 hook
 
     });
 
     // a thin rim in the palette's light shows the shape (not for the Ikeda, the strips, or all)
-    const rimOn = select(style.equal(0).or(shape.equal(7)).or(shape.equal(8)).or(shape.greaterThan(10.5)), float(0), float(1));
+    // (nor for a soft form: a cloud's edge has no line)
+    const rimOn = select(style.equal(0).or(shape.equal(7)).or(shape.equal(8)).or(shape.greaterThan(10.5).and(shape.lessThan(13.5))), float(0), float(1))
+      .mul(float(1).sub(smoothstep(0.02, 0.04, soft)));
     const rim = float(1).sub(smoothstep(aa.mul(1.5), aa.mul(3.5), abs(sd))).mul(rimOn);
     const k = mask.mul(amount).mul(sa);
     toned.assign(mix(toned, lc, k));
     toned.addAssign(light.mul(rim.mul(amount).mul(0.22)));
   }
 
-  /** The strips accent (the old barcode): the Ikeda field, pure black and white, at the two sides,
-   * drawn on its own after the lens, so a lens and an accent play together. */
-  function strips(toned, amount, suv = screenUV) {
-    const asp = res.x.div(res.y);
-    const aa = float(1.5).div(res.y);
-    const sd = min(suv.x, float(1).sub(suv.x)).mul(asp).sub(STRIP_W);
-    const mask = float(1).sub(smoothstep(aa.negate(), aa, sd));
-    const v = ikedaField(barSeed, suv.mul(res));
-    toned.assign(mix(toned, vec3(v), mask.mul(amount.min(1)).mul(STRIPS_ALPHA)));
-  }
+  const strips = createStrips({ S, res, ikeda: ikedaField, barSeed, U: L.bands }); // 0.46.0 3.4 hook
 
   return { apply, strips };
 }

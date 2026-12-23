@@ -382,4 +382,46 @@ await ok('a_throw_between_the_hold_and_the_mount_still_releases_the_stream', asy
   assert.ok(r.opened.length > before, 'a want change after the throw still reopens the stream');
 });
 
+/** The frame's menu button in the rig's page: `focused` counts the calls, with the mounts done by then. */
+function fxButton(r) {
+  const button = { focused: [], focus() { button.focused.push(r.log.mounted.length); } };
+  r.doc.getElementById = (id) => (id === 'fx-button' ? button : null);
+  return button;
+}
+
+await ok('again_mounts_the_theme_on_show_anew_and_gives_the_menu_button_the_focus_after_it', async () => {
+  const r = rig({ first: 'paper' });
+  const button = fxButton(r);
+  await r.switcher.start('paper');
+  await r.switcher.again();
+  assert.deepEqual(r.log.mounted, ['paper', 'paper']);
+  assert.deepEqual(r.log.unmounted, ['paper']);
+  assert.deepEqual(button.focused, [2], 'once, after the new mount');
+});
+
+await ok('a_second_again_or_a_pick_while_one_goes_is_dropped_and_a_pick_after_it_works', async () => {
+  const r = rig({ first: 'paper' });
+  fxButton(r);
+  await r.switcher.start('paper');
+  await Promise.all([r.switcher.again(), r.switcher.again(), r.switcher.to('ember')]);
+  assert.deepEqual(r.log.mounted, ['paper', 'paper']);
+  await r.switcher.to('ember');
+  assert.equal(r.switcher.current().id, 'ember');
+});
+
+await ok('a_remount_that_throws_falls_back_to_ember_and_keeps_it_with_the_focus_on_the_button', async () => {
+  let mounts = 0;
+  const r = rig({
+    first: 'paper',
+    mounts: { paper: () => { if (++mounts > 1) throw new Error('x'); return { unmount() {} }; } },
+  });
+  const button = fxButton(r);
+  await r.switcher.start('paper');
+  await r.switcher.again();
+  assert.equal(r.switcher.current().id, 'ember');
+  assert.match(r.doc.cookie, /svolder_theme=ember/);
+  assert.equal(r.toasts.length, 1, 'told once');
+  assert.equal(button.focused.length, 1);
+});
+
 console.log(`${n} switch checks passed`);

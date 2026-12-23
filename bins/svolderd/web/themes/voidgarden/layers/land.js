@@ -11,6 +11,7 @@
 //   createTerrain(seed)    -> the mirror: `{ params, entry(m), refAt(z, m?), blendAt(z),
 //                          height(x, z, oct = 5), heightWith(ref, x, z, oct), riverX(z),
 //                          riverS(z) }`
+//   RIPPLE, rippleBand     the kick's light band: its numbers and the JS mirror of its strength
 //   SEGMENT, WATER_LEVEL   the distance between two worlds along z, the water's height (0)
 //   ARCHETYPES, LANDS      the world tables (the flora and water tables: flora-kinds.js, water-kinds.js)
 //   terrainNodes(ctx)      the same function in TSL (`riverX`, `riverS`, `height(oct)`) and its
@@ -25,12 +26,42 @@ import { CLASSIC, LAND_ROWS, NEW_SHARE } from './flora-kinds.js';
 import { createLandCache } from './land-cache.js';
 import { CELL_CLEAR, cellNodes, cellShapes } from './land-types.js'; // 0.43.0 2.2b hook
 import {
-  ARCH_WORDS, FORM_WORDS, LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedArch, askedLand, askedGround, createMorph, createWall,
+  ARCH_WORDS, FORM_WORDS, LAND_WORDS, MORPH_AMOUNT, MORPH_Q, askedArch, askedLand, askedGround, askedRipple, createMorph, createWall,
 } from './land-morph.js';
 import { shading } from './sky.js';
+import { drawMix, maskNode } from './ground-mix.js';
+import { reflectRgb } from '../tsl/cover-blend.js'; // 0.46.0 5.1 hook
 
 /** The water's height: land under it is river bed. */
 export const WATER_LEVEL = 0;
+
+/** The groove's light band that runs out from each kick: `height` scales the strength (a kick's brightness), `speed` is
+ * how far the front has run (units) per unit of its age, `grow` and `width` give the band's width, `decay` how fast it
+ * fades with age, and `fade` is the distances (far, near) over which it fades out toward the horizon. */
+export const RIPPLE = Object.freeze({
+  height: 0.5, speed: 38, grow: 4.4, width: 1.8, decay: 2.2, fade: Object.freeze([115, 30]),
+});
+
+const sstep = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * The ripple band's strength (the shader's `band`, before the colour) at distance `kd` from the kick's place, `age`
+ * seconds after the kick, for a ripple of `strength` (its `rip.w`) and a point `dist` from the camera, with the
+ * constants `K` (`RIPPLE` by default; the same function is in the land's fragment stage).
+ */
+export function rippleBand(kd, age, strength, dist, K = RIPPLE) {
+  const x = (kd - age * K.speed) / (age * K.grow + K.width);
+  return Math.exp(-x * x) * strength * Math.exp(-age * K.decay) * sstep(K.fade[0], K.fade[1], dist);
+}
+
+/** The energy the debug word `ripple:<age>` lights the band with, and the band's place (z) and strength it holds: a
+ * full kick at that energy, born ahead of the camera at `camZ`. */
+export const STILL_ENERGY = 0.5;
+export const stillRippleZ = (camZ) => camZ - 16 - 10 * STILL_ENERGY;
+export const stillRippleStrength = () => (0.4 + 0.8 * STILL_ENERGY) * RIPPLE.height;
 
 /** The distance between the flips of the world along the flight, units. */
 export const SEGMENT = 1800;
@@ -102,10 +133,10 @@ export const LANDS = Object.freeze([
     over: { b0: 1, b2: 3, c0: 0.8, a1: 0 } },
   { name: 'ice shelves', word: LAND_WORDS[4], d: [0, 1, 0, 0], m: [0, 0, 0, 0] },
   { name: 'floating islands', word: LAND_WORDS[5], d: [0, 0, 1, 0], m: [0, 0, 0, 0] },
-  { name: 'wireframe', word: LAND_WORDS[6], d: [0, 0, 0, 0], m: [1, 0, 0, 0] },
-  { name: 'contour lines', word: LAND_WORDS[7], d: [0, 0, 0, 0], m: [0, 1, 0, 0] },
+  { name: 'wireframe', word: LAND_WORDS[6], d: [0, 0, 0, 0], m: [1, 0, 0, 0], mix: 'wire' },
+  { name: 'contour lines', word: LAND_WORDS[7], d: [0, 0, 0, 0], m: [0, 1, 0, 0], mix: 'contour' },
   { name: 'blocks', word: LAND_WORDS[8], d: [0, 0, 0, 1], m: [0, 0, 0, 0] },
-  { name: 'glyph field', word: LAND_WORDS[9], d: [0, 0, 0, 0], m: [0, 0, 1, 0] },
+  { name: 'glyph field', word: LAND_WORDS[9], d: [0, 0, 0, 0], m: [0, 0, 1, 0], mix: 'glyph' },
   // the cell types (land-types.js): `e` = crater, crystal, coral, lava; `f` = salt, city, voxel, ribbon
   { name: 'crater field', word: LAND_WORDS[10], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [1, 0, 0, 0] },
   { name: 'crystal', word: LAND_WORDS[11], d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 1, 0, 0] },
@@ -156,6 +187,9 @@ export function wetLine(seed) {
   const name = formOf(seed, word ? formOfWord(word) : -1).name;
   return name === 'follow' || name === 'lake';
 }
+
+/** The form id the sea's seabed takes for `seed` (`force` as `formOf`'s): a river-less form stays, one with a river is plains. */
+export const dryForm = (seed, force = -1) => (formOf(seed, force).none ? force : FORMS.findIndex((f) => f.name === 'plains')); // 0.46.0 4.5 hook
 
 /** The ground forms' numbers: the `away` swing's spatial frequency, the lakes' noise frequency, the half-width,
  * ridge height and floor height of the dry valley or ridge under the flight line, the cut of the relief at
@@ -325,6 +359,7 @@ export function createTerrain(seed, {
     return {
       arch, archBase: arch, name: A.name, a: A.a.slice(), b, c: A.c.slice(), wf: A.wf, flora, land: 0,
       landName: LANDS[0].name, d: [0, 0, 0, 0], m: [0, 0, 0, 0], e: [0, 0, 0, 0], f: [0, 0, 0, 0],
+      g: [0, 0, 0, 0],
     };
   };
   // the later archetypes: a chance, a row and a coast side drawn in every world from their own
@@ -358,6 +393,8 @@ export function createTerrain(seed, {
   const landBag = [];
   const cellRng = mulberry(hashStr(`rc${seed}`));
   const cellBag = [];
+  // the ground mix of each world's lattice (layers/ground-mix.js), from its own stream so no other draw moves
+  const mixRng = mulberry(hashStr(`rg${seed}`));
   let basePrev = -1;
   const landOf = (e, id) => {
     const L = LANDS[id];
@@ -365,6 +402,7 @@ export function createTerrain(seed, {
     e.landName = L.name;
     e.d = L.d.slice();
     e.m = L.m.slice();
+    e.g = drawMix(mixRng, L.mix ?? 'wire');
     e.e = (L.e ?? ZERO4).slice();
     e.f = (L.f ?? ZERO4).slice();
     const o = L.over;
@@ -774,6 +812,7 @@ export function terrainNodes(ctx) {
     ar3B: v4(), ar4A: v4(), ar4B: v4(), ar5A: v4(), ar5B: v4(), mo: v4(), arZ: uniform(0),
     fm: v4(), fm2: v4(), fm3: v4(),
     ar6A: v4(), ar6B: v4(), ar7A: v4(), ar7B: v4(), // 0.43.0 2.2b hook
+    gmA: v4(), gmB: v4(),
   };
   const nodes = { W, lattice, nd2, forWorld: (world) => terrainFns(world, {
     S, sst, nd2, lattice,
@@ -1013,6 +1052,8 @@ function writeWorld(W, terrain, z) {
   W.ar6B.value.set(...ref.B.e);
   W.ar7A.value.set(...ref.A.f);
   W.ar7B.value.set(...ref.B.f);
+  W.gmA.value.set(...ref.A.g);
+  W.gmB.value.set(...ref.B.g);
   W.mo.value.set(...terrain.morph.v);
   const { form } = params;
   W.fm.value.set(form.off, form.away, form.flat, form.lake);
@@ -1040,11 +1081,12 @@ export const landLayer = (ctx) => {
   const asked = {
     ...askedLand(globalThis.location?.search), form: askedGround(globalThis.location?.search),
     arch: askedArch(globalThis.location?.search),
+    ripple: askedRipple(globalThis.location?.search),
   };
   /** The seed's terrain with the page's asked land, form and arch. */ // 0.44.0 1.4b hook
-  const terrainOf = (seed) => createTerrain(seed, { // 0.44.0 1.4b hook
+  const terrainOf = (seed, dry = false) => createTerrain(seed, { // 0.44.0 1.4b hook
     forceLand: asked.land ? landOfWord(asked.land) : -1, // 0.44.0 1.4b hook
-    forceForm: asked.form ? formOfWord(asked.form) : -1, // 0.44.0 1.4b hook
+    forceForm: dry ? dryForm(seed, asked.form ? formOfWord(asked.form) : -1) : asked.form ? formOfWord(asked.form) : -1, // 0.46.0 4.5 hook
     forceArch: asked.arch ? archOfWord(asked.arch) : -1, // 0.44.0 1.4b hook
   }); // 0.44.0 1.4b hook
   // the terrain made ahead for the next world's seed (its cache set fills from it), until `build` takes it // 0.44.0 1.4b hook
@@ -1074,6 +1116,10 @@ export const landLayer = (ctx) => {
   ctx.land = {
     nodes,
     get mirror() { return terrain; },
+    /** For the checks: the groove's light uniforms (`rip` is the kick's ripple, x, z, age, strength) and the step
+     * that sets them from a frame. */
+    get groove() { return groove; },
+    light: (frame) => lightFromGroove(frame),
     /** For the checks: `{ top, det }` held in place of the budget's fragment step (null: the
      * budget's), so a check can thin the rings and keep the shading's octaves. */
     pin: null,
@@ -1122,7 +1168,7 @@ export const landLayer = (ctx) => {
     warmWorld(hooks, seed) { // 0.44.0 1.4 hook
       ctx.land.releaseWorld();
       if (seed !== undefined && seed !== null) { // 0.44.0 1.4b hook
-        early = { seed, terrain: terrainOf(seed) }; // 0.44.0 1.4b hook
+        early = { seed, dry: hooks.vertex?.dry === true, terrain: terrainOf(seed, hooks.vertex?.dry === true) }; // 0.46.0 4.5 hook
         cache.prefill(early.terrain); // 0.44.0 1.4b hook
       } // 0.44.0 1.4b hook
       if (hooks.vertex === wiredWith.vertex && hooks.colour === wiredWith.colour) return [];
@@ -1170,6 +1216,14 @@ export const landLayer = (ctx) => {
       rings.forEach((r, i) => r.keep(set.rings[i])); // 0.44.0 3.2 hook
       ctx.land.bars = bars; // 0.44.0 3.2 hook
     }, // 0.44.0 3.2 hook
+    /** Meshes wearing the rings' own materials (the kept ones while a spare set is on show), in no scene: a compile of them warms the
+     * pipelines the swap back to the own materials would otherwise make at its draw. */
+    parked: () => rings.map((r) => { // 0.46.0 4.3 hook
+      const m = new T.Mesh(r.mesh.geometry, (r.kept ?? r).material); // 0.46.0 4.3 hook
+      m.frustumCulled = false; // 0.46.0 4.3 hook
+      return m; // 0.46.0 4.3 hook
+    }), // 0.46.0 4.3 hook
+    ringGeometry: (i) => rings[i]?.mesh.geometry, // 0.46.0 4.3 hook (the grid ring `i` has now: a refit makes a new one)
     /** Let the hook go: the rings' own materials come back as they were wired. */
     dropBars() { // 0.44.0 3.2 hook
       ctx.land.bars = null; // 0.44.0 3.2 hook
@@ -1240,9 +1294,15 @@ export const landLayer = (ctx) => {
       // the height mist summed at the vertex (its noise is tens of units across, a cell a few tenths)
       const toCam = placed.sub(S.cameraPosition);
       const vMist = varying(sh.mistI(toCam, S.length(toCam)), 'vMist');
-      const colourOf = (direct) => hooks.colour(Fn(() => terrainColour({
-        ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
-      }))());
+      const colourOf = (direct) => {
+        const lit = hooks.colour(Fn(() => terrainColour({
+          ctx, sh, nodes, cache, direct, frag, hero, groove, vW, vLo, vRel, uInner, vMist, wallC,
+        }))());
+        // 0.46.0 5.1 hook: the cover's reflection in the ground and the tube's walls (a branch skipped at 0)
+        const look = normalize(vW.sub(S.cameraPosition));
+        const flat = normalize(S.cross(S.dFdx(vW), S.dFdy(vW)));
+        return Fn(() => S.vec4(reflectRgb(ctx, lit.rgb, vW, flat, look), lit.a))();
+      };
       into.colorNode = colourOf(false); // 0.44.0 1.4 hook
       return colourOf; // 0.44.0 1.4 hook
     };
@@ -1330,15 +1390,22 @@ export const landLayer = (ctx) => {
     const g = grooveOf(frame);
     const am = rig.calm > 0.5 ? 0.2 : 1;
     const { rip, gr } = groove;
-    if (g.kn !== ripple.kn) {
+    // the debug word `ripple:<age>`: a middling kick's band of that age stays ahead of the camera (a still has no
+    // kick to wait for), lit at a middling energy
+    const energy = asked.ripple === null ? g.energy : STILL_ENERGY;
+    if (asked.ripple !== null) {
+      const z = stillRippleZ(cam.z);
+      rip.value.set(terrain.groundX(z), z, asked.ripple, stillRippleStrength() * am);
+      ripple.kn = g.kn;
+    } else if (g.kn !== ripple.kn) {
       if (ripple.kn !== null) {
         const z = cam.z - 16 - 10 * g.energy;
-        rip.value.set(terrain.groundX(z), z, 0, (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am);
+        rip.value.set(terrain.groundX(z), z, 0, (0.4 + 0.8 * g.energy) * Math.max(g.kick, 0.5) * am * RIPPLE.height);
       }
       ripple.kn = g.kn;
     }
-    rip.value.z += dt;
-    gr.value.set(0, g.bar, g.energy * am, 0);
+    if (asked.ripple === null) rip.value.z += dt;
+    gr.value.set(0, g.bar, energy * am, 0);
     groove.colour.value.copy(ctx.u.colA.value);
   };
   /** The song's moments: a new section takes a new hue for the walls, and with the section and the
@@ -1386,11 +1453,12 @@ export const landLayer = (ctx) => {
       groove.rip.value.set(0, 0, 9, 0);
       ripple.kn = null;
       // the terrain made ahead for this seed is the land's now (its cache set swaps in at the next update) // 0.44.0 1.4b hook
-      if (early && early.seed === seed) { // 0.44.0 1.4b hook
+      const dry = ctx.world?.kind === 'underwater'; // 0.46.0 4.5 hook
+      if (early && early.seed === seed && early.dry === dry) { // 0.46.0 4.5 hook
         terrain = early.terrain; // 0.44.0 1.4b hook
         early = null; // 0.44.0 1.4b hook
       } else { // 0.44.0 1.4b hook
-        terrain = terrainOf(seed); // 0.44.0 1.4b hook
+        terrain = terrainOf(seed, dry); // 0.46.0 4.5 hook
         if (early) { // 0.44.0 1.4b hook
           early = null; // 0.44.0 1.4b hook
           cache.prefill(null); // 0.44.0 1.4b hook
@@ -1509,9 +1577,12 @@ function artModes({
     float, mix, abs, min, max, step, smoothstep, floor, fract,
   } = S;
   let out = col;
-  const wire = bz.ar5.x;
-  const contour = bz.ar5.y;
-  const glyph = bz.ar5.z;
+  // the lattice's patches: one slow noise mask of the visit (layers/ground-mix.js) weighs all three art modes
+  const gm = mix(nodes.W.gmA, nodes.W.gmB, sst(nodes.W.arZ.add(FLIP), nodes.W.arZ.sub(FLIP), vW.z));
+  const patch = maskNode(S, nodes.nd2, vW.xz, u.time, gm, u.bass).toVar();
+  const wire = bz.ar5.x.mul(patch);
+  const contour = bz.ar5.y.mul(patch);
+  const glyph = bz.ar5.z.mul(patch);
   const blocks = bz.ar4.w;
   // wireframe: a world grid of 3 units, the line a pixel or so wide at any distance
   const gp = vW.xz.div(3);
@@ -1646,9 +1717,9 @@ function terrainColour({
   // the land breathes with the groove: a light band runs out from each kick, a swell on the bar
   const { rip, gr: gv } = groove;
   const kd = length(vW.xz.sub(rip.xy));
-  const kr = rip.z.mul(48);
-  const band = exp(kd.sub(kr).div(rip.z.mul(6).add(2.5)).pow(2).negate()).mul(rip.w)
-    .mul(exp(rip.z.mul(-1.6))).mul(gv.z).mul(smoothstep(150, 40, dist));
+  const kr = rip.z.mul(RIPPLE.speed);
+  const band = exp(kd.sub(kr).div(rip.z.mul(RIPPLE.grow).add(RIPPLE.width)).pow(2).negate()).mul(rip.w)
+    .mul(exp(rip.z.mul(-RIPPLE.decay))).mul(gv.z).mul(smoothstep(RIPPLE.fade[0], RIPPLE.fade[1], dist));
   col = col.add(groove.colour.mul(0.04).add(alb.mul(groove.colour).mul(0.5)).mul(band));
   col = col.mul(gv.z.mul(0.07).mul(cos(gv.y.mul(6.2831853))).add(1));
   const lit = col.toVar();

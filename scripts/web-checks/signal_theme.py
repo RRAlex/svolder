@@ -65,6 +65,7 @@ tasks add the rest of the open area's checks here.
   the_palettes_are_a_menu_choice                four palettes in the menu by their own names, kept per browser; each recolours the whole theme, the hops keep their meaning and the dials their glow
 Usage: python3 signal_theme.py chromium|firefox"""
 import json
+import os
 import math
 import sys
 import time
@@ -2498,6 +2499,19 @@ SWAP = """(() => { const url = __core.model.shown(); const p = structuredClone(_
   __core.model.applyPart(url, 'playing', p); return 1; })()"""
 
 
+def swap_until(b, cover, headline, cond, tries=4):
+    """Apply a `playing` part with `cover` and `headline`, and wait for `cond`. The check's fake daemon
+    pushes its own `playing` part now and then, and a draw of it puts the real cover back over the one
+    just swapped in, so the swap is applied again (up to `tries` times) when `cond` has not come true."""
+    got = None
+    for _ in range(tries):
+        b.page(SWAP % (cover, headline))
+        got = poll(cond, 2.5)
+        if got:
+            return got
+    return got
+
+
 def the_cover(b, d):
     """The cover in the Now playing bar: the fake host's picture, small, before the transport; none
     leaves no box and no gap; another track brings its own address."""
@@ -2512,13 +2526,13 @@ def the_cover(b, d):
     check('  it is the daemon\'s own, a same-origin address with the version, and the markup has no style attribute',
           (c['src'] or '').startswith('api/v1/host/cover?v=') and (c['abs'] or '').startswith(d.url) and not c['style'], c)
     first = c['src']
-    b.page(SWAP % (json.dumps('deadbeefdeadbeef'), json.dumps('Another Song')))
-    other = poll(lambda: (b.page(COVER)['src'] or '').endswith('deadbeefdeadbeef') and b.page(COVER), 5.0)
-    hidden = poll(lambda: b.page(COVER)['hidden'], 5.0)
+    other = swap_until(b, json.dumps('deadbeefdeadbeef'), json.dumps('Another Song'),
+                       lambda: (b.page(COVER)['src'] or '').endswith('deadbeefdeadbeef') and b.page(COVER))
+    hidden = swap_until(b, json.dumps('deadbeefdeadbeef'), json.dumps('Another Song'), lambda: b.page(COVER)['hidden'] is not False)
     mid = b.page(COVER)
     check('the_cover_follows_the_track: another track\'s picture is asked for by its own address, and one the '
           'daemon does not hold (a real 404) is hidden, its box gone, the transport where the bar begins',
-          bool(other) and other['src'] != first and hidden is True and mid['box'][2] == 0
+          bool(other) and other['src'] != first and hidden is True and (mid['box'] is None or mid['box'][2] == 0)
           and abs(mid['transport'][0] - mid['np'][0]) <= 0.5, [first, other and other['src'], mid])
     b.page(SWAP % ('null', json.dumps('No Picture')))
     none = poll(lambda: not b.page(COVER)['has'], 5.0)
@@ -2535,22 +2549,31 @@ def the_cover(b, d):
         before: !!c && !!(c.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING) }; })()""")
     check('  the player\'s own area shows the cover before the title too',
           area['has'] and area['loaded'] and area['before'], area)
-    b.page(SWAP % (json.dumps('deadbeefdeadbeef'), json.dumps('Another Song')))
-    gone = poll(lambda: b.page("""(() => { const c = document.querySelector('#sg-player .sg-cover');
-      return !!c && getComputedStyle(c).display === 'none'; })()"""), 5.0)
+    gone = swap_until(b, json.dumps('deadbeefdeadbeef'), json.dumps('Another Song'), lambda: b.page("""(() => {
+      const c = document.querySelector('#sg-player .sg-cover');
+      return !!c && getComputedStyle(c).display === 'none'; })()"""))
     check('  and in the player\'s own area a picture the daemon does not hold (a real 404) is hidden too, its box gone',
           gone is True, b.page("document.querySelector('#sg-player .sg-cover')?.outerHTML"))
-    # more events with the same failed cover: no cover box is inserted again, in the bar or the player
-    # (every inserted `.sg-cover` is counted as it happens, so a box that is gone again before a
-    # sample is taken still counts)
-    b.page("""(() => { window.__inserted = 0;
-      const seen = (n) => n.nodeType === 1 && (n.matches('.sg-cover') || n.querySelector('.sg-cover'));
+    # more events with the same failed cover: the 404 cover's box is not inserted again, in the bar or
+    # the player. The check's fake daemon pushes its own `playing` part (the real cover) now and then;
+    # a draw of it forgets the failure by design, so the one 404 box after such a push is excused
+    # (`__legit`), and every other inserted 404 box is counted as it happens, so a box that is gone
+    # again before a sample is taken still counts.
+    b.page("""(() => { window.__inserted = 0; window.__legit = false;
+      __core.model.on('part', (e) => { if (e.name === 'playing'
+        && String(e.data?.track?.cover ?? '') !== 'deadbeefdeadbeef') window.__legit = true; });
+      const failed = (n) => n.nodeType === 1 && [...(n.matches('.sg-cover') ? [n] : n.querySelectorAll('.sg-cover'))]
+        .some((c) => (c.querySelector('img')?.getAttribute('src') ?? '').endsWith('deadbeefdeadbeef'));
       window.__count = (rs) => { for (const r of rs) for (const n of r.addedNodes) {
-        if (seen(n)) window.__inserted++; } };
+        if (failed(n)) { if (window.__legit) window.__legit = false; else window.__inserted++; } } };
       window.__mo = new MutationObserver(window.__count);
       for (const id of ['sg-now', 'sg-open']) window.__mo.observe(document.getElementById(id),
         { childList: true, subtree: true }); return 1; })()""")
     for n in range(6):
+        # FORCE_PUSH=1 lands a real daemon push among the events, to show the count excuses its box and no other
+        if n == 2 and os.environ.get('FORCE_PUSH'):
+            b.page(SWAP % (json.dumps(first.split('v=')[1]), json.dumps('Daemon')))
+            time.sleep(0.3)
         b.page(SWAP % (json.dumps('deadbeefdeadbeef'), json.dumps('Event %d' % n)))
         poll(lambda: 'Event %d' % n in b.page("document.getElementById('sg-open').textContent"), 5.0)
     inserted = b.page("(() => { window.__count(window.__mo.takeRecords()); window.__mo.disconnect(); return window.__inserted; })()")
@@ -2611,15 +2634,14 @@ def the_player_cover_wide(b, d):
           c['attrs'] == [None, None], c['attrs'])
     own = b.page("document.querySelector('#sg-player .sg-cover img').getAttribute('src')").split('v=')[1]
     long_name = '01_Daft_Punk_-_Around_the_World_(Radio_Edit)_Remastered_Version_2020.flac'
-    b.page(SWAP % (json.dumps(own), json.dumps(long_name)))
-    poll(lambda: long_name in b.page("document.querySelector('#sg-player .sg-title').textContent"), 5.0)
-    time.sleep(0.3)
+    swap_until(b, json.dumps(own), json.dumps(long_name), lambda: long_name in b.page(
+        "document.querySelector('#sg-player .sg-title').textContent") and (time.sleep(0.3) or True)
+        and b.page(PLAYER_COVER)['title']['h'] > 50)
     lg = b.page(PLAYER_COVER)
     check('  a title with no break points wraps inside its column: the title and the progress end before the cover',
           lg['cover'] is not None and lg['title']['r'] <= lg['cover']['l'] - 0.5
           and lg['pprog']['r'] <= lg['cover']['l'] - 0.5 and lg['title']['h'] > 50, lg)
-    b.page(SWAP % (json.dumps('deadbeefdeadbeef'), json.dumps('Another Song')))
-    poll(lambda: b.page(PLAYER_COVER)['cols'] == 1, 5.0)
+    swap_until(b, json.dumps('deadbeefdeadbeef'), json.dumps('Another Song'), lambda: b.page(PLAYER_COVER)['cols'] == 1)
     h = b.page(PLAYER_COVER)
     check('  a picture the daemon does not hold (a real 404) leaves one column, the words start where the label does',
           h['cols'] == 1 and abs(h['title']['l'] - h['lbl']['l']) <= 0.5, h)

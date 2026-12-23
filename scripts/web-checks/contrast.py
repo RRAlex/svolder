@@ -410,6 +410,10 @@ def sample_ground(b, rects):
     import numpy as np
     from PIL import Image
     b.page(HIDE)
+    # transitions and animations finish before anything is photographed
+    # (the ones that end; an animation that loops is the page's life, not a change to wait out)
+    b.page("Promise.race([Promise.all(document.getAnimations().filter((a) => a.effect && Number.isFinite(a.effect.getComputedTiming().endTime))"
+           ".map((a) => a.finished.catch(() => 0))), new Promise((done) => setTimeout(done, 2000))]).then(() => 1)")
     time.sleep(0.15)
     top, height, total = b.page("[scrollY, innerHeight, document.documentElement.scrollHeight]")
     reach = max(total - height, 0)
@@ -504,7 +508,37 @@ def sample_ground_in_panes(b, items):
     return out
 
 
+def layout_of(b, scope):
+    """Where every measured box stands (its top left corner and height, whole px; its width moves with live values),
+    by signature: what the sweep reads a box at, and what must still hold when the photograph is taken."""
+    got = b.page(f'({MEASURE})({json.dumps(scope)})')
+    if not got:
+        return None
+    return sorted((t['sig'], round(t['rect'][0]), round(t['rect'][1]), round(t['rect'][3]))
+                  for k in ('text', 'edge', 'graph') for t in got[k])
+
+
 def analyse(b, run, tag, state, scope=None, only_focus=False):
+    """`analyse_once`, again while the page's boxes move between reading them and photographing the picture under them
+    (a row the HUD gains, a line that wraps once a value arrives): a photograph is only taken of a page that held
+    still, and what a moved page recorded is dropped."""
+    import copy
+    if scope is None:
+        scope = b.page("document.querySelector('.fp') ? '.fp' : (document.getElementById('fx-menu')?.hidden === false"
+                       " ? '#fx-menu' : null)")
+    found = set()
+    for attempt in range(4):
+        kept = copy.deepcopy((run.pairs, run.unmeasured, run.rings, run.gaps))
+        before = layout_of(b, scope)
+        found = analyse_once(b, run, tag, state, scope, only_focus)
+        if before == layout_of(b, scope):
+            break
+        run.pairs, run.unmeasured, run.rings, run.gaps = kept
+        time.sleep(0.5)
+    return found
+
+
+def analyse_once(b, run, tag, state, scope=None, only_focus=False):
     """Measure the page in its present state and record each pair under `tag|state|signature|kind`."""
     group = state.split('/')[0]
     if scope is None:

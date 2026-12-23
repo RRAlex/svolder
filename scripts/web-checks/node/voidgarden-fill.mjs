@@ -608,7 +608,7 @@ ok('the_debug_words_register_surfaces_and_pieces_and_an_unknown_piece_forces_not
   assert.equal(surfaceWord('tunnel:rings').surface, 'rings', 'today\'s styles are registered surfaces');
   assert.equal(pieceWord('piece:fan'), 'fan');
   assert.equal(pieceWord('piece:'), null);
-  assert.equal(surfaceNames('tunnel').length, 12, 'the tunnel\'s twelve surfaces');
+  assert.equal(surfaceNames('tunnel').length, 11, 'the tunnel\'s eleven surfaces');
   assert.deepEqual(debugOf('?vg-debug=tunnel:geode').surface, { world: 'tunnel', surface: 'geode' });
 });
 

@@ -39,27 +39,31 @@ RECORD = '--record' in sys.argv
 
 # the mean colour (0-255 per channel) of the three stills of GRAB on the chain before the VJ's stages,
 # per engine and tier (recorded with `--record`: SwiftShader, 1280x800, the top step; seeds 7 and 3 show a centre kind
-# other than the sphere, seed 8 shows the land's bars)
+# other than the sphere, seed 8 shows the section's pick; re-recorded at 0.46.0 on the palette engine's picks, with the depth
+# haze in the composite (a still draws it whole: seed 7's dark blue sky lifts by 2.8/255; `haze:off,shafts:off` gives the
+# earlier numbers back): a still's colour pair comes from the seed's title through the OKLab clusters)
+# wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the stills, recorded at release-0.46.0 909ef247b
+# recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
 BASE = {
     ('chromium', 'webgl2'): [
-        [93.137, 60.760, 35.365],
-        [100.723, 52.637, 29.207],
-        [44.052, 76.566, 32.795],
+        [26.173, 23.398, 95.673],
+        [111.756, 52.363, 27.622],
+        [27.154, 120.180, 126.445],
     ],
     ('chromium', 'webgpu'): [
-        [93.513, 61.149, 35.756],
-        [101.096, 53.024, 29.600],
-        [44.430, 76.940, 33.177],
+        [26.565, 23.786, 96.038],
+        [112.101, 52.770, 27.918],
+        [27.558, 120.556, 126.820],
     ],
     ('firefox', 'webgl2'): [
-        [93.124, 60.750, 35.357],
-        [100.685, 52.609, 29.183],
-        [44.043, 76.557, 32.790],
+        [26.165, 23.393, 95.657],
+        [111.735, 52.343, 27.593],
+        [27.139, 120.160, 126.429],
     ],
     ('firefox', 'webgpu'): [
-        [93.126, 60.754, 35.358],
-        [100.683, 52.606, 29.178],
-        [44.042, 76.557, 32.790],
+        [26.169, 23.391, 95.611],
+        [111.680, 52.342, 27.485],
+        [27.138, 120.125, 126.390],
     ],
 }
 TOLERANCE = 0.5
@@ -174,10 +178,16 @@ def remount_is_neutral(b, d, cell):
           and not state['drift'] and not state['hold'] and state['drain'] < 0.05, [back, state])
 
 
-# the held targets' width at each drift rung (0: full, 1: half, 2: shed): a still is drawn at the rung
-# and a capture sizes the targets
+# the held targets' width at each drift rung: a still is drawn at the budget's step and a capture sizes the
+# targets. The drift's rungs are read by name from the ladder (the `drift` rungs at 0.5 and 0), never by index: the
+# ladder's head is another lane's (the edge smoothing's rung), and a step n holds the ladder with n rungs given up
 HELD_SIZE = """(async () => { const d = __core.theme.driver; d.freeze(); const out = [];
-  for (const step of [0, 1, 2]) { d.hold(step, 60); await d.still(7, 20);
+  const { ladderOf } = await import(new URL('assets/themes/voidgarden/budget.js', document.baseURI).href);
+  const ladder = ladderOf(1);
+  const half = ladder.findIndex((s) => s.what === 'drift' && s.value === 0.5) + 1;
+  const off = ladder.findIndex((s) => s.what === 'drift' && s.value === 0) + 1;
+  if (half < 1 || off < 1) throw new Error('the ladder has no drift rungs: ' + JSON.stringify(ladder.slice(0, 6)));
+  for (const step of [0, half, off]) { d.hold(step, 60); await d.still(7, 20);
     const post = d.post(); post.held.capture(); out.push([post.held[0].width, post.held[1].width]); }
   return out; })()"""
 

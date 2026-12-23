@@ -24,20 +24,20 @@ export const SAND = Object.freeze({
   speed: 22,
   /** `[name, tint, amount, boost, floor]` as snow's: the floors lift a night to a warm dusty orange. */
   rows: Object.freeze([
-    ['horC', [1, 0.58, 0.24], 0.95, 1.1, 0.5],
-    ['midC', [0.96, 0.54, 0.22], 0.95, 1.1, 0.42],
-    ['zenC', [0.85, 0.46, 0.2], 0.95, 1.2, 0.34],
-    ['skyB', [0.96, 0.56, 0.24], 0.95, 1.1, 0.46],
+    ['horC', [1, 0.58, 0.24], 0.95, 1.1, 0.15],
+    ['midC', [0.96, 0.54, 0.22], 0.95, 1.1, 0.126],
+    ['zenC', [0.85, 0.46, 0.2], 0.95, 1.2, 0.102],
+    ['skyB', [0.96, 0.56, 0.24], 0.95, 1.1, 0.138],
     ['sunC', [1, 0.7, 0.36], 0.7, 1, 0],
-    ['ambC', [1, 0.58, 0.28], 0.9, 1.8, 0.35],
-    ['lightC', [1, 0.66, 0.34], 0.7, 1.1, 0.3],
-    ['light2C', [0.96, 0.6, 0.3], 0.7, 1.1, 0.26],
+    ['ambC', [1, 0.58, 0.28], 0.9, 1.8, 0.105],
+    ['lightC', [1, 0.66, 0.34], 0.7, 1.1, 0.09],
+    ['light2C', [0.96, 0.6, 0.3], 0.7, 1.1, 0.078],
     ['albT', [1.2, 0.95, 0.62], 0.85, 1, 0],
-    ['grassC', [1.25, 0.92, 0.5], 0.85, 1.1, 0.26],
-    ['folC', [1.2, 0.88, 0.5], 0.8, 1, 0.2],
+    ['grassC', [1.25, 0.92, 0.5], 0.85, 1.1, 0.078],
+    ['folC', [1.2, 0.88, 0.5], 0.8, 1, 0.06],
   ]),
   /** How much the albedo is scaled up at full roll-in (the dark ground reads as sand). */
-  albedo: 3,
+  albedo: 0.5,
 });
 
 /** The fog's tint, at unit brightness. */
@@ -54,7 +54,6 @@ export function gradeSand(env, k) {
   env.mist.value = Math.max(env.mist.value, 0.35 * k);
   fogTo(env, FOG, k);
   env.fogK.value = Math.max(env.fogK.value, 0.8 * k);
-  env.exposure.value *= 1 + 0.12 * k;
 }
 
 export function createSandstorm() {

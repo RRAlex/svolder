@@ -59,28 +59,31 @@ ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); c
   return {{ mean: f.mean, luma: f.luma, lit: f.lit }}; }})()"""
 # the frame statistics of the three seeds, per engine and tier (recorded with `--record`: seeds 7 and 3
 # fly the plains form, 8 the offset one; their first worlds are twin rivers, braided delta and crystal gorge country;
-# the centre piece of a still is the section's pick (seeds 7 and 3 show the centre kinds that are not the sphere, seed 8 the
-# land's bars); the firefox rows are recorded on llvmpipe)
+# the centre piece of a still is the section's pick (the sphere, ribbon, monolith or landbars); the firefox rows are recorded on llvmpipe)
+# 3.6's slab: the flash bolt starts at the slab's centre record, so seeds 7 and 3 (a slab pick) moved, 8 is exact;
+# controller look 12-18
+# wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the ground's frames, recorded at release-0.46.0 909ef247b
+# recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
 BASE = {
     ('chromium', 'webgl2'): [
-        {'mean': [42.304, 22.648, 10.101], 'luma': 25.921, 'lit': 7289},
-        {'mean': [47.789, 17.099, 8.921], 'luma': 23.033, 'lit': 7443},
-        {'mean': [16.307, 37.681, 10.399], 'luma': 31.167, 'lit': 7524},
+        {'mean': [5.940, 4.749, 29.670], 'luma': 6.801, 'lit': 963},
+        {'mean': [49.228, 17.541, 9.050], 'luma': 23.665, 'lit': 8049},
+        {'mean': [8.156, 64.729, 74.217], 'luma': 53.387, 'lit': 10751},
     ],
     ('chromium', 'webgpu'): [
-        {'mean': [42.287, 22.637, 10.097], 'luma': 25.909, 'lit': 7286},
-        {'mean': [47.793, 17.102, 8.924], 'luma': 23.036, 'lit': 7443},
-        {'mean': [16.306, 37.68, 10.398], 'luma': 31.166, 'lit': 7524},
+        {'mean': [5.942, 4.750, 29.666], 'luma': 6.802, 'lit': 965},
+        {'mean': [49.233, 17.544, 9.053], 'luma': 23.668, 'lit': 8050},
+        {'mean': [8.154, 64.712, 74.196], 'luma': 53.372, 'lit': 10751},
     ],
     ('firefox', 'webgl2'): [
-        {'mean': [42.284, 22.62, 10.094], 'luma': 25.896, 'lit': 7286},
-        {'mean': [47.82, 17.108, 8.93], 'luma': 23.047, 'lit': 7452},
-        {'mean': [16.308, 37.698, 10.394], 'luma': 31.179, 'lit': 7526},
+        {'mean': [5.960, 4.768, 29.693], 'luma': 6.821, 'lit': 970},
+        {'mean': [49.262, 17.540, 9.088], 'luma': 23.674, 'lit': 8050},
+        {'mean': [8.152, 64.706, 74.185], 'luma': 53.367, 'lit': 10747},
     ],
     ('firefox', 'webgpu'): [
-        {'mean': [42.284, 22.62, 10.094], 'luma': 25.897, 'lit': 7287},
-        {'mean': [47.814, 17.105, 8.918], 'luma': 23.043, 'lit': 7451},
-        {'mean': [16.308, 37.698, 10.394], 'luma': 31.179, 'lit': 7526},
+        {'mean': [5.961, 4.769, 29.702], 'luma': 6.823, 'lit': 971},
+        {'mean': [49.265, 17.541, 9.088], 'luma': 23.675, 'lit': 8050},
+        {'mean': [8.153, 64.709, 74.188], 'luma': 53.369, 'lit': 10747},
     ],
 }
 MEAN_TOL = 0.02
@@ -114,6 +117,9 @@ REC = """(() => { window.__rec = []; let prev = null, last = null;
 
 
 def start(b, d, words, cell):
+    # the land tube unless a word names the corridor: half the seeds are the sponge corridor otherwise
+    if 'tunnel' in words and 'tube:' not in words:
+        words += ',tube:land'
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
@@ -154,7 +160,9 @@ def every_world_kind_is_reachable(b, d, cell):
     os.makedirs(OUT, exist_ok=True)
     frames = {}
     for kind in KINDS:
-        ok = start(b, d, f'world:{kind},atmo:none', cell)  # 0.44.0 2.3 hook (a seeded atmosphere would change the mirror's frame)
+        # 0.44.0 2.3 hook (a seeded atmosphere would change the mirror's frame); the centre piece is pinned to the sphere: the slab's
+        # wear followed the page's history, and the pin keeps this case about the mirror
+        ok = start(b, d, f'world:{kind},atmo:none,centre:sphere', cell)
         world = b.page(f'{DRIVER}.perf().world') if ok else None
         check(f'[{cell}] world:{kind} shows the {kind} world hiding {HIDES.get(kind, [])}',
               bool(world) and world['kind'] == kind and world['off'] == HIDES.get(kind, []), world)
@@ -308,7 +316,7 @@ def the_prepare_frame_leaves_the_picture_alone(b, d, cell):
     check(f'[{cell}] the scene is on the {cell} tier and drew', start(b, d, 'vj:off', cell))
     r = b.page(PREPARE)
     check(f'[{cell}] a world is made ahead', r['asked'] is True, r)
-    check(f'[{cell}] the canvas is as it was right after the calls that make it (nothing cleared or drawn)', r['during'] < 0.5 and r['lit'] > 5, r)
+    check(f'[{cell}] the canvas is as it was right after the calls that make it (nothing cleared or drawn)', r['during'] < 0.5 and r['lit'] > 2, r)  # lit: the still is not blank (seed 7's blue pair reads 5.0)
     check(f'[{cell}] its compile settles', r['settled'], r)
     check(f'[{cell}] the picture drawn after it is the picture drawn before', r['after'] < 1.5, r)
     found = vb.logs(b)

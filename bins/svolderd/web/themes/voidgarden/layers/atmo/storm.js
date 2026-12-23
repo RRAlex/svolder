@@ -20,6 +20,7 @@ import {
   cloudDeck, flashQuad, forkMesh, rainMesh,
 } from '../../tsl/atmosphere.js';
 import { hashStr, mulberry } from '../../rng.js';
+import { RAIN_MAX, rainAmount } from '../atmosphere-kinds.js';
 
 /** The segments of the fork's table: the trunk's, and three branches'. */
 export const SEGMENTS = 40;
@@ -114,8 +115,8 @@ export function createStorm() {
 
     build(ctx, seed) {
       const { atmo } = ctx;
-      const count = ctx.gpu?.tier === 'webgl2' ? 1100 : 1700;
-      const rain = rainMesh(ctx, { count });
+      const count = ctx.gpu?.tier === 'webgl2' ? 720 : 1100;
+      const rain = rainMesh(ctx, { count, fullAt: RAIN_MAX });
       const deck = cloudDeck(ctx, { backLayer: BACK_LAYER });
       const fork = forkMesh(ctx, SEGMENTS);
       const flash = atmo.wfx ? flashQuad(ctx) : null;
@@ -161,14 +162,15 @@ export function createStorm() {
         parts.fork.points.write(table);
         parts.strikes++;
       }
-      const flash = level > 0 ? flashAt(parts.age) * Math.min(1, level) : 0;
+      // 0.46.0 5.18 hook: a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
+      const flash = level > 0 && dt > 0 ? flashAt(parts.age) * Math.min(1, level) : 0;
       parts.fork.level.value = flash;
       parts.fork.mesh.visible = flash > 0.01;
       if (parts.flash) {
         parts.flash.level.value = flash;
         parts.flash.mesh.visible = flash > 0.01;
       }
-      parts.rain.amount.value = k * (0.7 + 0.3 * Math.min(1, loud * 1.6));
+      parts.rain.amount.value = rainAmount(k, loud);
       parts.deck.uniforms.cover.value = k;
       parts.deck.uniforms.lit.value = flash * 0.9;
       parts.deck.uniforms.dark.value = 1 - 0.4 * k;
@@ -178,7 +180,6 @@ export function createStorm() {
         env.cloud.value = Math.max(env.cloud.value, k);
         env.stars.value *= 1 - k;
         env.sunI.value *= 1 - 0.65 * k;
-        env.exposure.value *= (1 - 0.42 * k) * (1 + 1.6 * flash);
         env.fogD.value *= 1 + 0.9 * k;
         env.fogT.value.setRGB(0.62, 0.68, 0.78);
         env.fogK.value = Math.max(env.fogK.value, 0.65 * k);

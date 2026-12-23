@@ -18,7 +18,8 @@ never golden images and never a frame rate.
                                                started without it draws nothing when it comes back
   the_fold_flap_stays_in_the_frame             where the page's far side would come from outside the frame (its
                                                mirror point is out) the fold shows no stretched edge texels: the
-                                               picture there is the old frame's own
+                                               picture there is the old frame's own, less than half as far from
+                                               it as from the edge stretched over it
   shatter_shards_cover_the_frame               at the start of a break the held frame has content and the shards'
                                                own pass covers most of the frame with it (its statements built in
                                                its own function, not lost to the composite's)
@@ -105,7 +106,8 @@ SETUP = """(async () => {
       const ang = ((7 * 0.37) % 1) * 6.28318530718, nx = Math.cos(ang), ny = Math.sin(ang);
       const ext = 0.5 * (Math.abs(nx) * ASP + Math.abs(ny));
       const f = ext * (1 - 2.6 * (p2 * 0.55 + ease * 0.45));
-      let n = 0, s = 0;
+      const cell = (v, size) => Math.min(size - 1, Math.max(0, Math.floor(v * size)));
+      let n = 0, s = 0, e = 0;
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const hx = (x + 0.5) / W, hy = (y + 0.5) / H;
         const dd = ((hx - 0.5) * ASP) * nx + (hy - 0.5) * ny;
@@ -114,9 +116,12 @@ SETUP = """(async () => {
         if (!(mx < -0.03 || mx > 1.03 || my < -0.03 || my > 1.03)) continue;
         const i = (y * W + x) * 4;
         s += Math.abs(G[i] - base[i]) + Math.abs(G[i + 1] - base[i + 1]) + Math.abs(G[i + 2] - base[i + 2]); n += 3;
+        // what a stretched edge would show here: the frame's border at the mirror point, darkened as the page's back
+        const j = (cell(my, H) * W + cell(mx, W)) * 4, dim = 0.42 + Math.exp((dd - f) * 5) * 0.3;
+        e += Math.abs(G[i] - dim * base[j]) + Math.abs(G[i + 1] - dim * base[j + 1]) + Math.abs(G[i + 2] - dim * base[j + 2]);
       }
       draw(neutral);
-      return { pixels: n / 3, diff: n ? s / n : 0 };
+      return { pixels: n / 3, diff: n ? s / n : 0, edge: n ? e / n : 0 };
     },
     async still() { const V = on('moment', 'planet', { level: 0, set: { age: 2 } }); return diff(N, draw(V)); },
     // the portal: the new world inside, the old frame outside
@@ -248,7 +253,8 @@ def run_cell(cell):
                   looks[kind]['stays'] > 3 and looks[kind]['stayed'] < 0.05, looks[kind])
         fold = call(b, 'fold()')
         check(f'[{cell}] the_fold_flap_stays_in_the_frame: over {fold["pixels"]:.0f} pixels whose mirror point is out of the '
-              f'frame the fold is the old frame ({fold["diff"]:.2f} from it)', fold['pixels'] > 150 and fold['diff'] < 6, fold)
+              f'frame the fold is the old frame ({fold["diff"]:.2f} from it, {fold["edge"]:.2f} from a stretched edge)',
+              fold['pixels'] > 150 and fold['diff'] < 0.5 * fold['edge'], fold)
         still = call(b, 'still()')
         check(f'[{cell}] Still (level 0) draws no moment (diff {still:.3f})', still < 0.05, still)
         p = call(b, f'portal({w})')

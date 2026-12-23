@@ -53,7 +53,7 @@ SETUP = """(async () => {
   const made = { ribbon: [], monolith: [] };
   for (const name of ['ribbon', 'monolith']) {
     const real = hostMod.FACTORIES[name];
-    hostMod.FACTORIES[name] = (ctx) => { const k = real(ctx); k.ctx = ctx; made[name].push(k); return k; };
+    hostMod.FACTORIES[name] = (ctx) => { if (name === 'monolith') ctx.slabAsk = { form: 'pane', body: 'tinted' }; const k = real(ctx); k.ctx = ctx; made[name].push(k); return k; };
   }
   // the programs the browser is asked to make: a GL program linked, a WebGPU pipeline made (the shader code is cached by text)
   const counter = { builds: 0, programs: 0 };

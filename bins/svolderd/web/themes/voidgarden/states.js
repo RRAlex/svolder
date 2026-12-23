@@ -79,13 +79,14 @@ export const CHOICE_WORDS = Object.freeze({
   renderer: { auto: 'Auto', webgpu: 'WebGPU', webgl2: 'WebGL2' },
 });
 
-/** The words of the menu's rows: each group's heading and the one switch. */
+/** The words of the menu's rows: each group's heading and the switches. */
 export const ROW_WORDS = Object.freeze({
   motion: 'Motion',
   panel: 'Audio panel',
   fades: 'Pin features panel',
   detail: 'Detail',
   renderer: 'Renderer',
+  slowStart: 'Slow start',
   controls: 'Device controls…',
 });
 
@@ -99,6 +100,9 @@ export function choiceOf(prefs, name, fallback = CHOICES[name][0]) {
  * `Pin features panel` row keeps `false` here). */
 export const panelFades = (prefs) => prefs?.get?.('panel-fades', true) !== false;
 
+/** Whether the slow-start option is on (the menu's `Slow start` row keeps `true`; off unless set). */
+export const slowStartOn = (prefs) => prefs?.get?.('slow-start', false) === true;
+
 /** The audio panel's mode after `mode`, as `A` cycles it: Panel, Spread, Off, Panel. */
 export function nextPanel(mode) {
   const list = CHOICES.panel;
@@ -106,18 +110,19 @@ export function nextPanel(mode) {
 }
 
 /**
- * The prefs of a mount held in memory as well as in storage: a read gives what was set this
- * session even where the browser refused to keep it (a private window, blocked site data), and
- * what the storage holds otherwise. `kept` is the core's prefs (or nothing).
+ * The prefs of a mount, read and written through `kept` (the core's prefs, or nothing). A value
+ * the browser refused to keep (a private window, blocked site data) is held in `memory`, so it
+ * reads back as set; the theme passes one Map to every mount, so it stands until the page is closed.
  */
-export function withMemory(kept) {
-  const memory = new Map();
+export function withMemory(kept, memory = new Map()) {
   return {
     get: (name, fallback) => (memory.has(name)
       ? memory.get(name) : kept?.get?.(name, fallback) ?? fallback),
     set(name, value) {
-      memory.set(name, value);
-      return kept?.set?.(name, value) ?? false;
+      const stored = kept?.set?.(name, value) ?? false;
+      if (stored) memory.delete(name);
+      else memory.set(name, value);
+      return stored;
     },
     remove(name) {
       memory.delete(name);

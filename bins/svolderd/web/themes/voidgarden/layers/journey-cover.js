@@ -1,16 +1,20 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The journey cover layer: while a journey whose cover is its own (vj/journey.js `COVERS`, `own`: the dissolve and the glyph
-// rise) runs, one full-screen quad in the scene draws the cover (tsl/cover.js): the effect's own lines or glyphs, layered,
-// in the palette's two colours, thickening to hide the world's switch and thinning away after it. The quad and its material
-// exist only while such a journey runs (made when it starts, freed when it ends), so the scene at rest has nothing of it.
+// rise) runs, it is drawn here (tsl/cover.js). The glyph rise's is one full-screen quad in the scene, its glyphs in the
+// palette's two colours, thickening to hide the world's switch and thinning away after it. The dissolve's lines read the
+// finished picture, so they are a pass of the post chain's (`ctx.chain.dissolve`): this layer hands it what to draw. The
+// quad and the pass exist only while their journey runs, so the scene at rest has nothing of them.
 // The module's contract is layers.js's: `{ name, group, object, build(seed), update(frame), dispose() }`.
 //
-// `coverStrength` is the journey's (vj/journey.js `coverOf`); the time is the scene's seconds times the Motion level (Still
-// holds the lines and glyphs still, the cover itself still rises and falls). `ctx.journeyCover.force(J)` (a journey state
-// `{ kind, k }`, or null) is for the checks: it stands in for the VJ's journey.
+// The glyph rise's strength is the journey's (vj/journey.js `coverOf`); the dissolve's times are its own (tsl/cover.js
+// `dissolveState`). The time is the scene's seconds times the Motion level (Still holds the lines and glyphs still, the
+// cover itself still rises and falls). `ctx.journeyCover.force(J)` (a journey state `{ kind, k }`, or null) is for the
+// checks: it stands in for the VJ's journey.
 
-import { COVER_KINDS, coverMaterial, coverVariant } from '../tsl/cover.js';
+import {
+  COVER_KINDS, coverMaterial, coverVariant, dissolveState,
+} from '../tsl/cover.js';
 import { coverOf } from '../vj/journey.js';
 import { frameLevel } from './marks.js';
 
@@ -24,6 +28,10 @@ export function journeyCoverLayer(ctx) {
   };
   const variant = {};
   const scratch = { strength: 0 };
+  // what the post chain's dissolve draws, written in place each step
+  const lines = {
+    s: 0, take: 1, t: 0, angle: 0, phase: 0,
+  };
   let seed = 0;
   let count = 0;
   let forced = null;
@@ -35,14 +43,15 @@ export function journeyCoverLayer(ctx) {
   let last = null;
 
   const stop = () => {
+    if (kind === 'dissolve') ctx.chain?.dissolve?.(null);
+    kind = null;
+    strength = 0;
     if (!mesh) return;
     group.remove(mesh);
     geometry.dispose();
     mesh.material.dispose();
     mesh = null;
     geometry = null;
-    kind = null;
-    strength = 0;
   };
   const start = (k) => {
     kind = k;
@@ -53,6 +62,7 @@ export function journeyCoverLayer(ctx) {
     U.flip.value = variant.flip;
     clock = 0;
     last = null;
+    if (k === 'dissolve') return;
     geometry = new T.PlaneGeometry(1, 1);
     mesh = new T.Mesh(geometry, coverMaterial(T, S, k, U, { a: ctx.u.colA, b: ctx.u.colB }));
     mesh.frustumCulled = false;
@@ -64,7 +74,7 @@ export function journeyCoverLayer(ctx) {
     force(J) { forced = J; },
     /** For the checks: the kind drawn now, the journeys it has covered, the variant and the uniforms in hand. */
     probe: () => ({
-      kind, count, variant: { ...variant }, strength, t: clock, quad: Boolean(mesh),
+      kind, count, variant: { ...variant }, strength, take: kind === 'dissolve' ? lines.take : 1, t: clock, quad: Boolean(mesh),
     }),
   };
 
@@ -83,14 +93,23 @@ export function journeyCoverLayer(ctx) {
         stop();
         if (want) start(want);
       }
-      if (!mesh) return;
+      if (!kind) return;
+      const now = frame.u?.time ?? 0;
+      if (last !== null) clock += Math.min(0.25, Math.max(0, now - last)) * frameLevel(frame);
+      last = now;
+      if (kind === 'dissolve') {
+        dissolveState(J.k, lines);
+        strength = lines.s;
+        lines.t = clock;
+        lines.angle = variant.angle;
+        lines.phase = variant.phase;
+        ctx.chain?.dissolve?.(lines);
+        return;
+      }
       coverOf(J, scratch);
       strength = scratch.strength;
       U.strength.value = strength;
       U.aspect.value = frame.cam?.aspect ?? ctx.camera?.aspect ?? 1.6;
-      const now = frame.u?.time ?? 0;
-      if (last !== null) clock += Math.min(0.25, Math.max(0, now - last)) * frameLevel(frame);
-      last = now;
       U.t.value = clock;
     },
     dispose() {

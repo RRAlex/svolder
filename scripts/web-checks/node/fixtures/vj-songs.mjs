@@ -6,7 +6,7 @@
 // seed only varies the tempo a little and which off-beat hats are dropped. Not a test.
 //
 //   KINDS                   the song kinds: `edm` (intro 16 bars, build 16, drop 32, break 16, drop
-//                           32), `flat` (constant mid loudness, a kick on every beat), `calm` (quiet,
+//                           32; a song of more `bars` than that goes on with the cycle after the intro), `flat` (constant mid loudness, a kick on every beat), `calm` (quiet,
 //                           sparse), `dense` (loud, everything on every beat), `silence` (nothing)
 //   songOf(kind, { seed, bars, bpm })
 //                           `{ kind, seed, bpm, bars, seconds, parts, partAt(t), frameAt(t),
@@ -57,6 +57,13 @@ function partsOf(kind, bars) {
     for (const [part, length] of EDM) {
       out.push({ part, from: at, to: at + length });
       at += length;
+    }
+    // a longer song goes on with the cycle after its intro: build 16, drop 32, break 16, drop 32
+    while (bars && bars > at) {
+      for (const [part, length] of EDM.slice(1)) {
+        out.push({ part, from: at, to: at + length });
+        at += length;
+      }
     }
     return bars && bars < at ? out.filter((p) => p.from < bars).map((p) => ({ ...p, to: Math.min(p.to, bars) })) : out;
   }

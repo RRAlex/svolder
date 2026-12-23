@@ -622,7 +622,8 @@ ok('the_eclipse_that_becomes_a_hole_is_rare_the_plan_never_starts_it_the_vjs_swa
     if (plan.moments().includes('eclipsehole')) started = true;
   }
   assert.equal(started, false, 'three minutes of music: no eclipsehole of the plan');
-  // the swap starts it at once
+  // the swap starts it at once (on a plan with a free slot)
+  plan.reset(9);
   plan.step({ t: 200, dt: 1 / 30, cam: CAM, events: [{ type: 'vj-swap', cat: 'object', item: 'eclipsehole' }], director: { beat: 400 }, live: livefeed, world: FLAT, q: 1, vj });
   assert.ok(plan.moments().includes('eclipsehole'), 'a swap starts it');
 });

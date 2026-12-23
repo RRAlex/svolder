@@ -8,15 +8,20 @@
 //
 //   TUBE                the numbers of the shape (all in world units)
 //   tubePhases(seed)    -> { p1, p2 }: the phases of the flight line's two waves for a seed
-//   tubePath(z, ph)     the flight line's x at depth z
-//   bendOf(out, x, h, z, axisY, ph, axisX)
+//   tubePath(z, ph, bend)
+//                       the flight line's x at depth z (`bend` 0 to 1 the third wave's share at that depth, `shape.bendAt(z)`:
+//                       worlds/tunnel-shape.js `BEND`)
+//   bendOf(out, x, h, z, axisY, ph, axisX, shape)
 //                       the vertex function: the flat land point (x, height h, z) to its place on the wall (the
 //                       tube's centre is the flight line plus `axisX`); written
-//                       into `out` (`[x, y, z]`) and returned. The shader's twin is tsl/tunnel.js `bendNodes`
-//   tubeFloor(x, z, axisY, ph, axisX)
+//                       into `out` (`[x, y, z]`) and returned. `shape` (tunnel-shape.js `createShape`) gives the section's form
+//                       (the ellipse scaled at each angle), the bend and the kick rings' ripple; without it the tube is the
+//                       round one. The shader's twin is tsl/tunnel.js `vertex`
+//   tubeFloor(x, z, axisY, ph, axisX, shape)
 //                       the height the flight sees at the world's (physical) x: the lower wall's height without its
-//                       relief, plus `TUBE.relief + TUBE.ribDepth` (so the flight's clearance covers the bulges);
-//                       beyond the lower half the axis' height
+//                       relief, plus `TUBE.relief + TUBE.ribDepth` (so the flight's clearance covers the bulges), the wall
+//                       always the round one (the flight's height reference does not move with the section form, which
+//                       shapes the wall only); beyond the lower half the axis' height
 //   createAxis()        -> `{ step(dt, camY, relX), axisY, axisX, held }`: the axis' height, which follows the camera's
 //                       (smoothed and never further from it than `TUBE.hold` units), and the centre's offset from the
 //                       flight line, which starts at the camera's own offset `relX` and eases back to the line, never
@@ -31,24 +36,35 @@
 //                       ground's floor until the visit's first `update`)
 //
 // The look of a visit: the wall wears the fill's surfaces (worlds/fill/tunnel.js: rings, hex, veins, data, carved stone, metal
-// vents, geode, cables, an LED spectrum wall, ice, a glass tube, a liquid tube), one for a run of 2 to 6 bars and the next blended
+// vents, geode, an LED spectrum wall, ice, a glass tube, a liquid tube), one for a run of 2 to 6 bars and the next blended
 // in along the flight (`tunnel:<surface>` forces one), in the palette's colours and a third turned from them; the lamps' colour
 // wanders with the music (a phase that steps on each beat event and drifts with the loudness; Calm halves it, Still and reduced
 // motion hold it). Set pieces and life are the fill's. A tree without the fill kit, or `fill:off`, wears one of the four first
 // surfaces picked from the seed and the track's palette at the visit's build (the land is wired with that style's colour hook).
 //
-// Pure (no clock, no random): the tube is a function of the seed, the camera's height and the land.
+// The section is the ellipse scaled at each angle by a form (round, square, hex, flower), the forms morphing into one another on
+// phrase boundaries (worlds/tunnel-shape.js, which also holds the kick rings, the streaks, the windows and the side bores);
+// `tubeform:<name>` forces a form, `tubewin:on|off` the windows, `tubefork:on|off` the fork.
+//
+// Pure (no clock, no random): the tube is a function of the seed, the camera's height, the land and the events it has been stepped with.
 
 import { hashStr } from '../rng.js';
 import { createTunnelNodes } from '../tsl/tunnel.js';
 import { frameLevel } from '../layers/marks.js';
+import {
+  BEND, FORMS, RING, bendPhase, createShape, sectionScale,
+} from './tunnel-shape.js';
 import fill from './fill/tunnel.js'; // 0.44.0 4.1 hook
 import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.1 hook
 import { surfaceNames } from './fill.js'; // 0.44.0 4.1 hook
 import { MOUTH, steerMouth } from './cave-mouth.js'; // 0.44.0 4.3 hook
+import { createSponge } from './tunnel-sponge.js'; // 0.46.0 4.1 hook
 import {
   TUNNEL_STYLES, askedWord, linearOf, palOf, pickOf, tunnelLook,
 } from './looks.js';
+
+/** The layers a land-tube visit hides. */
+const LAND_OFF = Object.freeze(['river', 'flora', 'beacons', 'marks', 'objects']); // 0.46.0 4.1 hook
 
 export const TUBE = Object.freeze({
   /** half width and half height of the ellipse */
@@ -95,7 +111,13 @@ export function tubePhases(seed) {
   };
 }
 
-export const tubePath = (z, ph) => TUBE.wave1 * Math.sin(z * K1 + ph.p1) + TUBE.wave2 * Math.sin(z * K2 + ph.p2);
+const K3 = TAU / BEND.len;
+
+export const tubePath = (z, ph, bend = 0) => {
+  const keep = 1 - bend * BEND.shrink;
+  return TUBE.wave1 * keep * Math.sin(z * K1 + ph.p1) + TUBE.wave2 * keep * Math.sin(z * K2 + ph.p2)
+    + bend * BEND.amp * Math.sin(z * K3 + bendPhase(ph));
+};
 
 /** The rib's profile along the flight: 0 to 1, a bump every `ribEvery` units. */
 export const ribAt = (z) => {
@@ -106,20 +128,23 @@ export const ribAt = (z) => {
 /** The wall's inward push at the land height `h` and depth `z`. */
 export const pushAt = (h, z) => TUBE.relief * smooth(0, TUBE.reliefAt, h) + TUBE.ribDepth * ribAt(z);
 
-export function bendOf(out, x, h, z, axisY, ph, axisX = 0) {
-  const path = tubePath(z, ph) + axisX;
+export function bendOf(out, x, h, z, axisY, ph, axisX = 0, shape = null) {
+  const path = tubePath(z, ph, shape ? shape.bendAt(z) : 0) + axisX;
   const phi = clamp((x - path) / TUBE.arc, -Math.PI, Math.PI);
-  const d = pushAt(h, z);
-  out[0] = path + (TUBE.a - d) * Math.sin(phi);
-  out[1] = axisY - (TUBE.b - d) * Math.cos(phi);
+  const d = pushAt(h, z) + (shape ? shape.ripple(z) * RING.ripple * TUBE.b : 0);
+  const s = shape ? sectionScale(shape.w, phi) : 1;
+  out[0] = path + (TUBE.a * s - d) * Math.sin(phi);
+  out[1] = axisY - (TUBE.b * s - d) * Math.cos(phi);
   out[2] = z;
   return out;
 }
 
 const LIMIT = 0.97;
+/** The noise octaves of the land height the wall's patches read (the flight's own is five). */
+const WALL_OCT = 3;
 
-export function tubeFloor(x, z, axisY, ph, axisX = 0) {
-  const e = (x - tubePath(z, ph) - axisX) / TUBE.a;
+export function tubeFloor(x, z, axisY, ph, axisX = 0, shape = null) {
+  const e = (x - tubePath(z, ph, shape ? shape.bendAt(z) : 0) - axisX) / TUBE.a;
   if (e >= LIMIT || e <= -LIMIT) return axisY;
   return axisY - TUBE.b * Math.sqrt(1 - e * e) + TUBE.relief + TUBE.ribDepth;
 }
@@ -176,7 +201,11 @@ export function approachMove(pose, k, reverse, t) {
 /** Whether the address switches the fill off (`fill:off`): the wall then wears one of the four styles, as without the kit. */
 const fillOff = () => /(^|[,=])fill:off(,|&|$)/.test(new URLSearchParams(globalThis.location?.search ?? '').get('vg-debug') ?? '');
 
+/** The layers a sponge visit hides: the land too (the corridor is its own pass). */
+const SPONGE_OFF = Object.freeze(['river', 'flora', 'beacons', 'marks', 'objects', 'land']); // 0.46.0 4.1 hook
+
 export const createTunnel = () => {
+  const sponge = createSponge({ TUBE, tubePath, tubePhases, MOUTH, BACK_LAYER: 1 }); // 0.46.0 4.1 hook (the backdrop's camera layer, tsl/post.js `BACK_LAYER`)
   let nodes = null;
   let seam = null;
   let was = null;
@@ -184,11 +213,23 @@ export const createTunnel = () => {
   let made = null; // 0.44.0 1.4 hook
   const axis = createAxis();
   let primed = false;
-  const mine = (x, z) => (primed ? tubeFloor(x, z, axis.axisY, phases, axis.axisX) : 0);
-  const flightX = (z) => tubePath(z, phases);
+  const shape = createShape();
+  const mine = (x, z) => (primed ? tubeFloor(x, z, axis.axisY, phases, axis.axisX, shape) : 0);
+  const flightX = (z) => tubePath(z, phases, shape.bendAt(z));
+  const stepIn = { live: true, level: 1, events: null, loud: 0, bass: 0, camZ: 0 };
   const flightY = () => 0;
   const line = { flightX, flightY };
   const live = { axisY: 0, axisX: 0, p1: 0, p2: 0 };
+  // the wall's point (written into `out`) at depth `z` and angle `phi` round it, `inset` units inward: the land's own height
+  // (fewer octaves than the flight reads) through the vertex function, for the patches that sit on the wall
+  let landHeight = null;
+  const wallAt = (out, z, phi, inset) => {
+    const x = tubePath(z, phases, shape.bendAt(z)) + axis.axisX + phi * TUBE.arc;
+    bendOf(out, x, landHeight(x, z), z, axis.axisY, phases, axis.axisX, shape);
+    out[0] -= Math.sin(phi) * inset;
+    out[1] += Math.cos(phi) * inset;
+    return out;
+  };
   // the visit's style (picked at build), the palette's key and the third colour, the lamps' phase
   const visit = {
     seed: 0, style: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], phase: 0, target: 0, last: null, surface: null, wired: false, names: [],
@@ -242,16 +283,17 @@ export const createTunnel = () => {
     }
     visit.phase += (visit.target - visit.phase) * (1 - Math.exp(-dt * 3));
     nodes.lamp.value = visit.phase;
+    if (seam) seam.lamp = visit.phase; // the openings' rings run on the lamps' phase
   };
 
   return Object.freeze({
     name: 'tunnel',
-    off: Object.freeze(['river', 'flora', 'beacons', 'marks', 'objects']),
+    get off() { return sponge.live ? SPONGE_OFF : LAND_OFF; }, // 0.46.0 4.1 hook
     journey: Object.freeze({ from: 'ground', kind: 'approach' }),
-    fill, // 0.44.0 4.1 hook
-    flight: () => line,
+    get fill() { return sponge.live ? null : fill; }, // 0.44.0 4.1 hook, 0.46.0 4.1 hook (a sponge visit has no walls for the fill's pieces)
+    flight: () => (sponge.live ? sponge.line : line), // 0.46.0 4.1 hook
     /** The tube's live numbers (the axis' height and the flight line's phases), for the checks. */
-    probe: () => ({ style: visit.style, name: visit.surface ?? (kit ? visit.names[kit.surface.a] : TUNNEL_STYLES[visit.style]) ?? null, lamp: visit.phase, mouth: nodes ? { k: nodes.mouthK.value, z: nodes.mouthZ.value } : null }), // 0.44.0 4.3 hook (the `mouth` member)
+    probe: () => (sponge.live ? sponge.probe() : { kind: 'land', form: shape.form, weights: shape.w.slice(), bend: shape.bend, openings: shape.openK.slice(), style: visit.style, name: visit.surface ?? (kit ? visit.names[kit.surface.a] : TUNNEL_STYLES[visit.style]) ?? null, lamp: visit.phase, mouth: nodes ? { k: nodes.mouthK.value, z: nodes.mouthZ.value } : null }), // 0.44.0 4.3 hook (the `mouth` member), 0.46.0 4.1 hook
     read() {
       live.axisY = axis.axisY;
       live.axisX = axis.axisX;
@@ -260,7 +302,10 @@ export const createTunnel = () => {
       return live;
     },
     build(ctx, seed) {
+      if (sponge.build(ctx, seed)) return; // 0.46.0 4.1 hook (the visit is the sponge corridor)
       phases = tubePhases(seed);
+      shape.reset(seed);
+      shape.force(askedWord(globalThis.location?.search, 'tubeform:', FORMS), askedWord(globalThis.location?.search, 'tubewin:', ['on', 'off']), askedWord(globalThis.location?.search, 'tubefork:', ['on', 'off'])); // 0.46.0 4.2 hook (the words)
       visit.seed = seed;
       visit.style = -1;
       visit.key0 = '';
@@ -280,6 +325,9 @@ export const createTunnel = () => {
         seam.tube = TUBE; // 0.43.0 L2.4 hook: the camera roams the tube
         seam.roamY = 0; // 0.43.0 L2.4 hook
         seam.axis = axis; // 0.44.0 4.2 hook (the fill's life follows the tube's centre)
+        seam.shape = shape;
+        landHeight = (x, z) => was(x, z, WALL_OCT);
+        seam.wallAt = wallAt;
       }
       if (ctx.S) {
         nodes ??= createTunnelNodes(ctx, TUBE);
@@ -297,12 +345,23 @@ export const createTunnel = () => {
       }
     },
     update(ctx, frame) {
+      if (sponge.live) { sponge.update(ctx, frame); return; } // 0.46.0 4.1 hook
       const cam = frame.cam;
       // the first frame of a visit has the axis at the camera at once (a still too)
       // 0.43.0 L2.4 hook: the roam is the camera's, not the axis' (`roamY` is what the rig added to its height)
-      axis.step((primed && frame.dt) || 0, cam.y - (seam?.roamY ?? 0), cam.x - tubePath(cam.z, phases));
+      axis.step((primed && frame.dt) || 0, cam.y - (seam?.roamY ?? 0), cam.x - tubePath(cam.z, phases, shape.bendAt(cam.z)));
       primed = true;
+      // the tube's own life on the music: its form, bend, rings, streaks and openings (a step with no frame keeps its last)
+      stepIn.live = !frame.cues?.mute && !frame.cues?.pause;
+      stepIn.level = frameLevel(frame);
+      stepIn.events = frame.events ?? null;
+      stepIn.loud = frame.u?.loud ?? 0;
+      stepIn.bass = frame.u?.bass ?? 0;
+      stepIn.camZ = cam.z;
+      shape.step(frame.dt ?? 0, stepIn);
+      seam?.placeOpenings?.(); // the fill's openings read the shape just stepped
       if (nodes) {
+        nodes.setShape(shape);
         nodes.axisY.value = axis.axisY;
         nodes.axisX.value = axis.axisX;
         nodes.extras.value = frame.wfx ? 1 : 0;
@@ -315,10 +374,17 @@ export const createTunnel = () => {
       }
     },
     dispose(ctx) {
+      sponge.forget(ctx); // 0.46.0 4.1 hook (a pick made ahead and dropped)
+      if (sponge.live) { sponge.dispose(ctx); return; } // 0.46.0 4.1 hook
       if (ctx?.live === true && ctx.taken !== true) made = null; // 0.44.0 1.4 hook
       if (seam && was) seam.height = was;
       if (seam) seam.tube = null; // 0.43.0 L2.4 hook
       if (seam) seam.axis = null; // 0.44.0 4.2 hook
+      if (seam) seam.shape = null;
+      if (seam) seam.wallAt = null;
+      if (seam) seam.placeOpenings = null;
+      if (seam) seam.lamp = 0;
+      landHeight = null;
       seam = null;
       was = null;
     },

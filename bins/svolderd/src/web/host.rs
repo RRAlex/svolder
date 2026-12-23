@@ -86,7 +86,7 @@ async fn cover(State(web): State<Web>, headers: HeaderMap, Query(asked): Query<A
 
 /// Whether an `If-None-Match` value names `etag`: `*`, or any of a comma list of validators, each
 /// weak (`W/"…"`) or strong, since a proxy may weaken the tag it passes on.
-fn etag_matches(header: &str, etag: &str) -> bool {
+pub(super) fn etag_matches(header: &str, etag: &str) -> bool {
     header
         .split(',')
         .map(str::trim)

@@ -208,10 +208,10 @@ settings…`.
 The CSP shapes the code. There is no inline script and no `style=` attribute in any template
 (positions are SVG attributes, components set custom properties through the CSSOM, which the CSP
 allows), htmx is configured by a `<meta name="htmx-config">` with `allowEval` and `allowScriptTags`
-off, and there is no `hx-on`. Assets are `include_bytes!`ed in `assets.rs`'s `FILES` and in each
-theme's `files` (`themes.rs`; a name absent from both is never served; the check-only sample
-popup only from a `SVOLDER_WEB_ASSETS` directory); `SVOLDER_WEB_ASSETS=<dir>` reads a directory on
-every request instead, so styles and scripts need no rebuild (a template or an unlisted file does).
+off, and there is no `hx-on`. Assets are embedded through `web_bytes!` (`assets.rs`, `themes.rs`; an
+unlisted name is never served); `build.rs` gzips each when that saves a tenth, and a request taking
+gzip gets it as stored (`Content-Encoding`, `Vary`, an ETag ending `-gz`), any other the file unpacked.
+`SVOLDER_WEB_ASSETS=<dir>` reads files per request (and holds the check-only popup).
 
 ## Now playing
 

@@ -24,7 +24,7 @@ import { wireDash } from '../../../bins/svolderd/web/themes/voidgarden/dash-wire
 import { debugOf, readoutLines, shedOf, withSwitches } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { motionOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  CHOICES, createDashFade, fadeAfter, moodOf, nextPanel, panelFades, quietOf, withMemory,
+  CHOICES, createDashFade, fadeAfter, slowStartOn, moodOf, nextPanel, panelFades, quietOf, withMemory,
 } from '../../../bins/svolderd/web/themes/voidgarden/states.js';
 import { menuRows, theme, wireVolumeKeys } from '../../../bins/svolderd/web/themes/voidgarden/voidgarden.js';
 
@@ -543,7 +543,7 @@ await ok('the_menu_lists_motion_audio_panel_pin_detail_renderer_and_device_contr
     .find((r) => r.kind === 'action').run();
   assert.deepEqual(opened, ['controls']);
   assert.deepEqual(rows.filter((r) => r.kind === 'radio' || r.kind === 'check').map((r) => r.label),
-    ['Full', 'Calm', 'Still', 'Panel', 'Spread', 'Off', 'Pin features panel', 'Auto', 'High', 'Low', 'Auto', 'WebGPU', 'WebGL2']);
+    ['Full', 'Calm', 'Still', 'Slow start', 'Panel', 'Spread', 'Off', 'Pin features panel', 'Auto', 'High', 'Low', 'Auto', 'WebGPU', 'WebGL2']);
   assert.deepEqual(checked(rows), ['vg-motion-full', 'vg-panel-panel', 'vg-detail-auto', 'vg-renderer-auto'],
     'the defaults');
 });
@@ -560,6 +560,42 @@ await ok('each_row_keeps_its_choice_across_a_reload_through_the_browsers_storage
   assert.deepEqual(checked(b.rows), ['vg-motion-still', 'vg-panel-spread', 'vg-panel-pin', 'vg-detail-low', 'vg-renderer-webgl2']);
   assert.equal(panelFades(reload), false);
   assert.equal(storage.getItem('svolder.theme.voidgarden.motion'), '"still"');
+});
+
+await ok('the_renderer_row_restarts_the_scene_at_once_and_only_on_a_change', () => {
+  const prefs = withMemory(createPrefs('voidgarden', store()));
+  const restarts = [];
+  const rows = menuRows({
+    prefs, panel: { mode: () => 'panel', fades: () => true }, signal: new AbortController().signal, restart: () => restarts.push(prefs.get('renderer', 'auto')),
+  });
+  row(rows, 'vg-renderer-webgl2').choose();
+  row(rows, 'vg-renderer-webgl2').choose();
+  row(rows, 'vg-renderer-webgpu').choose();
+  row(rows, 'vg-detail-low').choose();
+  assert.deepEqual(restarts, ['webgl2', 'webgpu'], 'once per change, after the pref is kept; the other rows do not restart');
+});
+
+await ok('the_slow_start_row_sits_under_motion_is_off_by_default_and_keeps_its_flip', () => { // 0.46.0 5.2
+  const storage = store();
+  const a = rowsOf(withMemory(createPrefs('voidgarden', storage)));
+  const at = a.rows.findIndex((r) => r.id === 'vg-slow-start');
+  assert.equal(at, a.rows.findIndex((r) => r.id === 'vg-motion-still') + 1, 'right after the last Motion level');
+  assert.equal(a.rows[at + 1].kind, 'sep', 'then the Audio panel group');
+  assert.ok(!a.rows.some((r) => r.kind === 'heading' && r.text === 'Night'), 'no Night heading');
+  assert.equal(row(a.rows, 'vg-slow-start').label, 'Slow start');
+  assert.equal(row(a.rows, 'vg-slow-start').checked(), false, 'off by default');
+  const before = checked(a.rows);
+  row(a.rows, 'vg-slow-start').flip();
+  assert.deepEqual(checked(a.rows).sort(), [...before, 'vg-slow-start'].sort(), 'on; no other row moved');
+  assert.equal(slowStartOn(withMemory(createPrefs('voidgarden', storage))), true, 'kept across a reload');
+  const b = rowsOf(withMemory(createPrefs('voidgarden', storage)));
+  assert.equal(row(b.rows, 'vg-slow-start').checked(), true);
+  row(b.rows, 'vg-slow-start').flip();
+  assert.equal(row(b.rows, 'vg-slow-start').checked(), false, 'a second flip turns it off');
+  const none = rowsOf(withMemory(null));
+  row(none.rows, 'vg-slow-start').flip();
+  assert.equal(row(none.rows, 'vg-slow-start').checked(), true, 'a browser that keeps nothing: for the session');
+  assert.deepEqual(a.calls, [], 'no panel call: the row touches no other setting');
 });
 
 await ok('a_browser_that_keeps_nothing_still_shows_and_uses_the_choice_for_the_session', () => {

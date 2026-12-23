@@ -36,7 +36,7 @@ export const RENDERERS = Object.freeze(['auto', 'webgpu', 'webgl2']);
  * and how many display frames apart a tier the address slows (`vg-probe=slow-<tier>`, for the
  * checks) draws. */
 export const PROBE = Object.freeze({
-  version: 2, keep: 4, warmS: 0.5, countS: 1.5, gapMs: 250, stalls: 1, tie: 0.05, slowEvery: 6,
+  version: 3, keep: 4, warmS: 0.5, countS: 1.5, gapMs: 250, stalls: 1, tie: 0.10, slowEvery: 6,
 });
 
 /** 'auto', 'webgpu' or 'webgl2': `?vg-gpu=` first, else the `renderer` pref. */

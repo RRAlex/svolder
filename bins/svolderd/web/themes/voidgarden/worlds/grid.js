@@ -13,7 +13,8 @@
 //                  colour the palette's two, the near one at the camera and the far one at the horizon; the lattice is the
 //                  fill's surface on show (worlds/fill/grid.js: square, diamond, triangle, nodes, hex, polar, scanline, a run
 //                  of a few bars each with a blend, tsl/grid.js); the ground fades to the land's own fog colour toward
-//                  the horizon, so no band shows there
+//                  the horizon, so no band shows there; the lattice lies in drifting patches of a slow noise mask (`mix` of
+//                  `gridOf`, layers/ground-mix.js) over the land's own surface, mostly lattice or mostly ground by visit
 //   the morph      each kick (a beat event of the director) sends a ring out from the camera along the ground: the
 //                  lines brighten in it and the ground swells, the downbeat the more; a slow swell of the bass
 //                  rolls under the flight. Calm halves it, Still and prefers-reduced-motion stop it
@@ -33,6 +34,7 @@ import { hashStr, mulberry } from '../rng.js';
 import { frameLevel } from '../layers/marks.js';
 import { HORIZON, horizonMaterial } from '../tsl/horizon.js';
 import { GRID_SURFACES } from '../tsl/grid.js';
+import { drawMix, maskNode } from '../layers/ground-mix.js';
 import fill, { gridInk } from './fill/grid.js'; // 0.44.0 4.4 hook
 import { blendSurfaces } from './fill-kit.js'; // 0.44.0 4.4 hook
 import { surfaceNames } from './fill.js'; // 0.44.0 4.4 hook
@@ -64,8 +66,8 @@ const sst = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 
-/** The grid of `seed`: `{ style, relief, cell, major, phase, amp }` (the squash of the land's height, the cell's
- * edge in units, the cells to a bright line, the flight's phase and the sway's reach). Pure. */
+/** The grid of `seed`: `{ style, relief, cell, major, phase, amp, mix }` (the squash of the land's height, the cell's
+ * edge in units, the cells to a bright line, the flight's phase, the sway's reach and the ground mix `[scale, thr, vx, vz]` of layers/ground-mix.js). Pure. */
 export function gridOf(seed) {
   const r = mulberry(hashStr(`grid${seed}`));
   const [r0, r1] = GRID.relief;
@@ -78,6 +80,7 @@ export function gridOf(seed) {
     major: m0 + Math.floor(r() * (m1 - m0 + 1)),
     phase: r() * TAU,
     amp: 5 + r() * 9,
+    mix: drawMix(r, 'grid'),
   };
 }
 
@@ -157,6 +160,7 @@ export const createGrid = () => {
       mix: S.uniform(1),
       flow: S.uniform(0),
       amp: S.uniform(0),
+      mix4: S.uniform(new T.Vector4(0.015, 0.5, 1, 0)),
       pulse: S.uniform(new T.Vector4(0, 0, 0, 0)),
       centre: S.uniform(new T.Vector2(0, 0)),
       ...gridInk(ctx),
@@ -194,8 +198,8 @@ export const createGrid = () => {
     } = S;
     const p = st.stash.xz;
     const dist = length(st.stash.sub(cameraPosition));
-    // a line's half width in cells: about a pixel at any distance
-    const w = dist.mul(0.0011).add(0.012).div(U.cell);
+    // a line's width in cells: about a pixel at any distance
+    const w = dist.mul(0.0011).add(0.012).div(U.cell); // 0.46.0 2.4 hook
     const hit = exp(length(p.sub(U.pulse.xy)).sub(U.pulse.z).div(GRID.pulseWidth).pow(2).negate())
       .mul(U.pulse.w);
     const tone = mix(U.near.node, U.far.node, smoothstep(10, 160, dist)).mul(u.high.mul(0.7).add(u.bass.mul(0.3)).add(0.9));
@@ -206,7 +210,9 @@ export const createGrid = () => {
     const far = float(1).sub(smoothstep(60, 300, dist));
     const ink = lib ? lib.frost(lit.mul(far), u.frost).mul(u.fade) : lit.mul(far);
     const ground = col.rgb.mul(mix(float(0.16), float(1), smoothstep(120, 320, dist)));
-    return S.vec4(mix(col.rgb, ground.add(ink), U.mix), col.a);
+    // the lattice lies in drifting patches over the land's own surface (layers/ground-mix.js)
+    const patch = maskNode(S, st.ctx.shading.nd2, p, u.time, U.mix4, u.bass);
+    return S.vec4(mix(col.rgb, ground.add(ink), U.mix.mul(patch)), col.a);
   };
   // the hooks: one per style for a world with no fill (the land takes a hook by identity), and one per fill pair
   const plainFor = (style) => (plains[style] ??= colourOf(GRID_SURFACES[style]));
@@ -285,6 +291,7 @@ export const createGrid = () => {
       U.relief.value = st.look.relief;
       U.cell.value = st.look.cell;
       U.major.value = st.look.major;
+      U.mix4.value.set(...st.look.mix);
       U.mix.value = 1;
       U.amp.value = 0;
       U.pulse.value.set(0, 0, 0, 0);
@@ -351,8 +358,12 @@ export const createGrid = () => {
       U.amp.value = fx ? level : 0;
       // the polar rings circle the centre piece (the camera's way ahead while none shows)
       const hero = ctx.hero;
-      if (hero && hero.hs > 0) U.centre.value.set(hero.pos[0], hero.pos[2]);
-      else U.centre.value.set(frame.cam?.x ?? 0, (frame.cam?.z ?? 0) - 40);
+      // 0.46.0 3.6 hook: the switch between the two eases (a slab enters and leaves), so the rings never snap across the field
+      const goalW = hero && hero.hs > 0 ? 1 : 0;
+      st.centreW = st.centreW === undefined ? goalW : st.centreW + (goalW - st.centreW) * (1 - Math.exp(-dt * 1.5));
+      const wayX = frame.cam?.x ?? 0;
+      const wayZ = (frame.cam?.z ?? 0) - 40;
+      U.centre.value.set(wayX + ((hero?.pos?.[0] ?? wayX) - wayX) * st.centreW, wayZ + ((hero?.pos?.[2] ?? wayZ) - wayZ) * st.centreW);
       if (fx && level > 0 && !stilled && frame.events) {
         for (let i = 0; i < frame.events.length; i++) {
           const e = frame.events[i];

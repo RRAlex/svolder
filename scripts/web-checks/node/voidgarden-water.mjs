@@ -1,14 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for Void Garden's underwater and mirror worlds (0.43.0 task 2.6: worlds/underwater.js,
-// worlds/mirror.js, tsl/underwater.js, tsl/mirror.js): the seabed is never above the land, the kelp strands are a
+// worlds/mirror.js, tsl/underwater.js, tsl/mirror.js): the seabed is the land's own river-less ground sunk, the kelp strands are a
 // pure function of the seed and a window that follows the camera without allocating, the dive and the flip hand the
 // camera through continuously and end where they began, the mirror's horizon follows the camera's pitch (y down),
 // and the modules set their hooks as the worlds contract says: the underwater post only while `wfx` allows it.
 // Run: node voidgarden-water.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import {
-  DIVE_DEPTH, FADE, KELP, SURFACE_RISE, WATER_DEEP, createKelpWindow, kelpRow, seabedY, waterColour,
+  DIVE_DEPTH, FADE, GRADE, KELP, SEABED, SURFACE_RISE, RAYS, VARY, WATER_DEEP, createKelpWindow, kelpRow, lifeColour, seabedY, setVary, setWater, varyOf, waterBag, waterColour,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/underwater.js';
 import { LINE_MAX, LINE_MIN, horizonY, lineY, mirrorSide } from '../../../bins/svolderd/web/themes/voidgarden/tsl/mirror.js';
 import { SURFACE_SIZE, createUnderwater, diveMove } from '../../../bins/svolderd/web/themes/voidgarden/worlds/underwater.js';
@@ -18,9 +18,12 @@ import {
   CLEAR, FLOOR_EASE, JOURNEYS, MOVES, createJourney, createJourneyCam, journeyPose,
 } from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
 import { createVj } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
+import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
+import { WARPS } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
-import { createTerrain, wetLine } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { FORMS, createTerrain, dryForm, formOf, wetLine } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { readFileSync } from 'node:fs';
+import { WATER_MOODS, linearOf, waterLook } from '../../../bins/svolderd/web/themes/voidgarden/worlds/looks.js';
 
 let n = 0;
 const only = process.argv[2];
@@ -69,16 +72,191 @@ const frameAt = (z, wfx, t = 1) => ({
   t, cam: { x: 0, y: 4, z, lookX: 0, lookY: 3, lookZ: z - 30, roll: 0, fov: 55, aspect: 1.6 }, wfx, budget: { wfx },
 });
 
-ok('the_seabed_is_never_above_the_land_and_flattens_the_hills', () => {
+ok('the_seabed_is_the_lands_own_relief_sunk_by_a_fixed_drop_and_never_above_the_lands_dry_level', () => {
   let last = -Infinity;
   for (let y = -40; y <= 90; y += 0.5) {
     const s = seabedY(y);
-    assert.ok(s <= y + 1e-9, `the seabed at ${y} is ${s}`);
+    assert.ok(s <= Math.max(y, 0) + 1e-9, `the seabed at ${y} is ${s}`);
     assert.ok(s >= last, 'monotone: the land keeps its order');
     last = s;
+    if (y >= 0) assert.ok(Math.abs(s - (y - SEABED.drop)) < 1e-9, 'the relief is the land\'s own: no flattening');
   }
-  assert.ok(seabedY(60) < 40, 'a tall hill is much lower');
+  assert.ok(seabedY(60) > 40, 'a tall hill is as tall as the land made it');
   assert.ok(seabedY(0) < -2, 'the shore is under the surface');
+});
+
+ok('the_seabed_is_the_land_of_a_river_less_form_with_no_channel_under_the_flight_line', () => {
+  const wet = FORMS.filter((f) => !formOf(1, FORMS.indexOf(f)).none).map((f) => f.name);
+  assert.ok(wet.length >= 3, 'some forms carry a river');
+  let wetSeeds = 0;
+  let belowLine = 0;
+  let along = 0;
+  for (let k = 0; k < 80; k++) {
+    const seed = k * 1.37 + 0.2;
+    const natural = formOf(seed, -1);
+    const force = dryForm(seed, -1);
+    const f = formOf(seed, force);
+    assert.equal(f.none, 1, `seed ${seed}: the sea's ground has no river (${f.name})`);
+    if (natural.none) assert.equal(force, -1, 'a river-less ground keeps its own form');
+    else { wetSeeds++; assert.equal(f.name, 'plains', 'a ground with a river is its plains form'); }
+    const t = createTerrain(seed, { forceForm: force });
+    assert.equal(t.params.form.none, 1);
+    // the seabed's height is the land's own height of that form
+    const line = (z) => t.groundX(z);
+    for (let z = 0; z > -900; z -= 9) {
+      const h = t.height(line(z), z, 4);
+      assert.equal(seabedY(h), Math.max(h, 0) - SEABED.drop);
+      along++;
+      if (h < -0.05) belowLine++;
+    }
+  }
+  assert.ok(wetSeeds > 20, `enough seeds had a river to turn off (${wetSeeds})`);
+  assert.ok(belowLine / along < 0.02, `no channel under the flight line: ${belowLine} of ${along} samples under the water line`);
+  // a forced river-less form is kept, a forced river form becomes plains
+  assert.equal(dryForm(3, FORMS.findIndex((x) => x.name === 'open')), FORMS.findIndex((x) => x.name === 'open'));
+  assert.equal(dryForm(3, FORMS.findIndex((x) => x.name === 'follow')), FORMS.findIndex((x) => x.name === 'plains'));
+  // the land takes the form for the underwater world at its build and at its warm
+  const land = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/land.js', import.meta.url), 'utf8');
+  assert.match(land, /ctx\.world\?\.kind === 'underwater'/);
+  assert.match(land, /hooks\.vertex\?\.dry === true/);
+});
+
+ok('the_journey_floor_is_the_seabed_and_the_camera_clears_it_over_the_dry_ground', () => {
+  const m = createUnderwater();
+  for (let k = 0; k < 24; k++) {
+    const seed = k * 2.31 + 0.5;
+    const t = createTerrain(seed, { forceForm: dryForm(seed, -1) });
+    const terrain = { height: (x, z, oct) => t.height(x, z, oct), ground: { flightX: (z) => t.groundX(z), groundY: (z) => t.groundY(z) }, riverX: (z) => t.riverX(z) };
+    const f = m.flight(terrain);
+    for (let z = 0; z > -900; z -= 11) {
+      const x = f.flightX(z);
+      const land = t.height(x, z, 4);
+      assert.equal(f.floorAt(x, z), seabedY(land));
+      // the rig keeps the camera 1.3 over the land's height and lifts it by flightY: always over the floor
+      const cam = Math.max(land, 0) + 1.3 + Math.min(0, f.flightY(z) + 1.5);
+      assert.ok(f.floorAt(x, z) < cam, `the floor ${f.floorAt(x, z)} is under the camera ${cam}`);
+    }
+  }
+});
+
+/** A numeric stand-in for the TSL namespace: a node is a lazy vector (uniforms read when asked), so the colour a shader
+ * function draws can be computed for a place, here in the checks. Only what the water's functions use. */
+const numeric = () => {
+  class N {
+    constructor(f) { this.f = f; }
+    get v() { return this.f(); }
+    get x() { return new N(() => [this.v[0]]); }
+    get y() { return new N(() => [this.v[1]]); }
+    get z() { return new N(() => [this.v[2]]); }
+    get rgb() { return new N(() => this.v.slice(0, 3)); }
+    mul(o) { return bin(this, o, (a, b) => a * b); }
+    add(o) { return bin(this, o, (a, b) => a + b); }
+    sub(o) { return bin(this, o, (a, b) => a - b); }
+    div(o) { return bin(this, o, (a, b) => a / b); }
+    negate() { return new N(() => this.v.map((a) => -a)); }
+    toVar() { return this; }
+  }
+  const n = (o) => (o instanceof N ? o : new N(() => [o]));
+  const bin = (a, b, f) => new N(() => {
+    const x = a.v;
+    const y = n(b).v;
+    const len = Math.max(x.length, y.length);
+    return Array.from({ length: len }, (_, i) => f(x[x.length === 1 ? 0 : i], y[y.length === 1 ? 0 : i]));
+  });
+  const map = (f) => (a) => new N(() => n(a).v.map(f));
+  const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+  const S = {
+    N,
+    uniform: (v) => { const u = new N(() => [u.value]); u.value = v; return u; },
+    vec3: (...a) => new N(() => a.flatMap((o) => n(o).v).slice(0, 3).concat(a.length === 1 ? [n(a[0]).v[0], n(a[0]).v[0]] : []).slice(0, 3)),
+    vec4: (...a) => new N(() => a.flatMap((o) => n(o).v)),
+    float: (v) => n(v),
+    mix: (a, b, t) => bin(bin(n(a), n(t), (x, k) => x * (1 - k)), bin(n(b), n(t), (x, k) => x * k), (x, y) => x + y),
+    exp: map(Math.exp),
+    sin: map(Math.sin),
+    abs: map(Math.abs),
+    pow: (a, b) => bin(n(a), n(b), Math.pow),
+    max: (a, b) => bin(n(a), n(b), Math.max),
+    min: (a, b) => bin(n(a), n(b), Math.min),
+    length: (a) => new N(() => [Math.hypot(...n(a).v)]),
+    smoothstep: (a, b, x) => new N(() => [smooth(a, b, n(x).v[0])]),
+    clamp: (a, lo, hi) => new N(() => [Math.min(hi, Math.max(lo, n(a).v[0]))]),
+    positionWorld: null,
+    cameraPosition: null,
+  };
+  return S;
+};
+
+ok('the_sea_grade_darkens_the_drawn_colours_to_at_most_sixty_percent', () => {
+  const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  assert.ok(FADE.from === 60 && FADE.to === 260, 'a soft depth fog from 60 to 260 units');
+  assert.ok(SURFACE_RISE >= 40 && SURFACE_RISE <= 60, `the surface is far above (${SURFACE_RISE})`);
+  assert.ok(GRADE.deep <= 0.6 && GRADE.lit <= 0.6 && GRADE.life <= 0.6, `the grade keeps ${JSON.stringify(GRADE)}`);
+  const world = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/worlds/underwater.js', import.meta.url), 'utf8');
+  const fillTsl = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/underwater-fill.js', import.meta.url), 'utf8');
+  assert.match(world, /visit\.rgb\[i\] \*= GRADE\.deep/, 'paint applies the grade to the deep colour and the background');
+  assert.equal((world.match(/lifeColour\(S, /g) ?? []).length, 4, 'the bubbles, kelp, jellyfish and flecks are graded');
+  assert.match(fillTsl, /lifeColour\(S, tone\.mul/, 'the glints are graded');
+  // the colour the seabed draws (waterColour on real land colours, in each mood's water, over the distances the fog covers),
+  // against the same call with the old grade (nothing kept: the wave base's formula) and the mood's own deep colour
+  const pal = [['#3050a0', '#e0a040'], ['#802040', '#40c0a0'], ['#204030', '#c0c0ff']];
+  const land = [[0.05, 0.12, 0.06], [0.3, 0.25, 0.15], [0.7, 0.6, 0.4], [0.15, 0.2, 0.35]];
+  const draw = (grade, m, p, colour, dist) => {
+    const S = numeric();
+    S.positionWorld = S.vec3(0, -3, dist);
+    S.cameraPosition = S.vec3(0, 0, 0);
+    const bag = waterBag(S);
+    const l = {};
+    waterLook(m, p, l);
+    const rgb = [0, 0, 0];
+    linearOf(l.deep, rgb);
+    setWater(bag, 'deep', rgb.map((v) => v * grade.deep));
+    setWater(bag, 'light', linearOf(l.light, rgb));
+    setWater(bag, 'glow', linearOf(l.glow, rgb));
+    setWater(bag, 'absorb', l.absorb);
+    return waterColour(S, { time: S.uniform(3) }, S.vec4(S.vec3(...colour), 1), grade).v;
+  };
+  const OLD = { deep: 1, lit: 1, life: 1 };
+  let before = 0;
+  let after = 0;
+  for (let m = 0; m < WATER_MOODS.length; m++) {
+    for (const p of pal) {
+      for (const c of land) {
+        for (const d of [8, 20, 40, 70, 110, 170]) {
+          before += lum(draw(OLD, m, p, c, d));
+          after += lum(draw(GRADE, m, p, c, d));
+        }
+      }
+    }
+  }
+  assert.ok(after <= 0.6 * before, `the drawn sea's mean luminance ${after.toFixed(4)} against ${before.toFixed(4)} (${(after / before).toFixed(3)})`);
+  // a life colour under the grade
+  const S = numeric();
+  assert.ok(lum(lifeColour(S, S.vec3(0.5, 0.9, 1)).v) <= 0.6 * lum([0.5, 0.9, 1]), 'a sprite keeps at most 60 % of its colour');
+});
+
+ok('the_caustic_nets_and_the_shaft_rays_differ_by_visit_and_are_pure_in_the_seed', () => {
+  assert.deepEqual(varyOf(7), varyOf(7), 'the same seed, the same light');
+  const seen = { scale: new Set(), turn: new Set(), rays: new Set() };
+  for (let seed = 0; seed < 50; seed++) {
+    const v = varyOf(seed);
+    assert.ok(v.scale >= VARY.scale[0] && v.scale <= VARY.scale[1], `scale ${v.scale}`);
+    assert.ok(v.turn >= 0 && v.turn < Math.PI * 2, `turn ${v.turn}`);
+    assert.ok(Number.isInteger(v.rays) && v.rays >= RAYS.lo && v.rays <= RAYS.hi, `rays ${v.rays}`);
+    seen.scale.add(v.scale.toFixed(2));
+    seen.turn.add(v.turn.toFixed(2));
+    seen.rays.add(v.rays);
+  }
+  assert.ok(seen.scale.size > 30 && seen.turn.size > 30 && seen.rays.size >= 8, `the visits differ: ${seen.scale.size} scales, ${seen.turn.size} turns, ${seen.rays.size} ray counts`);
+  // the world writes a visit's own into the bag at its build
+  const bag = waterBag(numeric());
+  setVary(bag, varyOf(11));
+  const v = varyOf(11);
+  assert.equal(bag.vary.scale.value, v.scale);
+  assert.ok(Math.abs(bag.vary.cos.value - Math.cos(v.turn)) < 1e-12 && Math.abs(bag.vary.sin.value - Math.sin(v.turn)) < 1e-12);
+  assert.equal(bag.vary.rays.value, v.rays);
+  const world = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/worlds/underwater.js', import.meta.url), 'utf8');
+  assert.match(world, /setVary\(bag, varyOf\(seed\)\)/, 'build seeds the light of the visit');
 });
 
 ok('the_kelp_rows_are_pure_in_the_seed_and_follow_the_camera_without_allocating', () => {
@@ -400,9 +578,16 @@ ok('the_dive_keeps_the_camera_over_the_bank_through_the_journey_floor', () => {
   assert.ok(short <= 1e-9, `the camera is ${short.toFixed(2)} u under the floor's clearance before the switch`);
 });
 
+/** A memory in which every warp has had its turn, so the pick is the two worlds' journey wherever there is one. */
+const journeyTurn = () => {
+  const memory = createMemory();
+  for (const warp of WARPS) memory.see('warp', warp, 0);
+  return memory;
+};
+
 /** A conductor over a hand-made director for the flip: the world after the ground is the mirror. */
 const synthFlip = (level) => {
-  const vj = createVj({ seed: 5 });
+  const vj = createVj({ seed: 5, memory: journeyTurn() });
   const kinds = ['ground', 'mirror', 'mirror', 'mirror', 'mirror'];
   const d = {
     seed: 5, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
@@ -431,7 +616,7 @@ const synthFlip = (level) => {
 ok('calm_reaches_the_mirror_by_a_cover_and_still_by_nothing', () => {
   for (const [level, journeys, covered] of [[1, 1, 0], [0.5, 0, 1], [0, 0, 0]]) {
     const s = synthFlip(level);
-    s.run(10);
+    s.run(50); // past the scene's least (vj/scenes.js): the drop after that one changes the world
     s.d.section = 'drop';
     s.run(14);
     const ofType = (t) => s.out.filter((e) => e.type === t);
@@ -448,7 +633,7 @@ ok('a_dive_starts_and_ends_only_on_a_ground_with_water_under_its_line_and_the_ot
   for (const [seed, wet] of [[22, true], [2, true], [9, false], [7, false], [8, false]]) {
     for (const down of [true, false]) {
       // down: from the ground into the water; up: from the water to the ground (the ground's seed decides both)
-      const vj = createVj({ seed: 5 });
+      const vj = createVj({ seed: 5, memory: journeyTurn() });
       const kinds = down ? ['ground', 'underwater'] : ['underwater', 'ground'];
       const d = {
         seed, beat: 0, bpm: 120, section: 'build', peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
@@ -469,7 +654,7 @@ ok('a_dive_starts_and_ends_only_on_a_ground_with_water_under_its_line_and_the_ot
           out.push(...events);
         }
       };
-      run(10);
+      run(50); // past the scene's least (vj/scenes.js)
       d.section = 'drop';
       run(14);
       const dives = out.filter((e) => e.type === 'vj-journey' && e.kind === 'dive').length;

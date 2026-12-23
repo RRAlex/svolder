@@ -9,6 +9,8 @@
 //                         worlds take only noir and blacklight)
 //   CARRY                 the chance a visit carries one: the ground's, and any other world's
 //   ROLL_CHANCE           the chance a section change rolls one into a visit that has none
+//   RAIN_WEIGHT           the rain atmospheres' kept share of their weight
+//   rainAmount(k, loud)   the rain's drawn amount: light when quiet, more drops with loudness, scaled by the roll-in `k`
 //   energyBand(energy)    0 calm, 1 middle, 2 loud: the band of the music a pick leans to
 //   weightOf(name, band)  how much the music's band favours an atmosphere (never 0: every name stays reachable)
 //   pickAtmo(seed, visit, world, energy, prev = null, avail = ATMOS)
@@ -43,12 +45,24 @@ export const CARRY = Object.freeze({ ground: 0.8, other: 0.65 });
 /** The chance a section change brings an atmosphere into a visit that has none. */
 export const ROLL_CHANCE = 0.3;
 
+/** The share of the rain atmospheres' weight that is kept: rain shows in about one world in seven shown. */
+export const RAIN_WEIGHT = 0.6;
+
+/** The rain's drawn amount (0 to 1) for the roll-in `k` and the loudness `loud`: a light fall when the music is quiet,
+ * more drops as it gets louder, never above `RAIN_MAX`; it fades with `k` as the atmosphere rolls in and out. */
+export const RAIN_MIN = 0.12;
+export const RAIN_MAX = 0.6;
+export const rainAmount = (k, loud) => {
+  const l = Math.min(1, Math.max(0, loud) * 1.6);
+  return Math.min(1, Math.max(0, k)) * (RAIN_MIN + (RAIN_MAX - RAIN_MIN) * l);
+};
+
 /** The music's weight of each atmosphere per band (calm, middle, loud). */
 const WEIGHTS = Object.freeze({
-  storm: [0.5, 1.1, 1.8],
+  storm: [0.5 * RAIN_WEIGHT, 1.1 * RAIN_WEIGHT, 1.8 * RAIN_WEIGHT],
   snow: [1.8, 1.0, 0.4],
   ash: [1.3, 1.0, 0.7],
-  neonrain: [0.7, 1.1, 1.4],
+  neonrain: [0.7 * RAIN_WEIGHT, 1.1 * RAIN_WEIGHT, 1.4 * RAIN_WEIGHT],
   noir: [1, 1, 1],
   blacklight: [0.8, 1.0, 1.4],
   sandstorm: [0.6, 1.0, 1.5],

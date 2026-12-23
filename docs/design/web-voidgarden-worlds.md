@@ -12,12 +12,12 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
 
 ## The seams
 
-- **The set** (`worlds/index.js`): a track's set is six worlds, each a seed, as the page's `scene` key walks
-  them. `worldOf(seed, index, salt)` is the pure world `index` of the set a track `seed` (and a new set's
-  `salt`, 0 for the first) makes: `{ kind, seed }`. The first world of a set is the ground (the track's own
-  seed in the first set); each other world is the ground with chance 0.5, else one of the seven kinds at
-  random, so about seven worlds in twelve are ground (the conductor's choice, `groundLean`, brings the ground's
-  share of the time to about a quarter). The director (`director.js`) walks the set: `state.world`
+- **The set** (`worlds/index.js`): a track's set is a run of worlds without end, each a seed, as the page's
+  `scene` key walks them. `worldOf(seed, index, salt)` is the pure world `index` (0, 1, 2...) of the set a track
+  `seed` (and a new set's `salt`, 0 for the first) makes: `{ kind, seed }`. World 0 is the ground (the track's own
+  seed in the first set); each later world is the ground with chance 0.5 (0.52 past the first six), else one of the
+  seven kinds at random, so about one world in two is ground (the conductor's choice, `groundLean`, brings the ground's
+  share of the time to about a quarter). Nothing is kept per world shown. The director (`director.js`) walks the set: `state.world`
   is the index, `state.worldKind` the kind on show (it changes with `state.seed`, at black through a fade),
   `state.worldAt(i)` and `state.worldSeed(i)` read the worlds the VJ may jump to, and
   `jump(index, cover, events, kind)` takes `cover` `'journey'` as it takes `'warp'` (`kind` overrides the kind
@@ -89,8 +89,8 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
 - **The cover** (`COVERS`, `coverOf(J, out)`): each journey names the colour the picture goes to around the
   switch; the strength is 0 to 1 over k 0.18 to 0.46, 1 until 0.54, 0 by 0.82, so the land never vanishes in
   one frame (the world changes at k 0.5, under it). The post chain mixes the finished picture toward it
-  (`tsl/post.js`, one mix under `If(cover > 0)`); a lane tunes the colours and may add to it.
-- **The conductor's world change** (`vj/conductor.js`): at a drop, when a token allows, the candidates are the
+  (`tsl/post.js`, one mix under `If(cover > 0)`); a lane tunes the colours and may add to it. The dissolve and the glyph rise draw their own (below).
+- **The conductor's world change** (`vj/conductor.js`): when the scene clock says it is due (`vj/scenes.js`), the candidates are the
   next four worlds of the set. A candidate's plain score is its kind's weight (`kindWeights(part, energy)`: the
   ground 1, calm favours sky and underwater, a dense drop tunnel and space) times up to 1.15 for its other kinds
   (land, sky, flora...) not shown lately. Among the abstract candidates the one whose kind was not shown in the
@@ -98,8 +98,8 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   never decides between the ground and an abstract world: the best abstract world's plain score is set against
   the best ground's times `TUNING.groundLean` (1.08) and the set's `GROUND_SHARE` (0.5), which make the ground about a quarter of the time over a song (0.20 to 0.30 over the fixture songs)
   (the named tunables, `TUNING.kindFresh`, `othersFresh`, `groundLean`: judged at the look run). If the current world
-  and the chosen one have a journey the world runs it (`vj-journey` event; the world changes at its middle,
-  `cover` `'journey'`), else a warp as before. A new track's fade takes the best of its first four worlds. Still
+  and the chosen one have a journey it is one candidate beside the warps in the change's pick; picked, it runs (`vj-journey`
+  event; the world changes at its middle, `cover` `'journey'`), else the warp picked brings the world. A new track's fade takes the best of its first four worlds. Still
   and reduced motion change nothing; Calm stretches a journey by 1.5. The `journey:<kind>` word from a world that
   is not the journey's `from` chains through the worlds between (`ground`, `sky`, `space` for `climb-further`),
   one journey after the other.
@@ -229,11 +229,11 @@ has a `word`.
 ## Underwater and mirror
 
 - **Underwater** (`worlds/underwater.js`, `tsl/underwater.js`), reached by `dive`, hides the sky, the river and the
-  flora and keeps the land as the seabed. The vertex hook presses the land down (`seabedY`: the lesser of the land and
-  its flattened, sunk copy, so never above the land the camera's clearance is measured on); the colour hook is the
-  water (red absorbed first with distance, a haze to the deep colour, caustics crawling on the seabed). The flight is
-  the river's line 1.5 lower. The surface is a plane that hangs `SURFACE_RISE` over the camera (a bright window
-  straight up, dark water toward the horizon, ripples of light); the bubbles are 240 sprites in a box around the camera
+  flora and keeps the land as the seabed, its own river-less ground (the land layer builds a plains form for a seed
+  whose ground has a river). The vertex hook sinks it (`seabedY`: the land's relief less `SEABED.drop`, never above
+  max(land, 0), the dry level the camera's clearance is measured on); the colour hook is the water (red absorbed, a soft fog to the deep colour
+  from 60 to 260 units, caustic filaments that a kick pulses, their scale and turn the visit's own, as are the shafts' ray count). The `GRADE` keeps 0.5 of each mood's deep colour and 0.4 of the land's lit colour and of the life's (sprites and glints). The flight is the ground's line 1.5 lower. The far
+  surface is a plane `SURFACE_RISE` (48) over the camera (a window straight up, its own shimmer read out to a fog of its own, `SURFACE_FADE` 140 to 310); the bubbles are 240 sprites in a box around the camera
   whose place is a function of the instance and the clock (nothing stored); the kelp is the world's own: strands of
   glowing sprite segments in a window of `KELP.rows` rows along the flight (a row is a pure function of the seed
   and the row, placed when it comes into reach, written in place, sent only when a row changed). It replaces the
@@ -324,7 +324,7 @@ terrain cache and its art modes are untouched, so the walls are the ground's sha
 - **Proofs** (the tube): `node/voidgarden-tunnel.mjs` (the mirror closes the tube; the camera stays inside the ellipse over 60 s
   of every section with the drag's swing and the timewarp's moments, against the real bent wall; the approach keeps the camera inside the wall and over the ground, both ways; the approach is continuous through the rig, the journey camera and the
   swap; hooks installed and put back; nothing per frame allocates) and `scripts/web-checks/voidgarden_worlds_tunnel.py` (the shader's
-  vertex function read back against the mirror).
+  vertex function read back against the mirror). The tunnel's second kind, the sponge corridor: [web-voidgarden-sponge.md](web-voidgarden-sponge.md).
 
 ## Grid and data
 
@@ -381,7 +381,7 @@ words force a pick: `underwater:<mood>`, `tunnel:<style>`, `grid:<scheme>`, `hor
   channels. Added: 14 jellyfish (a bell and four tentacle dots, sprites in a box around the camera), 150 flecks that flash by a
   per-fleck threshold on the beat events (`bag.beat`, set by the world, Still and Calm honoured), a second caustic sheet in the
   jellyfish's colour; the objects are `wfx`'s and free with the world.
-- **Tunnel**: twelve wall surfaces (`rings`, `hex`, `veins`, `data` and eight more, [web-voidgarden-fill-worlds.md](web-voidgarden-fill-worlds.md)) that the fill kit changes along the flight; without the kit, or with `fill:off`, one of the first four picked at the build, each its own colour hook (`colourOf(style)` in `tsl/tunnel.js`; only the picked
+- **Tunnel**: eleven wall surfaces (`rings`, `hex`, `veins`, `data` and seven more, [web-voidgarden-fill-worlds.md](web-voidgarden-fill-worlds.md)) that the fill kit changes along the flight; without the kit, or with `fill:off`, one of the first four picked at the build, each its own colour hook (`colourOf(style)` in `tsl/tunnel.js`; only the picked
   one is wired into the land); the lamps' colour
   wanders between the palette's two and a third turned from them with a phase that steps on beat events (`lamp`).
 - **Grid**: six schemes (`GRID_SCHEMES`) give the lines' near and far colours (uniforms `near`, `far`, `sun`); the horizon is one
@@ -392,9 +392,9 @@ words force a pick: `underwater:<mood>`, `tunnel:<style>`, `grid:<scheme>`, `hor
   numbers, comments and names inked apart), in sparse streams (`STREAM`: a 14 u lane, a 110 u segment, 0.3 of them held) of three
   sizes; the columns are 22 glass cubes (2.6 to 6 u wide, 22 to 56 u tall; faint tint, sheen, lit edges, code scrolling up inside, a
   prompt row whose cursor block lights on each beat event and falls; half lit and steady in Still).
-- **Journey covers**: the dissolve's and glyph rise's covers are their own (`COVERS[kind].own`; `coverOf(J, out, 'post')` gives the
-  post chain strength 0 for them, the camera still reads the whole): `layers/journey-cover.js` draws a full-screen quad (`tsl/cover.js`)
-  only while the journey runs: four layers of lines (dissolve) or three of rising glyphs, thickening with the strength, in both palette
-  colours along a gradient at an angle of the visit (`coverVariant`) over a dark gradient that is opaque at the peak. `coverPixel` is the
-  pure twin the node cases sample; `ctx.journeyCover.force(J)` is for the checks.
+- **Journey covers**: the dissolve's and glyph rise's are their own (`COVERS[kind].own`; the post composite gets strength 0 for them, the camera reads the whole), run by
+  `layers/journey-cover.js` (`tsl/cover.js`) only while the journey does (`ctx.journeyCover.force(J)` for the checks). The glyph rise is a quad of three layers of rising
+  glyphs in both palette colours over a dark gradient, opaque at the peak (`coverPixel` its pure twin). The dissolve carries the two scenes and nothing else: a pass of the
+  chain's over the finished picture (`ctx.chain.dissolve`), four layers of lines, each one colour across its width, the picture at its centre; at the switch the old picture
+  is held and lines and gaps go from it to the new live one, then the lines thin out (`COVER.dissolve` `rise`, `take`, `thin`; `dissolvePixel` its pure twin). Its materials compile when the journey starts and it draws once they have; the `vjfx` rung sheds it as a candidate.
 - **Proofs**: `node/voidgarden-looks.mjs` and `voidgarden_looks.py`; the drone cases are in `voidgarden-objects-fire-flyers.mjs`.

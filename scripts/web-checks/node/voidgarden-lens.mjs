@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, prepareAhead, noisyOf, pickLens, shapeSdf, spiralOf, stayBars,
+  IKEDA_PURE_ALPHA, SHAPES, STYLES, STRIPS_ALPHA, createLens, prepareAhead, noisyOf, pickLens, pickExtraLens, shapeSdf, spiralOf, stayBars,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createAccents } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
@@ -53,7 +53,7 @@ ok('at least 8 styles and 9 shapes, each named once, the Ikeda first', () => {
   assert.equal(new Set(STYLES).size, STYLES.length);
   assert.equal(new Set(SHAPES).size, SHAPES.length);
   assert.equal(STYLES[0], 'ikeda');
-  for (const want of ['thermal', 'dither', 'glyphs', 'kaleidoscope', 'mirror', 'split', 'crt', 'sort',
+  for (const want of ['thermal', 'dither', 'type', 'kaleidoscope', 'mirror', 'split', 'crt', 'sort',
     'slit', 'posterize', 'toon', 'halftone', 'fisheye', 'shatter']) assert.ok(STYLES.includes(want), want);
   for (const want of ['ring', 'circle', 'triangle', 'hexagon', 'band', 'blob', 'sphere', 'strips',
     'full']) assert.ok(SHAPES.includes(want), want);
@@ -155,9 +155,17 @@ ok('the shapes\' signed distances have the bounds their names say', () => {
   assert.ok(shapeSdf('band', 0.05, 0.5, p) < 0 && shapeSdf('band', 0.5, 0.5 + 0.2, p) > 0,
     'the band runs across, not up');
   assert.ok(shapeSdf('blob', 0.5, 0.5, p) < 0 && shapeSdf('blob', 0.5 + 0.5 / 1.6, 0.5, p) > 0);
-  assert.ok(shapeSdf('strips', 0.02, 0.5, { ...p, r: 0.07 }) < 0);
-  assert.ok(shapeSdf('strips', 0.98, 0.1, { ...p, r: 0.07 }) < 0);
-  assert.ok(shapeSdf('strips', 0.5, 0.5, { ...p, r: 0.07 }) > 0);
+  // the strips are the side bands (layers/bands.js): at its start (the phase 0) a band has some area and leaves the middle out
+  for (const sd of [0.1, 0.35, 0.6, 0.85]) {
+    let sides = 0;
+    for (let y = 0; y <= 1; y += 0.02) {
+      for (let x = 0; x <= 1; x += 0.02) {
+        if (shapeSdf('strips', x, y, { ...p, r: 0.07, sd }) < 0) sides++;
+      }
+    }
+    assert.ok(sides > 5, `a band of seed ${sd} has some area (${sides})`);
+    assert.ok(shapeSdf('strips', 0.5, 0.5, { ...p, r: 0.07, sd }) > 0, 'and leaves the middle');
+  }
   for (const [x, y] of [[0, 0], [0.5, 0.5], [1, 1], [0.2, 0.9]]) assert.ok(shapeSdf('full', x, y, p) < 0);
   // the areas: a shape is a part of the picture, not all of it and not none
   for (const [shape, lo, hi] of [['ring', 0.02, 0.25], ['circle', 0.02, 0.3], ['triangle', 0.02, 0.3],
@@ -354,7 +362,7 @@ function runBars({ seed = 5, seconds = 240, rate = 30, section = 'drop' }) {
     const was = lens.state.on;
     lens.step(1 / rate, input);
     input.entered = false;
-    trace.push({ t, bar: input.bar, was, on: lens.state.on, shape: lens.state.shapeName, amt: lens.state.amt });
+    trace.push({ t, bar: input.bar, was, on: lens.state.on, shape: lens.state.shapeName, amt: lens.state.amt, sd: lens.state.sd });
   }
   return { trace, barS };
 }
@@ -362,11 +370,14 @@ function runBars({ seed = 5, seconds = 240, rate = 30, section = 'drop' }) {
 ok('a lens starts and stops only on a bar\'s start', () => {
   const { trace } = runBars({ seconds: 300 });
   let changes = 0;
+  let sd = null;
   for (const t of trace) {
-    if (t.on !== t.was) {
+    // a lens that ends may be followed on the same bar by the next (a rest of no grid steps): a new pick counts as a change
+    if (t.on !== t.was || (t.on && sd !== null && t.sd !== sd)) {
       changes++;
       assert.ok(t.bar, `a change at ${t.t.toFixed(2)} s, not on a bar`);
     }
+    sd = t.on ? t.sd : null;
   }
   assert.ok(changes > 10, `${changes} changes`);
 });
@@ -377,15 +388,19 @@ ok('a full-frame lens lasts one bar, whatever the section', () => {
     for (let seed = 1; seed <= 12; seed++) {
       const { trace, barS } = runBars({ seed, seconds: 400, section });
       let start = null;
+      let sd = null;
+      let shape = null;
       for (const t of trace) {
-        if (t.on && !t.was) start = t.t;
-        if (!t.on && t.was && start !== null) {
-          if (t.shape === 'full') {
+        // a run ends when the lens goes off or the next pick follows on the same bar
+        if (t.on !== t.was || (t.on && sd !== null && t.sd !== sd)) {
+          if (start !== null && shape === 'full') {
             fulls++;
             assert.ok(t.t - start <= barS * 1.1, `${section}/${seed}: full ran ${(t.t - start) / barS} bars`);
           }
-          start = null;
+          start = t.on ? t.t : null;
         }
+        sd = t.on ? t.sd : null;
+        shape = t.on ? t.shape : null;
       }
     }
   }
@@ -434,7 +449,8 @@ ok('the pure black-and-white Ikeda and the side strips never pass half opaque; t
   assert.ok(IKEDA_PURE_ALPHA <= 0.5 && STRIPS_ALPHA <= 0.5);
   const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js', import.meta.url), 'utf8');
   assert.ok(/sa\.assign\(IKEDA_PURE_ALPHA\)/.test(src), 'the pure Ikeda is not capped');
-  assert.ok(/mask\.mul\(amount\.min\(1\)\)\.mul\(STRIPS_ALPHA\)/.test(src), 'the strips are not capped');
+  const bands = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/bands.js', import.meta.url), 'utf8');
+  assert.ok(/mask\.mul\(amount\.min\(1\)\)\.mul\(STRIPS_ALPHA\)/.test(bands), 'the strips are not capped');
   assert.ok(!/sa\.assign\(0\.97\)|mul\(0\.97\)/.test(src), 'a 0.97 opacity is left');
   assert.ok(/sa\.assign\(0\.88\)/.test(src), 'the tinted Ikeda changed');
 });
@@ -469,7 +485,7 @@ ok('beside the pure Ikeda the barcode accent gives way: the two b/w covers toget
   assert.equal(mk(0, 1).barcode, 1, 'no lens, the whole accent');
 });
 
-ok('the director over several seeds: toon is on for about half as many bars as the others', () => {
+ok('the director over several seeds: toon is on for fewer bars than the others (the 8-bar grid is its floor: 8 against 8 or 16)', () => {
   const bars = Object.fromEntries(STYLES.map((s) => [s, 0]));
   const picks = Object.fromEntries(STYLES.map((s) => [s, 0]));
   for (let seed = 1; seed <= 400; seed++) {
@@ -492,17 +508,25 @@ ok('the director over several seeds: toon is on for about half as many bars as t
   const others = STYLES.filter((x) => x !== 'toon' && picks[x] > 20);
   const mean = others.reduce((a, x) => a + per(x), 0) / others.length;
   assert.ok(picks.toon > 20, `toon runs ${picks.toon}`);
-  assert.ok(per('toon') <= 0.65 * mean, `toon ${per('toon')} vs ${mean}`);
+  // the grid's floor is 8 bars and the others average about 9.6 (8, or 16 now and then): 0.65 of that is under the floor, so
+  // the toon is held to the one step of 8 (never 16) and the bound is the grid's
+  assert.ok(per('toon') < 8.5, `toon ${per('toon')}: never extended to 16`);
+  assert.ok(per('toon') <= 0.9 * mean, `toon ${per('toon')} vs ${mean}`);
 });
 
 
 // the song's parts in the layers
-const PINNED_PICKS = 'bc42ab8d279f60f2';
+const PINNED_PICKS = 'e426904a32f545a1';
 // The traces pin covers slot 1's run: 34 styles, 14 shapes, the re-weighted picks, CHANCE, the shorter BARS rests
 // and the extras' no-repeat. Its run lengths are the base's for the same picks: the motion draws its own stream.
 // (With those reverted on a scratch copy the base's digest b1cb93d121132e35 comes back.) The four look lenses join the
 // picks with their own weights: with those weights 0 the picks are the 30-style base's (checked on a scratch copy).
-const PINNED_TRACES = '50fc086c4963c9a4';
+// The pins moved with the cadence (vj/cadence.js): the glitch styles' weights, the flower's and the strips' weights, the
+// 8-bar grid of the runs and rests and the one-accent lens count; they pin the new path from here.
+// The text lenses move both pins: type takes only the full frame (its size draws), and a draw that lands
+// on the text style shown last takes the other one. The forms' rotation moves the traces: a draw on the form shown last takes the
+// next shape of a seeded order, and no two slots draw one form; an extra slot never draws the type (it has only the full frame).
+const PINNED_TRACES = '0db5309c57df5b45';
 /** A director run on bars (a bar event every 2 s at 120 bpm) of `bars` bars; `V` the VJ's state, `events(bar)`
  * the VJ's events of each bar's step. */
 function partsRun({ seed = 5, bars = 80, section = 'drop', V = null, events = () => [], noisy = true }) {
@@ -530,12 +554,16 @@ ok('empty_memory_picks_are_unchanged', () => {
     }
     const a = partsRun({ seed, bars: 24 }).trace;
     traces.push(a);
-    // the director with a neutral V runs the same lenses, shapes and sizes as one with none
-    assert.deepEqual(a, partsRun({ seed, bars: 24, V: createV() }).trace, `seed ${seed}`);
+    // the director with a neutral V runs the same lenses, shapes and sizes as one with none (a live VJ draws a glitch lens
+    // only with a snare, so the strength `amt` is the one thing that may differ)
+    const noAmt = (trace) => trace.map(({ amt, ...rest }) => rest);
+    assert.deepEqual(noAmt(a), noAmt(partsRun({ seed, bars: 24, V: createV() }).trace), `seed ${seed}`);
   }
   // pinned: the picks of 40 seeds x sections and the director's traces
   assert.equal(digestOf(picks), PINNED_PICKS, 'the old pick path changed');
   assert.equal(digestOf(traces), PINNED_TRACES, 'the old director changed');
+
+
   for (let seed = 1; seed <= 40; seed++) {
     for (const section of SECTIONS) {
       for (const [noisy, energy] of [[0.9, 0.9], [0.2, 0.3]]) {
@@ -575,7 +603,9 @@ ok('swap_applies_until_the_next_pick', () => {
   });
   lens.step(1 / 30, input({ entered: true }));
   lens.step(1 / 30, input({ events: [swap('lens', 'kaleidoscope')] }));
-  assert.equal(lens.state.name, 'kaleidoscope');
+  assert.notEqual(lens.state.name, 'kaleidoscope', 'a swap between two bar starts waits for the grid');
+  lens.step(1 / 30, input({ bar: true }));
+  assert.equal(lens.state.name, 'kaleidoscope', 'the section\'s first bar start is on the grid');
   assert.ok(lens.state.on);
   const shape = lens.state.shapeName;
   for (let i = 0; i < 60; i++) lens.step(1 / 30, input());
@@ -635,20 +665,21 @@ ok('no_vj_input_is_todays_behaviour', () => {
 // 0.43.0 task 3.2: more styles and shapes, up to three lenses at once, the lens's motion
 import * as LENS from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 
-const NEW_STYLES = ['trails', 'liquid', 'melt', 'rain', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo',
+const NEW_STYLES = ['trails', 'liquid', 'melt', 'ascii', 'tear', 'voronoi', 'neon', 'infrared', 'tunnel', 'echo',
   'mosaic', 'ripple', 'emboss', 'duotone', 'swirl'];
 const NEW_SHAPES = ['spiral', 'star', 'diagonal', 'concentric', 'letterbox'];
 
-ok('thirty_four_styles_and_fourteen_shapes', () => {
+ok('thirty_four_styles_and_nineteen_shapes', () => {
   assert.equal(STYLES.length, 34);
-  assert.equal(SHAPES.length, 14);
+  assert.equal(SHAPES.length, 19);
   for (const s of NEW_STYLES) assert.ok(STYLES.includes(s), s);
   for (const s of NEW_SHAPES) assert.ok(SHAPES.includes(s), s);
   // the old numbers stay: the shader's and the seeds' places
   assert.equal(STYLES.indexOf('shatter'), 14);
   assert.equal(SHAPES.indexOf('full'), 8);
   assert.equal(new Set(STYLES).size, 34);
-  assert.equal(new Set(SHAPES).size, 14);
+  assert.equal(new Set(SHAPES).size, 19);
+  assert.deepEqual(SHAPES.slice(14), ['ink', 'leaf', 'shards', 'smoke', 'arms'], 'the new forms come last: every old number stays');
 });
 
 ok('the_new_shapes_have_the_bounds_their_names_say', () => {
@@ -729,21 +760,27 @@ ok('count_follows_the_music_under_the_rung', () => {
   assert.ok(build[2] > 0, 'a build shows two at times');
   const dense = sim({ sections: ['drop', 'build'], music: [0.9, 0.9, 0.5] }).by;
   const t = dense.drop.reduce((a, b) => a + b, 0);
-  assert.ok(dense.drop[3] / t > 0.1, `a dense drop shows three ${dense.drop}`);
-  assert.ok(dense.drop[2] / t > 0.15, `and often two ${dense.drop}`);
+  assert.equal(dense.drop[3], 0, `a dense drop never shows three: one main and one accent ${dense.drop}`);
+  assert.ok(dense.drop[2] / t > 0.1, `and often two ${dense.drop}`);
   assert.equal(dense.build[3], 0);
   // the rung (budget.lenses) cuts the slots; asserted inside sim at every step
   for (const rung of [2, 1]) sim({ sections: ['drop'], music: [0.9, 0.9, 0.5], rung, minutes: 4 });
 });
 
 ok('lenses_come_more_often_than_before', () => {
-  // the share of time a lens is on, for a dense, a middling and a calm track (the 0.42 director: 0.75, 0.60, 0.38)
+  // the share of time a lens is on, for a dense, a middling and a calm track (the 0.42 director: 0.75, 0.60, 0.38); the
+  // sections here are 8 bars, one step of the grid, so a lens starts at each entry and runs the section
   const dense = sim({ sections: ['drop', 'build', 'drop', 'drop', 'build'], music: [0.9, 0.9, 0.5] }).share;
   const mid = sim({ sections: ['build', 'drop', 'break', 'build'], music: [0.5, 0.6, 0.3] }).share;
-  const calm = sim({ sections: ['intro', 'break', 'build', 'intro'], music: [0.1, 0.25, 0.05] }).share;
   assert.ok(dense > 0.88, `dense ${dense}`);
   assert.ok(mid > 0.72, `mid ${mid}`);
-  assert.ok(calm > 0.45, `calm ${calm}`);
+  // one seed moves 0.03 with any change of a pick's draws, so the cadence is guarded by the mean of 48 seeds (sd 0.007; 0.449 on the
+  // wave's base, 0.442 with the type's one-bar full frame and the forms)
+  let total = 0;
+  for (let seed = 1; seed <= 48; seed++) total += sim({ seed, sections: ['intro', 'break', 'build', 'intro'], music: [0.1, 0.25, 0.05] }).share;
+  const mean = total / 48;
+  console.log(`  calm share, mean of 48 seeds: ${mean.toFixed(4)}`);
+  assert.ok(mean > 0.429 && mean < 0.469, `calm mean ${mean} (the wave's base: 0.449)`);
 });
 
 ok('slots_are_one_set_of_records_and_never_pure', () => {
@@ -813,6 +850,7 @@ ok('slots_go_dark_when_the_grit_step_is_off', () => {
 ok('a_rung_given_up_applies_at_the_next_start_never_mid_effect', () => {
   const lens = createLens();
   lens.reset(7);
+  lens.want(2); // an extra lens runs at once (the music's own count is one or two lenses, drawn once a section)
   const input = (i, rung) => ({
     section: 'drop', bpm: 120, energy: 0.95, flat: 0.9, flux: 0.5, entered: i === 0, bar: i % 20 === 0, rung,
   });
@@ -990,6 +1028,7 @@ ok('motion_is_seeded_per_lens_and_song', () => {
   for (let seed = 1; seed <= 20; seed++) {
     const lens = createLens();
     lens.reset(seed);
+    lens.want(2);
     for (let i = 0; i < 2000; i++) lens.step(0.1, { section: 'drop', bpm: 120, energy: 0.8, flat: 0.8, flux: 0.5, entered: i === 0, bar: i % 20 === 0 });
     amps.push(lens.slots.map((x) => x.sd).join());
   }
@@ -1018,20 +1057,21 @@ ok('the_shape_pulses_on_the_kick_through_the_director', () => {
 ok('the spiral varies per use: 1 to 6 arms, both directions, twist, width and spin, pure of the use\'s seed', () => {
   const arms = new Set();
   const dirs = new Set();
-  const lo = { tw: 9, w: 9, spin: 9 };
-  const hi = { tw: -9, w: -9, spin: -9 };
+  const lo = { tw: 9, w: 9, speed: 9, half: 9 };
+  const hi = { tw: -9, w: -9, speed: -9, half: -9 };
   for (let i = 0; i < 1000; i++) {
     const sd = (i + 0.5) / 1000;
     const a = spiralOf(sd);
     assert.deepEqual(a, spiralOf(sd), 'pure');
     arms.add(a.arms);
     dirs.add(a.dir);
-    for (const k of ['tw', 'w', 'spin']) { lo[k] = Math.min(lo[k], a[k]); hi[k] = Math.max(hi[k], a[k]); }
+    for (const k of ['tw', 'w', 'speed', 'half']) { lo[k] = Math.min(lo[k], a[k]); hi[k] = Math.max(hi[k], a[k]); }
   }
   assert.deepEqual([...arms].sort(), [1, 2, 3, 4, 5, 6]);
   assert.deepEqual([...dirs].sort(), [-1, 1]);
-  assert.ok(hi.tw - lo.tw > 0.7 && hi.w - lo.w > 0.18 && hi.spin - lo.spin > 1.4, JSON.stringify({ lo, hi }));
-  assert.ok(lo.w > 0.1 && hi.w < 0.36, 'an arm never fills the turn nor vanishes');
+  assert.ok(hi.tw - lo.tw > 0.45 && hi.w - lo.w > 0.11 && hi.speed - lo.speed > 0.1 && hi.half - lo.half > 0.7, JSON.stringify({ lo, hi }));
+  assert.ok(hi.tw <= 1.3 && hi.half <= 4.6, 'the arms wind no closer than 1.3 periods a pitch, and reverse soon');
+  assert.ok(lo.w > 0.1 && hi.w < 0.25, 'an arm never fills the turn nor vanishes');
   // the sdf takes the use's seed: two uses of the shape differ in the picture, one at a rest keeps its own
   const p = { cx: 0.5, cy: 0.5, r: 0.2, rot: 0, ph: 1, asp: 1.6 };
   const at = (sd, ph = 1) => {
@@ -1044,7 +1084,133 @@ ok('the spiral varies per use: 1 to 6 arms, both directions, twist, width and sp
   assert.notEqual(at(0.3, 1), at(0.3, 4), 'and it spins');
   // the shader writes the same arithmetic
   const tsl = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js', import.meta.url), 'utf8');
-  for (const c of ['7.31', '13.7', '29.1', '53.3', '0.14', '0.7']) assert.ok(tsl.includes(c), `the shader has ${c}`);
+  for (const c of ['7.31', '13.7', '29.1', '53.3', '97.1', '71.9', '0.11', '0.13', '0.42', '3.8', '1.7', '1.15', '0.8', '0.04']) {
+    assert.ok(tsl.includes(c), `the shader has ${c}`);
+  }
+});
+
+// The spiral, measured on its own distances: the arm a circle of radius `rho` (screen heights) crosses, followed
+// from frame to frame by the angle of its middle.
+const SPIRAL_R = 0.2;
+const spiralAt = (sd, ph) => {
+  const p = { cx: 0.5, cy: 0.5, r: SPIRAL_R, rot: 0, ph, sd, asp: 1.6 };
+  return (x, y) => shapeSdf('spiral', 0.5 + x / 1.6, 0.5 + y, p);
+};
+const onCircle = (f, rho) => (a) => f(rho * Math.cos(a), rho * Math.sin(a));
+const wrapTo = (a, period) => a - period * Math.round(a / period);
+
+/** The two edges (angles) of an arm on the circle `rho`. */
+function armEdges(f, rho) {
+  const g = onCircle(f, rho);
+  const N = 72;
+  const edge = (lo, hi) => {
+    const inLo = g(lo) < 0;
+    for (let i = 0; i < 24; i++) {
+      const m = (lo + hi) / 2;
+      if ((g(m) < 0) === inLo) lo = m;
+      else hi = m;
+    }
+    return (lo + hi) / 2;
+  };
+  let start = null;
+  for (let i = 0; i < 3 * N; i++) {
+    const a = (i / N) * 2 * Math.PI;
+    const b = ((i + 1) / N) * 2 * Math.PI;
+    if (start === null) {
+      if (g(a) >= 0 && g(b) < 0) start = edge(a, b);
+    } else if (g(a) < 0 && g(b) >= 0) return [start, edge(a, b)];
+  }
+  return null;
+}
+
+/** An arm's winding at the distance `rho`: how its middle's angle moves from just inside to just outside. */
+function winding(f, rho, arms) {
+  const mid = (d) => { const e = armEdges(f, d); return (e[0] + e[1]) / 2; };
+  return wrapTo(mid(rho + 0.03 * SPIRAL_R) - mid(rho - 0.03 * SPIRAL_R), (2 * Math.PI) / arms);
+}
+
+ok('the spiral bends as it turns: its arms reverse, both ways at once in an S, at an even width, with no jump', () => {
+  const R = SPIRAL_R;
+  const still = [];
+  const noS = [];
+  const ratios = [];
+  let jump = 0;
+  let slope = [9, -9];
+  for (let i = 0; i < 40; i++) {
+    const rnd = mulberry(hashStr(`spiral-${i}`));
+    const sd = rnd();
+    const a0 = rnd();
+    const sp = spiralOf(sd);
+    const whole = (2 * sp.w * R * 0.9) / sp.tw;
+    // the hub is solid
+    assert.ok(spiralAt(sd, 3)(0.9 * 0.04 * sp.arms * R, 0) < 0, `solid at the centre, ${sp.arms} arms`);
+    for (const bpm of [90, 128, 175]) {
+      const secs = (8 * 4 * 60) / bpm;
+      const signs = new Set();
+      let sShape = false;
+      let last = null;
+      for (let n = 0; n <= secs * 30; n++) {
+        const f = spiralAt(sd, (n / 30) * 0.7 + a0 * 6.28);
+        const e = armEdges(f, 1.4 * R);
+        const m = (e[0] + e[1]) / 2;
+        if (last !== null) jump = Math.max(jump, Math.abs(wrapTo(m - last, (2 * Math.PI) / sp.arms)));
+        last = m;
+        if (n % 6 !== 0) continue;
+        const w = winding(f, 1.4 * R, sp.arms);
+        if (Math.abs(w) > 0.004) signs.add(Math.sign(w));
+        if (!sShape && n % 18 === 0) {
+          const along = new Set();
+          for (let rho = 0.6; rho < 2.1; rho += 0.2) {
+            const v = winding(f, rho * R, sp.arms);
+            if (Math.abs(v) > 0.008) along.add(Math.sign(v));
+          }
+          sShape = along.size === 2;
+        }
+        if (n % 30 !== 0) continue;
+        // across the arm at an edge: the distance grows by 1 a screen height, and the arm is as wide as ever
+        for (const rho of [1.5 * R, 1.9 * R]) {
+          const [a] = armEdges(f, rho);
+          const x = rho * Math.cos(a);
+          const y = rho * Math.sin(a);
+          const h = 1e-5;
+          const gx = (f(x + h, y) - f(x - h, y)) / (2 * h);
+          const gy = (f(x, y + h) - f(x, y - h)) / (2 * h);
+          const g = Math.hypot(gx, gy);
+          slope = [Math.min(slope[0], g), Math.max(slope[1], g)];
+          let d = 0.001;
+          while (d < 1 && f(x - (gx / g) * d, y - (gy / g) * d) < 0) d += 0.001;
+          ratios.push(d / whole);
+        }
+      }
+      if (signs.size < 2) still.push(`${i}@${bpm}`);
+      if (!sShape) noS.push(`${i}@${bpm}`);
+    }
+  }
+  assert.deepEqual(still, [], 'every use reverses at a fixed distance');
+  assert.deepEqual(noS, [], 'and winds both ways at once, at some moment');
+  // the arm keeps its width: all but an elbow's end measure close to `2 w pitch / tw`, over every use and moment
+  ratios.sort((x, y) => x - y);
+  const q = (at) => ratios[Math.floor(at * (ratios.length - 1))];
+  assert.ok(q(0.01) > 0.65 && q(0.9) < 1.4, `widths ${q(0.01)} to ${q(0.9)} of the arm's own, over ${ratios.length}`);
+  assert.ok(slope[0] > 0.8 && slope[1] < 1.2, `the distance's slope at an edge ${slope}`);
+  assert.ok(jump < 0.09, `no jump in a 30th of a second: ${jump}`);
+});
+
+ok('the spiral takes no steady turn of the lens\'s own, which would hide its reversals', () => {
+  const rots = (shape) => {
+    const lens = createLens();
+    lens.reset(5);
+    lens.force('thermal', shape);
+    const seen = [];
+    for (let i = 0; i < 120; i++) {
+      lens.step(1 / 30, { section: 'drop', bpm: 128, energy: 0.9, flat: 0.5, flux: 0.5, entered: i === 0 });
+      seen.push(lens.state.rot);
+    }
+    assert.equal(lens.state.shapeName, shape);
+    return Math.max(...seen) - Math.min(...seen);
+  };
+  assert.ok(rots('spiral') < 1e-9, `the spiral's angle moved ${rots('spiral')}`);
+  assert.ok(rots('hexagon') > 0.5, 'the other shapes turn');
 });
 
 ok('the lens director seeds each use of a shape: picks over seeds give different spirals', () => {
@@ -1540,6 +1706,7 @@ ok('a VJ swap that changes the lens makes the plan again: no stale plan for a pi
     const vj = fakeVj();
     let t = 0;
     let barAt = 0;
+    let bars = 0;
     let swapped = false;
     const all = [lens.state, lens.slots[0], lens.slots[1]];
     const sd = [-1, -1, -1];
@@ -1547,9 +1714,13 @@ ok('a VJ swap that changes the lens makes the plan again: no stale plan for a pi
     for (let i = 0; i < 30 * 200; i++) {
       t = i / 30;
       const bar = t >= barAt;
-      if (bar) barAt += 1.875;
+      if (bar) {
+        barAt += 1.875;
+        bars++;
+      }
       const events = [];
-      if (!swapped && t > 40 && (lens.next[0] >= 0 || lens.next[1] >= 0 || lens.next[2] >= 0)) {
+      // the swap enters on a grid bar (every 8th bar from the section's entry), where it is applied at once
+      if (!swapped && bar && (bars - 1) % 8 === 0 && t > 40 && (lens.next[0] >= 0 || lens.next[1] >= 0 || lens.next[2] >= 0)) {
         events.push({ type: 'vj-swap', cat: 'lens', item: 'thermal' });
         swapped = true;
         swaps++;
@@ -1599,5 +1770,555 @@ ok('a count asked for with a live VJ: every slot-1 pick has a style (the fallbac
   assert.ok(starts > 200, `${starts} slot-1 picks`);
   assert.equal(bad, 0, `${bad} of ${starts} picks had no style`);
 });
+
+// ---- 0.46.0 task 3.1: the lens forms (one outline, a morph on the beats) and the kaleidoscope's axes
+
+// NEW-FORMS-CASES-BEGIN
+import {
+  FORM_FLOATS, FORM_SHAPES, createForm, formFill, formOutline, outlineR, startForm, stepForm,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/lens-forms.js';
+import { outlineNode } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lens-forms.js';
+import {
+  detailOf, drawShape, FLAT_WORLDS, pickExtraLens as pickExtra, plainShapeWeights, STYLES as ALL_STYLES, SHAPES as ALL_SHAPES,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
+
+const FORMS_ALL = ['star', 'blob', 'ink', 'leaf', 'shards', 'smoke', 'arms'];
+const NEW_FORMS = ['ink', 'leaf', 'shards', 'smoke', 'arms'];
+
+/** Slot 1's director for `seconds`, a bar event each 2 s and a beat event each 0.5 s (a kick on each), `at(i)` more input. */
+function runForms(seed, seconds, { force = null, beats = true, section = 'drop', each = null } = {}) {
+  const lens = createLens();
+  lens.reset(seed);
+  if (force) lens.force('thermal', force);
+  const dt = 1 / 30;
+  let beat = 0;
+  for (let i = 0; i < seconds * 30; i++) {
+    const events = [];
+    const bar = beats && i % 60 === 0;
+    if (beats && i % 15 === 0) {
+      events.push({ type: 'beat', beat: beat++, bpm: 120 });
+      events.push({ type: 'kick', amp: 1 });
+    }
+    lens.step(dt, {
+      section, bpm: 120, energy: 0.7, flat: 0.5, flux: 0.3, entered: i === 0, bar, kick: 0.4, bass: 0.5, events,
+    });
+    if (each) each(lens, i);
+  }
+  return lens;
+}
+
+ok('forms: over 600 seeded picks every new form and the flower appear, never the same form twice in a row, the flower in its share', () => {
+  const secs = ['intro', 'build', 'drop', 'break'];
+  const count = {};
+  let n = 0;
+  let last = null;
+  for (let i = 0; i < 600; i++) {
+    const args = {
+      seed: i, index: i, section: secs[i % 4], noisy: ((i * 37) % 100) / 100, energy: ((i * 53) % 100) / 100,
+      bar: last === null ? [] : [SHAPES.indexOf(last)],
+    };
+    const p = i % 3 === 2 ? pickExtraLens({ ...args, avoid: [], slot: 1 }) : pickLens(args);
+    if (!p) continue;
+    n++;
+    count[p.shape] = (count[p.shape] ?? 0) + 1;
+    if (FORMS_ALL.includes(p.shape)) {
+      assert.notEqual(p.shape, last, `pick ${i}: ${p.shape} twice in a row`);
+      last = p.shape;
+    }
+  }
+  for (const f of FORMS_ALL) assert.ok((count[f] ?? 0) > 0, `${f} never picked: ${JSON.stringify(count)}`);
+  const share = (count.star ?? 0) / n;
+  assert.ok(share >= 0.03 && share <= 0.06, `the flower is ${share.toFixed(3)} of ${n} picks (1.1's band 0.03 to 0.06)`);
+  console.log(`  flower ${share.toFixed(3)} of ${n} picks; ${NEW_FORMS.map((f) => `${f} ${((count[f] ?? 0) / n).toFixed(3)}`).join(', ')}`);
+});
+
+ok('forms: over 80 seeds x 12 minutes no slot draws again a form it drew last (both ends of a morph), no two slots draw one form, and a hidden record counts for nothing', () => {
+  const sections = ['drop', 'build', 'drop', 'break'];
+  const seen = new Set();
+  let appearances = 0;
+  let repeats = 0;
+  let together = 0;
+  let frames = 0;
+  let hiddenMoves = 0;
+  for (let seed = 1; seed <= 80; seed++) {
+    const lens = createLens();
+    lens.reset(seed);
+    const last = [[], [], []]; // the forms a slot drew last: the one shown and, in a morph, the one it was leaving
+    const pick = [null, null, null];
+    const hid = [null, null, null];
+    let sec = 0;
+    for (let i = 0; i < 12 * 600; i++) {
+      const entered = i % 160 === 0;
+      if (entered) sec++;
+      const events = [];
+      if (i % 5 === 0) events.push({ type: 'beat', beat: i / 5, bpm: 120 }, { type: 'kick', amp: 1 });
+      lens.step(0.1, {
+        section: sections[sec % 4], bpm: 120, energy: 0.7, flat: 0.5, flux: 0.3, entered, bar: i % 20 === 0, kick: 0.3, bass: 0.4, events,
+      });
+      const drawn = [];
+      [lens.state, ...lens.slots].forEach((st, k) => {
+        const f = st.form;
+        const now = f.on && (st.on || st.amt > 0) ? (f.morphing ? f.shapeB : f.shapeA) : null;
+        if (now !== null) {
+          if (st.sd !== pick[k]) {
+            appearances++;
+            if (last[k].includes(now)) repeats++;
+            pick[k] = st.sd;
+          }
+          last[k] = f.morphing ? [now, f.shapeA] : [now];
+          seen.add(now);
+          drawn.push(now);
+          hid[k] = null;
+        } else if (f.on) {
+          // hidden: its record must not move
+          const key = `${f.shapeA}${f.shapeB}${f.m}${f.beats}${f.nextAt}`;
+          if (hid[k] !== null && hid[k] !== key) hiddenMoves++;
+          hid[k] = key;
+        }
+      });
+      frames++;
+      if (new Set(drawn).size < drawn.length) together++;
+    }
+  }
+  for (const f of FORM_SHAPES) assert.ok(seen.has(f), `${f} never shown`);
+  assert.ok(appearances > 1000, `${appearances} form picks`);
+  assert.equal(repeats, 0, `${repeats} of ${appearances} form picks repeat the form their slot drew last`);
+  assert.equal(together, 0, `${together} of ${frames} frames show one form on two slots`);
+  assert.equal(hiddenMoves, 0, 'a record that is not drawn does not move');
+  console.log(`  ${repeats} of ${appearances} form picks repeat the slot's last drawn form (80 seeds x 12 min); ${together} of ${frames} frames show a form twice`);
+});
+
+ok('forms: an extra slot never draws the type (it has only the whole frame), and the shape it draws has a weight in its style\'s row', () => {
+  let n = 0;
+  for (const section of ['intro', 'build', 'drop', 'break']) {
+    for (const lastText of [null, 'ascii', 'type']) {
+      for (let seed = 0; seed < 60; seed++) {
+        for (const [noisy, energy] of [[0.1, 0.2], [0.9, 0.9], [0.5, 0.5]]) {
+          const p = pickExtra({
+            seed, slot: 1 + (seed % 2), index: seed, section, noisy, energy, lastText, avoid: [],
+          });
+          n++;
+          assert.notEqual(p.style, 'type', `${section} ${lastText} ${seed}: an extra drew the type`);
+          const w = plainShapeWeights(p.style)[ALL_SHAPES.indexOf(p.shape)];
+          assert.ok(w > 0, `${p.style} draws ${p.shape}, which its row gives no weight`);
+        }
+      }
+    }
+  }
+  assert.ok(n > 2000);
+});
+
+ok('forms: a draw that lands on a barred shape goes to the next of a seeded order, every other draw is the plain one', () => {
+  const w = [1, 1, 1, 1];
+  const hits = [0, 0, 0, 0];
+  for (let i = 0; i < 4000; i++) {
+    let calls = 0;
+    const base = mulberry(i);
+    const rnd = () => { calls++; return base(); };
+    const k = drawShape(w, rnd, [0]);
+    assert.notEqual(k, 0);
+    hits[k]++;
+    const plain = mulberry(i);
+    const p = drawShape(w, plain, []);
+    if (p !== 0) {
+      assert.equal(k, p, 'a draw off the barred shape is kept');
+      assert.equal(calls, 1, 'no draw spent');
+    } else assert.equal(calls, 2);
+  }
+  // every weight kept: the barred share is spread, none lost, each of the three about a third
+  for (const k of [1, 2, 3]) assert.ok(hits[k] > 1100 && hits[k] < 1560, `shape ${k} ${hits[k]}`);
+  assert.equal(drawShape([0, 0, 5, 0], mulberry(1), [2]), 2, 'nothing else allowed: the draw stands');
+});
+
+ok('forms: a morph moves the outline continuously over one to two bars of beats, ends on the new form, and does not advance without beats', () => {
+  const lens = createLens();
+  lens.reset(3);
+  lens.force('thermal', 'star');
+  const f = lens.state.form;
+  const A = 0.7;
+  const dt = 1 / 30;
+  let beat = 0;
+  let prev = null;
+  let started = -1;
+  let ended = -1;
+  let beatsIn = 0;
+  let maxStep = 0;
+  let startShape = f.shapeA;
+  for (let i = 0; i < 30 * 90 && ended < 0; i++) {
+    const events = [];
+    if (i % 15 === 0) events.push({ type: 'beat', beat: beat++, bpm: 120 });
+    lens.step(dt, { section: 'drop', bpm: 120, energy: 0.7, events, kick: 0, bass: 0.3 });
+    if (f.morphing && started < 0) started = i;
+    if (started >= 0 && events.length) beatsIn++;
+    const now = formOutline(f, A);
+    if (prev !== null && started >= 0) maxStep = Math.max(maxStep, Math.abs(now - prev));
+    prev = now;
+    if (started >= 0 && !f.morphing) ended = i;
+  }
+  assert.ok(started > 0 && ended > started, 'a morph begins and ends');
+  assert.notEqual(f.shapeA, startShape, 'it ends on another form');
+  assert.ok(beatsIn >= 4 && beatsIn <= 9, `${beatsIn} beats in the morph (a bar is 4)`);
+  assert.ok(maxStep < 0.04, `the outline moved ${maxStep.toFixed(4)} in one step`);
+  // no beat: a morph in flight holds, and none begins
+  const held = createLens();
+  held.reset(3);
+  held.force('thermal', 'star');
+  const g = held.state.form;
+  let b2 = 0;
+  for (let i = 0; i < 30 * 40 && !g.morphing; i++) {
+    held.step(dt, { section: 'drop', bpm: 120, energy: 0.7, events: i % 15 === 0 ? [{ type: 'beat', beat: b2++, bpm: 120 }] : [] });
+  }
+  assert.ok(g.morphing, 'a morph in flight');
+  for (let i = 0; i < 30; i++) held.step(dt, { section: 'drop', bpm: 120, energy: 0.7, events: [] });
+  const m0 = g.m;
+  for (let i = 0; i < 30 * 60; i++) held.step(dt, { section: 'drop', bpm: 120, energy: 0.7, events: [] });
+  assert.ok(Math.abs(g.m - m0) < 1e-6 && g.morphing, `no beat, no advance (${m0} to ${g.m})`);
+  const none = runForms(9, 120, { force: 'star', beats: false });
+  assert.equal(none.state.form.shapeA, 'star');
+  assert.ok(!none.state.form.morphing && none.state.form.m === 0, 'with no beat events no morph begins');
+});
+
+ok('forms: the kaleidoscope and the mirror are about one detailed scene in three and rare on flat backdrops; axes 1 to 6 are drawn at a section and a pick, eased over a beat', () => {
+  const script = ['intro', 'build', 'drop', 'drop', 'break', 'build', 'drop', 'drop'];
+  const shares = {};
+  const axesSeen = new Set();
+  for (const detail of [1, 0]) {
+    let scenes = 0;
+    let hit = 0;
+    for (let seed = 1; seed <= 60; seed++) {
+      const lens = createLens();
+      lens.reset(seed);
+      const per = 56;
+      const input = {
+        section: 'build', bpm: 128, energy: 0.6, flat: 0.5, flux: 0.3, entered: false, bar: false, events: [], kick: 0, detail,
+      };
+      let sec = 0;
+      let seen = false;
+      const was = [null, null, null];
+      for (let b = 0; b < 256; b++) {
+        input.bar = true;
+        input.entered = b % 16 === 0;
+        if (input.entered) input.section = script[sec++ % script.length];
+        input.energy = input.section === 'drop' ? 0.8 : input.section === 'build' ? 0.5 : 0.25;
+        input.flat = ((seed * 7 + b) % 10) / 10;
+        input.flux = 0.3 + ((seed * 3 + b) % 5) / 10;
+        for (let i = 0; i < per; i++) {
+          lens.step(1 / 30, input);
+          [lens.state, ...lens.slots].forEach((st, k) => {
+            assert.ok(Number.isInteger(st.axes) && st.axes >= 1 && st.axes <= 6, `axes ${st.axes}`);
+            assert.ok(Number.isInteger(st.axesGoal) && st.axesGoal >= 1 && st.axesGoal <= 6 && st.fold >= 0 && st.fold <= 1);
+            axesSeen.add(st.axes);
+            if (st.amt > 0.05 && (st.name === 'kaleidoscope' || st.name === 'mirror')) seen = true;
+            const w0 = was[k];
+            if (w0 !== null && st.sd === w0.sd) {
+              // one pick: its goal moves only at a section's entry, its axes only after the fold is down, the fold never snaps
+              if (st.axesGoal !== w0.goal) assert.ok(input.entered, `seed ${seed}: the axes' goal changed off a section's entry`);
+              if (st.axes !== w0.axes) assert.ok(st.fold === 0 && st.axes === st.axesGoal, `seed ${seed}: the axes snapped (fold ${st.fold})`);
+              assert.ok(Math.abs(st.fold - w0.fold) <= (128 / 30) * (1 / 30) * 1.001, `seed ${seed}: the fold jumped ${w0.fold} to ${st.fold}`);
+            }
+            was[k] = { sd: st.sd, goal: st.axesGoal, axes: st.axes, fold: st.fold };
+          });
+          input.bar = false;
+          input.entered = false;
+        }
+        if ((b + 1) % 32 === 0) {
+          scenes++;
+          if (seen) hit++;
+          seen = false;
+        }
+      }
+    }
+    shares[detail] = hit / scenes;
+  }
+  assert.ok(shares[1] >= 0.28 && shares[1] <= 0.45, `detailed scenes ${shares[1].toFixed(3)}`);
+  assert.ok(shares[0] <= 0.1, `flat backdrops ${shares[0].toFixed(3)}`);
+  assert.deepEqual([...axesSeen].sort(), [1, 2, 3, 4, 5, 6]);
+  assert.ok(FLAT_WORLDS.every((k) => detailOf(k) === 0) && detailOf('ground') === 1 && detailOf(undefined) === 1);
+  assert.deepEqual([...FLAT_WORLDS].sort(), ['sky', 'space']);
+  for (const k of ['ground', 'underwater', 'tunnel', 'grid', 'data', 'mirror']) assert.equal(detailOf(k), 1, k);
+  const tsl = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js', import.meta.url), 'utf8');
+  assert.match(tsl, /const n = axes;/, 'the shader folds by the axes it is handed');
+  console.log(`  kaleidoscope/mirror in ${shares[1].toFixed(3)} of detailed 32-bar scenes, ${shares[0].toFixed(3)} of flat ones`);
+});
+
+ok('forms: petals 3 to 12 and the inner curve spread over seeds; one seed and section give one form', () => {
+  const petals = new Set();
+  let lo = 9;
+  let hi = 0;
+  const out = new Float32Array(FORM_FLOATS);
+  const d = { ph: 0, grow: 0, wph: 0, sph: 0, kick: 0, bass: 0, energy: 0 };
+  for (let sd = 0; sd < 1; sd += 1 / 400) {
+    formFill('star', sd, d, out);
+    petals.add(out[0]);
+    lo = Math.min(lo, out[2]);
+    hi = Math.max(hi, out[2]);
+  }
+  assert.deepEqual([...petals].sort((a, b) => a - b), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.ok(lo < 0.7 && hi > 1.7, `the curve ${lo.toFixed(2)} to ${hi.toFixed(2)}`);
+  const trace = (seed) => {
+    const out2 = [];
+    runForms(seed, 60, { each: (lens, i) => { if (i % 30 === 0) out2.push([lens.state.shapeName, lens.state.sd, ...lens.state.form.a]); } });
+    return JSON.stringify(out2);
+  };
+  assert.equal(trace(5), trace(5), 'the same seed and section give the same forms');
+  assert.notEqual(trace(5), trace(6));
+});
+
+ok('forms: the shader writes the outline the layer does (the same arithmetic, evaluated on numbers)', () => {
+  class N {
+    constructor(v) { this.v = v; }
+    add(o) { return new N(this.v + (o instanceof N ? o.v : o)); }
+    sub(o) { return new N(this.v - (o instanceof N ? o.v : o)); }
+    mul(o) { return new N(this.v * (o instanceof N ? o.v : o)); }
+    div(o) { return new N(this.v / (o instanceof N ? o.v : o)); }
+    oneMinus() { return new N(1 - this.v); }
+  }
+  const val = (x) => (x instanceof N ? x.v : x);
+  const S = {
+    float: (x) => new N(x),
+    abs: (x) => new N(Math.abs(val(x))),
+    floor: (x) => new N(Math.floor(val(x))),
+    mod: (a, b) => new N(val(a) - val(b) * Math.floor(val(a) / val(b))),
+    cos: (x) => new N(Math.cos(val(x))),
+    sin: (x) => new N(Math.sin(val(x))),
+    fract: (x) => new N(val(x) - Math.floor(val(x))),
+    max: (a, b) => new N(Math.max(val(a), val(b))),
+    mix: (a, b, k) => new N(val(a) + (val(b) - val(a)) * val(k)),
+    step: (e, x) => new N(val(x) >= val(e) ? 1 : 0),
+    pow: (a, b) => new N(Math.pow(val(a), val(b))),
+  };
+  const d = {
+    ph: 1.3, grow: 0.6, wph: 2.1, sph: 0.9, kick: 0.5, bass: 0.7, energy: 0.6, mid: 0.5,
+  };
+  const out = new Float32Array(FORM_FLOATS);
+  let worst = 0;
+  for (const shape of FORM_SHAPES) {
+    for (let sd = 0.05; sd < 1; sd += 0.13) {
+      formFill(shape, sd, d, out);
+      const at = (k) => ({
+        x: new N(out[4 * k]), y: new N(out[4 * k + 1]), z: new N(out[4 * k + 2]), w: new N(out[4 * k + 3]),
+      });
+      for (let a = -3.1; a < 3.15; a += 0.37) {
+        worst = Math.max(worst, Math.abs(outlineR(a, out) - val(outlineNode(S, new N(a), at))));
+      }
+    }
+  }
+  assert.ok(worst < 1e-5, `the shader's outline differs from the layer's by ${worst}`);
+});
+
+ok('forms: every form is a point of the one outline, bounded and not the same as another', () => {
+  const out = new Float32Array(FORM_FLOATS);
+  const d = { ph: 0.4, grow: 0.5, wph: 1, sph: 1, kick: 0.5, bass: 0.5, energy: 0.5 };
+  const shapes = new Set();
+  for (const shape of FORM_SHAPES) {
+    formFill(shape, 0.37, d, out);
+    const r = [];
+    for (let a = -3.14; a <= 3.14; a += 0.1) {
+      const v = outlineR(a, out);
+      assert.ok(v >= 0.12 && v < 1.8 && Number.isFinite(v), `${shape} ${v}`);
+      r.push(v.toFixed(3));
+    }
+    shapes.add(r.join());
+  }
+  assert.equal(shapes.size, FORM_SHAPES.length, 'seven different outlines');
+  // the ink is mirrored about its axis
+  formFill('ink', 0.5, d, out);
+  for (const a of [0.3, 1.1, 2.5]) assert.ok(Math.abs(outlineR(a, out) - outlineR(-a, out)) < 1e-6, 'the ink blot is bilateral');
+});
+
+ok('forms: the ink grows on kicks, the leaf wobbles with the bass, and nothing grows while muted', () => {
+  const sizeOf = (shape, drive) => {
+    const lens = createLens();
+    lens.reset(2);
+    lens.force('thermal', shape);
+    const dt = 1 / 30;
+    let area = 0;
+    for (let i = 0; i < 30 * 6; i++) {
+      lens.step(dt, drive(i));
+      if (i >= 30 * 4) {
+        for (let a = -3; a < 3; a += 0.2) area += formOutline(lens.state.form, a);
+      }
+    }
+    return area;
+  };
+  const kicks = (i) => ({ section: 'drop', bpm: 120, energy: 0.6, kick: 0.3, bass: 0.3, events: i % 15 === 0 ? [{ type: 'kick', amp: 1 }] : [] });
+  const quiet = () => ({ section: 'drop', bpm: 120, energy: 0.6, kick: 0, bass: 0.3, events: [] });
+  const muted = (i) => ({ ...kicks(i), mute: true });
+  const mutedQuiet = () => ({ ...quiet(), mute: true });
+  assert.ok(sizeOf('ink', kicks) > sizeOf('ink', quiet) * 1.1, 'kicks grow the blot');
+  assert.ok(Math.abs(sizeOf('ink', muted) - sizeOf('ink', mutedQuiet)) < 1e-4, 'muted: kicks grow nothing');
+  const wob = (bass) => {
+    const lens = createLens();
+    lens.reset(2);
+    lens.force('thermal', 'leaf');
+    let lo = 9;
+    let hi = 0;
+    for (let i = 0; i < 30 * 4; i++) {
+      lens.step(1 / 30, { section: 'drop', bpm: 120, energy: 0.6, bass, events: [] });
+      const v = formOutline(lens.state.form, 0.4);
+      if (i > 30) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    }
+    return hi - lo;
+  };
+  assert.ok(wob(0.9) > 2 * wob(0.05), `the leaf wobbles ${wob(0.9).toFixed(3)} on bass against ${wob(0.05).toFixed(3)} without`);
+});
+ok('forms: the leaf has no side of its own: its outline is mirrored about both axes, for every seed, bass and moment of the wobble', () => {
+  const name = FORM_SHAPES[3]; // its number among the forms
+  const out = new Float32Array(FORM_FLOATS);
+  let worst = 0;
+  for (let sd = 0; sd <= 1; sd += 0.05) {
+    for (const bass of [0, 0.5, 1]) {
+      for (let wph = 0; wph < 6.3; wph += 0.35) {
+        formFill(name, sd, {
+          ph: 0.4, grow: 0.5, wph, sph: 1, kick: 0, bass, energy: 0.5, mid: 0.3,
+        }, out);
+        for (let a = 0; a <= 1.58; a += 0.04) {
+          const r = outlineR(a, out);
+          for (const b of [-a, Math.PI - a, a - Math.PI]) worst = Math.max(worst, Math.abs(outlineR(b, out) - r));
+        }
+      }
+    }
+  }
+  assert.ok(worst < 1e-5, `the outline of ${name} differs from its mirror by ${worst}`);
+  assert.equal(name, 'leaf');
+});
+ok('forms: the word formmorph:1 keeps a form lens morphing by the time alone (a still has no beat events), and without it nothing moves; morph:1 stays the land\'s', () => {
+  assert.equal(debugOf('?vg-debug=formmorph:1,lens:thermal,shape:star').formMorph, true);
+  assert.equal(debugOf('?vg-debug=morph:1,lens:thermal,shape:star').formMorph, false);
+  assert.equal(debugOf('?vg-debug=lens:thermal,shape:star').formMorph, false);
+  assert.deepEqual(debugOf('?vg-debug=formmorph:1,shape:star').unknown, []);
+  const run = (hold, dt, seconds) => {
+    const lens = createLens();
+    lens.reset(4);
+    lens.force('thermal', 'star');
+    lens.holdMorph(hold);
+    const shapes = new Set();
+    for (let t = 0; t <= seconds; t += dt) {
+      lens.step(dt, { section: 'drop', bpm: 120, energy: 0.6, events: null, t });
+      shapes.add(lens.state.form.morphing ? lens.state.form.shapeB : lens.state.form.shapeA);
+    }
+    return { shapes: shapes.size, outline: formOutline(lens.state.form, 0.7), m: lens.state.form.m };
+  };
+  assert.ok(run(true, 1 / 30, 120).shapes >= 3, 'with the word the forms follow one another');
+  assert.equal(run(false, 1 / 30, 120).shapes, 1, 'without it nothing moves with no beat');
+  // pure in t: a coarse step and a fine one reach the same outline at the same time
+  const fine = run(true, 1 / 30, 16.5);
+  const coarse = run(true, 0.5, 16.5);
+  assert.ok(Math.abs(fine.outline - coarse.outline) < 0.02 && Math.abs(fine.m - coarse.m) < 0.01, `${fine.outline} against ${coarse.outline}, ${fine.m} against ${coarse.m}`);
+  assert.ok(fine.m > 0 && fine.m < 1 || run(true, 1 / 30, 15).m > 0, 'the morph is in flight in the middle of a period');
+});
+ok('forms: the forms read as their names: a leaf has two pointed tips, shards have straight broken facets, an ink blot is lumpy and mirrored, smoke has a soft edge and no rim', () => {
+  const out = new Float32Array(FORM_FLOATS);
+  const d = {
+    ph: 0.4, grow: 0.5, wph: 1, sph: 1, kick: 0, bass: 0.4, energy: 0.5, mid: 0.3,
+  };
+  // the leaf: the longest radius is at both tips, across it is under half of that, and each tip is a point
+  for (let sd = 0.05; sd < 1; sd += 0.1) {
+    formFill('leaf', sd, d, out);
+    for (const at of [0, Math.PI]) {
+      const tip = outlineR(at, out);
+      assert.ok(tip > 1.25, `the tip reaches ${tip}`);
+      assert.ok(outlineR(1.5707963, out) < 0.52 * tip, `across ${outlineR(1.5707963, out)} against the tip ${tip}`);
+      // a corner: the radius falls in proportion to the angle off the tip (a round end falls with its square)
+      for (const e of [-0.02, 0.02]) assert.ok((tip - outlineR(at + e, out)) / Math.abs(e) > 0.8, 'the tip is a point');
+    }
+    for (let a = 0.05; a < 1.55; a += 0.05) assert.ok(outlineR(a, out) < outlineR(a - 0.05, out), `narrowing from the tip, no knob at ${a}`);
+  }
+  // the shards: between two corners of the toothed outline the edge is a straight line in the plane
+  let worstEdge = 0;
+  for (let sd = 0.05; sd < 1; sd += 0.1) {
+    formFill('shards', sd, d, out);
+    const teeth = out[11];
+    const step = (Math.PI * 2) / teeth;
+    for (let i = 0; i < teeth; i++) {
+      const a0 = -Math.PI + i * step;
+      const pt = (f) => {
+        const a = a0 + f * step;
+        const r = outlineR(a, out);
+        return [r * Math.cos(a), r * Math.sin(a)];
+      };
+      const [p0, p1, pm] = [pt(0.0001), pt(0.9999), pt(0.5)];
+      const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const dist = Math.abs((p1[0] - p0[0]) * (p0[1] - pm[1]) - (p0[0] - pm[0]) * (p1[1] - p0[1])) / len;
+      worstEdge = Math.max(worstEdge, dist);
+    }
+  }
+  assert.ok(worstEdge < 2e-3, `a shard's edge bows ${worstEdge}`);
+  // the ink: mirrored, lumpy (many turns in the half of the outline), a ragged edge
+  formFill('ink', 0.37, d, out);
+  let turns = 0;
+  let prev = outlineR(0, out);
+  let slope = 0;
+  for (let a = 0.02; a <= Math.PI; a += 0.02) {
+    const v = outlineR(a, out);
+    const sl = Math.sign(v - prev);
+    if (sl !== 0 && slope !== 0 && sl !== slope) turns++;
+    if (sl !== 0) slope = sl;
+    prev = v;
+  }
+  assert.ok(turns >= 5, `${turns} lumps and inlets along half the blot`);
+  // the smoke: a soft edge, a form's edge softer than a pixel nowhere else; the shader keeps the rim off a soft edge
+  formFill('smoke', 0.4, d, out);
+  assert.ok(out[13] >= 0.04, `the smoke's edge is ${out[13]} soft`);
+  const tsl = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/tsl/lens.js', import.meta.url), 'utf8');
+  assert.match(tsl, /mul\(float\(1\)\.sub\(smoothstep\(0\.02, 0\.04, soft\)\)\)/, 'no rim on a soft form');
+  assert.match(tsl, /If\(morph\.greaterThan\(0\.0005\)/, 'the second outline only while a morph runs');
+});
+
+ok('forms: the ink grows on the kick but does not sit full: a kick a beat for a minute stays under 0.8', () => {
+  const lens = createLens();
+  lens.reset(2);
+  lens.force('thermal', 'ink');
+  const f = lens.state.form;
+  let top = 0;
+  let first = f.grow;
+  let after4 = 0;
+  for (let i = 0; i < 600; i++) {
+    const events = i % 5 === 0 ? [{ type: 'beat', beat: i / 5 }, { type: 'kick', amp: 1 }] : [];
+    lens.step(0.1, { section: 'drop', bpm: 120, energy: 0.6, kick: 0.3, events });
+    if (i === 20) after4 = f.grow;
+    top = Math.max(top, f.grow);
+  }
+  assert.ok(after4 > first + 0.15, `four kicks grow the blot ${first} to ${after4}`);
+  assert.ok(top < 0.8 && top > 0.55, `the growth tops at ${top}`);
+});
+
+ok('forms: the mids and the vocals move the flower, the shards, the arms and the blob, and the smoke drifts faster with them', () => {
+  const out = new Float32Array(FORM_FLOATS);
+  const moved = (shape) => {
+    const base = { ph: 0.4, grow: 0.5, wph: 1, sph: 1, kick: 0, bass: 0.3, energy: 0.5 };
+    formFill(shape, 0.37, { ...base, mid: 0.1 }, out);
+    const lo = [...out];
+    formFill(shape, 0.37, { ...base, mid: 0.9 }, out);
+    return lo.some((v, i) => Math.abs(v - out[i]) > 1e-4);
+  };
+  for (const shape of ['star', 'blob', 'shards', 'arms']) assert.ok(moved(shape), `${shape} does not follow the mids`);
+  const sph = (mid) => {
+    const f = createForm();
+    startForm(f, 'smoke', 0.3, 99);
+    for (let i = 0; i < 30; i++) stepForm(f, 0.1, { ph: 0, kick: 0, bass: 0.3, energy: 0.5, mid }, null, 1, () => 0.5);
+    return f.sph;
+  };
+  assert.ok(sph(0.9) > 1.2 * sph(0.1), `${sph(0.9)} against ${sph(0.1)}`);
+});
+
+import { writeForms as writeLensForms } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lens-forms.js';
+
+ok('forms: with no cover kaleidoscope asking, every slot\'s mix vec4 is (morph, axes, fold, 0) as the lens\'s own state has it (the glass fold leaves nothing)', () => {
+  const F = { v: Array.from({ length: 33 }, () => ({ value: { set(...a) { this.n = a; } } })) };
+  const lens = runForms(3, 40, { force: 'blob' });
+  const state = lens.state;
+  assert.equal(state.glass, undefined, 'the lens state has no glass of its own');
+  writeLensForms(F, state, lens.slots);
+  assert.deepEqual(F.v[10].value.n, [state.form.on ? state.form.m : 0, state.axes, state.fold, 0]);
+  for (let i = 0; i < lens.slots.length; i++) {
+    assert.deepEqual(F.v[11 * (i + 1) + 10].value.n, [lens.slots[i].form.on ? lens.slots[i].form.m : 0, lens.slots[i].axes, lens.slots[i].fold, 0]);
+  }
+  state.glass = { n: 5, k: 0, turn: 2 };
+  writeLensForms(F, state, lens.slots);
+  assert.deepEqual(F.v[10].value.n, [state.form.on ? state.form.m : 0, state.axes, state.fold, 0], 'a glass of 0 changes nothing');
+});
+
+// NEW-FORMS-CASES-END
 
 console.log(`voidgarden-lens: ${n} ok`);

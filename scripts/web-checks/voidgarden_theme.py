@@ -9,7 +9,7 @@ voidgarden_phone.py's and the real-time ones voidgarden_timing.py's (what the ch
 voidgarden_base.py). No case reads a colour, a position or a density of the scene: the look is the
 look run's to change, and it lives in the baselines and the stills.
   the_page_mounts_the_garden                 the layers in order with the slot last, the canvas hidden from a reader, the ground colour, the menu button in the slot
-  the_menu_rows_and_their_defaults           Device controls…, Motion, Audio panel (and Pin features panel), Detail, Renderer: their values in order, the defaults checked
+  the_menu_rows_and_their_defaults           Device controls…, Motion, Audio panel (and Pin features panel), Detail, Renderer (and Slow start under Motion): their values in order, the defaults checked
   a_choice_is_kept_across_a_reload           every row's choice is in storage and comes back after a reload
   a_choice_stands_without_storage            storage refused: a choice stands for the session, a reload starts afresh, nothing is logged
   a_cycles_the_audio_panel                   `A` goes Panel, Spread, Off, Panel; the menu follows

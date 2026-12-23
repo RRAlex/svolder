@@ -13,7 +13,7 @@ import { BANDS, bandCentreHz } from '../../../bins/svolderd/web/core/viz-model.j
 import {
   ATLAS, BAND_PC, CHARS, MARKS, createMarkPlan, genreText, hx, keyName, starsOf, titleGlyphs,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks-plan.js';
-import { frameLevel, sdfOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks.js';
+import { frameLevel, sdfOf, sdfOfScaled } from '../../../bins/svolderd/web/themes/voidgarden/layers/marks.js';
 import { createLayers, ORDER } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
@@ -579,6 +579,37 @@ ok('the sdf of a glyph is half at the edge, higher inside and lower outside', ()
   assert.ok(Math.abs(sdf[12 * w + 6] - 128) < 50 && sdf[12 * w + 6] > 128, 'the first inside pixel is just over half');
   assert.ok(sdf[12 * w + 5] < 128, 'the first outside pixel is just under');
   assert.deepEqual(Array.from(sdfOf(alpha, w, w, 6)), Array.from(sdf));
+});
+
+ok('the sdf taken from a 4x raster follows a circle\'s true distance, the 1x raster\'s steps do not', () => {
+  const w = 48;
+  const R = 15.3;
+  const raster = (k) => {
+    const n = w * k;
+    const a = new Uint8Array(n * n);
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) a[y * n + x] = Math.hypot((x + 0.5) / k - 24, (y + 0.5) / k - 24) < R ? 255 : 0;
+    }
+    return a;
+  };
+  const big = sdfOfScaled(raster(4), w, w, 4, 6);
+  const small = sdfOf(raster(1), w, w, 6);
+  let errBig = 0;
+  let errSmall = 0;
+  for (let y = 0; y < w; y++) {
+    for (let x = 0; x < w; x++) {
+      const d = R - Math.hypot(x + 0.5 - 24, y + 0.5 - 24);
+      if (Math.abs(d) > 5) continue;
+      const want = 128 + (d / 6) * 127;
+      errBig = Math.max(errBig, Math.abs(big[y * w + x] - want));
+      errSmall = Math.max(errSmall, Math.abs(small[y * w + x] - want));
+    }
+  }
+  assert.ok(errBig <= 6, `the 4x raster is within 0.3 px of the true distance (${errBig} bytes)`);
+  assert.ok(errBig * 1.5 < errSmall, `the 1x raster is further off (${errBig} vs ${errSmall} bytes)`);
+  assert.equal(big[24 * w + 24], 255, 'deep inside');
+  assert.ok(big[0] <= 1, 'far outside');
+  assert.ok(sdfOfScaled(new Uint8Array(w * w * 16), w, w, 4, 6).every((v) => v <= 1), 'an empty cell is all outside');
 });
 
 function fakeGpu(tier) {

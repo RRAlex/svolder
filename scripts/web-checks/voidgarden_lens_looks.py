@@ -65,7 +65,7 @@ CASES = """(async (mode) => {
   const cam = { x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const budget = { grit: true, bloom2: true, q: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build' };
-  const frame = (o = {}) => ({ t: 3, dt: 0, cam, u: { ...baseU }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [], ...o });
+  const frame = (o = {}) => ({ t: 3, dt: 0, cam, u: { ...baseU }, budget, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director, section: 'build', events: [{ type: 'snare', amp: 1 }], ...o }); // a snare each frame: the glitch lenses (datamosh, vhs) are drawn only with one
   // a prepare the real chain is asked for: count the calls on the real module
   let asked = 0;
   const prep = P.prepareLens.bind(P);

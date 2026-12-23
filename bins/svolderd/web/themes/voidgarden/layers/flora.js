@@ -10,10 +10,12 @@
 // big and which colour); the shapes are turned profiles and ribbons made once. The placement is a
 // pure function of the seed and the camera's cell, so the same frame is the same trees.
 //
-//   treesAround(terrain, seed, cam, forward, share, only, row)
+//   treesAround(terrain, seed, cam, forward, share, only, row, ask)
 //                          -> `{ near, far, spires }`: the trees of the grids (all three, or the
 //                          named ones), each `{ x, y, z, kind, size, turn, tint, snow }`; a `row` of
-//                          the flora table plants that row everywhere (the `flora:` word)
+//                          the flora table plants that row everywhere (the `flora:` word); a spire
+//                          also holds `look` (its form * 4 + its cover, flora-kinds.js `spireOf`) and
+//                          `ask` (`{ form, cover }`, the `spire:` word's) forces either
 //   GRIDS                  the three grids: cells, spacing, how far ahead, reach, inner reach
 //   SINK                   how far a trunk is sunk into the ground
 //   lathe(kind), ribbons(kind), spireShape()   the shapes' vertex data
@@ -21,9 +23,11 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { ASKED } from '../debug.js';
-import { FLORA, floraRowOf } from './flora-kinds.js';
+import { FLORA, floraRowOf, spireOf } from './flora-kinds.js';
 import { WATER_LEVEL, hash2, noise2 } from './land.js';
 import { shading } from './sky.js';
+import { crystalDetail, crystalShade } from '../tsl/crystal.js';
+import { glintStep } from './beacons.js';
 
 const TAU = Math.PI * 2;
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -84,7 +88,7 @@ const sizeOf = (kind) => SIZES[kind] ?? 1;
  * world.
  */
 export function treesAround(terrain, seed, cam, forward, share = 1, only = ['near', 'far',
-  'spire'], row = null) {
+  'spire'], row = null, ask = null) {
   const { ter, ter2 } = terrain.params;
   const result = { near: [], far: [], spires: [] };
   for (const name of only) {
@@ -121,9 +125,35 @@ export function treesAround(terrain, seed, cam, forward, share = 1, only = ['nea
         const h = terrain.height(qx, qz, HEIGHT_OCT);
         if (h < WATER_LEVEL + 0.3) continue;
         const size = (9 + cellHash(cx, cy, 5) * 20) * (0.6 + 0.6 * spires);
+        const world = cellHash(cx, cy, 13) < blend.w ? blend.B : blend.A;
+        const pick = spireOf(world, ter2[1]);
+        const form = ask?.form ?? pick.form;
+        const look = form * 4 + (ask?.cover ?? pick.cover);
+        if (result.spires.length >= SPIRE_MAX) continue;
         result.spires.push({
           x: qx, y: h - 2, z: qz, kind: 7, size, turn: hh * TAU, tint: cellHash(cx, cy, 9), snow: 0,
+          look,
         });
+        if (form !== 2) continue;
+        // broken columns stand in a cluster of three to five, each its own size, turn and break
+        const pieces = 3 + Math.floor(cellHash(cx, cy, 14) * 2.999);
+        for (let p = 1; p < pieces && result.spires.length < SPIRE_MAX; p++) {
+          const ang = (p / pieces + 0.3 * cellHash(cx, cy, 15 + p)) * TAU + hh * TAU;
+          const reach = size * (0.18 + 0.12 * cellHash(cx, cy, 20 + p));
+          const px = qx + Math.cos(ang) * reach;
+          const pz = qz + Math.sin(ang) * reach;
+          const ph = terrain.height(px, pz, HEIGHT_OCT);
+          const pc = terrain.riverX(pz);
+          const ps = terrain.riverS(pz);
+          const pg = terrain.groundX ? terrain.groundX(pz) : pc;
+          if (ph < WATER_LEVEL + 0.3
+            || Math.min(Math.abs(px - pc - ps), Math.abs(px - pc + ps)) < ter[3] * 2.6
+            || (pg !== pc && Math.abs(px - pg) < ter[3] * 2.6)) continue;
+          result.spires.push({
+            x: px, y: ph - 2, z: pz, kind: 7, size: size * (0.45 + 0.5 * cellHash(cx, cy, 30 + p)),
+            turn: cellHash(cx, cy, 40 + p) * TAU, tint: cellHash(cx, cy, 50 + p), snow: 0, look,
+          });
+        }
         continue;
       }
       const dens = forest * sst(0.28, 0.62, noise2(qx * 0.017 + ter2[2] + 3,
@@ -318,22 +348,26 @@ export function ribbons(kind) {
   return { position, index, bark };
 }
 
-/** A rock spire: a tapering turned shape, 6 rings of 7 corners, height 1 and a base radius 0.15
- * (the layer scales it by the spire's size). */
+/** The rings and corners of the rock spire's shape. */
+export const SPIRE = Object.freeze({ rings: 10, around: 8 });
+
+/**
+ * A rock spire's grid: 10 rings of 8 corners. Each corner holds its direction round the axis (x, z,
+ * a unit circle) and its ring's height from 0 to 1 (y); `bark` is the corner's id (ring * 8 + corner),
+ * what the vertex shader seeds each corner's crag from. The shader turns it into a needle, a leaning
+ * slab or a broken column (the instance's `look`) and scales it by the spire's size.
+ */
 export function spireShape() {
   const position = [];
-  const rng = mulberry(hashStr('spire'));
-  for (let r = 0; r < 6; r++) {
-    const t = r / 5;
-    for (let a = 0; a < 7; a++) {
-      const angle = (a * TAU) / 7;
-      const rad = 0.15 * Math.pow(1 - t, 1.2) * (0.7 + 0.6 * rng()) + 0.0005;
-      position.push(
-        Math.cos(angle) * rad + t * t * 0.18 * (rng() - 0.5), t - 0.07, Math.sin(angle) * rad,
-      );
+  const bark = [];
+  for (let r = 0; r < SPIRE.rings; r++) {
+    for (let a = 0; a < SPIRE.around; a++) {
+      const angle = (a * TAU) / SPIRE.around;
+      position.push(Math.cos(angle), r / (SPIRE.rings - 1), Math.sin(angle));
+      bark.push(r * SPIRE.around + a);
     }
   }
-  return { position };
+  return { position, bark };
 }
 
 /** Index of a turned shape of `rings` by `around` corners (closed around). */
@@ -361,7 +395,7 @@ export const floraLayer = (ctx) => {
   const { env, hs2, fog, fogCol, sst: tsst } = sh;
   const {
     float, vec2, vec3, vec4, mix, sin, cos, max, abs, normalize, dot, cross, length, pow,
-    select, atan, fract, floor, Fn, Discard, uv, positionLocal, instanceIndex, varying,
+    select, atan, fract, floor, exp, Fn, Discard, uv, positionLocal, instanceIndex, varying,
     dFdx, dFdy, cameraPosition, attribute,
   } = S;
 
@@ -369,7 +403,97 @@ export const floraLayer = (ctx) => {
   const forcedRow = ASKED?.flora ? floraRowOf(ASKED.flora) : null;
   const object = new T.Group();
   const BARK = vec3(0.05, 0.04, 0.033);
+  // the grove's glints: the hat events' decaying envelope (`glintStep`), written each frame
+  const glintU = S.uniform(0);
+  let glint = 0;
   const GREY = vec3(0.5, 0.55, 0.6);
+
+  /** The spire's corner `id` (ring * 8 + corner) at ring fraction `t`, as `{ pos, nrm }` in the spire's
+   * own unit (1 = its size). `dir` is the corner's direction round the axis, `form` 0 needle, 1 slab,
+   * 2 broken column, `seed` the instance's. A needle is a stepped, kinked horn: each ring has its own
+   * radius step (a ledge) and its own sideways kink. A slab and a column rise to ring 7, then ring 8
+   * is cut by a slanted plane (a height from the corner's offset across the cut, a little jagged) and
+   * ring 9 closes it on that plane; a slab is wide and thin and leans out of its plane (on z). */
+  const spireLocal = (id, t, dir, form, seed) => {
+    const ring = floor(id.mul(0.125));
+    const isN = form.lessThan(0.5);
+    const isC = form.greaterThan(1.5);
+    const broken = form.greaterThan(0.5);
+    const cut = ring.greaterThan(7.5);
+    const top = ring.greaterThan(8.5);
+    const r1 = hs2(vec2(seed, 1.7));
+    const r2 = hs2(vec2(seed, 5.3));
+    const r3 = hs2(vec2(seed, 9.1));
+    const crag = hs2(vec2(id.mul(0.731).add(seed), id.mul(0.217).add(seed.mul(1.9)))).mul(0.3)
+      .add(0.85);
+    const ringRoll = (k) => hs2(vec2(ring.mul(1.93).add(seed.mul(3.1)).add(k), seed.mul(0.7).add(k)));
+    const wob = ringRoll(0).sub(0.5);
+    // a broken form's rings 8 and 9 sit at 0.9 of its height, the cut's plane
+    const hf = select(broken, select(cut, float(0.9), ring.mul(0.1)), t);
+    const step = ringRoll(11).mul(0.4).add(0.8);
+    const needle = pow(float(1).sub(t), 1.35).mul(0.1).add(0.0005).mul(step);
+    const slab = float(1).sub(pow(hf, 12)).mul(0.15);
+    const column = float(1).sub(hf.mul(0.12)).mul(0.085);
+    const rad = select(isN, needle, select(top, float(0.0005), select(isC, column, slab))).mul(crag);
+    const high = select(isN, float(1), select(isC, r2.mul(0.45).add(0.4), r2.mul(0.2).add(0.62)));
+    const wide = select(broken.and(isC.not()), float(1.9), float(1));
+    const thin = select(broken.and(isC.not()), float(0.45), float(1));
+    const side = select(r3.lessThan(0.5), float(-1), float(1));
+    const body = ring.greaterThan(0.5).and(top.not());
+    const jag = select(body, ringRoll(7).sub(0.5).mul(0.04), float(0));
+    // the cut: ring 8's height follows its corner's offset across the slanted plane, with a jagged edge
+    const xoff = dir.x.mul(rad).mul(wide);
+    const kCut = select(isC, float(0.7), float(0.3));
+    const cutY = select(cut.and(top.not()),
+      xoff.mul(kCut).negate().add(hs2(vec2(id, seed)).sub(0.5).mul(0.05)), float(0));
+    const leanX = select(isN, r1.sub(0.5).mul(0.22).mul(t),
+      select(isC, r1.sub(0.5).mul(0.1).mul(hf), float(0)));
+    const leanZ = select(isN.or(isC), float(0),
+      r1.mul(0.12).add(0.1).mul(side).mul(pow(hf, 1.4)));
+    const kinkX = select(isN, ringRoll(3).sub(0.5).mul(0.08).mul(t), float(0));
+    const kinkZ = select(isN, ringRoll(5).sub(0.5).mul(0.08).mul(t), float(0));
+    const pos = vec3(dir.x.mul(rad).mul(wide).add(leanX).add(kinkX).add(wob.mul(0.04).mul(t)),
+      hf.mul(high).add(jag).add(cutY).sub(0.07),
+      dir.y.mul(rad).mul(thin).add(leanZ).add(kinkZ).add(wob.mul(0.03).mul(t)));
+    // the smooth outward normal: the corner's direction (flattened by the slab's width), tilted up by
+    // the taper; the cut's ring faces up the plane
+    const slope = select(top, float(6), select(isC, float(0.1), float(0.22)));
+    const nrm = vec3(dir.x.div(wide), slope, dir.y.div(thin));
+    return { pos, nrm };
+  };
+
+  /** A spire's rock: the dark stone's two tones by the spire's tint, bands of strata that wander with
+   * the height, cracks (vertical joints along the face plus bedding cracks on the strata's crests,
+   * their width the screen's pixel, gone past 140 units) darkening the stone, then moss (`cover` 1) or
+   * frost (2) on the faces turned up, thinner in the cracks; `t` the height up the spire, `vW` the
+   * world position, `n` the smooth normal. The moss takes the world's foliage colour, the frost the
+   * ground's snow. */
+  const spireAlbedo = (vW, n, tint, t, cover, dist) => {
+    const rock = mix(vec3(0.05, 0.045, 0.04), vec3(0.15, 0.13, 0.115), tint).mul(env.albT).toVar();
+    const wander = sh.nd2(vec2(vW.x.add(vW.z).mul(0.07), vW.y.mul(0.05))).x;
+    const band = sin(vW.y.mul(1.3).add(wander.mul(5)).add(tint.mul(40)));
+    const along = dot(vec2(vW.x, vW.z), normalize(vec2(n.z.negate(), n.x).add(1e-4)));
+    const crackN = sh.nd2(vec2(along.mul(0.5), vW.y.mul(0.12))).x;
+    const wJoint = abs(dFdx(crackN)).add(abs(dFdy(crackN))).mul(1.5).add(0.004);
+    const joint = float(1).sub(tsst(0, wJoint, abs(crackN.sub(0.5))));
+    const wBed = abs(dFdx(band)).add(abs(dFdy(band))).mul(1.5).add(0.02);
+    const bedMask = tsst(0.45, 0.6, sh.nd2(vec2(along.mul(0.3), vW.y.mul(0.2))).x);
+    const bed = float(1).sub(tsst(0, wBed, float(1).sub(abs(band)))).mul(bedMask);
+    const crack = max(joint, bed).mul(tsst(140, 100, dist));
+    rock.assign(rock.mul(band.mul(0.28).add(1)).mul(float(1).sub(crack.mul(0.6))));
+    const patch = sh.nd2(vec2(vW.x.mul(0.35), vW.z.mul(0.35))).x.sub(0.5);
+    const up = n.y.add(patch.mul(0.8));
+    const open = float(1).sub(crack.mul(0.8));
+    const moss = tsst(0, 0.55, up.add(tsst(0.6, 0, t).mul(0.5))).mul(open)
+      .mul(select(abs(cover.sub(1)).lessThan(0.5), float(1), float(0)));
+    // frost lies on the faces turned up as the ground's snow does, a capped dusting on the steep ones
+    const lie = max(tsst(0.45, 0.8, n.y.add(patch.mul(0.25))),
+      tsst(0.1, 0.5, up.add(t.mul(0.35))).mul(0.3));
+    const frost = lie.mul(open).mul(select(cover.greaterThan(1.5), float(1), float(0)));
+    const mossC = env.folC.mul(tint.mul(0.4).add(0.7)).add(env.horC.mul(0.06));
+    const frostC = vec3(0.62, 0.66, 0.72);
+    return mix(mix(rock, mossC, moss), frostC, frost);
+  };
 
   /** One kind's mesh: its geometry, two buffers for the instances and a material. `spire` shapes
    * take the colour of rock. */
@@ -380,7 +504,7 @@ export const floraLayer = (ctx) => {
     geometry.setAttribute('bark', new T.BufferAttribute(
       new Float32Array(shape.bark ?? new Array(corners).fill(0)), 1,
     ));
-    const around = kind === 7 ? 7 : LATHE.around;
+    const around = kind === 7 ? SPIRE.around : LATHE.around;
     geometry.setIndex(shape.index ?? turnedIndex(corners / around, around));
     geometry.boundingSphere = new T.Sphere(new T.Vector3(), 1e5);
     const where = lib.cpuBuffer(max2, 'vec4');
@@ -393,12 +517,21 @@ export const floraLayer = (ctx) => {
     const size = b.x;
     const c = cos(turn);
     const s = sin(turn);
-    const local = positionLocal.mul(size);
+    // a spire's corners are turned into its form's crag in the shader (the instance's look, b.z)
+    const spireLook = b.z;
+    const spireForm = floor(spireLook.mul(0.25));
+    const spireSeed = b.y.mul(97.31).add(a.x.mul(0.013)).add(a.z.mul(0.017));
+    const spireT = positionLocal.y;
+    const spire = kind === 7
+      ? spireLocal(attribute('bark', 'float'), spireT, vec2(positionLocal.x, positionLocal.z),
+        spireForm, spireSeed)
+      : null;
+    const local = kind === 7 ? spire.pos.mul(size) : positionLocal.mul(size);
     const rotated = vec3(c.mul(local.x).add(s.mul(local.z)), local.y,
       c.mul(local.z).sub(s.mul(local.x)));
     const wind = sin(u.time.mul(1.1).add(a.x.mul(0.06)).add(a.z.mul(0.04)))
       .mul(u.bass.mul(0.1).add(0.05));
-    const swayK = kind === 9 ? 3.5 : kind === 10 ? 0.3 : 1;
+    const swayK = kind === 9 ? 3.5 : kind === 10 ? 0.3 : kind === 7 ? 0 : 1;
     const sway = vec3(wind.mul(0.8), 0, wind.mul(0.6)).mul(rotated.y).mul(rotated.y).mul(0.05 * swayK);
     const world = vec3(a.x, a.y, a.z).add(rotated).add(sway);
     material.positionNode = world;
@@ -406,20 +539,35 @@ export const floraLayer = (ctx) => {
     // the height mist summed at the vertex (its noise is tens of units across, a tree a few)
     const toCam = world.sub(cameraPosition);
     const vMist = varying(sh.mistI(toCam, length(toCam)), 'tMist');
-    const vBark = varying(attribute('bark', 'float'), 'tB');
+    const vBark = kind === 7 ? float(0) : varying(attribute('bark', 'float'), 'tB');
+    const vT = kind === 7 ? varying(spireT, 'tT') : float(0);
+    // a spire's smooth normal (turned with it) and the height of its foot
+    const vN = kind === 7
+      ? varying(vec3(c.mul(spire.nrm.x).add(s.mul(spire.nrm.z)), spire.nrm.y,
+        c.mul(spire.nrm.z).sub(s.mul(spire.nrm.x))), 'tN')
+      : vec3(0, 1, 0);
+    const vFoot = kind === 7 ? varying(a.y, 'tFoot') : float(0);
     const hv = b.y;
     const snow = b.z;
     material.colorNode = Fn(() => {
+      // the crystal's fine banding fades by screen derivatives: made out here, in no branch
+      // a tree's bands run along its own horizontal axis (from its turn), so they cross the flat faces of its short lens
+      const crystalAxis = kind === 5 ? vec3(c, 0, s) : null;
+      const crystalDetailK = kind === 5 ? crystalDetail(ctx, vW, crystalAxis) : null;
       const V = vW.sub(cameraPosition);
       const dist = length(V);
       const vd = V.div(dist);
-      let n = normalize(cross(dFdx(vW), dFdy(vW)));
+      let n = kind === 7 ? normalize(vN) : normalize(cross(dFdx(vW), dFdy(vW)));
+      if (kind === 7) {
+        // the rock's grain bumps the smooth normal along the face and up it
+        const tan = normalize(vec3(n.z.negate(), 0, n.x).add(1e-4));
+        const g = sh.nd2(vec2(dot(vec2(vW.x, vW.z), vec2(tan.x, tan.z)).mul(0.9), vW.y.mul(0.7)));
+        n = normalize(n.sub(tan.mul(g.y).add(vec3(0, 1, 0).mul(g.z)).mul(0.12)));
+      }
       n = select(dot(n, vd).greaterThan(0), n.negate(), n);
       let albedo;
       if (kind === 7) {
-        albedo = mix(vec3(0.05, 0.045, 0.04), vec3(0.15, 0.13, 0.115), hv).mul(env.albT);
-      } else if (kind === 5) {
-        albedo = mix(env.light2C.mul(0.3), BARK.mul(env.albT), vBark);
+        albedo = spireAlbedo(vW, n, hv, vT, spireLook.sub(spireForm.mul(4)), dist);
       } else if (kind === 8) {
         // a mushroom: a pale stem, a cap in the lights' colours
         albedo = mix(mix(env.lightC, env.light2C, hv).mul(0.3), vec3(0.42, 0.4, 0.34).mul(env.albT),
@@ -439,24 +587,39 @@ export const floraLayer = (ctx) => {
         const leaf = mix(env.folC.mul(hv.mul(0.6).add(0.55)), GREY, snow.mul(0.55));
         albedo = mix(leaf, BARK.mul(env.albT), vBark);
       }
-      const dif = max(dot(n, env.sunDir), 0);
-      const lit = env.sunC.mul(env.sunI);
-      let col = albedo.mul(lit.mul(dif).mul(1.4).add(env.ambC.mul(n.y.mul(0.5).add(0.35)))
-        .add(env.zenC.mul(0.9).add(env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
-      col = col.add(fogCol(vd).mul(pow(float(1).sub(max(dot(n, vd.negate()), 0)), 3)).mul(0.25))
-        .add(albedo.mul(lit).mul(pow(max(dot(vd, env.sunDir), 0), 4)).mul(0.8));
-      if (kind === 5 || kind === 8 || kind === 11) {
-        // crystals, caps and lamps glow with the highs (a stem and a pole stay lit by the sun)
-        const rim = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 2);
-        const glow = albedo.mul(u.high.mul(1.6).add(u.peak).add(1.1)).mul(rim.mul(0.9).add(0.35))
-          .mul(kind === 11 ? 2.2 : 1);
-        col = mix(col, col.mul(0.4).add(glow), kind === 5 ? float(1) : float(1).sub(vBark));
+      let col;
+      if (kind === 5) {
+        // a grove crystal is shaded as 4.3's crystals (tsl/crystal.js, the plain variant: the sky along the bent ray), tinted
+        // by the palette's two lights (the instance's own mix of them); only the hat events' glints flash it
+        col = crystalShade(ctx, {
+          pos: vW, normal: n, view: vd, tint: mix(env.lightC, env.light2C, hv),
+          glow: u.high.mul(0.6).add(0.5), glint: glintU, seed: hv.mul(37), sh, detail: crystalDetailK, axis: crystalAxis,
+        });
+      } else {
+        const dif = max(dot(n, env.sunDir), 0);
+        const lit = env.sunC.mul(env.sunI);
+        col = albedo.mul(lit.mul(dif).mul(1.4).add(env.ambC.mul(n.y.mul(0.5).add(0.35)))
+          .add(env.zenC.mul(0.9).add(env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
+        col = col.add(fogCol(vd).mul(pow(float(1).sub(max(dot(n, vd.negate()), 0)), 3)).mul(0.25))
+          .add(albedo.mul(lit).mul(pow(max(dot(vd, env.sunDir), 0), 4)).mul(0.8));
+        if (kind === 8 || kind === 11) {
+          // crystals, caps and lamps glow with the highs (a stem and a pole stay lit by the sun)
+          const rim = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 2);
+          const glow = albedo.mul(u.high.mul(1.6).add(u.peak).add(1.1)).mul(rim.mul(0.9).add(0.35))
+            .mul(kind === 11 ? 2.2 : 1);
+          col = mix(col, col.mul(0.4).add(glow), float(1).sub(vBark));
+        }
       }
       if (kind === 10) {
         // light running along the cable, a pulse a tree, faster with the mids
         const run = tsst(0.7, 1, fract(vW.x.add(vW.y).add(vW.z).mul(0.35).sub(u.time.mul(0.7))
           .add(hv.mul(9))));
         col = col.add(env.light2C.mul(run).mul(u.mid.mul(1.2).add(0.7)));
+      }
+      if (kind === 7) {
+        // haze pools at a spire's foot (a few units of it, more with the distance)
+        col = mix(col, fogCol(vd).mul(1.15),
+          tsst(5, 0, vW.y.sub(vFoot).sub(2)).mul(float(1).sub(exp(dist.mul(-0.012)))).mul(0.4));
       }
       return vec4(lib.frost(fog(col, V, dist, vW.y, vMist), u.frost).mul(u.fade), 1);
     })();
@@ -558,7 +721,7 @@ export const floraLayer = (ctx) => {
           ),
         )
         : select(
-          k(5), env.light2C.mul(0.3),
+          k(5), mix(env.lightC, env.light2C, whatI.y).mul(0.3),
           select(
             k(3), BARK.mul(env.albT).mul(2.2),
             mix(env.folC.mul(whatI.y.mul(0.6).add(0.55)), GREY, whatI.z.mul(0.55)),
@@ -607,7 +770,7 @@ export const floraLayer = (ctx) => {
       values[k + 3] = t.turn;
       params[k] = t.size;
       params[k + 1] = t.tint;
-      params[k + 2] = t.snow;
+      params[k + 2] = t.look ?? t.snow;
       params[k + 3] = t.kind;
     }
     lib.upload(m.where, m.values);
@@ -620,13 +783,20 @@ export const floraLayer = (ctx) => {
     name: 'flora',
     group: 'base',
     object,
+    /** The grove's glint envelope now (0 to 1). */
+    glintNow: () => glint,
     build(seed) {
       seeded = seed;
+      glint = 0;
+      glintU.value = 0;
       terrain = ctx.land?.mirror ?? null;
       keys.near = keys.far = keys.spire = '';
     },
     update(frame) {
       sh.sync(frame);
+      // nothing but a hat event raises the grove's glint: none in silence, pause or mute, none at Still or in reduced motion
+      glint = glintStep(glint, frame.dt ?? 0, frame.events ?? [], clamp(frame.u?.light ?? 1));
+      glintU.value = glint;
       terrain = ctx.land?.mirror ?? terrain;
       if (!terrain) return;
       const { cam, budget } = frame;
@@ -652,7 +822,8 @@ export const floraLayer = (ctx) => {
         }
       }
       if (!changed.length) return;
-      const found = treesAround(terrain, seeded, cam, forward, share, changed, forcedRow);
+      const found = treesAround(terrain, seeded, cam, forward, share, changed, forcedRow,
+        ASKED?.spire ?? null);
       if (changed.includes('near')) {
         const byKind = new Map();
         for (const t of found.near) {

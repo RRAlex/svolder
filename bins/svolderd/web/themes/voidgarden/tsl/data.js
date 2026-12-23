@@ -21,6 +21,10 @@
 
 import { ATLAS, CHARS } from '../layers/marks-plan.js';
 import { codeCell, hash21, inkOf } from './code-text.js';
+import {
+  aaBelow, aaStep, MIN_PX, rampEdge,
+} from './atmo/edge.js';
+import { gridLines } from './grid.js';
 
 export const STREAM = Object.freeze({
   lane: 14, seg: 110, present: 0.3, sizes: Object.freeze([0.3, 0.5, 0.95]), speed: Object.freeze([0.8, 2.6]),
@@ -33,12 +37,13 @@ const softOf = (S, dist) => S.clamp(dist.mul(0.004), 0, 0.3);
 
 /** The coverage 0 to 1 of atlas cell `idx` (a float) at `f` (0 to 1 across the cell, y up). */
 function glyph(S, atlas, idx, f, soft) {
-  const { float, vec2, mod, floor, smoothstep } = S;
+  const { float, vec2, mod, floor } = S;
   const c = mod(idx, ATLAS.cols);
   const r = floor(idx.div(ATLAS.cols));
   const at = vec2(c.add(f.x).div(ATLAS.cols), float(ATLAS.rows - 1).sub(r).add(f.y).div(ATLAS.rows));
   const d = S.texture(atlas, at).r;
-  return smoothstep(float(0.5).sub(soft.mul(0.45)).sub(0.04), float(0.54).add(soft.mul(0.1)), d);
+  // the ramp is the soft one the distance asks for, never under a pixel and a half of the field's slope
+  return rampEdge(S, d, float(0.5).sub(soft.mul(0.175)), soft.mul(0.275).add(0.04), S.fwidth(d));
 }
 
 /** The code surfaces: the lines of characters the data world always had, a lane's segment holding one stream at a size
@@ -173,10 +178,13 @@ export const circuits = (ctx, uvw) => {
   const q = vec2(p.x.div(s), p.y.div(s));
   const id = floor(q);
   const f = fract(q);
-  const w = float(0.05);
+  // a trace is never under a pixel and a half across, on either axis (a trace along x is as wide as a pixel spans in q.y): its
+  // width is a share of a cell, widened to that and dimmed by the share it lost, so its light is the unwidened trace's
+  const wx = S.max(float(0.05), S.fwidth(q.x).mul(MIN_PX * 0.8));
+  const wy = S.max(float(0.05), S.fwidth(q.y).mul(MIN_PX * 0.8));
   const edgeH = (ix, iz) => step(hash21(S, ix.add(0.37), iz), 0.52);
   const edgeV = (ix, iz) => step(hash21(S, ix, iz.add(0.71)), 0.52);
-  const trace = (d) => float(1).sub(smoothstep(w.mul(0.45), w, d));
+  const trace = (d, w) => float(1).sub(smoothstep(w.mul(0.45), w, d)).mul(float(0.05).div(w));
   // a light on an edge: a head per edge at the edge's own speed, a tail behind it
   const lamp = (ix, iz, along, k) => {
     const speed = hash21(S, ix.add(k), iz).mul(0.4).add(0.2);
@@ -195,10 +203,10 @@ export const circuits = (ctx, uvw) => {
   const dT = float(1).sub(f.y);
   const dL = f.x;
   const dR = float(1).sub(f.x);
-  const lines = hb.mul(trace(dB)).mul(lamp(id.x, id.y, f.x, 0).mul(run).add(0.22))
-    .add(ht.mul(trace(dT)).mul(lamp(id.x, up, f.x, 0).mul(run).add(0.22)))
-    .add(vl.mul(trace(dL)).mul(lamp(id.x, id.y, f.y, 5).mul(run).add(0.22)))
-    .add(vr.mul(trace(dR)).mul(lamp(right, id.y, f.y, 5).mul(run).add(0.22)));
+  const lines = hb.mul(trace(dB, wy)).mul(lamp(id.x, id.y, f.x, 0).mul(run).add(0.22))
+    .add(ht.mul(trace(dT, wy)).mul(lamp(id.x, up, f.x, 0).mul(run).add(0.22)))
+    .add(vl.mul(trace(dL, wx)).mul(lamp(id.x, id.y, f.y, 5).mul(run).add(0.22)))
+    .add(vr.mul(trace(dR, wx)).mul(lamp(right, id.y, f.y, 5).mul(run).add(0.22)));
   // pads at the joints (a ring with a hole), a chip body in some cells
   const near = vec2(floor(f.x.add(0.5)), floor(f.y.add(0.5)));
   const dn = length(f.sub(near));
@@ -281,8 +289,12 @@ export function roomMaterial(ctx) {
     const grid = pc.div(vec2(0.6, 0.5));
     const cs = floor(grid);
     const sf = fract(grid);
-    const inner = step(0.08, sf.x).mul(step(sf.x, 0.92)).mul(step(0.1, sf.y)).mul(step(sf.y, 0.9));
-    const frame = step(0.03, sf.x).mul(step(sf.x, 0.97)).mul(step(0.04, sf.y)).mul(step(sf.y, 0.96)).sub(inner);
+    // the frame's and the screens' edges are one pixel wide: `fwidth` of the grid (smooth where its `fract` is not)
+    const gw = S.fwidth(grid);
+    const inside = (x, y, a, b) => aaStep(S, a, x, gw.x).mul(aaBelow(S, 1 - a, x, gw.x))
+      .mul(aaStep(S, b, y, gw.y)).mul(aaBelow(S, 1 - b, y, gw.y));
+    const inner = inside(sf.x, sf.y, 0.08, 0.1);
+    const frame = inside(sf.x, sf.y, 0.03, 0.04).sub(inner);
     const sp = sf.sub(vec2(0.08, 0.1)).div(vec2(0.84, 0.8));
     const key = cs.x.add(cs.y.mul(5)).add(wall.mul(11));
     const on = step(0.18, hash21(S, cs.x, cs.y.add(wall.mul(7))));
@@ -290,7 +302,8 @@ export function roomMaterial(ctx) {
     const text = screenText(ctx, vec2(sp.x.mul(11), sp.y.mul(8)), u.time.mul(speed), key, burst, cols, 11);
     const screens = text.mul(inner).mul(on).add(mix(cols.a, cols.b, 0.5).mul(inner.mul(on).mul(0.05)))
       .add(cols.b.mul(frame.mul(0.5)));
-    const floorGrid = max(step(0.94, fract(loc.x.mul(3))), step(0.94, fract(loc.z.mul(3))));
+    // the floor's lines: 0.06 of a cell wide, both edges filtered
+    const floorGrid = max(gridLines(S, loc.x.mul(3).add(0.03), float(0.06)), gridLines(S, loc.z.mul(3).add(0.03), float(0.06)));
     const floorInk = cols.a.mul(floorGrid.mul(0.18).add(0.03));
     return select(n.y.greaterThan(0.5), floorInk, screens);
   });
@@ -300,19 +313,21 @@ export function roomMaterial(ctx) {
 export function windowMaterial(ctx) {
   const { S, u } = ctx;
   const {
-    float, vec2, floor, fract, step, mix, max, abs,
+    float, vec2, mix, max, abs,
   } = S;
   return shell(ctx, ({ loc, cols, burst }) => {
     const x = loc.x.mul(0.5).add(0.5);
     const y = loc.y.div(1.24).add(0.5);
-    const bar = step(0.9, y);
-    const border = float(1).sub(step(0.02, x).mul(step(x, 0.98)).mul(step(0.015, y)).mul(step(y, 0.985)));
-    const body = step(0.04, x).mul(step(x, 0.96)).mul(step(0.05, y)).mul(step(y, 0.87));
+    const box = (x0, x1, y0, y1) => aaStep(S, x0, x).mul(aaBelow(S, x1, x)).mul(aaStep(S, y0, y)).mul(aaBelow(S, y1, y));
+    const bar = aaStep(S, 0.9, y);
+    const border = float(1).sub(box(0.02, 0.98, 0.015, 0.985));
+    const body = box(0.04, 0.96, 0.05, 0.87);
     const sp = vec2(x.sub(0.04).div(0.92), y.sub(0.05).div(0.82));
     const text = screenText(ctx, vec2(sp.x.mul(26), sp.y.mul(9)), u.time.mul(0.7), float(1), burst, cols, 24);
     // the cursor: a block after the last line, lit by the beat
-    const cur = step(0.04, x).mul(step(x, 0.1)).mul(step(0.05, y)).mul(step(y, 0.14)).mul(burst.mul(0.8).add(0.35));
-    const dots = max(step(abs(x.sub(0.06)), 0.012), max(step(abs(x.sub(0.1)), 0.012), step(abs(x.sub(0.14)), 0.012))).mul(bar);
+    const cur = box(0.04, 0.1, 0.05, 0.14).mul(burst.mul(0.8).add(0.35));
+    const dot = (at) => aaBelow(S, 0.012, abs(x.sub(at)));
+    const dots = max(dot(0.06), max(dot(0.1), dot(0.14))).mul(bar);
     return text.mul(body).mul(1.5).add(cols.b.mul(bar.mul(0.4).add(border.mul(1.1)))).add(cols.a.mul(cur.mul(1.2)))
       .add(mix(cols.a, cols.b, 0.5).mul(body.mul(0.04))).add(dots.mul(0.4));
   });

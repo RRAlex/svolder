@@ -9,10 +9,13 @@ one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebGPU switches); 
                                each frame differs from the others; the horizon's quad is in the scene for a look and gone
                                for `none`
   the_data_world_has_glass_cubes   `world:data`: a lit frame, the cubes' one draw in the scene
-  the_journey_covers_are_not_flat  the dissolve's and the glyph rise's covers forced to their peak (`ctx.journeyCover.force`): the
-                               frame has many colours, no colour over 60 % of it and a real luminance spread (the
-                               world under it is hidden: the same frame at two other worlds' peaks reads alike in
-                               coverage), the quad is in the scene while forced and gone after
+  the_journey_covers_are_not_flat  the glyph rise's cover forced to its peak (`ctx.journeyCover.force`): the frame has many
+                               colours, no colour over 60 % of it and a real luminance spread, the quad is in the scene while
+                               forced and gone after
+  the_dissolve_carries_the_two_scenes  the dissolve forced along its journey over two seeds' scenes (the old one, then, from the
+                               switch, the new one): the frame before and after the switch differ no more than two neighbouring
+                               frames mid-way, the mean luminance stays between the two scenes' own through the journey, and
+                               both ends are the plain scene exactly
 The drone show's browser case is voidgarden_fire_flyers.py (its stills: VG_SHOTS). Stills for looking: /tmp/svolder/L2.3/stills.
 Usage: python3 voidgarden_looks.py chromium|firefox [webgl2,webgpu] [--only=<check function>]"""
 import base64
@@ -44,6 +47,20 @@ SCENE = f"""(() => {{ const c = {DRIVER}.layerCtx(); return {{ objects: c.scene.
 LOOK = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); await d.still(7, 20);
   await new Promise((r) => setTimeout(r, 0)); d.post().render();
   return document.querySelector('#vg-scene').toDataURL('image/png'); }})()"""
+# one frame of a dissolve between the scenes of two seeds, the journey forced (`ctx.journeyCover.force`), as a still kept in
+# the page under `name`; a still is one page call (the software renderer takes seconds each)
+SHOT = f"""(async (name, seed, k, t) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60);
+  d.layerCtx().journeyCover.force(k === null ? null : {{ kind: 'dissolve', k }});
+  await d.still(seed, t); await new Promise((r) => setTimeout(r, 0)); d.post().render();
+  const W = 160, H = 100, o = document.createElement('canvas'); o.width = W; o.height = H; const g = o.getContext('2d');
+  g.drawImage(document.querySelector('#vg-scene'), 0, 0, W, H); const a = g.getImageData(0, 0, W, H).data;
+  (window.__shots ??= {{}})[name] = a;
+  const m = [0, 0, 0]; for (let i = 0; i < a.length; i += 4) for (let j = 0; j < 3; j++) m[j] += a[i + j] / (W * H * 255);
+  return {{ rgb: m.map((x) => Math.round(x * 1000) / 1000), lum: 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2] }}; }})"""
+# how far two kept frames are apart: the mean and the largest difference of a channel, of 255
+APART = """((x, y) => { const a = window.__shots[x], b = window.__shots[y]; let s = 0, max = 0;
+  for (let i = 0; i < a.length; i += 4) for (let j = 0; j < 3; j++) { const v = Math.abs(a[i + j] - b[i + j]); s += v; max = Math.max(max, v); }
+  return { mean: s / (a.length / 4 * 3), max }; })"""
 FORCE = f"""(async (J) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const c = d.layerCtx();
   c.journeyCover.force(J); await d.still(7, 20); await new Promise((r) => setTimeout(r, 0)); d.post().render();
   const url = document.querySelector('#vg-scene').toDataURL('image/png'); const p = c.journeyCover.probe();
@@ -84,7 +101,7 @@ def spread(png):
         lum.append((0.2126 * r + 0.7152 * g + 0.0722 * bl) / 255)
     mean = sum(lum) / len(lum)
     std = (sum((x - mean) ** 2 for x in lum) / len(lum)) ** 0.5
-    return {'distinct': len(buckets), 'top': max(buckets.values()) / len(px), 'std': std}
+    return {'distinct': len(buckets), 'top': max(buckets.values()) / len(px), 'std': std, 'mean': mean, 'max': max(lum)}
 
 
 def every_look(b, d, cell, label, words_of, names, prefix, extra=None):
@@ -123,7 +140,7 @@ def the_underwater_moods_each_draw(b, d, cell):
 
 
 def the_tunnel_styles_each_draw(b, d, cell):
-    every_look(b, d, cell, 'tunnel', lambda s: f'world:tunnel,tunnel:{s}', TUNNEL, 'tunnel')
+    every_look(b, d, cell, 'tunnel', lambda s: f'world:tunnel,tunnel:{s},tube:land', TUNNEL, 'tunnel')  # 0.46.0 4.1 hook
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
@@ -159,11 +176,17 @@ def the_data_world_has_glass_cubes(b, d, cell):
 def the_journey_covers_are_not_flat(b, d, cell):
     check(f'[{cell}] world:ground: the scene is on the {cell} tier and drew', start(b, d, 'world:ground', cell))
     forced = {}
-    for kind in ('dissolve', 'glyph-rise'):
+    for kind in ('glyph-rise',):
         for k in (0.5, 0.32):
             got = b.page(f"""{FORCE}({{ kind: '{kind}', k: {k} }})""")
             os.makedirs(OUT, exist_ok=True)
             png = png_of(got['url'])
+            if spread(png)['max'] == 0:
+                # an all-zero WebGPU readback is a canvas read that caught no frame (it came with the same code on a first and a second run): read it once more
+                print(f'[{cell}] {kind} at k {k}: the canvas read all zero (no frame caught): reading it once more')
+                got = b.page(f"""{FORCE}({{ kind: '{kind}', k: {k} }})""")
+                png = png_of(got['url'])
+                print(f'[{cell}] {kind} at k {k}: the second read has luminance max {spread(png)["max"]:.3f}')
             with open(f'{OUT}/cover-{kind}-{int(k * 100)}-{vb.engine}-{cell}.png', 'wb') as f:
                 f.write(png)
             s = spread(png)
@@ -173,13 +196,61 @@ def the_journey_covers_are_not_flat(b, d, cell):
             if k == 0.5:
                 check(f'[{cell}] {kind} at its peak is not one flat colour ({s["distinct"]} colours, top {s["top"]:.2f}, luminance std {s["std"]:.3f})',
                       s['distinct'] >= 14 and s['top'] < 0.6 and s['std'] > 0.04, s)
-    # the two covers differ from each other, and the peak differs from a third of the way
-    a = forced[('dissolve', 0.5)][1]
-    c = forced[('glyph-rise', 0.5)][1]
-    check(f'[{cell}] the two covers read differently', a != c, [a, c])
+    # the peak differs from a third of the way
+    check(f'[{cell}] the peak and a third of the way read differently', forced[('glyph-rise', 0.5)][1] != forced[('glyph-rise', 0.32)][1])
     b.page(f"""{FORCE}(null)""")
     gone = b.page("""(() => { const g = """ + DRIVER + """.layerCtx().scene.children.find((o) => o.name === 'journey-cover'); return g ? g.children.length : -1; })()""")
     check(f'[{cell}] the quad is gone when the journey is', gone == 0, gone)
+    found = vb.logs(b)
+    check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
+
+
+def the_dissolve_carries_the_two_scenes(b, d, cell):
+    check(f'[{cell}] vj:off: the scene is on the {cell} tier and drew', start(b, d, 'vj:off,atmo:none', cell))
+    old_seed, new_seed = 7, 31
+
+    def shot(name, seed, k, t):
+        return b.page(f'{SHOT}({name!r}, {seed}, {"null" if k is None else k}, {t})')
+
+    def apart(x, y):
+        return b.page(f'{APART}({x!r}, {y!r})')
+
+    # (b) and (c): the scene's clock held, so only the journey moves
+    old = shot('old', old_seed, None, 4)
+    shot('start', old_seed, 0, 4)
+    path = []
+    for i in (4, 6, 8, 9, 10, 11, 12, 13, 14, 16, 18):
+        k = i / 20
+        path.append({'k': k, **shot('path', old_seed if k < 0.5 else new_seed, k, 4)})
+    new = shot('new', new_seed, None, 4)
+    shot('end', new_seed, 1, 4)
+    ends = [apart('old', 'start'), apart('new', 'end')]
+    # (a): frames a 30th of a second apart (a journey of 5 s, the scene's clock running), across the switch and mid-way
+    step = 1 / 150
+    at = lambda k: 4 + k * 5
+    shot('before', old_seed, 0.5 - step, at(0.5 - step))
+    shot('after', new_seed, 0.5, at(0.5))
+    cut = apart('before', 'after')
+    shot('before', old_seed, 0.5 - step, at(0.5 - step))
+    shot('mid0', new_seed, 0.56, at(0.56))
+    steps = []
+    for i in range(1, 4):
+        shot(f'mid{i}', new_seed, 0.56 + i * step, at(0.56 + i * step))
+        steps.append(apart(f'mid{i - 1}', f'mid{i}')['mean'])
+    mid = sum(steps) / len(steps)
+    b.page(f'{DRIVER}.layerCtx().journeyCover.force(null)')
+
+    lo, hi = sorted((old['lum'], new['lum']))
+    out = max([0.0] + [max(lo - p['lum'], p['lum'] - hi) for p in path])
+    half = next(p for p in path if p['k'] == 0.5)
+    print(f'[{cell}] dissolve: switch diff {cut["mean"]:.2f} / mid-journey neighbours {mid:.2f} (of 255); mean luminance old {old["lum"]:.3f} new {new["lum"]:.3f}, '
+          f'through the journey {min(p["lum"] for p in path):.3f} to {max(p["lum"] for p in path):.3f} ({out:.3f} outside); ends max diff {ends[0]["max"]} / {ends[1]["max"]}; '
+          f'mean colour old {old["rgb"]} mid {half["rgb"]} new {new["rgb"]}')
+    print(f'[{cell}] dissolve: path ' + ' '.join(f'{p["k"]:.2f}={p["lum"]:.3f}' for p in path))
+    check(f'[{cell}] the two scenes are apart (the case is not vacuous)', sum(abs(x - y) for x, y in zip(old['rgb'], new['rgb'])) > 0.03, [old, new])
+    check(f'[{cell}] the switch is no bigger a step than two neighbouring frames mid-way', cut['mean'] <= mid * 1.05 + 0.1, [cut, mid])
+    check(f'[{cell}] the mean luminance stays between the two scenes\' own (0.02 of slack)', out <= 0.02, [old, new, path])
+    check(f'[{cell}] both ends are the plain scene exactly', ends[0]['max'] == 0 and ends[1]['max'] == 0, ends)
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
@@ -189,7 +260,7 @@ def one_cell(cell):
     b = vb.make(cell)
     try:
         for step in (the_underwater_moods_each_draw, the_tunnel_styles_each_draw, the_grid_schemes_and_horizons,
-                     the_data_world_has_glass_cubes, the_journey_covers_are_not_flat):
+                     the_data_world_has_glass_cubes, the_journey_covers_are_not_flat, the_dissolve_carries_the_two_scenes):
             if ONLY is None or ONLY == step.__name__:
                 step(b, d, cell)
     finally:

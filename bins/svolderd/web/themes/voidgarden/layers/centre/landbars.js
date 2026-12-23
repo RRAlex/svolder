@@ -20,7 +20,10 @@
 //   ringBin(ring)       the spectrum bin a ring reads (ring 0 the lows, the last ring the highs), pure
 
 import { hashStr, mulberry } from '../../rng.js';
-import { motionAmp } from './bars.js';
+
+export const MOTION_AMP = 0.6;
+/** The scale of the spectrum's heights for the frame's uniforms `u`: full at Full, `MOTION_AMP` at Calm, Still and reduced motion. */
+export const motionAmp = (u) => (u?.calm > 0.5 ? MOTION_AMP : 1);
 
 export const LANDBARS = Object.freeze({
   rings: 24,
@@ -115,6 +118,9 @@ function release(sh) {
   if (SHARED.get(sh.key) === sh) SHARED.delete(sh.key);
 }
 
+// the parked meshes of each land (see `warmOwn`)
+const PARKED = new WeakMap();
+
 export const landbarsKind = (ctx) => {
   const { T } = ctx;
   const object = new T.Group();
@@ -128,12 +134,36 @@ export const landbarsKind = (ctx) => {
   let spares = [];
   const line = riverLine(ctx);
   let held = false;
+  // the land's own ring materials, compiled while the spare set shows (so leaving makes no pipeline), and the scene that holds them
+  let parked = null;
+  /** Compile the land's own ring materials in a scene of their own, which this kind keeps: their pipelines stay made for the swap back.
+   * Built ahead as a twin, the own rings are on show and drawn already, so only a build on the live stage needs it. The renderer makes
+   * a render object for each parked mesh and keeps it until the mesh or its material is disposed (longer than any visit), so the set
+   * is the land's, made once: a later visit finds the same meshes parked and compiles nothing; a refit, a swapped material or an in-place
+   * rewire (the material's `version` moved: its graph is new and was never compiled) parks new ones and lets the old go once the new
+   * have compiled (their pipelines are held until then). */
+  function warmOwn(c) {
+    const meshes = c.land?.parked?.() ?? [];
+    if (!meshes.length || !c.gpu?.compile) return;
+    const was = PARKED.get(c.land) ?? null;
+    if (was && was.meshes.length === meshes.length
+        && was.meshes.every((m, i) => m.geometry === meshes[i].geometry && m.material === meshes[i].material && was.versions[i] === m.material.version)) {
+      parked = was;
+      return;
+    }
+    const scene = new ctx.T.Scene();
+    for (const m of meshes) scene.add(m);
+    const done = Promise.resolve(c.gpu.compile(scene, c.camera)).catch(() => {});
+    parked = { scene, meshes, versions: meshes.map((m) => m.material.version), done };
+    PARKED.set(c.land, parked);
+    if (was) done.then(() => { for (const m of was.meshes) m.dispatchEvent({ type: 'dispose' }); });
+  }
 
   return {
     name: 'landbars',
     group: 'base',
     object,
-    probe: () => ({ shared, spares, place, own }),
+    probe: () => ({ shared, spares, place, own, parked }),
     build(c, seed) {
       own.seed = seed;
       own.ring = LANDBARS.ring * (0.85 + 0.3 * mulberry(hashStr(`landbars:${seed}`))());
@@ -156,6 +186,7 @@ export const landbarsKind = (ctx) => {
           for (const m of spares) object.add(m);
         } else {
           land.adoptBars(shared.bars, set);
+          warmOwn(c);
         }
       }
       object.add(line.mesh);
@@ -178,6 +209,9 @@ export const landbarsKind = (ctx) => {
     },
     update(_c, frame) {
       const { cam } = frame;
+      // a refit of the land's rings (a new grid for each) leaves the parked meshes on freed geometry: compile them again on the new
+      const gridOf = ctx.land?.ringGeometry;
+      if (parked && gridOf && parked.meshes.some((m, i) => m.geometry !== gridOf(i))) warmOwn(ctx);
       const uu = frame.u ?? {};
       const time = Number.isFinite(uu.time) ? uu.time : 0;
       const sdt = own.last === null ? 0 : clamp(time - own.last, 0, 0.25);
@@ -226,6 +260,7 @@ export const landbarsKind = (ctx) => {
     },
     dispose(c) {
       spares = [];
+      parked = null;
       line.dispose();
       const land = c.land;
       if (!staged && land && shared && land.bars === shared.bars) land.dropBars();

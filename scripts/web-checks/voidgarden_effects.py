@@ -80,6 +80,8 @@ CASES = """(async (withShots, mode) => {
     layers.update(f({ dt: 0 }));
     if (still) layers.build(seed); else layers.build(seed, kind); // 0.44.0 5.5 hook (the shot draws the kind it is asked for)
     for (let i = 0; i < 3; i++) layers.update(f({ dt: 0 }));
+    // the SMAA pass draws once compiled and its lookups decoded: the shot waits for it, so it is the same picture whenever it is made
+    for (let i = 0; i < 1200 && layers.list.find((l) => l.name === 'post').post.smaa.pass === 'pending'; i++) await new Promise((r) => setTimeout(r, 50));
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g;
   };

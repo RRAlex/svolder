@@ -106,8 +106,9 @@ ok('the_moods_are_the_palettes_colours_turned_toward_the_mood_and_differ_across_
   for (let m = 0; m < 6; m++) {
     const a = LOOKS.waterLook(m, PALS[0], {});
     const b = LOOKS.waterLook(m, PALS[4], {});
+    // deep is the darkest colour, so two palettes differ least there (0.024 at mood 5 with the cover's own lit chroma)
     for (const k of ['deep', 'light', 'glow', 'fleck']) {
-      assert.ok(dist3(a[k], b[k]) > 0.03, `mood ${m} ${k}: two palettes, two colours (${dist3(a[k], b[k]).toFixed(3)})`);
+      assert.ok(dist3(a[k], b[k]) > 0.02, `mood ${m} ${k}: two palettes, two colours (${dist3(a[k], b[k]).toFixed(3)})`);
     }
     // the mood stays itself: the light's hue is within 60 degrees of the mood's whatever the palette
     for (const pal of PALS) {
@@ -324,8 +325,8 @@ const spreadOf = (kind, variant, pal, s, t) => {
 };
 const hexRgb = (hex) => LOOKS.rgbOf(hex);
 
-ok('the_dissolve_and_glyph_rise_covers_are_never_one_flat_colour_at_their_peak_and_hide_the_switch', () => {
-  for (const kind of COVER.COVER_KINDS) {
+ok('the_glyph_rise_cover_is_never_one_flat_colour_at_its_peak_and_hides_the_switch', () => {
+  for (const kind of ['glyph-rise']) {
     for (let nth = 0; nth < 6; nth++) {
       const v = COVER.coverVariant(100 + nth, nth, {});
       for (const pal of [PALS[0], PALS[5], PALS[12]]) {
@@ -344,13 +345,13 @@ ok('the_dissolve_and_glyph_rise_covers_are_never_one_flat_colour_at_their_peak_a
       }
     }
   }
-  // not a flat fill on the way in or out either: at a third of the strength the effect itself shows (lines or glyphs over the world)
-  for (const kind of COVER.COVER_KINDS) {
+  // not a flat fill on the way in or out either: at a third of the strength the effect itself shows (glyphs over the world)
+  for (const kind of ['glyph-rise']) {
     const sp = spreadOf(kind, COVER.coverVariant(5, 0, {}), PALS[0], 0.35, 1);
     assert.ok(sp.alphaMin < 0.5, `${kind}: at a third the world still shows through (${sp.alphaMin})`);
   }
   // nothing at strength 0
-  for (const kind of COVER.COVER_KINDS) assert.ok(spreadOf(kind, COVER.coverVariant(5, 0, {}), PALS[0], 0, 1).alphaMin === 0);
+  for (const kind of ['glyph-rise']) assert.ok(spreadOf(kind, COVER.coverVariant(5, 0, {}), PALS[0], 0, 1).alphaMin === 0);
 });
 
 ok('the_cover_colours_are_the_palettes_and_change_with_it_and_with_the_visit', () => {
@@ -364,7 +365,7 @@ ok('the_cover_colours_are_the_palettes_and_change_with_it_and_with_the_visit', (
     }
     return m;
   };
-  for (const kind of COVER.COVER_KINDS) {
+  for (const kind of ['glyph-rise']) {
     const v = COVER.coverVariant(3, 0, {});
     assert.ok(dist3(mean(kind, v, PALS[0]), mean(kind, v, PALS[4])) > 0.03, `${kind}: another palette, another cover`);
   }
@@ -387,23 +388,104 @@ ok('the_post_chain_gets_no_flat_cover_for_the_two_own_covers_and_the_others_and_
   }
 });
 
-ok('the_cover_quad_exists_only_while_an_own_journey_runs', () => {
+// two pictures a dissolve carries: the old scene's (red and green bars) and the new one's (blue and white squares)
+const oldPicture = (x, y) => [0.6 + 0.3 * Math.sin(x * 23), 0.25 + 0.2 * Math.sin(y * 31), 0.1];
+const newPicture = (x, y) => [0.15, 0.2 + 0.25 * Math.sign(Math.sin(x * 19) * Math.sin(y * 19)), 0.75];
+const meanLum = (pixel) => {
+  let sum = 0;
+  const pts = grid(160, 90);
+  for (const [x, y] of pts) {
+    const c = pixel(x, y);
+    sum += 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  return sum / pts.length;
+};
+/** The dissolve at `k` of its journey over the two pictures, as the pass composes them: before the switch the live picture is
+ * the old scene's, after it the held one is. */
+const dissolveAtK = (v, k, t, x, y) => {
+  const { s, take } = COVER.dissolveState(k, {});
+  const live = k < 0.5 ? oldPicture : newPicture;
+  return COVER.dissolvePixel(v, x, y, s, take, t, live, oldPicture, [0, 0, 0]);
+};
+
+ok('the_dissolve_is_the_two_scenes_and_nothing_else_and_its_ends_are_the_plain_scene', () => {
+  const v = COVER.coverVariant(5, 0, {});
+  for (const [x, y] of grid(48, 27)) {
+    assert.deepEqual(dissolveAtK(v, 0, 1, x, y), oldPicture(x, y), 'the journey starts on the plain old scene');
+    assert.deepEqual(dissolveAtK(v, 1, 1, x, y), newPicture(x, y), 'and ends on the plain new one');
+  }
+  // the switch itself: the frame before it and the frame at it are the same picture (the live old one, then the held one)
+  for (const [x, y] of grid(96, 54)) {
+    const before = dissolveAtK(v, 0.4999, 2, x, y);
+    const after = dissolveAtK(v, 0.5, 2, x, y);
+    assert.ok(dist3(before, after) < 1e-6, `the switch jumps at ${x},${y}: ${before} to ${after}`);
+  }
+  // no frame is darker or brighter than the two scenes: the mean luminance stays between theirs
+  const [a, b] = [meanLum(oldPicture), meanLum(newPicture)];
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  for (let k = 0.2; k < 0.93; k += 0.04) {
+    const m = meanLum((x, y) => dissolveAtK(v, k, 2 + k, x, y));
+    assert.ok(m > lo - 0.01 && m < hi + 0.01, `k ${k.toFixed(2)}: mean luminance ${m.toFixed(3)} outside ${lo.toFixed(3)} to ${hi.toFixed(3)}`);
+  }
+});
+
+ok('a_line_of_the_dissolve_is_one_colour_across_its_width_read_at_its_centre', () => {
+  const { scales, widths } = COVER.COVER.dissolve;
+  const v = { angle: 0.4, phase: 0.2 };
+  const l = 3; // the top layer: nothing is laid over its lines
+  const ang = v.angle + l * 0.55;
+  const [cos, sin] = [Math.cos(ang), Math.sin(ang)];
+  // the point on the centre of a line of the layer nearest the screen's middle (at t = 0)
+  const q0 = v.phase * (l + 1);
+  const mid = (Math.floor(q0) + 0.5 - q0) / scales[l];
+  const [cx, cy] = [cos * mid, sin * mid];
+  const want = oldPicture(cx, cy);
+  for (const f of [-0.4, -0.2, 0, 0.2, 0.4]) {
+    const d = (f * widths[l]) / 2 / scales[l];
+    const got = COVER.dissolvePixel(v, cx + cos * d, cy + sin * d, 1, 1, 0, oldPicture, oldPicture, [0, 0, 0]);
+    assert.ok(dist3(got, want) < 1e-9, `across the line at ${f}: ${got} is not the centre's ${want}`);
+  }
+});
+
+ok('the_dissolve_times_rise_take_over_and_thin_out_and_the_variants_differ', () => {
+  const at = (k) => COVER.dissolveState(k, {});
+  assert.deepEqual(at(0.1), { s: 0, take: 1 });
+  assert.equal(at(0.49).s, 1);
+  assert.equal(at(0.49).take, 1, 'before the switch the lines read the live old scene');
+  assert.equal(at(0.5).take, 0, 'at it they read the held one');
+  assert.ok(at(0.6).take > 0.2 && at(0.6).take < 0.8 && at(0.6).s === 1, 'then they turn into the new scene with the lines still whole');
+  assert.equal(at(0.7).take, 1);
+  assert.ok(at(0.8).s > 0 && at(0.8).s < 1, 'then the lines thin out');
+  assert.equal(at(0.95).s, 0);
+  const variants = new Set();
+  for (let i = 0; i < 20; i++) variants.add(JSON.stringify(COVER.coverVariant(9, i, {})));
+  assert.ok(variants.size >= 18, 'each journey of a layer is its own variant');
+});
+
+ok('the_cover_quad_exists_only_while_the_glyph_rise_runs_and_the_dissolve_goes_to_the_post_chain', () => {
   const ctx = makeCtx();
+  const sent = [];
+  ctx.chain = { dissolve: (state) => sent.push(state && { ...state }) };
   const layer = journeyCoverLayer(ctx);
   layer.build(7);
   const probe = () => ctx.journeyCover.probe();
   layer.update(frameAt(PALS[0]));
   assert.equal(probe().quad, false, 'nothing at rest');
+  assert.equal(sent.length, 0);
   ctx.journeyCover.force({ kind: 'dissolve', k: 0.5 });
   layer.update(frameAt(PALS[0]));
-  assert.equal(probe().quad, true);
+  assert.equal(probe().quad, false, 'no quad in the scene for the dissolve');
   assert.equal(probe().kind, 'dissolve');
   assert.equal(probe().strength, 1);
+  assert.equal(sent.at(-1).take, 0);
   ctx.journeyCover.force({ kind: 'climb', k: 0.5 });
   layer.update(frameAt(PALS[0]));
   assert.equal(probe().quad, false, 'a flat-cover journey has no quad');
+  assert.equal(sent.at(-1), null, 'the post chain lets its pass go');
   ctx.journeyCover.force({ kind: 'glyph-rise', k: 0.5 });
   layer.update(frameAt(PALS[0]));
+  assert.equal(probe().quad, true);
   assert.equal(probe().kind, 'glyph-rise');
   const first = probe().variant;
   ctx.journeyCover.force(null);

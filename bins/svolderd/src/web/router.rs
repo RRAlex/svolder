@@ -493,31 +493,73 @@ async fn session(State(web): State<Web>, headers: HeaderMap) -> Response {
     .into_response()
 }
 
-/// One of the web UI's files, revalidated by its ETag.
+/// One of the web UI's files, revalidated by its ETag. A file stored packed is sent as its gzip
+/// to a client that accepts gzip and unpacked for one that does not; every answer says that it
+/// varies with `Accept-Encoding`.
 async fn asset(State(web): State<Web>, Path(file): Path<String>, headers: HeaderMap) -> Response {
-    let Some(asset) = web.assets.get(&file) else {
+    let Some(asset) = web.assets.get_stored(&file) else {
         return bare(StatusCode::NOT_FOUND);
     };
+    let packed = asset.gzipped && accepts_gzip(&headers);
+    let etag = asset.etag_sent(packed);
     let fresh = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|tags| tags.split(',').any(|tag| tag.trim() == asset.etag));
+        .is_some_and(|tags| super::host::etag_matches(tags, &etag));
+    let mime = asset.mime;
     let mut response = match fresh {
         true => bare(StatusCode::NOT_MODIFIED),
         false => {
-            let mut response = Body::from(asset.bytes.into_owned()).into_response();
+            let body = match packed || !asset.gzipped {
+                true => asset.bytes.into_owned(),
+                false => asset.into_plain().into_owned(),
+            };
+            let mut response = Body::from(body).into_response();
             response
                 .headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.mime));
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+            if packed {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            }
             response
         }
     };
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    if let Ok(tag) = HeaderValue::from_str(&asset.etag) {
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if let Ok(tag) = HeaderValue::from_str(&etag) {
         headers.insert(header::ETAG, tag);
     }
     response
+}
+
+/// Whether the request's `Accept-Encoding` takes gzip: an item `gzip` decides (taken unless
+/// `q=0`); `*` counts only when gzip is not listed. Names and `q=` match in any case.
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    let (mut gzip, mut any) = (None, None);
+    for item in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+    {
+        let mut parts = item.split(';');
+        let coding = parts.next().unwrap_or_default().trim();
+        let taken = !parts.any(|param| {
+            let param = param.trim();
+            param.len() > 2
+                && param[..2].eq_ignore_ascii_case("q=")
+                && param[2..].trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+        });
+        if coding.eq_ignore_ascii_case("gzip") {
+            gzip = Some(taken);
+        } else if coding == "*" {
+            any = Some(taken);
+        }
+    }
+    gzip.or(any).unwrap_or(false)
 }
 
 /// Nothing at this path.

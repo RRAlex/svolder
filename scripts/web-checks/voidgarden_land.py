@@ -59,9 +59,13 @@ import common
 
 engine = sys.argv[1] if len(sys.argv) > 1 else 'chromium'
 CELLS = (sys.argv[2] if len(sys.argv) > 2 else 'webgl2,webgpu').split(',')
+# a ground form draws when its lit pixels are at least this share of the river-follow ground's in the same call
+FORM_LIT_SHARE = 0.2
 fails = []
 passed = 0
 t0 = time.time()
+# the first line of the output: an empty .out then means the check waited (the gate lock), not that it hung
+print(f'voidgarden_land.py {engine}: started, cells {",".join(CELLS)}', flush=True)
 
 CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
                    '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
@@ -927,10 +931,10 @@ MORPH_CASES = PRELUDE + """
 def morph_cases(b, d, cell):
     b.goto(f'{d.url}?theme=paper&vg-debug=morph:1,land:plain,ground:follow', settle=1.0)
     b.page(BOOT)
-    m = b.page(MORPH_CASES.replace('__FRAMES__', '100'))['morph']
+    m = page_long(b, MORPH_CASES.replace('__FRAMES__', '100'))['morph']
     b.goto(f'{d.url}?theme=paper&vg-debug=land:plain,ground:follow', settle=1.0)
     b.page(BOOT)
-    held = b.page(MORPH_CASES.replace('__FRAMES__', '20'))['morph']
+    held = page_long(b, MORPH_CASES.replace('__FRAMES__', '20'))['morph']
     print(f'     [{cell}] frame cost (update + draw + readback): {m["forcedMs"]:.1f} ms with morph:1, '
           f'{held["forcedMs"]:.1f} ms with the drift at rest', flush=True)
     check(f'[{cell}] ?vg-debug=morph:1 shows a clear change in the land within 12 scene seconds (the real cache)',
@@ -941,7 +945,7 @@ def land_cases(b, d, cell):
     harvest(b)
     b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
-    got = b.page(LAND_CASES)
+    got = page_long(b, LAND_CASES)
     for name, c in got['compile'].items():
         check(f'[{cell}] {name} alone compiles, draws and logs nothing',
               c['logged'] == [] and (name == 'flora' and c['count'] > 0 or name != 'flora'), c)
@@ -978,7 +982,7 @@ def types_cases(b, d, cell):
                                  ("[[dryValley, [land.formOfWord('open')]]]", 'true', 'false')):
         b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
         b.page(BOOT)
-        part = b.page(FORMS_CASES.replace('__GPUFORMS__', sets).replace('__LOOKS__', looks)
+        part = page_long(b, FORMS_CASES.replace('__GPUFORMS__', sets).replace('__LOOKS__', looks)
                       .replace('__CELLROW__', cellrow))
         forms['gpuForms'] += part['gpuForms']
         forms['formLooks'] += part.get('formLooks', [])
@@ -993,10 +997,15 @@ def types_cases(b, d, cell):
           sum(1 for g in forms['gpuForms'] if g.get('cells')) == 2, None)
     check(f'[{cell}] the dry-valley branch of the open form is compared too',
           any(g['gl'] < 0 for g in forms['gpuForms']), None)
+    # a form's lit pixels against the river-follow ground's in the same call: the moods' grade sets how many pixels are lit at
+    # all (the follow ground's 4978 and the open form's 1265 under the darker grade)
+    follow_look = next((lk for lk in forms['formLooks'] if lk['id'] == 0), None)
+    check(f'[{cell}] the river-follow ground is among the form looks', follow_look is not None, [lk['id'] for lk in forms['formLooks']])
+    follow_lit = follow_look['lit'] if follow_look else 10 ** 9
     for lk in forms['formLooks']:
         check(f'[{cell}] ground form {lk["name"]} draws from its flight line'
-              f'{"" if lk["id"] == 0 else ", and differs from the river-follow ground"}',
-              lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
+              f'{"" if lk["id"] == 0 else ", and differs from the river-follow ground"} (lit {lk["lit"]}, the follow ground {follow_lit})',
+              lk['lit'] > 1500 if lk['id'] == 0 else (lk['lit'] > FORM_LIT_SHARE * follow_lit and lk['differs'] > 100), lk)
     for lk in got['looks']:
         check(f'[{cell}] land type {lk["name"]} draws, and differs from the plain land',
               lk['lit'] > 1500 and (lk['id'] == 0 or lk['differs'] > 100), lk)
@@ -1059,7 +1068,7 @@ def cache_cases(b, d, cell):
     """The terrain cache and its packed encoding, each on a page evaluation of its own."""
     b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
-    got = b.page(CACHE_CASES)
+    got = page_long(b, CACHE_CASES)
     check(f'[{cell}] the cache\'s drawings are one program per drawing for the five levels: its first update '
           'compiles at most 10 shader stages', 0 < got['programs'] <= 10, got['programs'])
     c = got['cache']
@@ -1096,7 +1105,7 @@ def cache_cases(b, d, cell):
           c['reset']['moved'] == 0, c['reset'])
     b.goto(f'{d.url}?theme=paper&vg-debug=ground:follow', settle=1.0)
     b.page(BOOT)
-    p = b.page(PACKED_CASES)['packed']
+    p = page_long(b, PACKED_CASES)['packed']
     check(f'[{cell}] the packed RGBA8 cache gives the float one\'s land and the mirror\'s texels',
           p['isPacked'] and p['meanDiff'] < 0.02 * p['meanLum']
           and all(r['dh'] < 0.08 and r['dn'] < 1.5 and r['seam'] < 0.08 for r in p['texels']), p)
@@ -1158,7 +1167,7 @@ def sky_cases(b, d, cell):
     """The twelve sky moods and the sky words on the real theme."""
     b.goto(f'{d.url}?theme=paper', settle=1.0)
     b.page(BOOT)
-    got = b.page(SKY_CASES)
+    got = page_long(b, SKY_CASES)
     for m in got['moods']:
         check(f'[{cell}] the {m["name"]} sky alone draws lit pixels and logs nothing',
               m['logged'] == [] and m['lit'] > 300, m)

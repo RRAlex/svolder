@@ -18,8 +18,8 @@ import { blurOf, createBlurMaterial } from '../tsl/whipblur.js';
 const UNDER = 0.25;
 
 // the hits that set the picture's light (the whole-frame kinds, and the two that flash it without being one)
-const OWN_KINDS = Object.freeze([...FRAME_KINDS.filter((k) => k !== 'blackout'), 'strobe-run', 'camflash']);
-// the moments that set the picture's light (not hits: V.moment): a blackout keeps only the beacons' light, an inverse flips it
+const OWN_KINDS = Object.freeze([...FRAME_KINDS, 'strobe-run', 'camflash']);
+// the moments that set the picture's light (not hits: V.moment): a blackout (the fog of war) is a dim picture, an inverse flips it
 const DIM_MOMENTS = Object.freeze({ blackout: 0, inverse: UNDER });
 
 export const LIVE_S = 2;

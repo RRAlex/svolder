@@ -22,7 +22,14 @@ about an eighth of the time. The theme's page is [web-voidgarden.md](web-voidgar
   chance `CARRY` (0.8 on the ground, 0.65 elsewhere: the ground is the look to show least plain), then one of the
   world's fits by weight, never `prev` (the one the visit before carried), among `avail` (the kinds with a module).
   The music leans the weights through three bands of `energy` (calm weights snow, loud weights storm and
-  sandstorm); no weight is ever 0, so every name stays reachable.
+  sandstorm); no weight is ever 0, so every name stays reachable. The two rain kinds (storm, neon rain) keep
+  `RAIN_WEIGHT` (0.6) of their weight, so rain shows in about one world in seven (0.15: the node case counts it per world
+  shown, over 500 seeded tracks in `worldOf`'s mix, the worlds that never rain counted dry; it was 0.20 at weight 1); `rainAmount(k, loud)` is how much of its rain falls: a light fall at `RAIN_MIN` (0.12) when the music is
+  quiet, rising with loudness to `RAIN_MAX` (0.6), scaled by the roll-in `k` so it fades in and out. The amount sets how many
+  drops fall; a drop is at its full brightness from `RAIN_MAX` on (`rainMesh`'s `fullAt`), below that a quieter fall has fewer and dimmer drops.
+- The normal sky moods (`MOODS` in `layers/sky-kinds.js`: dusk, golden hour, dawn, overcast, neon haze, double sun) keep
+  their full sun, horizon light and ambient: only the white atmospheres (snow, sandstorm, ash) are graded down, and
+  `voidgarden_grade.py` holds the brightest still to 8 times the night moods' median.
 - `rollIn(seed, section)` says whether the section change numbered `section` rolls an atmosphere into the visit
   (chance 0.3); `rollPick` names which, among the world's fits.
 - The ground's share of the time is not here: `GROUND_SHARE` (0.5, worlds/index.js: the chance a world after a set's
@@ -83,9 +90,12 @@ live atmosphere's hook after the world's before the chain takes the world's hook
 
 Low dark clouds, rain streaks and lightning on loud hits. The cloud deck is one dome in the backdrop (a ceiling seen
 in perspective, thickest overhead); the rain is one instanced draw of streaks that fall through a box round the camera
-(about 1 700 on WebGPU, 1 100 on WebGL2); the sky is written overcast, dim and grey (clouds up, sun and stars down,
+(about 1 100 on WebGPU, 720 on WebGL2); the sky is written overcast, dim and grey (clouds up, sun and stars down,
 thicker grey fog, `u.dim` at 0.34); a bolt is a fork of strips from the cloud to the ground plus, with `wfx`, a white
-flash over the screen (brighter low) and a kick of the sky's exposure.
+flash over the screen (brighter low). Each streak is a box-filtered line at least 1.5
+pixels wide at its distance (a thinner one is drawn that wide and dimmer, so its light across is the unwidened one's),
+with its head rising over the first 4 % and its tail falling over the last 12 %, and it is lengthened by its speed on the
+screen: up to 1.4 times from 0.5 to 4 screen heights a second, so a near drop is the longer streak (`tsl/atmo/edge.js`).
 
 A bolt falls on a `peak` the director marked as a flash, or a kick of 0.75 or more, while the music is loud (0.3), a
 second or more after the last bolt and with the roll-in past half; none at Motion Still or in reduced motion (the
@@ -107,27 +117,34 @@ The three weather kinds share one way of working. Each particle kind is one inst
 (`tsl/atmo/fall.js`): an instance has a fixed place in a lattice that wraps round the camera, hashed from its index and
 the visit's seed, so the field streams past as the camera flies and costs the same anywhere; it moves with `u.time`,
 which follows the Motion level (Still holds it in the air, Calm slows it), and fades toward the box's walls and near
-the camera. The light is graded each frame, after the sky wrote it (`drift.js`): a colour is taken toward a tint at
+the camera. Nothing is drawn under 1.5 pixels across at its distance: a flake or ember is drawn that wide and dimmer by
+its area, a dust streak is a bell across at least 1.5 pixels wide at half its peak with the light it had. The light is graded each frame, after the sky wrote it (`drift.js`): a colour is taken toward a tint at
 the brightness it has now times a boost, but at least a floor, so even a night palette is lifted to the look (a snowy
 night is pale, not dark); the albedo tint is scaled up where the land should read paler. The fog's tint is written at unit
 brightness (the sky takes the fog's colour at the sky's own brightness) and follows the roll-in. A made-ahead build
 hands back every geometry, material and render object (`release`), as storm's does.
 
-- **Snow.** Slow round flakes, swaying as they fall (about 3 200 on WebGPU, 2 000 on WebGL2), through thick cold fog:
-  the sky is a pale overcast haze (floors of about 0.4 to 0.55 on its colours), the sun kept as a pale disc with a wide
-  glow, the fog about three times thicker, and the albedo scaled up about seven times with near-neutral land tints (the
-  cold is in the sky and the fog only: tints multiply, and a cold one on each reads blue), so the land reads white. None
+- **Snow.** Slow round flakes, swaying as they fall (about 3 200 on WebGPU, 2 000 on WebGL2), through thick fog:
+  the sky is a pale overcast haze (floors of about 0.11 to 0.15 on its colours), the sun kept as a pale disc with a wide
+  glow, the fog about three times thicker, and the albedo scaled up about 1.8 times. The sky, fog and land tints are
+  near neutral and the lights and the albedo a touch warm (they multiply with the palette's blue, and a cold tint on
+  each reads blue), so the land reads white (blue over red about 1.05 in the browser check, bound 1.15). None
   of it waits for the world effects.
-- **Ash.** Snow's grey: dark, torn flecks that turn as they fall (about 1 800 / 1 200) in a brown-grey haze (floors
-  about 0.6 of snow's), the land greyed, the sun dull; and embers drifting up through the fall, a second instanced draw
-  (about 300 / 160) that flickers and is added on the picture. With `wfx` each ember has a wide soft glow; without it a
-  small hard dot, so the effects shed still leaves the embers.
+- **Ash.** Snow's grey: dark, torn flecks that turn as they fall (about 1 800 / 1 200) in a brown-grey haze, the land
+  greyed, the sun dull; and embers drifting up through the fall, a second instanced draw (about 300 / 160) that
+  flickers and is added on the picture. With `wfx` each ember has a wide soft glow; without it a small hard dot, so the
+  effects shed still leaves the embers. Ash has two looks, picked from the track's seed
+  (`pickAshLook`, half and half, so the same track always gets the same ash): LIGHT, a light milky grey with the hills
+  near white (the sky's floors about 0.2 to 0.34, the albedo scaled up 4 times), and DIM, a dusk grey a step under snow
+  (the sky's floors about 0.8 of snow's, so its picture stays a step under snow's; floors about 0.05 to 0.12, the
+  albedo 1.8 times) with the embers standing out. LIGHT is brighter than snow. They differ only in the numbers of
+  `ASH.looks`. The word `ash:light` or `ash:dim` keeps one look; `ctx.atmo.look` says which is on (the check reads it).
 - **Sandstorm.** Dust streaks blown sideways (about 1 800 / 1 100; the wind's sign and slant from the seed), each
   stretched along the wind as it lies on the screen; the whole picture a warm dusty orange (a night lifted to it), the
   land dry sand, the fog thick and orange (its density times nine: a short sight). The dust and the grading do not
   wait for the effects. With `wfx` a post hook of its own (`shimmerHook` in `tsl/atmo/fall.js`, set by `sandstorm.js`
   as noir's is) adds a heat shimmer: one full-screen pass with one read of the picture, resampled at a sine of `u.time`
-  pushed sideways (at most about 0.17 % of the width, one sine of about 0.1 of the height at 6 rad/s) in the band from
+  pushed sideways (at most about 0.34 % of the width, one sine of about 0.1 of the height at 6 rad/s) in the band from
   0.45 to 0.9 of the picture's height (y down; the push fades in over a tenth of the height at each edge), scaled by the
   roll-in and faded by a full-frame hit (`1 - full`). The hook reads the picture's texture, which the composed hook
   hands it (`composeHook`) only when the world has no post hook of its own; with `tex` null it
@@ -137,7 +154,7 @@ hands back every geometry, material and render object (`release`), as storm's do
 
 A night of rain with coloured light in it: the sky is written dark and violet (the lights and the fog leaned to the
 night's colours, the stars up, the sun down, `u.dim` at 0.16), neon rain falls through the view (one instanced draw of
-about 1 500 streaks on WebGPU, 1 000 on WebGL2, each pink, cyan or pale violet), and neon lamps stand about the camera
+about 980 streaks on WebGPU, 650 on WebGL2, each pink, cyan or pale violet), and neon lamps stand about the camera
 on a lattice (one instanced draw of 56 or 36: a glowing head with its light smeared down below it). The seed sets the
 shares of the three colours and where the lamps stand; they stand on the ground the land shows under the camera. With
 `wfx` a post hook of its own is the wet ground's gloss: a cool dark grade, and the picture's bright saturated lights
@@ -173,3 +190,62 @@ screen, the pulse, a still, the effects shed, the phone, made ahead per kind).
 the grid, each of snow, ash and sandstorm differs from rest on the ground and a second world (snow white, ash grey with embers, sandstorm orange with a short sight, as absolute numbers over a night palette), noir's saturation, still determinism, lightning against Motion, the effects shed, made ahead, the pass
 existing only while shown; for the sandstorm's shimmer, the hook's band (it changes the lower band with `u.time` and nothing above or below it, y down), nothing with `wfx` off, a displacement that grows with the strength, and a take made ahead that builds none of the atmosphere's nodes nor the land's and the river's nor any other layer's, the flora included (each build
 counted by the part of the scene it is for, so a red names the part), the chain's builds and pipelines held to prepared <= bare floor < cold. Perf numbers are in [web-voidgarden-checks.md](web-voidgarden-checks.md).
+
+## The air (depth haze and light shafts)
+
+The haze is part of the post composite, not a coat over the finished frame. `tsl/post.js` reads the scene through
+`air.apply` (`tsl/shafts.js`), once, where the scene is read: in linear light, before the bloom and the tone, with one tap of the
+scene pass's depth at the same coordinates. What is far is veiled toward a colour of the palette's roles, `1 - exp(-z * density)` capped per
+kind (`KINDS` in `layers/shafts.js`: density, cap, the sky's horizon band), and the light of the shafts is added with one more tap. So the covers,
+the white flash, the blackout, the dip to black, the vignette, the folds of the mirror world and the lens kaleidoscope, the edge pass
+(FXAA and SMAA), the grain and the dither all come after the air: a black or white frame is black or white whatever the world, a fold
+folds the haze with the picture, and the haze's steps are smoothed with the rest. `layers/shafts.js` only writes the numbers each frame
+(a layer with no scene object); a lens's interior re-reads the scene and is unhazed but consistent.
+
+The haze eases off on bright pixels (`LIGHT` in `tsl/shafts.js`: whole under a linear luminance of 0.1, gone at 0.5), so a light (a beam, laser, star or glyph, drawn additively with no depth write) is not veiled by the far field behind it.
+
+Colours, computed per frame into uniforms (nothing per pixel): the haze is the palette's dark base (`u.colBase`, the 60 %) with 4 to 9 % of the
+lit pair (grey 45 %, the accent a 15 % touch of it) mixed in; the shafts are the lit pair (`u.colA`, `u.colB` at .35, the accent a 12 % touch,
+grey 30 %) lifted 30 % toward white. Each visit varies the haze (`pickAir`: density x0.75 to 1.3, the lit share 4 to 9 %) and the shafts; a budget
+swap inside a visit never restarts the haze's rise (`IN_S`, 1.4 s; a still is whole). Space has no haze veil (its nebula is its air; the shafts
+only: a flat veil lifted the blacks). The land worlds (ground, mirror) keep their own fog: their haze is multiplied by `exp(-z * fogD)` (the fog's
+own density, read each frame) and has no sky band, so it adds only what the fog has not given and makes no step at the horizon.
+The underwater world's haze is a deep tone, not a veil of light (`tone` 0.05: the share of the palette's haze colour kept; the shafts' `beam` is half): water absorbs, so what lies far down gets darker, never greyer, and the abyss stays far darker than the sand. A held frame (a moment's shards, tiles and fold) is shown through the composite's own tone, roll-off, S-curve and grade (`display` in `tsl/post.js`), so it looks like the picture it was taken from; it holds no haze (the air reads the live depth), so over the fold's flap the haze is the one thing missing.
+
+The shafts are a pass of their own: `createShaftsMaterial` draws soft streaks of an angular noise fanning from the light, thinning with the
+distance from it, into the half-size target `air.target` (a pixel while none shows), which the post chain calls after the scene's pass and the
+composite reads with one tap. They come on a seeded 6 visits in 10 (pure in seed and kind). The light is the sun's screen place in the
+worlds with a sky, the tunnel's far end, and over the top edge elsewhere. The streaks fade to nothing where the depth tap says
+geometry is near (under 8 % of the pick's reach, whole at 40 %): no shaft through a wall. The drift follows the frame's Motion level (Calm half,
+Still and reduced motion none, a still keeps the seeded phase). The pass exists only while shown: made at the first frame the scene's depth exists,
+compiled in the background as its own draw (`air.compile`, the chain's compile line: the pipeline the draw uses, its vertex program and its target's depth, so a take and a `wfx` regain make none), kept from one visit to the next while wanted,
+made ahead for the next visit (the layer wraps `ctx.atmo.prepare`, which the world runtime calls with the next kind and seed), freed when neither visit wants it.
+The budget's `wfx` given up sheds the pass (never made ahead) and keeps the haze.
+
+Screen-space limits: the haze takes the depth of the opaque geometry behind a pixel, so an additive piece (2.4's grid wire and data glyphs, rain,
+particles, stars, lasers) over a dark pixel is veiled by what is behind it (near rain over far ground is dimmed; bright light is eased out of the veil); the shafts are a 2D fan with no occlusion beyond
+the depth tap (no beams through gaps). Words: `shafts:on` / `shafts:off` keep the shafts shown or away, `haze:off` keeps the haze away, for the A/B of
+their look and cost. `voidgarden-air.mjs` holds the pick and its bounds, the rows of the kinds, the fog left out, the air in the composite, the pass made
+only while shown and its compile, the palette's roles, the drift against the Motion level, the haze's level kept across a swap and the next visit's
+pass made ahead; `voidgarden_atmosphere.py` `the_air_is_in_the_picture` draws it: with both on, a black hit and a full black cover read as their colour, the
+blackout lights no more than without the air, a white flash stays white, and the mirror's forms match across their line.
+
+## The fog of war (the `blackout` moment)
+
+For a bar the picture is a dim, blurred copy of the scene, drained of most colour and washed in the palette, and the music opens windows in
+it (`layers/fogwar.js`, pure; `tsl/fogwar.js`, the shader). The blur is two quarter-size passes of their own (a 9-tap gaussian along x that
+also takes the scene down to that size, one along y; their `autoUpdate` follows the fog, so nothing draws at rest; the chain's own blur `b2`
+is the bloom's thresholded bright pass and cannot serve); the composite samples the result once (15 of 16 sampled textures, the uniform
+buffers unchanged: the look is one vec4 uniform and the blur's size lives in the passes' own materials). The dark is 0.35 to 0.45 of the
+scene's light, 0.72 drained, then washed by the palette's second colour (0.55 to 1). Each appearance of the moment varies its look from
+its seed (`lookOf`: the dim, the wash, the halo's hue between the accent and the palette's light, the blur's size 0.8 to 1.4, a kick
+spot's life 3 to 4 beats), and the dim and the halo's hue breathe while it shows. The spots roll on the beat events of `frame.events`
+only: a `kick` opens a spot that blooms in 0.22 s and lives 3 to 4 beats (0.8 to 2.6 s), so five or more overlap on a loud loop; a `hat`
+a sparkle (0.12 of the height, a bright glint at its middle) for 0.3 s (not at Calm); the bass (`frame.u.bass`) widens the open kick spots
+by up to 0.55; a `section` event for a drop lifts the fog for a bar of the tempo (not in the moment's first beat). 14 slots (a full set
+gives a new kick the oldest kick's slot and drops a hat); places come from the moment's seed (`placeOf`, `hatPlaceOf`, y down). Silence, a
+pause or a mute start none and the open ones fade; Still and reduced motion see the plain scene (the conductor starts no moment there);
+Calm gets the kicks only, at 0.7 of the radius. A spot has a soft edge and a faint halo. The fragment stage has no uniform buffer to
+spare, so the spots are rasterised on the CPU into one 160x90 RGBA texture (`rasterize`: red the opening, green the halo, blue the
+glint) that the hit stage's colour step samples. The beacons' own light shows only as the blurred copy shows it. `PULLED` in
+`vj/conductor.js` takes a moment out of the pick: name `'blackout'` there to pull the fog.

@@ -17,6 +17,7 @@
 //   marksLayer(ctx)          the layer factory
 //   frameLevel(frame)   the Motion level of a frame (the VJ's and the rig's, the lower)
 //   sdfOf(alpha, w, h, spread)   the signed-distance bytes of an alpha image (0.5 = the edge)
+//   sdfOfScaled(alpha, w, h, scale, spread)   the same from an image `scale` times larger each way (a w by h result)
 
 import { createMarkPlan, ATLAS, CHARS, MARKS } from './marks-plan.js';
 
@@ -71,8 +72,81 @@ export function sdfOf(alpha, w, h, spread = 6) {
   return out;
 }
 
+/** Squared distance of every pixel of a `w` by `h` grid to the nearest pixel where `seed` is 1 (an exact
+ * Euclidean transform, two passes of a lower envelope of parabolas); `INF` where no pixel is seeded. */
+const INF = 1e12;
+function edt2(seed, w, h) {
+  const out = new Float64Array(w * h);
+  const n = Math.max(w, h);
+  const f = new Float64Array(n);
+  const v = new Int32Array(n);
+  const z = new Float64Array(n + 1);
+  const pass = (len, get, put) => {
+    for (let i = 0; i < len; i++) f[i] = get(i);
+    let k = 0;
+    v[0] = 0;
+    z[0] = -INF;
+    z[1] = INF;
+    for (let q = 1; q < len; q++) {
+      let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= z[k]) {
+        k--;
+        s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) {
+      while (z[k + 1] < q) k++;
+      put(q, (q - v[k]) * (q - v[k]) + f[v[k]]);
+    }
+  };
+  for (let i = 0; i < w * h; i++) out[i] = seed[i] ? 0 : INF;
+  for (let x = 0; x < w; x++) pass(h, (y) => out[y * w + x], (y, d) => { out[y * w + x] = d; });
+  for (let y = 0; y < h; y++) pass(w, (x) => out[y * w + x], (x, d) => { out[y * w + x] = d; });
+  return out;
+}
+
+/**
+ * The signed distance of an alpha image `scale` times larger each way than the result (`alpha`: `w * scale` by
+ * `h * scale` bytes), as the bytes of a `w` by `h` image: the same range as `sdfOf` (128 at the edge, `spread`
+ * result pixels to the ends), the distance measured in the large raster and read at each result pixel's centre,
+ * so the raster's steps are 1/`scale` of a result pixel.
+ */
+export function sdfOfScaled(alpha, w, h, scale, spread = 6) {
+  const W = w * scale;
+  const H = h * scale;
+  const inside = new Uint8Array(W * H);
+  const outside = new Uint8Array(W * H);
+  for (let i = 0; i < W * H; i++) {
+    const on = alpha[i] > 127;
+    inside[i] = on ? 1 : 0;
+    outside[i] = on ? 0 : 1;
+  }
+  const toOut = edt2(inside, W, H); // outside pixels: the distance to the nearest inside pixel
+  const toIn = edt2(outside, W, H);
+  const signedAt = (i) => (inside[i] ? Math.sqrt(toIn[i]) - 0.5 : -(Math.sqrt(toOut[i]) - 0.5)) / scale;
+  const out = new Uint8Array(w * h);
+  const a = scale >> 1;
+  const b = a - 1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i0 = (y * scale + b) * W + x * scale + b;
+      const d = (signedAt(i0) + signedAt(i0 + 1) + signedAt(i0 + W) + signedAt(i0 + W + 1)) / 4;
+      out[y * w + x] = Math.max(0, Math.min(255, Math.round(128 + (Math.max(-spread, Math.min(spread, d)) / spread) * 127)));
+    }
+  }
+  return out;
+}
+
 /** The weight of the atlas's face (the frame's page font, Regular). */
 const FONT_WEIGHT = 400;
+
+/** How many times larger each way the glyphs are drawn than the atlas's cell, for the distance to be taken from. */
+const RASTER = 4;
 
 /** The atlas's pixels (RGBA bytes, the distance in every channel, rows from the bottom as a
  * texture wants them) from `doc`'s canvas, one glyph a cell. */
@@ -81,29 +155,31 @@ function atlasPixels(doc) {
   const w = cols * cell;
   const h = rows * cell;
   const canvas = doc.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * RASTER;
+  canvas.height = h * RASTER;
   const g = canvas.getContext('2d', { willReadFrequently: true });
   g.fillStyle = '#fff';
-  g.font = `${FONT_WEIGHT} ${Math.round(cell * 0.62)}px "IBM Plex Mono", ui-monospace, monospace`;
+  g.font = `${FONT_WEIGHT} ${Math.round(cell * RASTER * 0.62)}px "IBM Plex Mono", ui-monospace, monospace`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   [...CHARS].forEach((ch, i) => {
-    g.fillText(ch, (i % cols) * cell + cell / 2, Math.floor(i / cols) * cell + cell / 2 + 2);
+    g.fillText(ch, ((i % cols) * cell + cell / 2) * RASTER, (Math.floor(i / cols) * cell + cell / 2 + 2) * RASTER);
   });
-  const rgba = g.getImageData(0, 0, w, h).data;
-  const alpha = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) alpha[i] = rgba[i * 4 + 3];
+  const rgba = g.getImageData(0, 0, w * RASTER, h * RASTER).data;
+  const alpha = new Uint8Array(w * h * RASTER * RASTER);
+  for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[i * 4 + 3];
   // each cell on its own (a glyph's distance never reads the next cell's)
   const out = new Uint8Array(w * h * 4);
-  const one = new Uint8Array(cell * cell);
+  const big = cell * RASTER;
+  const one = new Uint8Array(big * big);
   for (let c = 0; c < cols * rows; c++) {
     const x0 = (c % cols) * cell;
     const y0 = Math.floor(c / cols) * cell;
-    for (let y = 0; y < cell; y++) {
-      for (let x = 0; x < cell; x++) one[y * cell + x] = alpha[(y0 + y) * w + x0 + x];
+    for (let y = 0; y < big; y++) {
+      const row = (y0 * RASTER + y) * w * RASTER + x0 * RASTER;
+      for (let x = 0; x < big; x++) one[y * big + x] = alpha[row + x];
     }
-    const sdf = sdfOf(one, cell, cell, 6);
+    const sdf = sdfOfScaled(one, cell, cell, RASTER, 6);
     for (let y = 0; y < cell; y++) {
       for (let x = 0; x < cell; x++) {
         const v = sdf[y * cell + x];

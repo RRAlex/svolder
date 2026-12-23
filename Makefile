@@ -773,17 +773,37 @@ voidgarden-measure: deps-build ## Void Garden's frame cost and budget on the rea
 	@$(CARGO) build -q -p svolderd
 	@python3 scripts/web-checks/voidgarden_measure.py $(ARGS)
 
-.PHONY: vg-probe vg-jump-probe vg-phone-probe
+.PHONY: vg-probe vg-jump-probe vg-phone-probe vg-review vg-edges vg-edges-selftest
 #: Draws a second per tier for each word, in one SwiftShader Chromium (both tiers), the median of READS loads.
 #: A measuring tool: it asserts nothing. Compare a branch's words with the wave's base file by the 25 % rule.
 #: WORDS=<words>   vg-debug words, space separated, `rest` is none (default: rest).
 #: READS=<n>   loads per word (default: 3).
 #: OUT=<file.json>   where the numbers go (default: not written; the lines are printed).
 #: WEB=<dir>   another tree's web dir (default: this one's); SVOLDERD is that tree's daemon.
+#: GPU=host   the real GPU instead of SwiftShader, adds gpuMs; refuses unless VG_PROBE_HOST=1 (the controller's, alone, at gates).
 #: SETTLE=1   each tier alone, each word let settle (the composite it ends on, capped at 40 s, said when hit), then frames counted for 8 s.
 vg-probe: deps-build ## Frame rate per vg-debug word on SwiftShader (WORDS, OUT)
 	@$(CARGO) build -q -p svolderd
-	@python3 scripts/web-checks/vg_probe.py --words $(or $(WORDS),rest) --reads $(or $(READS),3) $(if $(OUT),--out $(OUT)) $(if $(WEB),--web $(WEB)) $(if $(SETTLE),--settle)
+	@python3 scripts/web-checks/vg_probe.py --words $(or $(WORDS),rest) --reads $(or $(READS),3) $(if $(OUT),--out $(OUT)) $(if $(WEB),--web $(WEB)) $(if $(SETTLE),--settle) $(if $(GPU),--gpu $(GPU))
+
+#: The review page: each card's before (BASE) and after (this tree) still, a drag slider and clips, in OUT/index.html.
+#: CARDS=<a.json b.json>   card files (`[{id, wave, title, note, words, seed, t, clip_s?}]`), merged by id.
+#: OUT=<dir>   where the page and its pictures go.  BASE=<git ref>   the before tree (default: main).
+vg-review: deps-build ## Before/after review page (CARDS, OUT, BASE, TIERS)
+	@test -n "$(CARDS)" -a -n "$(OUT)" || { echo "usage: make vg-review CARDS='a.json b.json' OUT=<dir> [BASE=<git ref>] [TIERS=webgpu,webgl2]"; exit 2; }
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/vg_review.py --base-ref $(or $(BASE),main) --cards $(CARDS) --out $(OUT) --tiers $(or $(TIERS),webgl2)
+
+#: The edge-harshness number of thin features (rain, neon rain, dust, grid lines, code glyphs, lasers): the share of edge pixel
+#: pairs that are single-pixel jumps, on a fixed still per feature, before (BASE) and after (this tree), per tier.
+#: BASE=<git ref>   the before tree (default: main).  TIERS=<webgl2,webgpu>  FEATURES=<a,b>  OUT=<file.json>  PNGS=<dir>
+vg-edges: deps-build ## Edge harshness of thin features, before vs after
+	@$(CARGO) build -q -p svolderd
+	@python3 scripts/web-checks/vg_edges.py --base-ref $(or $(BASE),main) $(if $(TIERS),--tiers $(TIERS)) $(if $(FEATURES),--features $(FEATURES)) $(if $(OUT),--out $(OUT)) $(if $(PNGS),--png-dir $(PNGS))
+
+#: The light measure of vg-edges on synthetic lines (1 px against 2.5 px at the same light read the same).
+vg-edges-selftest: ## vg_edges light-measure self-test
+	@python3 scripts/web-checks/vg_edges.py --self-test
 
 #: The longest frame around each journey's jump, per tier on SwiftShader (640x360). A measuring tool.
 #: JOURNEYS=<kinds>   journey kinds, space separated (default: approach dissolve glyph-rise dive climb flip).

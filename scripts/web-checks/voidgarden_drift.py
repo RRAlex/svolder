@@ -131,6 +131,7 @@ DISPOSE = [
   __core.frame.openPicker(); document.querySelector('#picker .tcard[data-theme=nightdrive]').click(); return 1; })()""",
 ]
 
+# the ladder's head is the SMAA rung (step 1), so the drift's rungs are step 0 (full), step 2 (half) and step 3 (off)
 # the ladder's drift rung at 0: V asks for a drift and nothing is drawn; at step 0 the passes run
 RUNG = [
     """(async () => { const { d, drift } = window.__T; d.hold(STEP, 60);
@@ -172,7 +173,9 @@ def cell_of(cell):
 
 
 def ready(b, d, cell):
-    load(b, d, '?theme=voidgarden&vg-debug=atmo:none')
+    # the shafts' light is an overlay fixed on the screen (the camera's turn does not move it): like the chain's other
+    # effects it is no part of the drift's picture and is read away
+    load(b, d, '?theme=voidgarden&vg-debug=atmo:none,shafts:off')
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     check(f'[{cell}] the scene is on the {cell} tier', tier == cell, tier)
     poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
@@ -225,14 +228,14 @@ def drift_disposes_all_targets(b, cell):
 
 
 def drift_rung_off_draws_none(b, cell):
-    got = {step: steps(b, RUNG, STEP=step) for step in (0, 2)}
+    got = {step: steps(b, RUNG, STEP=step) for step in (0, 3)}
     check(f'[{cell}] at step 0 the drift draws its passes', got[0]['passes'] >= 1, got)
-    check(f'[{cell}] at the step where the drift rung is 0 no pass runs', got[2]['passes'] == 0, got)
+    check(f'[{cell}] at the step where the drift rung is 0 no pass runs', got[3]['passes'] == 0, got)
 
 
 def cost(b, cell):
-    """One advect pass at each rung (ladder step 0: full size, step 1: half), the median of 5 pairs."""
-    for step, rung in ((0, 1), (1, 0.5)):
+    """One advect pass at each rung (ladder step 0: full size, step 2: half), the median of 5 pairs."""
+    for step, rung in ((0, 1), (2, 0.5)):
         steps(b, COST, STEP=step)
         steps(b, [COST_FRAME], EXTRA=0)
         per = []

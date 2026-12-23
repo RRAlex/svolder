@@ -23,6 +23,10 @@
 // in world units; a dust streak's `size` is its width and `length` its length), `wind` (`[x, z]` units a second), `seed`
 // (a number that moves every instance), `salt`.
 
+import {
+  lineLight, pixelSize, streakLine, widen,
+} from './edge.js';
+
 const NEAR = [0.7, 2.6];
 
 /** A lattice coordinate relative to the camera: the instance's fixed place `p` wrapped into a box of `size`. */
@@ -60,8 +64,16 @@ function fieldMesh(ctx, {
   const wall = float(1).sub(smoothstep(0.62, 1, edge)).mul(float(1).sub(smoothstep(0.7, 1, abs(ry).div(height * 0.5))));
   const near = smoothstep(NEAR[0], NEAR[1], dist);
   const alive = S.step(h(5), amount);
-  const sz = h(4).mul(h(4)).mul(size[1] - size[0]).add(size[0]);
   const centre = cameraViewMatrix.mul(vec4(cameraPosition.add(rel), 1));
+  // nothing is drawn under 1.5 pixels across at its distance: a flake or ember is drawn that wide and dimmer by its area (a
+  // square); a dust streak is a line (a bell across, a sum across that holds at any sub-pixel position) of at least that
+  // width at half its peak, with the light of the unwidened one
+  const pxSize = pixelSize(S, centre.z.negate());
+  const base = h(4).mul(h(4)).mul(size[1] - size[0]).add(size[0]);
+  const line = streak > 0 ? streakLine(S, base.mul(0.5), pxSize, true) : null;
+  const wide = widen(S, base, pxSize);
+  const sz = line ? line.quad : wide.width;
+  const kept = line ? float(1) : S.varying(wide.keep.mul(wide.keep), 'fieldKeep');
   const lx = positionGeometry.x;
   const ly = positionGeometry.y;
   let ox;
@@ -89,8 +101,10 @@ function fieldMesh(ctx, {
   const material = new T.MeshBasicNodeMaterial();
   material.vertexNode = clip;
   const d = uv().sub(0.5);
-  const shaded = look({ h, d, along: uv().y, r2: dot(d, d).mul(4), S, u, bright });
-  const fadeAll = wall.mul(near).mul(alive).mul(amount);
+  const shaded = look({
+    h, d, along: uv().y, r2: dot(d, d).mul(4), S, u, bright, across: line ? lineLight(S, line.shape, uv().x, true) : float(1),
+  });
+  const fadeAll = wall.mul(near).mul(alive).mul(amount).mul(kept);
   if (additive) material.colorNode = vec4(shaded.rgb.mul(shaded.a).mul(fadeAll).mul(u.fade), 1);
   else material.colorNode = vec4(shaded.rgb.mul(u.fade), shaded.a.mul(fadeAll));
   material.transparent = true;
@@ -160,18 +174,18 @@ export function dustMesh(ctx, options) {
   } = options;
   return fieldMesh(ctx, {
     count, radius, height, rise: 0.15, wind, sway: 0.3, size, streak: length, seed, salt, additive: true,
-    look: ({ h, along, S, bright }) => {
+    look: ({ h, along, S, bright, across }) => {
       const { vec3, float, smoothstep, abs } = S;
-      // a streak thins out toward both ends and is brightest a little ahead of the middle
+      // a streak thins out toward both ends and is brightest a little ahead of the middle; across it falls off softly (`across`)
       const ends = float(1).sub(smoothstep(0.3, 0.5, abs(along.sub(0.5))));
       const power = h(15).mul(0.7).add(0.3);
-      return { rgb: vec3(...tint).mul(bright).mul(power), a: ends.mul(alpha) };
+      return { rgb: vec3(...tint).mul(bright).mul(power), a: ends.mul(across).mul(alpha) };
     },
   });
 }
 
 /** The picture's reach of the shimmer, as fractions of its height (y down), and the sideways push at full strength (a share of its width). */
-export const SHIMMER = Object.freeze({ from: 0.45, to: 0.9, edge: 0.1, push: 0.0017, rows: 63, rate: 6 });
+export const SHIMMER = Object.freeze({ from: 0.45, to: 0.9, edge: 0.1, push: 0.0034, rows: 63, rate: 6 });
 
 /** Heat shimmer: one pass, one read of the picture at a sideways-displaced `screenUV`. */
 export function shimmerHook(ctx, { amount }) {

@@ -237,6 +237,24 @@ ok('leaving_the_sky_with_the_flash_lit_puts_it_out', () => {
   assert.equal(flash.value, 0, 'the flash is out when the world is');
 });
 
+ok('a_held_time_shows_no_lightning_and_the_flash_goes_on_once_time_runs', () => {
+  const { ctx } = context();
+  const rt = createWorldRuntime(ctx, { ground: moduleOf('ground'), sky: createSky() });
+  rt.select('sky');
+  rt.build(7);
+  const flash = flashOf(ctx);
+  let i = 0;
+  for (; i < 40 && flash.value < 0.4; i++) rt.update(frameOf({ z: -i, t: 20 + i / 30, loud: 0, events: [{ type: 'snare' }] }));
+  const lit = flash.value;
+  assert.ok(lit > 0.4, `a snare lit the clouds (${lit})`);
+  for (let k = 0; k < 60; k++) {
+    rt.update(frameOf({ z: -i, t: 20 + i / 30, loud: 0, dt: 0 }));
+    assert.equal(flash.value, 0, 'a stutter holds no flash on the screen');
+  }
+  rt.update(frameOf({ z: -i, t: 20 + i / 30, loud: 0 }));
+  assert.ok(flash.value > 0 && flash.value < lit, `what was left of it falls away (${flash.value})`);
+});
+
 ok('calm_gives_half_the_light_of_full_at_any_frame_rate', () => {
   const peak = (level, dt) => {
     const { ctx } = context();

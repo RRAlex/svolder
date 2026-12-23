@@ -61,7 +61,9 @@ def the_sky_world_draws_a_cloud_sea(b, d, cell):
           bool(world) and world['kind'] == 'sky' and world['off'] == ['land', 'river', 'flora'], world)
     a, a2, c = frames(b, [[7, 20], [7, 20], [7, 44]])
     e = frames(b, [[8, 20]])[0]
-    check(f'[{cell}] the cloud sea fills the picture (many lit pixels, a bright mean)', a['lit'] > 2500 and a['luma'] > 30, a)
+    # seed 7's pair is a blue since the palette engine (its sea is a violet cloud field, mean [33, 21, 99]): blue weighs 0.07 in the
+    # luma, so the floor is 25 (seed 7 reads 29.3; the same sea under the older pair read above 30)
+    check(f'[{cell}] the cloud sea fills the picture (many lit pixels, a bright mean)', a['lit'] > 2500 and a['luma'] > 25, a)
     check(f'[{cell}] the same seed and time give the same frame', a['places'] == a2['places'] and abs(a['luma'] - a2['luma']) < 1e-6, [a, a2])
     # a sea that fills every pixel has the same lit places for any seed or time: its colour tells them apart then
     check(f'[{cell}] another seed gives another sea', e['places'] != a['places'] or abs(e['luma'] - a['luma']) > 1, [a, e])
@@ -96,7 +98,7 @@ def the_effects_rung_sheds_the_extras(b, d, cell):
         b.page(f'{DRIVER}.hold(0, 60)')
         b.page(f'{DRIVER}.still(7, 10)')
         full = b.page(COUNT)
-        b.page(f'{DRIVER}.hold(4, 60)')
+        b.page(f'{DRIVER}.hold({vb.rung(b, "wfx")}, 60)')
         b.page(f'{DRIVER}.still(7, 10)')
         shed = b.page(COUNT)
         check(f'[{cell}] world:{kind}: with `wfx` shed the scene has {extra} fewer object(s) than with it',
@@ -113,9 +115,9 @@ def the_climbs_are_continuous(b, d, cell):
             continue
         words = f'journey:{word}'
         check(f'[{cell}] {words}: the scene is on the {cell} tier and drew', start(b, d, words, cell))
-        # the lowest rung of the ladder: a journey's camera does not depend on the picture, and a software renderer
+        # the lowest rung of the ladder (the hold stops at the ladder's last step): a journey's camera does not depend on the picture, and a software renderer
         # takes seconds a step at the top one
-        b.page(f'{DRIVER}.hold(36, 30)')
+        b.page(f'{DRIVER}.hold(1000, 30)')  # past the last rung: the budget holds the ladder's end
         b.page(CAM_REC)
         poll(lambda: ended(b.page('window.__rec') or [], word), WAIT, 0.5)
         recs = b.page('window.__rec') or []

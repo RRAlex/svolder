@@ -30,16 +30,16 @@ The code is `bins/svolderd/web/themes/voidgarden/`. The files that matter, by wh
 | `motion.js`, `layers.js`, `layers/*.js`, `tsl/*.js` | the camera's flight and the rig, the layers in order, the shader nodes |
 | `dash-wire.js`, `hud-wire.js`, `panel-wire.js`, `hud.js`, `draw/*.js` | the controls, the HUD and the audio panel: rules (pure) and drawing (DOM and 2D canvas) |
 | `driver.js`, `debug.js`, `debug-wire.js` | the test driver and the readout with its switches |
-| `vendor/` | three.js, unmodified |
+| `vendor/` | three.js, unmodified, and three's SMAA node (its two imports pointed at the vendored files) |
 
 ## Vendored three.js
 
 Void Garden loads three.js r187 by a dynamic import, only when it is chosen: three build files
 (`three.core.js`, `three.webgpu.js`, `three.tsl.js`) under `themes/voidgarden/vendor/`, unmodified
-(MIT). They are listed in `themes.rs` like any script, and their licence text (`three.LICENSE`) is
-kept beside them and not served, as htmx's is. `make vendor-three` fetches the release from the npm
-registry, checks its pinned sha256 and writes the three files; a second run writes nothing. The
-page loads nothing of it for another theme.
+(MIT), and the release's SMAA node (`bins/svolderd/web/themes/voidgarden/vendor/SMAANode.js`, loaded only on a WebGPU tier: the file as it ships, with its two
+`import` lines pointed at `three.webgpu.js` and `three.tsl.js`). They are listed in `themes.rs` like any script, and
+their licence text (`three.LICENSE`) is kept beside them and not served, as htmx's is. `make vendor-three` fetches the
+release from the npm registry, checks its pinned sha256 and writes the four files; a second run writes nothing. The page loads nothing of it for another theme.
 
 ## The scene's loop and the tiers
 
@@ -60,10 +60,10 @@ the dash's `no music analysis: <why>` reads a second holder of the same stream, 
 page shows. The clock for the cues is the analysis hello's offset to the daemon's.
 
 **Choosing the tier** (`tier-probe.js`). The Renderer row is Auto, WebGPU or WebGL2. Auto measures
-both on a browser's first visit (a moment each, behind a black frame) and keeps the faster, as the
-`renderer-pick` preference `{ v: 2, picks: [{ key, tier, fps }] }` (the last 4 keys); `key` names
+both on a browser's first visit (a moment each, behind a black frame) and keeps WebGPU unless WebGL2 is clearly faster (more than 10 % more frames a second: a near tie keeps WebGPU, the tier with the larger counts), as the
+`renderer-pick` preference `{ v: 3, picks: [{ key, tier, fps }] }` (the last 4 keys); `key` names
 the browser and its version, the GPU and a class of the screen's size, so an update, another GPU or
-another size measures again. A change of the row applies on the next load. Why measure: on the same GPU Firefox's WebGPU can draw
+another size measures again; a kept pick of another version is dropped, so each browser measures once under a new rule. A change of the row restarts the scene on that tier at once (the page's remount of the theme, as a theme switch does it: no reload; Auto measures when it has no kept pick). Why measure: on the same GPU Firefox's WebGPU can draw
 the top step at about half the rate of its WebGL2 (the time goes outside the passes, in its GPU
 process), where Chromium's is the other way about. `?vg-gpu=webgpu|webgl2` forces a tier for the
 visit; `?vg-probe` makes a check's browser measure (it otherwise keeps WebGPU) and
@@ -93,7 +93,7 @@ camera would lose the flight's clearance (3.4 over land, 2.7 over water, the sid
 of the flight), the swing shrinks by bisection and is eased back out. The hero keeps to `cam.anchorY`
 and `cam.anchorZ`, the flight's own place, so the camera moves round it. A click on Full always floods:
 `u.flood` lifts the bloom, the anamorphic streaks and the exposure in
-`tsl/post.js` `levelsOf`, and the sky's fog and exposure in `layers/sky.js`; Calm gets a soft glow of
+`tsl/post.js` `levelsOf`, and the sky's fog in `layers/sky.js`; Calm gets a soft glow of
 0.3, Still nothing. The click window reads the events' own `timeStamp`. `frame(seed, t)` and the stills
 pass none of it, so a seed's frame is the same. The style sheet gives the scene `touch-action: none`
 (a finger's drag is the scene's) and hides the pointer (`cursor: none`) only under `#voidgarden.vg-dim`:
@@ -103,7 +103,7 @@ over the scene, its still, the faded HUD and the unpinned panel, never over an o
 **The camera's shots.** Six shots per section, picked per song, with a wild cut on some drops:
 [web-voidgarden-flight.md](web-voidgarden-flight.md).
 
-A layer is `(ctx) => { name, group, object, build(seed), update(frame), dispose() }`; `layers.js` has
+A layer is `(ctx) => { name, group, object, build(seed), update(frame), late(), dispose() }` (`late()`, optional, runs after every layer's update of the frame: what reads a later layer's numbers of this frame); `layers.js` has
 the order, and the order matters: **sky** builds the light, **land** the terrain, **river** and
 **flora** read both, then **beacons**, **hero**, **particles**, **marks**, **objects** and the **post** chain. `ctx` carries
 what layers share: `ctx.terrain = { height(x, z, oct), riverX(z) }` (the seam, set in the land's
@@ -115,7 +115,13 @@ through `lib.neighbours`, and sprites are drawn by `tsl/sprite.js`, never as a P
 **Sky.** Twelve moods (dusk, golden hour, night, storm, dawn, overcast, aurora, eclipse, nebula, neon
 haze, double sun, blood moon) with a sun that follows the river's heading, clouds and stars, coloured
 from the track's two cover colours through one of eleven palette programs. The cover is the same-origin
-`api/v1/host/cover?v=<hash>` drawn at 32 by 32; a missing, grey or failed cover gives the seeded pair. It is decoded only while a GPU scene runs.
+`api/v1/host/cover?v=<hash>` drawn at 32 by 32; a missing, grey or failed cover gives the seeded palette. It is decoded only while a GPU scene runs.
+
+**The palette** (`palette.js`, OKLab / OKLCH). A cover's pixels run through one k-means of up to five clusters in OKLab, each pixel weighted by its chroma
+(area times chroma), once per cover. Three roles, 60-30-10: the *base* is the dominant hue very dark (L 0.12-0.25), the *secondary* a neighbour 20-40 degrees
+away (150 on a drop, the split harmony: `harmonyFor`), the *accent* the strongest other colour of the cover, or a split-complement of the base for a one-colour
+cover. No cover, a grey one or a failed load runs the same rules on one colour the seed picks. Chroma is fitted into the sRGB gamut. `setUniforms` (`tsl/lib.js`)
+writes `u.colA` (the base's hue at the scene's light), `u.colB` (the secondary), `u.colAccent` and `u.colBase` (the very dark base), eased by `colRate`; `?vg-debug=pal:<dark|mono|colour|none>` forces a made-up cover.
 
 **The light rig** (`layers/light-rig.js`, read by `sky.js`). On a downbeat the whole world's light
 changes, like a club's rig: the sky jumps to another hue, the sun swings to a new side and height, the fog
@@ -145,16 +151,16 @@ waterfalls fall off steep banks. A mute frosts the land and a changed path thick
 **Land types and the drift.** A land type per world and a per-song morph:
 [web-voidgarden-flight.md](web-voidgarden-flight.md).
 
-**The terrain cache** (`layers/land-cache.js`). The land is shaded per pixel from textures, not from
-noise: five nested levels of tiles ahead of the camera are drawn into render targets, a few tiles a
-frame, holding the height, the normal and the rock's noise (RGBA16F, or a packed RGBA8 where float
-targets are absent). A pixel reads a texture, so the land costs about a fifth of what direct shading
-did, at the same look; far past about 150 units the cache's texels filter noise that would alias. A new
-track or a seek draws what is in view before the first frame shows. The cache's layout and texel
-mirror are pure; `ctx.land.direct` shades from the terrain per fragment and is the checks' reference;
-whoever adds a context-lost restore calls `ctx.land.cache.reset()`. The river reads its bed's depth
-from the cache and the land's vertices take their height from it. The land takes its octave count by
-distance, fewer far away, so there is no seam at a ring's edge, and is drawn near rows first.
+**The terrain cache** (`layers/land-cache.js`). The land is shaded per pixel from textures, not from noise:
+five nested levels of tiles ahead of the camera are drawn into render targets, a few tiles a frame, holding
+the height, the normal and the rock's noise (RGBA16F, or a packed RGBA8 where float targets are absent). A
+pixel reads a texture, so the land costs about a fifth of what direct shading did, at the same look; far
+past about 150 units the cache's texels filter noise that would alias. A new track or a seek draws what is
+in view before the first frame shows; a still draws its whole windows, never a tile of the last still. The
+cache's layout and texel mirror are pure; `ctx.land.direct` shades from the terrain per fragment and is the
+checks' reference; whoever adds a context-lost restore calls `ctx.land.cache.reset()`. The river reads its
+bed's depth from the cache and the land's vertices take their height from it. The land takes its octave
+count by distance, fewer far away, so there is no seam at a ring's edge, and is drawn near rows first.
 While the next world's land is made ahead (`ctx.land.warmWorld(hooks, seed)`), the cache keeps a second set of
 targets (another 20 MB, counted in `stats().bytes`) and fills it from the new seed's terrain at the camera's depth
 on the new ground line, the coarsest level first and the shown squares only; at the world's change the sets swap
@@ -228,7 +234,7 @@ cover (a mix each), vignette, grain, dither; its fragment shader 4 % of the full
 full one from the first render in which any moment, hit, drift, lens, accent, haze, tear, 1-bit grade,
 or black hole has a strength over `REST_EPS` (a world's post hook is under both composites and forces neither), and the lean one again after `REST_RENDERS` (30)
 renders at rest; both are compiled at the first render, and at rest they are the same arithmetic, so a
-swap shows nothing.
+swap shows nothing. Both carry the film finish and end in the edge smoothing ([effects](web-voidgarden-effects.md#the-film-finish-and-the-edge-smoothing-tslpostjs)).
 
 **Lenses, objects and marks.** The lenses (a style inside a shape, up to three at once) in the post composite and
 the objects in the world: [web-voidgarden-content.md](web-voidgarden-content.md); the track's analysis as small
@@ -259,7 +265,7 @@ least (`GROUPS`):
    own resolution (.9, .82, .75, then .67, .6, .55, .5);
 2. the particles (.7, .5, .3);
 3. the post chain's cost (its bloom drawn at half its size);
-4. the effects (the bloom's second octave, then the grit);
+4. the effects (the bloom's second octave and the depth of field, then the grit, then the edge smoothing);
 5. the hero's particles (.6, .35);
 6. the frame's whole resolution (0.82 down to 0.3; a phone 0.75), as the last resort.
 
@@ -374,7 +380,8 @@ and gives the core's back at unmount).
 | Audio panel | `panel` | `panel`, `spread`, `off` |
 | Pin features panel | `panel-fades` | on by default |
 | Detail | `detail` | `auto`, `high`, `low` |
-| Renderer | `renderer` | `auto`, `webgpu`, `webgl2` (read at load) |
+| Renderer | `renderer` | `auto`, `webgpu`, `webgl2` (a change restarts the scene) |
+| Slow start | `slow-start` | off by default; a calmer first 20 minutes of music ([slow start](web-voidgarden-slowstart.md)) |
 | (hand-set) | `fade-after` | seconds |
 
 ## The readout and its switches
@@ -382,13 +389,12 @@ and gives the core's back at unmount).
 `?vg-debug` shows a readout whose first line names the tier; `?vg-debug=nosky,noland,noriver,noflora,
 nobeacons,nohero,noparticles,nomarks,noobjects,nopost,nodash,nohud,nopanel` also turns the named layer or part off from
 the first frame, to find on a phone what costs the most. The query rides through the core's routing; a
-fragment does not. `lens:<style>` and `shape:<shape>` (for example `?vg-debug=lens:halftone,shape:hexagon`)
-keep one lens on in any section, in Full motion. `shot:<skim|aerial|orbit|dolly|roll|track|crane|spiral|handheld|chase|dutch|race|slalom>` keeps one
-camera shot on (`shot:plain` is the old flight with none), `cut:1` cuts on every shot change and every
-peak and `cut:<whip|topdown|punch|barrel|zoom|reverse>` cuts of that kind only, in the live scene and the stills; `river:<pattern>` keeps one pattern of the river's pulses on; `obj:<name>` keeps one object
-of the objects layer in view (the content design note); `land:<type>` and `morph:1` keep one land type
-and run its drift, `arch:<name>` one archetype (the flight note); `light:<sky|sun|fog|palette|laser|blackout|chase|sweep|off>` keeps one light cue firing, or none; `sky:<mood>`
-(`sky:golden-hour`) and `program:<name>` hold one sky mood and one palette program.
-`?vg-gpu=webgpu|webgl2` is above.
+fragment does not. A style word forces nothing without its world or lens (`world:tunnel,tubeform:hex`). `lens:<style>` and `shape:<shape>` keep one lens on in any section, in Full motion; `shot:<name>` keeps one camera shot on
+(`shot:plain` is the old flight with none), `cut:1` cuts on every shot change and peak and `cut:<kind>` cuts of that kind only (the flight note);
+`river:<pattern>` keeps one river pulse; `obj:<name>` one object (the content note); `land:<type>` and `morph:1` one land type and its drift,
+`arch:<name>` one archetype, `ripple:<seconds>` holds the kick's light band at that age; `light:<cue|off>` one light cue; `dof:<0 to 1>`, `aa:<none|fxaa|smaa>`,
+`ash:light|dim`, `shafts:on|off`, `haze:off` (the atmospheres note); `sky:<mood>` and `program:<name>` one sky mood and one palette program; `part:<intro|build|drop|break>` holds the camera in that song part ([flight](web-voidgarden-flight.md)).
+Each lane's note holds its words: `formmorph:1` ([lens forms](web-voidgarden-lens-forms.md)); `bands:<thin|pair|sweep|beat>[-turn]` the barcode accent's form ([content](web-voidgarden-content.md)); `slab:<form>` and `slabbody:<body>` the centre's slab ([centre](web-voidgarden-centre.md)); `tube:sponge|land` the tube's kind, `spongeform:<round|square|hex|flower>` and `spongecell:<small|large>` the sponge's form and cell size ([sponge](web-voidgarden-sponge.md));
+`tubeform:<round|square|hex|flower>` the land tube's section, `tubewin:on|off` its windows, `tubefork:on|off` a side bore about 150 units ahead ([flight](web-voidgarden-flight.md)); `spire:<needles|slabs|columns>` the rock spires' form and `spire:<bare|moss|frost>` their cover (both may be asked), `flora:<word>` plants that row everywhere (`flora:crystal` the crystal grove) ([content](web-voidgarden-content.md)); `crystalform:<cluster|spire|shards>` the pillars' crystals and `chimney:<slim|stacked|twisted>` the masts' silhouette (content); `shoal:on|off` forces the sea's glints or draws none ([worlds](web-voidgarden-fill-worlds.md)). `cover-lens:<duotone|halftone|tiles|tint|kaleido|reflect>` keeps that cover effect on, `cover-card:<effect>` draws it on a still from a fixture cover ([cover](web-voidgarden-cover.md)); `slowstart:warm|full|off` pins the slow start's pace ([slow start](web-voidgarden-slowstart.md)). `?vg-gpu=webgpu|webgl2` is above.
 
 [Back to the web themes](web-themes.md).

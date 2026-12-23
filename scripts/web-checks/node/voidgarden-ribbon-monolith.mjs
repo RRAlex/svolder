@@ -39,10 +39,12 @@ function fakeGpu(tier) {
 }
 
 /** The kinds the host made, in order, for each name (a spy over the real factories). */
+const SLAB = { ask: { form: 'pane', body: 'tinted' } };
 function spy() {
   const made = { ribbon: [], monolith: [] };
   for (const name of ['ribbon', 'monolith']) {
     host.FACTORIES[name] = (ctx) => {
+      if (name === 'monolith') ctx.slabAsk = SLAB.ask;
       const kind = REAL[name](ctx);
       kind.ctx = ctx;
       made[name].push(kind);
@@ -160,8 +162,15 @@ for (const tier of ['webgl2', 'webgpu']) {
       for (const f of HERO_FIELDS) assert.ok(f in rec, `${kind}.${f}`);
       assert.deepEqual(Object.keys(rec).sort(), Object.keys(createHeroRecord()).sort());
       const cam = s.rig.cam;
-      assert.ok(Math.abs(rec.at.z - ((cam.anchorZ ?? cam.z) - 23)) < 1e-6, `${kind}: 23 ahead of the anchor`);
-      assert.ok(Math.abs(rec.at.x - rec.pos[0]) < 1e-12 && rec.at.y === rec.pos[1] && rec.at.z === rec.pos[2]);
+      if (kind === 'ribbon') {
+        assert.ok(Math.abs(rec.at.z - ((cam.anchorZ ?? cam.z) - 23)) < 1e-6, `${kind}: 23 ahead of the anchor`);
+        assert.ok(Math.abs(rec.at.x - rec.pos[0]) < 1e-12 && rec.at.y === rec.pos[1] && rec.at.z === rec.pos[2]);
+      } else {
+        // the slab's record is the form drawn: its centre, and its foot lower down, at the same place across
+        assert.ok(rec.at.y > rec.pos[1], 'the centre is above the foot');
+        assert.ok(Math.hypot(rec.at.x - rec.pos[0], rec.at.z - rec.pos[2]) < 0.5 * (rec.at.y - rec.pos[1]), 'the foot is under the centre (to a lean)');
+        assert.ok(rec.at.z < (cam.anchorZ ?? cam.z) - 20, 'down the flight line');
+      }
       assert.ok(rec.at.size > 1 && rec.hs > 1, `${kind}: a size`);
       assert.equal(rec.swarm, 0, 'no swarm round it');
       for (const f of ['t', 'sdt', 'hs', 'px', 'foc']) assert.ok(Number.isFinite(rec[f]), `${kind}.${f}`);
@@ -172,7 +181,7 @@ for (const tier of ['webgl2', 'webgpu']) {
   });
 }
 
-await ok('the_ribbon_runs_beside_the_flight_line_and_the_monolith_stands_on_it', () => {
+await ok('the_ribbon_runs_beside_the_flight_line', () => {
   const made = spy();
   try {
     const s = stack('webgl2', { centre: 'ribbon' });
@@ -186,77 +195,24 @@ await ok('the_ribbon_runs_beside_the_flight_line_and_the_monolith_stands_on_it',
     assert.ok(Math.abs(mesh.position.z - (cam.anchorZ ?? cam.z)) < 2, 'it starts beside the camera');
     assert.ok(ribbon.LENGTH >= 120, 'and runs far out');
     assert.ok(mesh.position.y < rec.at.y, 'a little below the spot');
-    const m = stack('webgl2', { centre: 'monolith' });
-    m.step({ dt: 0 });
-    const l2 = (m.layers.ctx.terrain.flightX ?? m.layers.ctx.terrain.riverX)(m.layers.ctx.hero.at.z);
-    assert.ok(Math.abs(m.layers.ctx.hero.at.x - l2) < 1e-9, 'the middle slab is on the line');
   } finally {
     unspy();
   }
 });
 
 
-await ok('a_row_stands_in_the_world_the_camera_flies_through_it_and_the_next_row_is_placed_once_it_is_passed', () => {
-  const made = spy();
-  try {
-    let sections = 0;
-    while (!mono.rowOf(7, sections)) sections++;
-    const gpu = fakeGpu('webgl2');
-    const layers = createLayers(gpu, { seed: 7, centre: 'monolith' });
-    const rig = createRig({ seed: 7, force: { shot: 'plain' } });
-    const director = createDirector();
-    director.state.seed = 7;
-    director.state.sections = sections;
-    const slabZ = [];
-    let crossings = 0;
-    let first = null;
-    let inGap = true;
-    for (let i = 0; i < 1500; i++) {
-      rig.step(1 / 30, { motion: 'full', features: { loud: 0.5 }, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined });
-      layers.update({ t: i / 30, dt: i === 0 ? 0 : 1 / 30, cam: rig.cam, u: { ...rig.u, light: 1 }, budget: { q: 1 }, palette: null, seed: 7, director: director.state, events: [] });
-      const p = made.monolith.at(-1).probe();
-      assert.equal(p.slabs.filter((x) => x.visible).length, 3);
-      const z = p.slabs[1].position.z;
-      const anchor = rig.cam.anchorZ ?? rig.cam.z;
-      first ??= z - anchor;
-      if (slabZ.length && slabZ.at(-1) !== z) {
-        // a new row only once the camera is past the old one, and ahead of the camera by the row distance
-        assert.ok(anchor < slabZ.at(-1) - 2.9, 'the next row waits until the old one is passed');
-        assert.ok(z < anchor - 40, 'and stands ahead of the camera');
-        crossings++;
-      }
-      slabZ.push(z);
-      // the record is the middle slab; once the camera is close the lens centres on the spot ahead, never at or behind the camera
-      if (anchor - z < 11.5) assert.ok(Math.abs(layers.ctx.hero.at.z - (anchor - 23)) < 1e-6, 'close: the record is the spot ahead');
-      else assert.equal(layers.ctx.hero.at.z, z);
-      assert.ok(anchor - layers.ctx.hero.at.z > 5, `the lens centre stays ahead of the camera (${anchor - layers.ctx.hero.at.z})`);
-      // while the camera is at the row its distance to the middle slab in x is inside the row's width
-      if (Math.abs(anchor - z) < 0.5) inGap = inGap && Math.abs(rig.cam.x - p.slabs[1].position.x) < mono.ROW_HALF_WIDTH;
-    }
-    assert.ok(first < -40, `placed far ahead (${first})`);
-    assert.ok(crossings >= 1, 'the camera crossed a row inside the section');
-    assert.ok(inGap, 'and was inside the row when it did');
-    // between two placings the slabs do not move with the camera
-    const stills = slabZ.filter((z, i) => i > 0 && z === slabZ[i - 1]).length;
-    assert.ok(stills > 1000, 'the row holds still while the camera advances');
-    layers.dispose();
-  } finally {
-    unspy();
-  }
-});
-
-await ok('a_slab_stands_on_the_ground_and_the_light_columns_rise_most_of_its_height_with_the_spectrum', () => {
+await ok('a_slab_stands_off_the_flight_line_on_the_ground_and_its_bars_start_at_the_floor_level', () => {
   const made = spy();
   try {
     const s = stack('webgl2', { centre: 'monolith' });
     s.step({ dt: 0 });
     const p = made.monolith.at(-1).probe();
-    const slab = p.slabs.find((x) => x.visible);
-    const bottom = slab.position.y - slab.scale.y / 2;
+    const slab = p.slabs[0];
     const ground = Math.max(s.layers.ctx.terrain.height(slab.position.x, slab.position.z), 0);
-    assert.ok(Math.abs(bottom - ground) < 0.5, `it stands on the ground: bottom ${bottom} ground ${ground}`);
-    const src = text('layers/centre/monolith.js');
-    assert.ok(/spec\(f\)\.mul\(0\.7\)\.add\(sin\(f\.mul\(19\)\)\.mul\(0\.03\)\.add\(0\.28\)\)/.test(src), 'the columns run from a quarter of the height to its whole');
+    assert.ok(Math.abs(slab.position.y - ground + 0.3) < 1e-6, `it stands on the ground: foot ${slab.position.y} ground ${ground}`);
+    const line = (s.layers.ctx.terrain.flightX ?? s.layers.ctx.terrain.riverX)(slab.position.z);
+    assert.ok(Math.abs(slab.position.x - line) > 3, 'off the flight line');
+    assert.ok([...p.levels].every((v) => v >= 0.1 && v <= 1), 'the bars sit at the floor with no feed');
   } finally {
     unspy();
   }
@@ -267,16 +223,16 @@ await ok('a_slab_stands_on_the_worlds_own_floor_and_the_record_follows_it', () =
   try {
     const gap = (floorAt) => {
       const s = stack('webgl2', { centre: 'monolith' });
-      s.step({ dt: 0 });
       if (floorAt) s.layers.ctx.terrain.floorAt = floorAt;
       s.step({ dt: 0 });
-      const slab = made.monolith.at(-1).probe().slabs.find((x) => x.visible);
-      return { slab, over: s.layers.ctx.hero.at.y - slab.position.y };
+      const slab = made.monolith.at(-1).probe().slabs[0];
+      const h = s.layers.ctx.hero.at;
+      return { slab, hero: h.y, ground: Math.max(s.layers.ctx.terrain.height(h.x, h.z), 0) };
     };
     const plain = gap(null);
     const sea = gap(() => -4);
-    assert.ok(Math.abs(sea.slab.position.y - sea.slab.scale.y / 2 - (-4 - 0.3)) < 1e-6, `the slab stands on floorAt: bottom ${sea.slab.position.y - sea.slab.scale.y / 2}`);
-    assert.ok(Math.abs(sea.over - plain.over) < 1e-6, `the record keeps its height over the slab with a floorAt (${sea.over} against ${plain.over})`);
+    assert.ok(Math.abs(sea.slab.position.y - (-4 - 0.3)) < 1e-6, `the slab stands on floorAt: foot ${sea.slab.position.y}`);
+    assert.ok(Math.abs((sea.hero - plain.hero) - (-4 - plain.ground)) < 1e-3, `the record follows the floorAt (${sea.hero} against ${plain.hero})`);
   } finally {
     unspy();
   }
@@ -289,13 +245,15 @@ await ok('a_tube_object_on_the_seam_hangs_the_slab_on_the_axis', () => {
     s.step({ dt: 0 });
     const kind = made.monolith.at(-1);
     kind.ctx.terrain.tube = { a: 9, b: 7 };
-    kind.update(kind.ctx, {
-      t: 1, dt: 0, cam: { ...s.rig.cam, y: 12, anchorY: 12 }, u: { time: 1, light: 1 }, budget: { q: 1 }, director: { sections: 0 }, events: [],
-    });
-    delete kind.ctx.terrain.tube;
-    for (const slab of kind.probe().slabs.filter((x) => x.visible)) {
-      assert.ok(Math.abs(slab.position.y - (12 - 1 + 0.6)) < 1e-6, `a slab hangs at the axis (y ${slab.position.y})`);
+    // the slab eases to its place on the music clock: a minute of it settles it
+    for (let i = 1; i <= 400; i++) {
+      kind.update(kind.ctx, {
+        t: i * 0.25, dt: 0.25, cam: { ...s.rig.cam, y: 12, anchorY: 12 }, u: { time: i * 0.25, light: 1 }, budget: { q: 1 }, director: { sections: 0 }, events: [],
+      });
     }
+    delete kind.ctx.terrain.tube;
+    const p = kind.probe();
+    assert.ok(Math.abs(p.slabs[0].position.y - (12 - 1 + 0.6 - p.pub.scale * 0.3)) < 1e-6, `a slab hangs at the axis (y ${p.slabs[0].position.y})`);
   } finally {
     unspy();
   }
@@ -350,7 +308,9 @@ await ok('an_orbit_or_spiral_shot_keeps_the_kinds_centre_in_frame_and_a_share_of
         let framed = 0;
         let counted = 0;
         let share = 0;
-        for (let i = 0; i < 900; i++) {
+        // some dollies pass with the centre out of the frame: their share is taken over 90 s of them, the others' over 30
+        const [steps, least] = shot === 'dolly' ? [2700, 0.75] : [900, 0.85];
+        for (let i = 0; i < steps; i++) {
           rig.step(1 / 30, {
             motion: 'full', features: { loud: 0.6, bass: 0.5 }, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain ?? undefined,
           });
@@ -363,16 +323,14 @@ await ok('an_orbit_or_spiral_shot_keeps_the_kinds_centre_in_frame_and_a_share_of
           if (kind === 'ribbon') {
             for (let k = 0; k <= 10; k++) pts.push([p.mesh.position.x, p.mesh.position.y, p.mesh.position.z - (k / 10) * ribbon.LENGTH]);
           } else {
-            for (const slab of p.slabs.filter((x) => x.visible)) for (const dy of [-0.5, 0, 0.5]) pts.push([slab.position.x, slab.position.y + dy * slab.scale.y, slab.position.z]);
+            for (const dy of [0, 0.5, 1]) pts.push([p.slabs[0].position.x, p.slabs[0].position.y + dy * p.slabs[0].scale.y, p.slabs[0].position.z]);
           }
-          // a row stands in the world and the camera flies through it: no count while it is within 15 units or behind
-          if (kind === 'monolith' && p.state.isRow && layers.ctx.hero.pos[2] - (rig.cam.anchorZ ?? rig.cam.z) > -15) continue;
           const r = seen(layers.ctx.camera, pts, layers.ctx.hero.pos);
           counted++;
           if (r.centre) framed++;
           share += r.share;
         }
-        assert.ok(framed / counted > 0.85, `${kind} in a ${shot}: the record's point is in frame ${framed}/${counted}`);
+        assert.ok(framed / counted > least, `${kind} in a ${shot}: the record's point is in frame ${framed}/${counted}`);
         assert.ok(share / counted > 0.25, `${kind} in a ${shot}: ${(share / counted).toFixed(2)} of the kind is in frame`);
         layers.dispose();
       } finally {
@@ -390,8 +348,8 @@ await ok('a_still_of_a_seed_is_the_same_twice_and_the_seed_moves_it', () => {
       const s = stack('webgl2', { seed, centre: kind });
       s.step({ dt: 0 });
       const p = made[kind][0].probe();
-      const mesh = kind === 'ribbon' ? p.mesh : p.slabs[1];
-      const extra = kind === 'ribbon' ? Array.from(p.geometry.getAttribute('aA').array.slice(0, 40)) : [p.row.value, ...p.slabs.map((x) => x.scale.y)];
+      const mesh = kind === 'ribbon' ? p.mesh : p.slabs[0];
+      const extra = kind === 'ribbon' ? Array.from(p.geometry.getAttribute('aA').array.slice(0, 40)) : [p.state.plan.forms, p.state.plan.body];
       return JSON.stringify([mesh.position.toArray(), mesh.rotation.y, mesh.scale.toArray(), extra]);
     } finally {
       unspy();
@@ -401,43 +359,6 @@ await ok('a_still_of_a_seed_is_the_same_twice_and_the_seed_moves_it', () => {
     assert.equal(key(kind, 9), key(kind, 9), kind);
     const keys = new Set([3, 4, 5, 6, 7, 8].map((seed) => key(kind, seed)));
     assert.ok(keys.size > 1, `${kind}: the seed moves it`);
-  }
-});
-
-await ok('a_row_of_three_is_seeded_per_section_about_a_third_of_the_time', () => {
-  let rows = 0;
-  let total = 0;
-  for (let seed = 1; seed <= 300; seed++) {
-    for (let s = 0; s < 20; s++) {
-      assert.equal(mono.rowOf(seed, s), mono.rowOf(seed, s));
-      if (mono.rowOf(seed, s)) rows++;
-      total++;
-    }
-  }
-  assert.ok(Math.abs(rows / total - mono.ROW_SHARE) < 0.04, `${rows / total}`);
-  assert.ok(new Set(Array.from({ length: 40 }, (_, s) => mono.rowOf(11, s))).size === 2, 'a seed shows both');
-  // the kind reads the director's section count: three slabs shown in a row, one otherwise
-  const made = spy();
-  try {
-    let seen = { 0: 0, 1: 0 };
-    for (let sections = 0; sections < 40 && (!seen[0] || !seen[1]); sections++) {
-      const s = stack('webgl2', { seed: 4, centre: 'monolith' });
-      s.director.state.sections = sections;
-      s.step({ dt: 0 });
-      const p = made.monolith.at(-1).probe();
-      const shown = p.slabs.filter((x) => x.visible).length;
-      assert.equal(shown, mono.rowOf(4, sections) ? 3 : 1, `section ${sections}`);
-      assert.equal(p.row.value, shown === 3 ? 1 : 0);
-      seen[shown === 3 ? 1 : 0]++;
-      if (shown === 3) {
-        const xs = p.slabs.map((x) => x.position.x);
-        assert.ok(xs[0] < xs[1] && xs[1] < xs[2], 'across the line');
-        assert.ok(Math.abs(xs[1] - s.layers.ctx.hero.at.x) < 1e-9, 'the record is the middle slab');
-      }
-    }
-    assert.ok(seen[0] && seen[1], 'both shapes met');
-  } finally {
-    unspy();
   }
 });
 
@@ -469,7 +390,7 @@ await ok('with_wfx_the_slab_is_glass_with_a_frame_copy_without_it_opaque_and_no_
     const g = made.monolith.at(-1).probe();
     assert.equal(g.wears, 'glass');
     assert.ok(g.variants.glass && !g.variants.opaque);
-    assert.ok(g.variants.glass.transparent && !g.variants.glass.depthWrite);
+    assert.ok(g.variants.glass.transparent && g.variants.glass.depthWrite);
     assert.ok(typesOf(g.variants.glass).has('ViewportTextureNode'), 'it reads the frame behind');
     assert.ok(g.copies && g.copies.length >= 1 && g.copies.every((t) => t.isFramebufferTexture));
 
@@ -479,7 +400,7 @@ await ok('with_wfx_the_slab_is_glass_with_a_frame_copy_without_it_opaque_and_no_
     const o = made.monolith.at(-1).probe();
     assert.equal(o.wears, 'opaque');
     assert.ok(o.variants.opaque && !o.variants.glass);
-    assert.ok(!o.variants.opaque.transparent && o.variants.opaque.depthWrite, 'opaque glass');
+    assert.ok(o.variants.opaque.depthWrite, 'tinted glass that writes depth');
     assert.ok(!typesOf(o.variants.opaque).has('ViewportTextureNode'), 'no frame copy in the graph');
     assert.equal(o.copies, null, 'no frame copy exists');
     // the atmosphere's wfx still says true (the last visit's value) while the budget has shed it from frame one; the first
@@ -529,7 +450,7 @@ await ok('the_bend_negates_the_views_y_for_the_screens_y_down_and_the_nodes_say_
 /** A stack whose gpu compiles through `compile`, with the host's warm asked for `name`. */
 function warmStack(compile) {
   const s = stack('webgl2', { seed: 5 });
-  s.gpu.compile = compile;
+  s.gpu.compile = (scene, camera) => (scene?.name === 'vg-beacons-parked' ? Promise.resolve() : compile(scene, camera));
   s.layers.ctx.gpu = s.gpu;
   s.step({ dt: 0 });
   return s;
@@ -759,6 +680,26 @@ await ok('the_world_a_kind_is_picked_in_changes_nothing_of_the_kind_and_a_rebuil
     }
   }
   assert.equal(centreAt(5, 0, 'ground') !== undefined, true);
+});
+
+// ------------------------------------------------------------------------------- the same frame drawn again
+await ok('the_monolith_moves_nothing_when_the_same_frame_is_drawn_again_whatever_its_dt', () => {
+  const made = spy();
+  try {
+    for (const seed of [1, 3, 4, 5, 6]) {
+      made.monolith.length = 0;
+      const s = stack('webgl2', { seed, centre: 'monolith' });
+      for (let i = 0; i < 3; i++) s.step({ dt: 1 / 30 });
+      const p = made.monolith.at(-1).probe();
+      const frame = () => ({ t: 3, dt: 0.05, cam: s.rig.cam, u: { ...s.rig.u, time: 3, light: 1 }, budget: { q: 1 }, palette: null, seed, director: s.director.state, events: [], scope: undefined });
+      const snap = () => JSON.stringify([p.pub, p.slabs[0].position.toArray(), p.slabs[0].rotation.toArray().slice(0, 3)]);
+      s.layers.update(frame()); // the step from the stack's clock to t 3 moves it once
+      s.layers.update(frame());
+      const first = snap();
+      for (let i = 0; i < 4; i++) { s.layers.update(frame()); assert.equal(snap(), first, `seed ${seed} draw ${i}: a repeat moved the slab`); }
+      s.layers.dispose();
+    }
+  } finally { unspy(); }
 });
 
 console.log(`voidgarden-ribbon-monolith: ${n} passed`);

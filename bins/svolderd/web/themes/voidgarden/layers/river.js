@@ -529,7 +529,7 @@ export const riverLayer = (ctx) => {
       fillGroove(pulseGroove, frame);
       pulseIn.section = frame.section ?? frame.director?.section ?? 'build';
       pulseIn.noisy = noisyOf(rig.flat ?? 0.2, rig.flux ?? 0);
-      pulseIn.hero = ctx.hero?.at ?? null;
+      pulseIn.hero = ctx.hero?.at && !(ctx.hero.at.size <= 0) ? ctx.hero.at : null; // 0.46.0 3.6 hook (size 0 is no centre)
       pulseIn.riverX = terrain.riverX;
       pulseIn.calm = (rig.calm ?? 0) > 0.5;
       pulseIn.cap = stilled || detail.value <= 0.25 ? 0

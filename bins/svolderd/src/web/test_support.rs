@@ -51,6 +51,8 @@ pub(crate) struct Reply {
     pub(crate) status: StatusCode,
     pub(crate) headers: hyper::HeaderMap,
     pub(crate) body: String,
+    /// The body's bytes as they came.
+    pub(crate) raw: Vec<u8>,
 }
 
 impl Reply {
@@ -72,6 +74,7 @@ pub(crate) async fn call(web: &Web, request: Request<Body>) -> Reply {
         status: parts.status,
         headers: parts.headers,
         body: String::from_utf8_lossy(&bytes).into_owned(),
+        raw: bytes.to_vec(),
     }
 }
 

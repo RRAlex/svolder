@@ -20,41 +20,41 @@ export const moodSlug = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+
 
 /** The moods: the sun's height and side (from the heading), its strength and glow, the horizon's
  * lightness and saturation, the zenith's lightness, the fog, the mist, the cloud, the stars, a
- * storm's light (lit), the exposure, the ambient, and a moon (not a sun) when on. Five more numbers
+ * storm's light (lit), the ambient, and a moon (not a sun) when on. Five more numbers
  * turn on a sky effect, at most one a mood: `aur` the aurora's ribbons, `neb` the nebula's clouds,
  * `sun2` a second sun, `ecl` a dark disc over the sun with its corona, `blood` a red moon. */
 const mood = (o) => ({ aur: 0, neb: 0, sun2: 0, ecl: 0, blood: 0, ...o });
 export const MOODS = Object.freeze([
   mood({ name: 'dusk', el: 0.03, az: 0.12, sun: 1.2, glow: 1.2, hl: 0.34, hs: 0.55, zl: 0.1, fog: 0.004,
-    mist: 0.3, cl: 0.25, st: 0.1, lit: 0, ex: 1.15, amb: 0.5, moon: 0 }),
+    mist: 0.3, cl: 0.25, st: 0.1, lit: 0, amb: 0.5, moon: 0 }),
   mood({ name: 'golden hour', el: 0.07, az: -0.05, sun: 1.5, glow: 1.4, hl: 0.4, hs: 0.6, zl: 0.16,
-    fog: 0.0048, mist: 0.4, cl: 0.1, st: 0, lit: 0, ex: 1.05, amb: 0.6, moon: 0 }),
+    fog: 0.0048, mist: 0.4, cl: 0.1, st: 0, lit: 0, amb: 0.6, moon: 0 }),
   mood({ name: 'night', el: 0.16, az: -0.4, sun: 0.3, glow: 0.5, hl: 0.1, hs: 0.45, zl: 0.025,
-    fog: 0.0035, mist: 0.25, cl: 0.12, st: 1, lit: 0, ex: 1.6, amb: 0.35, moon: 1 }),
+    fog: 0.0035, mist: 0.25, cl: 0.12, st: 1, lit: 0, amb: 0.35, moon: 1 }),
   mood({ name: 'storm', el: 0.1, az: 0.35, sun: 0.4, glow: 0.5, hl: 0.24, hs: 0.2, zl: 0.07,
-    fog: 0.0065, mist: 0.5, cl: 0.95, st: 0, lit: 1, ex: 1.35, amb: 0.45, moon: 0 }),
+    fog: 0.0065, mist: 0.5, cl: 0.95, st: 0, lit: 1, amb: 0.45, moon: 0 }),
   mood({ name: 'dawn', el: 0.015, az: -0.18, sun: 1, glow: 1.1, hl: 0.4, hs: 0.4, zl: 0.18,
-    fog: 0.005, mist: 0.6, cl: 0.3, st: 0.05, lit: 0, ex: 1.15, amb: 0.6, moon: 0 }),
+    fog: 0.005, mist: 0.6, cl: 0.3, st: 0.05, lit: 0, amb: 0.6, moon: 0 }),
   mood({ name: 'overcast', el: 0.3, az: 0.05, sun: 0.5, glow: 0.4, hl: 0.36, hs: 0.18, zl: 0.26,
-    fog: 0.0058, mist: 0.4, cl: 0.85, st: 0, lit: 0, ex: 1.2, amb: 0.75, moon: 0 }),
+    fog: 0.0058, mist: 0.4, cl: 0.85, st: 0, lit: 0, amb: 0.75, moon: 0 }),
   // ribbons of light over a clear, starry night
   mood({ name: 'aurora', el: 0.12, az: -0.3, sun: 0.2, glow: 0.3, hl: 0.1, hs: 0.5, zl: 0.03,
-    fog: 0.0035, mist: 0.2, cl: 0.04, st: 1, lit: 0, ex: 1.55, amb: 0.38, moon: 0, aur: 1 }),
+    fog: 0.0035, mist: 0.2, cl: 0.04, st: 1, lit: 0, amb: 0.38, moon: 0, aur: 1 }),
   // the sun covered: a dark disc ringed by its corona, the day dimmed
   mood({ name: 'eclipse', el: 0.28, az: 0.1, sun: 0.35, glow: 0.3, hl: 0.14, hs: 0.3, zl: 0.04,
-    fog: 0.005, mist: 0.2, cl: 0.08, st: 0.6, lit: 0, ex: 1.5, amb: 0.3, moon: 0, ecl: 1 }),
+    fog: 0.005, mist: 0.2, cl: 0.08, st: 0.6, lit: 0, amb: 0.3, moon: 0, ecl: 1 }),
   // gas clouds lit from inside over the stars
   mood({ name: 'nebula', el: 0.14, az: 0.25, sun: 0.2, glow: 0.3, hl: 0.08, hs: 0.5, zl: 0.03,
-    fog: 0.003, mist: 0.15, cl: 0, st: 1, lit: 0, ex: 1.6, amb: 0.36, moon: 0, neb: 1 }),
+    fog: 0.003, mist: 0.15, cl: 0, st: 1, lit: 0, amb: 0.36, moon: 0, neb: 1 }),
   // a thick coloured haze under a low, wide sun
   mood({ name: 'neon haze', el: 0.06, az: 0.2, sun: 0.8, glow: 1.6, hl: 0.3, hs: 0.8, zl: 0.12,
-    fog: 0.0078, mist: 0.8, cl: 0.35, st: 0.25, lit: 0, ex: 1.2, amb: 0.65, moon: 0 }),
+    fog: 0.0078, mist: 0.8, cl: 0.35, st: 0.25, lit: 0, amb: 0.65, moon: 0 }),
   // two suns, the second lower and to the side
   mood({ name: 'double sun', el: 0.09, az: -0.1, sun: 1.4, glow: 1.3, hl: 0.38, hs: 0.6, zl: 0.15,
-    fog: 0.0045, mist: 0.3, cl: 0.12, st: 0, lit: 0, ex: 1.05, amb: 0.6, moon: 0, sun2: 1 }),
+    fog: 0.0045, mist: 0.3, cl: 0.12, st: 0, lit: 0, amb: 0.6, moon: 0, sun2: 1 }),
   // a red moon over a dim sky
   mood({ name: 'blood moon', el: 0.18, az: 0.3, sun: 0.45, glow: 0.6, hl: 0.12, hs: 0.55, zl: 0.03,
-    fog: 0.005, mist: 0.35, cl: 0.3, st: 0.5, lit: 0, ex: 1.55, amb: 0.35, moon: 1, blood: 1 }),
+    fog: 0.005, mist: 0.35, cl: 0.3, st: 0.5, lit: 0, amb: 0.35, moon: 1, blood: 1 }),
 ]);
 
 /** The moods a section can bring, by index into MOODS. */

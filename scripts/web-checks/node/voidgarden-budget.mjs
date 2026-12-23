@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import {
   BUDGET, GROUPS, baseScale, createBudget, groupOf, groupOfStep, ladderOf, paceUnder, tierKey,
 } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { AA, aaLevelOf } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -32,14 +33,14 @@ const view = (b) => {
 
 /** The levels at the top of the ladder, for a base of 1. */
 const TOP = {
-  sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true,
+  sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true, fxaa: true, smaa: true,
   hero: 1, scale: 1, drift: 1, vjfx: true, wfx: true, lenses: 3,
 };
 
 /** The steps spent chasing 60 on the ladder of `base`: the live VJ's and the backdrop's. */
 const quietOf = (base = 1) => ladderOf(base).findIndex((s) => groupOf(s.what) !== 'backdrop' && groupOf(s.what) !== 'vj');
-/** The live VJ's steps at the head of the ladder. */
-const VJ_STEPS = 6;
+/** The head of the ladder: the SMAA rung and the live VJ's steps. */
+const VJ_STEPS = 7;
 /** What of the VJ's rungs a draw drew (`sample`'s `drew`): nothing, and everything. */
 const IDLE = Object.freeze({
   drift: false, vjfx: false, wfx: false, lenses: 1,
@@ -85,9 +86,9 @@ ok('the_ladder_drops_the_backdrop_first_and_the_sphere_and_effects_last_in_small
   // the backdrop: two rounds of the sky, the water, the land (its detail normals and rings), the
   // trees, then the backdrop's share of the resolution
   assert.deepEqual(ladder.slice(0, VJ_STEPS), [
-    { what: 'drift', value: 0.5 }, { what: 'drift', value: 0 }, { what: 'vjfx', value: 0 }, { what: 'wfx', value: 0 },
+    { what: 'smaa', value: 0 }, { what: 'drift', value: 0.5 }, { what: 'drift', value: 0 }, { what: 'vjfx', value: 0 }, { what: 'wfx', value: 0 },
     { what: 'lenses', value: 2 }, { what: 'lenses', value: 1 },
-  ], 'the live VJ first: the drift at half, off, the heavy frame moments off, the worlds\' effects off, then the lenses 3 -> 2 -> 1');
+  ], 'the SMAA pass first, then the live VJ: the drift at half, off, the heavy frame moments off, the worlds\' effects off, then the lenses 3 -> 2 -> 1');
   const back = ladder.slice(VJ_STEPS, quietOf(1)).map((s) => s.what);
   assert.deepEqual(back, [
     'sky', 'water', 'det', 'rings', 'flora', 'back', 'back', 'back',
@@ -132,7 +133,7 @@ ok('a_frame_that_holds_30_but_not_60_ends_at_30_at_full_detail', () => {
 ok('a_frame_that_holds_neither_steps_down_the_ladder_in_order_the_sphere_and_effects_last', () => {
   const b = desktop();
   b.forceDrawMs(28);
-  const changes = run(b, { rate: 60, seconds: 90, ms: 1 });
+  const changes = run(b, { rate: 60, seconds: 100, ms: 1 });
   const total = b.steps;
   assert.equal(b.step, total, 'the whole ladder');
   assert.equal(b.target, 30);
@@ -153,7 +154,7 @@ ok('a_frame_that_holds_neither_steps_down_the_ladder_in_order_the_sphere_and_eff
   assert.deepEqual(seq, ['vj', 'backdrop', 'particles', 'post', 'effects', 'hero'], 'the groups in order, the hero last');
   assert.deepEqual(view(b), {
     sky: 0, water: 0, det: 0, rings: 0.4, flora: 0.5, back: 1, q: 0.3, post: 0.5, bloom2: false,
-    grit: false, hero: 0.35, scale: 0.3, drift: 0, vjfx: false, wfx: false, lenses: 1, target: 30, step: total,
+    grit: false, fxaa: false, smaa: false, hero: 0.35, scale: 0.3, drift: 0, vjfx: false, wfx: false, lenses: 1, target: 30, step: total,
   }, 'nothing below 0.3: the backdrop is drawn at the frame\'s 0.3, not under it');
   for (let i = 1; i < changes.length; i++) {
     const to30 = changes[i].view.target !== changes[i - 1].view.target;
@@ -168,15 +169,15 @@ ok('a_frame_that_holds_neither_steps_down_the_ladder_in_order_the_sphere_and_eff
 ok('a_draw_time_forced_low_steps_back_up_by_a_trial_of_60_at_the_end_of_the_quiet_steps', () => {
   const b = desktop();
   b.forceDrawMs(28);
-  run(b, { rate: 60, seconds: 90, ms: 1 });
+  run(b, { rate: 60, seconds: 100, ms: 1 });
   assert.equal(b.step, b.steps);
   b.forceDrawMs(2);
-  const up = run(b, { rate: 30, seconds: 600, ms: 20, from: 90 });
+  const up = run(b, { rate: 30, seconds: 600, ms: 20, from: 100 });
   assert.equal(b.step, 0, 'every step comes back');
   assert.equal(b.target, 60, 'and the target 60');
   const quiet = quietOf(1);
   assert.deepEqual([up[0].view.target, up[0].view.step], [60, quiet], '30 is not for good: 60 is tried at the end of the quiet steps');
-  near(up[0].at - 90, BUDGET.upAfterS, 0.2, 'after a calm spell');
+  near(up[0].at - 100, BUDGET.upAfterS, 0.2, 'after a calm spell');
   for (let i = 1; i < up.length; i++) {
     assert.ok(up[i].at - up[i - 1].at >= BUDGET.upAfterS - 0.1, 'each step back waits the calm spell');
     assert.equal(up[i].view.step, up[i - 1].view.step - 1, 'one step at a time, the render scale last');
@@ -372,7 +373,7 @@ ok('under_the_30_target_the_limit_is_27_ms_and_the_pace_is_the_caps', () => {
 ok('a_phone_aims_at_30_from_one_step_down_and_never_at_60', () => {
   const b = createBudget({ coarse: true });
   b.size(390, 844, 3);
-  assert.deepEqual(view(b), { ...TOP, sky: 0.5, drift: 0, vjfx: false, wfx: false, lenses: 1, target: 30, step: VJ_STEPS + 1 }, 'the backdrop\'s first step, every VJ rung shed');
+  assert.deepEqual(view(b), { ...TOP, sky: 0.5, drift: 0, vjfx: false, wfx: false, lenses: 1, smaa: false, fxaa: false, target: 30, step: VJ_STEPS + 2 }, 'the backdrop\'s first step, every VJ rung shed, the SMAA pass and the edge smoothing shed from the start (Review Focus 3)');
   assert.equal(b.scale, 1, 'the first backdrop step is the sky\'s detail: a phone\'s frame stays at its base, 1.0');
   assert.equal(b.capped, true);
   // the VJ's rungs cost nothing while their features rest: idle draws bring none of them back
@@ -384,7 +385,7 @@ ok('a_phone_aims_at_30_from_one_step_down_and_never_at_60', () => {
   run(b, {
     rate: 30, seconds: 120, from: 120, ms: 2, gpuMs: 2, full: false, drew: DREW_ALL,
   });
-  assert.equal(b.step, 0, 'comfortable while the features draw: the step comes back');
+  assert.equal(b.step, 1, 'comfortable while the features draw: every step comes back but the SMAA rung, which a phone never has');
   assert.equal(b.target, 30, 'and the target stays 30');
   assert.equal(b.scale, 1, 'a phone never draws denser than 1.0');
 });
@@ -396,7 +397,7 @@ ok('a_vj_rung_on_trial_counts_only_the_draws_its_feature_drew', () => {
   run(b, {
     rate: 30, seconds: 200, ms: 2, gpuMs: 2, full: false, drew: { ...DREW_ALL, drift: false },
   });
-  assert.equal(b.step, 1, 'the drift at half size waits on its trial');
+  assert.equal(b.step, 2, 'the drift at half size waits on its trial (the SMAA rung given up before it)');
   assert.equal(b.drift, 0.5);
   // a drift held for 4 s is not yet a trial of 5
   run(b, {
@@ -405,12 +406,12 @@ ok('a_vj_rung_on_trial_counts_only_the_draws_its_feature_drew', () => {
   run(b, {
     rate: 30, seconds: 60, from: 204, ms: 2, gpuMs: 2, full: false, drew: IDLE,
   });
-  assert.equal(b.step, 1, '4 s of drift and a minute idle: still on trial');
+  assert.equal(b.step, 2, '4 s of drift and a minute idle: still on trial');
   // a drift too costly on the trial: the step goes back
   run(b, {
     rate: 30, seconds: 3, from: 264, ms: 40, gpuMs: 40, full: false, drew: DREW_ALL,
   });
-  assert.ok(b.step >= 2, `a drift over the limit undoes the step: ${b.step}`);
+  assert.ok(b.step >= 3, `a drift over the limit undoes the step: ${b.step}`);
   assert.equal(b.drift, 0);
 });
 
@@ -469,7 +470,8 @@ ok('the_base_density_is_at_most_1_75_and_3_7_megapixels_and_4k_keeps_its_frame_w
   run(b, { rate: 60, seconds: 30, ms: 1 });
   assert.equal(b.back, 0.5, 'the backdrop down to half the frame\'s resolution');
   near(b.scale, 0.668, 0.001, 'the frame (the sphere) still at its base');
-  assert.equal(whatAt(0.668, 1), 'drift', 'the live VJ first');
+  assert.equal(whatAt(0.668, 1), 'smaa', 'the SMAA pass first');
+  assert.equal(whatAt(0.668, 2), 'drift', 'then the live VJ');
   assert.equal(whatAt(0.668, VJ_STEPS + 1), 'sky', 'then the backdrop');
   assert.equal(whatAt(0.668, quietOf(0.668) + 1), 'q', 'and the particles come after the backdrop');
 });
@@ -535,7 +537,7 @@ ok('the_budget_is_pure_no_clock_no_random_no_dom', () => {
 const Q = quietOf(1);
 const HD = [
   ...Array.from({ length: Q + 1 }, (_, i) => Number((43.3 * (12.7 / 43.3) ** (i / Q)).toFixed(1))),
-  12.5, 12.3, 12.1, 11.9, 11.8, 11.7, 11.6, 11.5, 9.3, 7.9, 6.5, 6.4, 6.3, 6.2,
+  12.5, 12.3, 12.1, 11.9, 11.8, 11.7, 11.65, 11.6, 11.5, 9.3, 7.9, 6.5, 6.4, 6.3, 6.2,
 ];
 assert.equal(HD.length, ladderOf(1).length + 1, 'a cost for every step');
 const keepIt = ({ sinceMs, frameMs, paceMs }) => !(paceMs > 0) || sinceMs + frameMs / 2 >= paceMs;
@@ -733,7 +735,7 @@ ok('at_30_the_chases_steps_that_do_not_raise_the_rate_stop_the_descent_and_go_ba
   };
   const from = VJ_STEPS + 2;
   assert.deepEqual(descent(from), [from + 1, from + 2, from + 3, from + 4, from + 5, from], 'the descent stops after the chase\'s steps and goes back to where it began');
-  assert.deepEqual(descent(2), [3, 4, 5, 6, 7, 8, 9, 10, 11, 2], 'the VJ rungs on the way do not count as a chase step');
+  assert.deepEqual(descent(2), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 2], 'the VJ rungs on the way do not count as a chase step');
   assert.equal(BUDGET.chaseSteps, 5);
 });
 
@@ -1042,6 +1044,95 @@ ok('the lenses at once: a backdrop at half size or lower never carries three, at
     }
     if (!coarse) assert.ok(low > 0, `${w}x${h}@${density}: some steps have the backdrop at half size or lower`);
   }
+});
+
+ok('the edge smoothing is the last of the effects to go: on from the top, off on the weakest step; a phone starts without it', () => {
+  for (const density of [0.668, 1, 1.75]) {
+    const lad = ladderOf(baseScale(1920, 1080, density));
+    const at = lad.findIndex((st) => st.what === 'fxaa');
+    assert.ok(at > lad.findIndex((st) => st.what === 'grit'), 'after the grit');
+    assert.ok(at < lad.findIndex((st) => st.what === 'hero'), 'before the hero');
+    assert.equal(groupOf('fxaa'), 'effects');
+    const b = createBudget();
+    b.size(1920, 1080, density);
+    b.hold(0, 60);
+    assert.equal(b.fxaa, true, 'the top');
+    b.hold(VJ_STEPS + 1, 60);
+    assert.equal(b.fxaa, true, 'the first backdrop step');
+    b.hold(at, 30);
+    assert.equal(b.fxaa, true, 'up to the step before');
+    b.hold(at + 1, 30);
+    assert.equal(b.fxaa, false, 'given up at its step');
+    assert.ok(b.hero === 1 && b.grit === false, 'the hero is untouched, the grit already gone');
+    b.hold(b.steps, 30);
+    assert.equal(b.fxaa, false, 'the weakest step: none');
+  }
+  // a phone starts with the edge smoothing shed (the weakest tier's reading of the plan), the SMAA pass with it, and keeps both
+  // off at the start whatever the screen's size
+  for (const [w, h, d] of [[390, 844, 3], [412, 915, 2.6], [360, 640, 2]]) {
+    const phone = createBudget({ coarse: true });
+    phone.size(w, h, d);
+    assert.equal(phone.fxaa, false, `${w}x${h}: a phone starts without the edge smoothing`);
+    assert.equal(phone.smaa, false, `${w}x${h}: and without SMAA`);
+    assert.equal(phone.smaaable, false, 'the post is never told to load the SMAA pass on a phone');
+    assert.ok(phone.step > 0 && phone.target === 30, 'from a step down at 30');
+    phone.hold(0, 30);
+    assert.equal(phone.smaa, false, 'a phone never has the SMAA pass, held at the top either');
+    assert.equal(phone.fxaa, true, 'the edge smoothing comes back with the step above its rung');
+  }
+});
+
+ok('the SMAA pass is the first rung: shed before the VJ rungs; where a tier cannot run it (WebGL2) it is shed from the start and never tried', () => {
+  const lad = ladderOf(1);
+  assert.deepEqual(lad[0], { what: 'smaa', value: 0 }, 'the first step of the ladder');
+  assert.equal(lad.filter((st) => st.what === 'smaa').length, 1, 'one rung');
+  assert.equal(groupOf('smaa'), 'vj', 'at the head, no part of the chase\'s backdrop steps');
+  const top = createBudget();
+  top.size(1920, 1080, 1);
+  top.hold(0, 60);
+  assert.deepEqual([top.smaa, top.fxaa, top.smaaable, top.drift], [true, true, true, 1], 'a WebGPU desktop at the top: SMAA on');
+  top.hold(1, 60);
+  assert.deepEqual([top.smaa, top.fxaa, top.drift, top.lenses], [false, true, 1, 3], 'one step down: only SMAA is gone (the edge pass stands in)');
+  top.hold(top.steps, 30);
+  assert.equal(top.smaa, false);
+  // the budget given up from the top sheds it first
+  const walk = createBudget();
+  walk.size(1920, 1080, 1);
+  walk.forceDrawMs(28);
+  const first = [];
+  for (let i = 0; i < 40 && first.length < 2; i++) {
+    const was = walk.step;
+    run(walk, { rate: 60, seconds: 6, ms: 1, from: i * 6 });
+    if (walk.step !== was) first.push(walk.levels.smaa);
+  }
+  assert.equal(first[0], false, 'the first rung the budget gives up is the SMAA pass');
+  // WebGL2 (and a tier that cannot run it): the rung is shed from the start, held at the top or climbed back to
+  const gl = createBudget();
+  gl.size(1920, 1080, 1);
+  gl.allowSmaa(false);
+  assert.deepEqual([gl.smaa, gl.smaaable, gl.step], [false, false, 1], 'shed from the start');
+  gl.hold(0, 60);
+  assert.deepEqual([gl.smaa, gl.fxaa, gl.step], [false, true, 1], 'never at the top: the edge pass stands');
+  const kept = createBudget({ start: { v: BUDGET.version, key: tierKey('', 1), step: 0, fps: 60 } });
+  kept.size(1920, 1080, 1);
+  kept.allowSmaa(false);
+  assert.equal(kept.smaa, false, 'a kept tier at the top does not turn it on');
+  const calm = createBudget();
+  calm.size(1920, 1080, 1);
+  calm.allowSmaa(false);
+  calm.hold(3, 60);
+  calm.forceDrawMs(2);
+  run(calm, { rate: 60, seconds: 400, ms: 1, gpuMs: 1 });
+  assert.ok(calm.step >= 1 && calm.smaa === false, `a calm climb stops at the rung's floor (step ${calm.step})`);
+  const yes = createBudget();
+  yes.size(1920, 1080, 1);
+  yes.allowSmaa(true);
+  assert.equal(yes.smaa, true, 'a WebGPU tier keeps it');
+  assert.equal(aaLevelOf({ fxaa: true, smaa: true }, null), AA.smaa);
+  assert.equal(aaLevelOf({ fxaa: true, smaa: false }, null), AA.fxaa, 'SMAA shed: the edge pass');
+  assert.equal(aaLevelOf({ fxaa: false, smaa: false }, null), AA.off);
+  assert.equal(aaLevelOf({ fxaa: true, smaa: true }, new Set(['smaa'])), AA.fxaa, 'the bisect switch for SMAA alone');
+  assert.equal(aaLevelOf({ fxaa: true, smaa: true }, new Set(['fxaa'])), AA.off, 'and for the whole smoothing');
 });
 
 console.log(`voidgarden-budget: ${n} ok`);

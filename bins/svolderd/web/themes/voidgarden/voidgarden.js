@@ -30,7 +30,7 @@ import { wirePanel } from './panel-wire.js';
 import { preview } from './preview.js';
 import { wireScene } from './scene-wire.js';
 import {
-  CHOICES, CHOICE_WORDS, ROW_WORDS, choiceOf, nextPanel, panelFades, withMemory,
+  CHOICES, CHOICE_WORDS, ROW_WORDS, choiceOf, slowStartOn, nextPanel, panelFades, withMemory,
 } from './states.js';
 
 /** The kinds of the explore keys, by the key table's ids. */
@@ -101,8 +101,9 @@ export function wireVolumeKeys({
 }
 
 /**
- * The rows a mount of Void Garden gives the frame's menu: the Motion levels, the Audio panel's
- * modes, whether the panel is pinned, the Detail levels and the Renderer, after `Device controls…`.
+ * The rows a mount of Void Garden gives the frame's menu: the Motion levels and the `Slow start` switch under
+ * them, the Audio panel's modes, whether the panel is pinned, the Detail levels and the Renderer, after `Device controls…`.
+ * Choosing a Renderer value restarts the scene on it through `restart()` (the page's remount of the theme).
  * `prefs` is the mount's (kept
  * in the browser and, where it refuses, for the session), `reduced()` whether the system asks for
  * less motion (the Motion level then starts on Calm), `panel` the mount's panel setting
@@ -110,7 +111,7 @@ export function wireVolumeKeys({
  * once the mount has gone.
  */
 export function menuRows({
-  prefs, reduced = () => false, panel, signal, controls = () => {},
+  prefs, reduced = () => false, panel, signal, controls = () => {}, restart = () => {},
 }) {
   const radios = (group, current, choose) => CHOICES[group].map((id) => ({
     kind: 'radio',
@@ -138,6 +139,17 @@ export function menuRows({
     { kind: 'sep' },
     { kind: 'heading', text: ROW_WORDS.motion },
     ...radios('motion', () => motionOf(prefs, reduced()), keep('motion')),
+    {
+      kind: 'check',
+      id: 'vg-slow-start',
+      label: ROW_WORDS.slowStart,
+      dataset: { switch: 'slow-start' },
+      checked: () => !signal.aborted && slowStartOn(prefs),
+      available: () => !signal.aborted,
+      flip: () => {
+        if (!signal.aborted) prefs.set('slow-start', !slowStartOn(prefs));
+      },
+    },
     { kind: 'sep' },
     { kind: 'heading', text: ROW_WORDS.panel },
     ...radios('panel', panel.mode, (id) => panel.set(id)),
@@ -157,9 +169,16 @@ export function menuRows({
     ...radios('detail', () => choiceOf(prefs, 'detail'), keep('detail')),
     { kind: 'sep' },
     { kind: 'heading', text: ROW_WORDS.renderer },
-    ...radios('renderer', () => choiceOf(prefs, 'renderer'), keep('renderer')),
+    ...radios('renderer', () => choiceOf(prefs, 'renderer'), (id) => {
+      const changed = choiceOf(prefs, 'renderer') !== id;
+      prefs.set('renderer', id);
+      if (changed) restart();
+    }),
   ];
 }
+
+/** What the browser would not keep, for as long as the page lives: it outlasts a remount. */
+const SESSION = new Map();
 
 /** Mount Void Garden on `root`; returns the mounted instance (the way to unmount, the rows this
  * mount gives the frame's menu and the theme's key table). */
@@ -169,7 +188,7 @@ function mount(root, core, { signal: outer } = {}) {
   outer?.addEventListener('abort', () => control.abort(), { once: true });
   // what a row chose stands for the session even where the browser keeps nothing
   const kept = core.prefs;
-  const prefs = withMemory(kept);
+  const prefs = withMemory(kept, SESSION);
   core.prefs = prefs;
   const vg = {
     page: root.querySelector('#voidgarden'),
@@ -235,7 +254,12 @@ function mount(root, core, { signal: outer } = {}) {
   core.keys.bind(keys, { signal: vg.signal });
   return {
     menuRows: () => menuRows({
-      prefs, reduced, panel, signal: vg.signal, controls: () => core.router.open('controls'),
+      prefs,
+      reduced,
+      panel,
+      signal: vg.signal,
+      controls: () => core.router.open('controls'),
+      restart: () => core.remount?.(),
     }),
     keys,
     zones: ZONES,

@@ -8,6 +8,75 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.46.0
+
+Void Garden, redrawn. Most of what you see is new or rebuilt: the camera, the colours, the light
+in the air, the tunnel, the sea, the lenses and the way one scene turns into the next. Effects now
+land on the music instead of over it.
+
+- **Scenes that move on.** A scene lasts 12 to 24 bars, about 40 seconds, and a track no longer
+  comes back round to the same six: every scene is a new one, however long the track or the mix. A
+  scene changes where the music does, on a drop, after a breakdown or on a phrase.
+- **Transitions take turns.** The big moves between scenes used to crowd out the rest; now every
+  kind gets its share. The dissolve is made of the two scenes themselves: the old one breaks into
+  lines of its own picture, and they turn into the new one.
+- **The camera flies with the music.** It is faster with the tempo and the loudness, with 3 or 4
+  shots a scene, a slow push in a build that lets go on the drop, a kick of the lens on hits, and
+  hard cuts that land on a downbeat. Calm passages glide.
+- **Colours from the cover.** Each track's palette is a dark base, a second colour and an accent,
+  picked from the album cover the way a painter would: the neighbours of the main colour in most
+  of a song, the far side of the wheel on a drop.
+- **Air.** Distance fades into a haze in the palette's colours, and soft shafts of light fall
+  through it in about six visits in ten. Rain comes less often and falls lighter in quiet music.
+  Ash has a light look and a dim one.
+- **A film finish.** Bright colours roll off softly, shadows and lights lean toward the palette, a
+  fine grain sits in the mid-tones, and calm passages get a shallow focus. Edges are smoothed on
+  every machine, thin lines no longer shimmer.
+- **Two new tunnels.** The sponge corridor is carved out of an endless lattice that turns as you
+  fly; a weak machine and a phone get the land tunnel. That one is rebuilt: round, square,
+  hexagonal or flower-shaped, it bends, sends rings of light down its walls on the kick, and has
+  windows and side bores.
+- **The sea, rebuilt.** The seabed is real terrain, the deep is darker, and shoals of small glints
+  flash on the hi-hats.
+- **On the land.** Rock spires (needles, leaning slabs, broken columns) with moss or frost, a
+  crystal grove, crystals that bend the view behind them and grow as you come near, chimneys whose
+  lamps climb with the bass, and beams that open in thick air. The grid lets the ground show
+  through in slow patches.
+- **The spectrum slab** is now bars of light in six forms (a pane, a strip, a ribbon, a ring,
+  shards, or standing in the ground), behind frosted, clear or tinted glass, or none. On a drop it
+  bursts and comes back together. The cylinder of bars is gone.
+- **Lenses that change shape.** The soft lenses are one outline that morphs on the beat: a flower,
+  a blob, an ink blot, a leaf, cracked glass, smoke, a star. The spiral bends as it turns, and its
+  arms change direction. The kaleidoscope folds one to six ways.
+- **The title, set large.** The falling code is gone. In its place, the track's title and artist
+  as big words that change on the snare, and the picture drawn in small characters.
+- **The album cover** can now also turn as a glass kaleidoscope over the scene, tint the whole
+  picture with its colours, or lie reflected in the ground and the tunnel's walls.
+- **Glitches follow the snare.** Tearing, blocks and scanlines are short bursts on the snare and
+  stay away the rest of the time. At most two lenses show at once, and they start on the beat's
+  own grid.
+- **The blackout, reworked.** The scene goes dim and blurred for a bar, and each kick opens a
+  clear window in it.
+- **Slow start**, a new option under Motion, off by default: a calmer first 20 minutes of music.
+- **Renderer.** Changing it restarts the scene at once, without a reload. Auto keeps WebGPU when
+  the two are close.
+- **Fixed: a white screen for up to two seconds.** A stutter effect that landed on a lightning
+  flash held the flash.
+- **Smaller.** `svolderd` is about 30 % smaller (41 to 29 MB on x86_64) and `svolder` about 18 %,
+  and the web page downloads about a third of the bytes it did.
+- **For people who build it.** New `?vg-debug` words for all of this are in the Web UI guide.
+  `make vendor-three` also fetches three's SMAA node.
+- **Known issues** (all in `docs/known-issues.md`):
+  - In a fold, a portal or a shatter the old picture loses its light shafts, haze and glow at the
+    switch.
+  - Going into the tunnel flies through a cave mouth; coming out is still the old rush, with no
+    daylight at the end.
+  - On WebGL2 a lens costs more than on WebGPU, because it is drawn through the full picture.
+  - A phone's first load takes a little longer than in 0.43.0 (about 1.85 s of compiling, against
+    1.55 to 1.65 s).
+  - Without a GPU, a jump into another world can hold a frame for a quarter to a third of a
+    second.
+
 ## 0.45.4
 
 A test patch: the browser checks pass on Firefox 162.

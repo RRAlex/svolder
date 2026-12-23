@@ -91,7 +91,9 @@ function scanlines({ S, u, res, seed }) {
   // and the pixel grid, and the rows stay as fine on a phone as on a desktop
   const period = S.max(S.floor(res.y.div(800).add(0.5)), float(1)).mul(SCANLINES.period);
   const row = fract(screenCoordinate.y.div(period).add(seed.mul(7)));
-  const line = smoothstep(float(0.25), float(0.5), abs(row.sub(0.5)));
+  // each edge is one pixel and a half wide (the rows are a few pixels, so a fixed fraction would be under a pixel)
+  const ramp = S.max(float(0.125), float(0.75).div(period));
+  const line = smoothstep(float(0.375).sub(ramp), float(0.375).add(ramp), abs(row.sub(0.5)));
   // the band runs from above the picture to below it (at -0.2 to 1.2, half width 0.18), out of sight where it wraps
   const at = fract(u.time.mul(SCANLINES.bandHz).add(seed)).mul(1.4).sub(0.2);
   const band = float(1).sub(smoothstep(float(0), float(0.18), abs(screenUV.y.sub(at))));

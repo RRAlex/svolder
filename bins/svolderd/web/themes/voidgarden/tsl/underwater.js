@@ -1,12 +1,15 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The underwater world's maths and shader nodes (worlds/underwater.js builds the world from them): the seabed the
-// land is pressed down to, the kelp strands the camera swims through, the water's colour on the land, the surface
-// seen from below, the bubbles, and the haze and light ripples of the world's own post pass.
+// The underwater world's maths and shader nodes (worlds/underwater.js builds the world from them): the seabed (the
+// land's own river-less ground sunk under the water), the kelp strands the camera swims through, the water's colour
+// on the land, the far surface seen from below, the bubbles, and the haze and light shafts of the world's own post pass.
 //
-//   SEABED, seabedY(y)      the land's height `y` as the seabed has it: never above it, the hills flattened and
-//                           the whole sunk under the surface (`seabedNode(S, p)` is the same on a position node)
-//   SURFACE_RISE            how far above the camera the surface hangs (it follows the camera in x and z)
+//   SEABED, seabedY(y)      the land's height `y` as the seabed has it: the land's own relief (never below the water
+//                           line before the sink), the whole ground sunk by `SEABED.drop` (`seabedNode(S, p)` is the
+//                           same on a position node)
+//   SURFACE_RISE            how far above the camera the far surface hangs (it follows the camera in x and z)
+//   GRADE                   the darker grade: the shares the deep colour, the land's lit colour and the life keep
+//   lifeColour(S, colour)   a sprite's or glint's colour node under the grade
 //   DIVE_DEPTH              the dive's deepest dip of the camera (vj/journey.js's move, worlds/underwater.js)
 //   KELP                    the strand window's numbers (rows of strands along the flight, how far they reach)
 //   kelpRow(seed, row, out, at, height, line)
@@ -27,28 +30,45 @@
 //                           bag's `amount.split` is up, the air above a wavy waterline over the top of the view
 //   deepOf(S)               the deep colour as the visit has it now (dimmed toward black by the bag's `amount.abyss`)
 //   ABYSS_DIM               the share of the deep colour and the surface's light the abyss takes away
+//   varyOf(seed), setVary(bag, v)   what differs by visit: the caustic nets' scale and turn, the shafts' ray count
 // The bag's `amount` holds three camera-level amounts, 0 to 1: `ice` (the sheet overhead), `abyss` (the dark) and `split`
 // (the waterline view); the world writes them from the fill's run on show.
 
-/** The seabed's numbers: the hills keep this share of their height and everything sinks by `drop`. */
-export const SEABED = Object.freeze({ scale: 0.45, drop: 4 });
-export const SURFACE_RISE = 5.5;
+import { hashStr, mulberry } from '../rng.js';
+
+/** The seabed's number: the whole ground sinks by `drop` under the water line. */
+export const SEABED = Object.freeze({ drop: 4 });
+export const SURFACE_RISE = 48;
+/** The darker grade of the sea: the share kept of each mood's deep colour (`deep`), of the land's colour in the light (`lit`)
+ * and of the life's (the sprites and the glints: `life`), so nothing in the sea stays at the old level while the water goes
+ * down. */
+export const GRADE = Object.freeze({ deep: 0.5, lit: 0.4, life: 0.4 });
+/** How long a kick's caustic pulse takes to fall away (seconds). */
+export const PULSE_S = 0.8;
+/** The caustic nets' scale range, and the shafts' ray frequency (the base 23 is the first look's; a visit takes `lo` to `hi`). */
+export const VARY = Object.freeze({ scale: [0.8, 1.35] });
+export const RAYS = Object.freeze({ base: 23, lo: 17, hi: 31 });
 export const DIVE_DEPTH = 6;
 export const DIVE_RAMP = Object.freeze({ from: 0.2, to: 0.5 });
 
-/** The deep colour the scene's background is and everything far fades to (the land, the surface plane). */
-export const WATER_DEEP = Object.freeze([0.012, 0.13, 0.17]);
-/** The distances (from the camera) over which the land fades to the deep colour. */
-export const FADE = Object.freeze({ from: 100, to: 200 });
+/** A colour node of the sea's life (a sprite, a glint) under the grade. */
+export const lifeColour = (S, colour) => colour.mul(GRADE.life);
 
-/** The land's height `y` as the seabed has it: the lesser of the land and its flattened, sunk copy, so it is never
- * above the land (the rig clears the land's own height) and keeps its order. */
-export const seabedY = (y) => Math.min(y, y * SEABED.scale - SEABED.drop);
+/** The deep colour the scene's background is and everything far fades to (the land, the surface plane). */
+export const WATER_DEEP = Object.freeze([0.006, 0.065, 0.085]);
+/** The distances (from the camera) over which the land fades to the deep colour: a soft depth fog. */
+export const FADE = Object.freeze({ from: 60, to: 260 });
+/** The far surface's own fog (its shimmer reads farther than the land does, and is gone before the plane's edge). */
+export const SURFACE_FADE = Object.freeze({ from: 140, to: 310 });
+
+/** The land's height `y` as the seabed has it: the land's own (the water line under it is the floor of the flats),
+ * sunk by `SEABED.drop`, so it is never above max(land, 0), the rig's own floor. */
+export const seabedY = (y) => Math.max(y, 0) - SEABED.drop;
 
 /** `seabedY` on a position node: the same, in TSL. */
 export const seabedNode = (S, p) => {
-  const { vec3, min } = S;
-  return vec3(p.x, min(p.y, p.y.mul(SEABED.scale).sub(SEABED.drop)), p.z);
+  const { vec3, max } = S;
+  return vec3(p.x, max(p.y, 0).sub(SEABED.drop), p.z);
 };
 
 export const KELP = Object.freeze({
@@ -122,7 +142,8 @@ export function createKelpWindow() {
 /** The water's colours of the visit, as uniforms made once for a namespace `S` (a mount): `deep` the colour the distance
  * fades to, `light` the light that falls through the surface, `glow` the jellyfish's, `fleck` the bioluminescence's
  * (linear RGB, written with `setWater`), `absorb` the rate each channel is lost with the distance, `beat` 0 to 1 (the
- * flecks' flash: a beat event sets it, the world's update lets it fall), `amount` the three camera-level amounts of the
+ * flecks' flash: a beat event sets it, the world's update lets it fall), `pulse` 0 to 1 (the seabed's caustics: a kick
+ * event sets it, it falls in `PULSE_S`), `amount` the three camera-level amounts of the
  * fill's surfaces (`ice`, `abyss`, `split`, uniforms the world writes). Each colour is three float uniforms so no
  * vector type is needed here. */
 const bags = new WeakMap();
@@ -132,7 +153,10 @@ const INITIAL = {
 export function waterBag(S) {
   let bag = bags.get(S);
   if (bag) return bag;
-  bag = { beat: S.uniform(0), amount: { ice: S.uniform(0), abyss: S.uniform(0), split: S.uniform(0) } };
+  bag = {
+    beat: S.uniform(0), pulse: S.uniform(0), vary: { scale: S.uniform(1), cos: S.uniform(1), sin: S.uniform(0), rays: S.uniform(RAYS.base) },
+    amount: { ice: S.uniform(0), abyss: S.uniform(0), split: S.uniform(0) },
+  };
   for (const [name, v] of Object.entries(INITIAL)) {
     const r = S.uniform(v[0]);
     const g = S.uniform(v[1]);
@@ -141,6 +165,21 @@ export function waterBag(S) {
   }
   bags.set(S, bag);
   return bag;
+}
+
+/** What differs from one visit to the next in the light: the caustic nets' scale and turn, the shafts' ray count (the
+ * frequency of the rays across the view, `RAYS`), pure in the seed. */
+export function varyOf(seed) {
+  const r = mulberry(hashStr(`light:${seed}`));
+  return { scale: VARY.scale[0] + r() * (VARY.scale[1] - VARY.scale[0]), turn: r() * Math.PI * 2, rays: RAYS.lo + Math.round(r() * (RAYS.hi - RAYS.lo)) };
+}
+
+/** Write a visit's `varyOf` into the bag. */
+export function setVary(bag, v) {
+  bag.vary.scale.value = v.scale;
+  bag.vary.cos.value = Math.cos(v.turn);
+  bag.vary.sin.value = Math.sin(v.turn);
+  bag.vary.rays.value = v.rays;
 }
 
 /** Write the colour `name` of the bag (`rgb`, three numbers). */
@@ -157,33 +196,56 @@ const deep = (S) => waterBag(S).deep.node.mul(S.float(1).sub(waterBag(S).amount.
 export const deepOf = deep;
 const light = (S) => waterBag(S).light.node;
 
+/** A thin bright line where `x` is near a multiple of pi: the ridge of a caustic net. */
+const ridge = (S, x) => S.pow(S.float(1).sub(S.abs(S.sin(x))), 7);
+
+/** The caustic light of a seabed place (`wx`, `wz`) at the clock `t`: two warped nets of fine bright filaments, a coarse
+ * and a fine one, bright where the lines cross; a node of 0 to about 1. */
+export function causticNet(S, x, z, t) {
+  const { sin } = S;
+  // the visit's own scale and turn of the nets
+  const { vary } = waterBag(S);
+  const wx = x.mul(vary.cos).sub(z.mul(vary.sin)).mul(vary.scale);
+  const wz = x.mul(vary.sin).add(z.mul(vary.cos)).mul(vary.scale);
+  const qx = wx.mul(0.8).add(sin(wz.mul(0.7).add(t.mul(0.5))).mul(1.1));
+  const qz = wz.mul(0.8).add(sin(wx.mul(0.6).sub(t.mul(0.4))).mul(1.1));
+  const r1 = ridge(S, qx.add(qz.mul(0.5)).mul(2.1).add(t.mul(0.3)));
+  const r2 = ridge(S, qz.sub(qx.mul(0.4)).mul(2.3).sub(t.mul(0.35)));
+  const f1 = ridge(S, qx.mul(2.7).add(qz.mul(1.9)).sub(t.mul(0.6)));
+  const f2 = ridge(S, qz.mul(2.9).sub(qx.mul(1.6)).add(t.mul(0.5)));
+  const coarse = r1.mul(r2).mul(2.2).add(r1.add(r2).mul(0.18));
+  const fine = f1.mul(f2).mul(1.4).add(f1.add(f2).mul(0.08));
+  return coarse.add(fine.mul(0.55));
+}
+
 /** The land's colour `colour` (a node) seen through the water at a fragment: red goes first with the distance, the
- * rest toward the deep colour, the seabed lit by caustics (a lattice of light that crawls with the clock). */
-export function waterColour(S, u, colour) {
+ * rest toward the deep colour in a soft fog, the seabed lit by caustic filaments that a kick's pulse brightens; `grade`
+ * is the grade's lit share (the checks pass another). */
+export function waterColour(S, u, colour, grade = GRADE) {
   const {
-    vec3, vec4, float, mix, exp, sin, pow, max, length, smoothstep, positionWorld, cameraPosition, clamp: clampNode,
+    vec3, vec4, float, mix, exp, pow, max, length, smoothstep, positionWorld, cameraPosition, clamp: clampNode, sin,
   } = S;
   const world = positionWorld;
   const dist = length(world.sub(cameraPosition));
   const bag = waterBag(S);
-  const absorb = exp(dist.mul(-0.016).mul(bag.absorb.node));
+  const absorb = exp(dist.mul(-0.012).mul(bag.absorb.node));
   const t = u.time;
-  const a = sin(world.x.mul(2.1).add(t.mul(1.05)).add(sin(world.z.mul(1.4).add(t.mul(0.7)))));
-  const b = sin(world.z.mul(2.3).sub(t.mul(0.85)).add(sin(world.x.mul(1.3).sub(t.mul(0.6)))));
-  const caustic = pow(max(a.mul(b), 0), 5).mul(clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1))
-    .mul(exp(dist.mul(-0.012)));
+  const depthShare = clampNode(world.y.negate().mul(0.12).add(0.5), 0.2, 1);
+  const caustic = causticNet(S, world.x, world.z, t).mul(depthShare).mul(exp(dist.mul(-0.01)))
+    .mul(bag.pulse.mul(1.5).add(0.55));
   // a second sheet of light drifting the other way, in the jellyfish's colour: the seabed is never lit one way
   const c = sin(world.x.mul(0.9).sub(t.mul(0.5)).add(sin(world.z.mul(0.8).add(t.mul(0.4))).mul(1.3)));
   const d = sin(world.z.mul(1.1).add(t.mul(0.45)).add(sin(world.x.mul(0.7).sub(t.mul(0.35))).mul(1.2)));
   const drift = pow(max(c.mul(d), 0), 3).mul(clampNode(world.y.negate().mul(0.1).add(0.4), 0.15, 1))
     .mul(exp(dist.mul(-0.018)));
   const tint = mix(vec3(1, 1, 1), bag.light.node.mul(1.6), 0.6);
-  const lit = colour.rgb.mul(tint).add(light(S).mul(caustic).mul(0.7)).add(bag.glow.node.mul(drift).mul(0.35));
+  const lit = colour.rgb.mul(tint).mul(grade.lit).add(light(S).mul(caustic).mul(0.7)).add(bag.glow.node.mul(drift).mul(0.3));
   return vec4(mix(deep(S), lit, absorb.mul(float(1).sub(smoothstep(FADE.from, FADE.to, dist)))), 1);
 }
 
-/** The surface seen from below as a material for a big plane hung over the camera: a bright window straight up,
- * dark mirror-water toward the horizon, ripples of light across it, all fading into the deep colour with distance. */
+/** The far surface seen from below as a material for a big plane hung over the camera: a soft bright window straight up,
+ * dark mirror-water toward the horizon, fine glints of light across it, all fading into the deep colour with distance
+ * (the fog's own reach). */
 export function surfaceMaterial(T, S, u, cover = null) {
   const {
     vec3, vec4, float, mix, sin, pow, max, abs, length, smoothstep, positionWorld, cameraPosition, normalize,
@@ -195,15 +257,17 @@ export function surfaceMaterial(T, S, u, cover = null) {
   const dist = length(toSurface);
   const up = abs(normalize(toSurface).y);
   const t = u.time;
-  const wave = sin(world.x.mul(0.55).add(t.mul(0.9)).add(sin(world.z.mul(0.31).sub(t.mul(0.4))).mul(1.6)))
-    .mul(sin(world.z.mul(0.5).sub(t.mul(0.75)).add(sin(world.x.mul(0.27).add(t.mul(0.5))).mul(1.4))));
-  const sparkle = pow(max(wave, 0), 3);
-  const window = smoothstep(0.55, 0.78, up);
-  const glow = mix(deep(S).mul(0.7), light(S, u).mul(0.55), window);
-  const water = glow.mul(sparkle.mul(0.7).add(0.85)).add(light(S, u).mul(sparkle).mul(window).mul(0.35));
+  const wave = sin(world.x.mul(1.1).add(t.mul(0.9)).add(sin(world.z.mul(0.62).sub(t.mul(0.4))).mul(1.6)))
+    .mul(sin(world.z.mul(1.0).sub(t.mul(0.75)).add(sin(world.x.mul(0.54).add(t.mul(0.5))).mul(1.4))));
+  const fine = sin(world.x.mul(2.3).sub(t.mul(1.4)).add(wave.mul(2))).mul(sin(world.z.mul(2.1).add(t.mul(1.1)).sub(wave.mul(2))));
+  const sparkle = pow(max(wave.mul(0.7).add(fine.mul(0.5)), 0), 3);
+  const window = smoothstep(0.5, 0.82, up);
+  const glow = mix(deep(S).mul(1.4), light(S, u).mul(0.8), window);
+  // the surface's own shimmer reads out to the horizon (the water is not brightened: only the surface is)
+  const water = glow.mul(sparkle.mul(0.6).add(0.85)).add(light(S, u).mul(sparkle).mul(window.mul(0.5).add(0.5)).mul(0.7));
   const dim = float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM));
   const ripple = (cover ? cover(water, world, dist) : water).mul(dim);
-  material.colorNode = vec4(mix(ripple, deep(S), smoothstep(40, 200, dist)), 1);
+  material.colorNode = vec4(mix(ripple, deep(S), smoothstep(SURFACE_FADE.from, SURFACE_FADE.to, dist)), 1);
   return material;
 }
 
@@ -323,9 +387,18 @@ export function createHazeHook(S, u) {
     const seen = tex.sample(uv.add(wob)).rgb;
     const haze = smoothstep(0.1, 1, uv.y).mul(0.22).add(0.08);
     const body = mix(seen.mul(mix(vec3(1), waterBag(S).light.node.mul(1.5), keep.mul(0.45))), deep(S).mul(1.4), haze.mul(keep));
-    const shaft = pow(max(sin(uv.x.mul(14).add(sin(t.mul(0.3).add(uv.y.mul(2))).mul(1.5)).add(t.mul(0.2))), 0), 6)
-      .mul(top.mul(top)).mul(keep.mul(0.16));
-    const under = body.add(light(S, u).mul(shaft));
+    // the shafts fall from a far shimmering surface: rays that spread from a point well above the top of the view, their
+    // brightness drifting along the ray and swelling a little with a kick's pulse; soft at the edges, strongest at the top
+    const dy = uv.y.add(0.9);
+    const ang = uv.x.sub(float(0.5).add(sin(t.mul(0.05)).mul(0.12))).div(dy);
+    const rays = waterBag(S).vary.rays;
+    const ray = sin(ang.mul(rays).add(sin(ang.mul(7).add(t.mul(0.21))).mul(1.4)).add(t.mul(0.15)))
+      .mul(sin(ang.mul(rays.mul(41 / RAYS.base)).sub(t.mul(0.11)).add(uv.y.mul(1.7))).mul(0.4).add(0.6));
+    const shaft = pow(max(ray, 0), 2.2).mul(top.mul(top).mul(0.75).add(0.25)).mul(keep.mul(waterBag(S).pulse.mul(0.12).add(0.13)));
+    const glimmer = smoothstep(0.35, 0, uv.y).mul(0.05).mul(keep);
+    // in the abyss no light falls from the surface: the shafts go out with the rest of its light
+    const lit = float(1).sub(waterBag(S).amount.abyss.mul(ABYSS_DIM));
+    const under = body.add(light(S, u).mul(shaft.add(glimmer)).mul(lit));
     // the waterline: the view is cut by a wavy line a little above the middle; over it the air (a sky of the palette's two
     // colours with a low sun and a bright seam), under it the water as it was. y is down: the sky is the smaller y
     const line = float(0.42).add(sin(uv.x.mul(21).add(t.mul(1.3))).mul(0.011)).add(sin(uv.x.mul(53).sub(t.mul(2.2))).mul(0.005));

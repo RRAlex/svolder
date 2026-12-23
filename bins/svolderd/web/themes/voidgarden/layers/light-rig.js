@@ -48,6 +48,9 @@ const PLAY = Object.freeze({
 });
 /** The blackout: how dark (the share of the light taken at Full), how bright the pop, how fast it settles. */
 const BLACKOUT = Object.freeze({ dark: 0.92, pop: 0.7, hold: 0.5, tau: 0.35 });
+/** A still of the held blackout word (`light:blackout`, which has no music to cue it): the cue starts over this often, seconds
+ * (a clip of stills shows several, each played out: the cue is 2.2 s long). */
+export const STILL_BLACKOUT_S = 2.5;
 /** The chase's beats for one turn at Full and at Calm. */
 const CHASE_BEATS = Object.freeze({ full: 5, calm: 8 });
 /** The sweep's swing (radians, at Full), and the laser fan's swing and its swings a second. */
@@ -262,6 +265,14 @@ export function createLightRig({ seed = 0, force = null } = {}) {
     T,
     cue: cueNow,
     state: st,
+    /** A still at scene second `t` with the blackout held by the debug word: the cue is where its repeating schedule has it
+     * (it begins every `STILL_BLACKOUT_S`), whatever came before. Any other word, or none: nothing changes. */
+    hold(t) {
+      if (forcedAction !== 'blackout') return;
+      fx.kind = 'blackout';
+      fx.level = 1;
+      fx.age = t % STILL_BLACKOUT_S;
+    },
     /**
      * Move `sdt` scene seconds. A downbeat (a `beat` event whose number is a multiple of 4) ends a
      * bar; the cue is due when the gap's bars have passed since the last one (or the section's

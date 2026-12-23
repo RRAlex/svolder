@@ -158,6 +158,147 @@ async fn assets_are_served_with_an_etag_and_revalidated() {
     }
 }
 
+/// A packed asset goes out as its gzip to a client that accepts gzip and as the file itself to
+/// one that does not (or refuses it with `q=0`); the bytes agree once unpacked, each variant has
+/// its own strong ETag (stable across calls) that a 304 honours only for that variant, and every
+/// answer, a 304 too, says `Vary`.
+#[tokio::test]
+async fn an_asset_is_sent_gzipped_to_a_client_that_takes_gzip_and_plain_otherwise() {
+    use std::io::Read;
+    let web = web(open(), Arc::new(Unavailable));
+    let path = "/assets/themes/voidgarden/vendor/three.core.js";
+    let ask = |encoding: Option<&str>| {
+        let mut request = get(path);
+        if let Some(encoding) = encoding {
+            request
+                .headers_mut()
+                .insert("accept-encoding", encoding.parse().unwrap());
+        }
+        request
+    };
+    let plain = call(&web, ask(None)).await;
+    assert_eq!(plain.status, Code::OK);
+    assert_eq!(plain.header("content-encoding"), None);
+    assert_eq!(plain.header("vary"), Some("Accept-Encoding"));
+    let gzip = call(&web, ask(Some("br, gzip;q=0.8"))).await;
+    assert_eq!(gzip.header("content-encoding"), Some("gzip"));
+    assert_eq!(gzip.header("vary"), Some("Accept-Encoding"));
+    assert!(gzip.raw.len() * 2 < plain.raw.len(), "it is smaller");
+    let mut unpacked = Vec::new();
+    flate2::read::GzDecoder::new(&gzip.raw[..])
+        .read_to_end(&mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, plain.raw, "the same bytes once unpacked");
+    assert_eq!(plain.header("content-type"), gzip.header("content-type"));
+    let etag = plain.header("etag").expect("an ETag");
+    let gz_etag = gzip.header("etag").expect("an ETag");
+    assert_ne!(gz_etag, etag, "two byte representations, two tags");
+    assert!(gz_etag.ends_with("-gz\""), "{gz_etag}");
+    assert_eq!(gz_etag, format!("{}-gz\"", etag.trim_end_matches('"')));
+    assert_eq!(call(&web, ask(None)).await.header("etag"), Some(etag));
+    assert_eq!(
+        call(&web, ask(Some("gzip"))).await.header("etag"),
+        Some(gz_etag)
+    );
+    for refused in ["identity", "gzip;q=0", "deflate"] {
+        let reply = call(&web, ask(Some(refused))).await;
+        assert_eq!(reply.header("content-encoding"), None, "{refused}");
+        assert_eq!(reply.raw, plain.raw, "{refused}");
+    }
+    assert_eq!(
+        call(&web, ask(Some("*"))).await.header("content-encoding"),
+        Some("gzip")
+    );
+    let revalidate = |encoding: Option<&str>, tags: &str| {
+        let mut request = ask(encoding);
+        request
+            .headers_mut()
+            .insert("if-none-match", tags.parse().unwrap());
+        request
+    };
+    for (encoding, tag, other) in [(Some("gzip"), gz_etag, etag), (None, etag, gz_etag)] {
+        let again = call(&web, revalidate(encoding, tag)).await;
+        assert_eq!(again.status, Code::NOT_MODIFIED, "{tag}");
+        assert_eq!(again.header("vary"), Some("Accept-Encoding"));
+        assert_eq!(again.header("etag"), Some(tag));
+        assert!(again.raw.is_empty());
+        let weak = call(&web, revalidate(encoding, &format!("W/{tag}"))).await;
+        assert_eq!(weak.status, Code::NOT_MODIFIED, "W/{tag}");
+        let star = call(&web, revalidate(encoding, "*")).await;
+        assert_eq!(star.status, Code::NOT_MODIFIED, "*");
+        let wrong = call(&web, revalidate(encoding, other)).await;
+        assert_eq!(wrong.status, Code::OK, "the other variant's tag {other}");
+    }
+}
+
+/// A HEAD request gets the headers of the variant a GET would, with that variant's length and
+/// no body.
+#[tokio::test]
+async fn a_head_request_for_an_asset_has_the_variant_headers_and_no_body() {
+    let web = web(open(), Arc::new(Unavailable));
+    let path = "/assets/themes/voidgarden/vendor/three.core.js";
+    let request = |method: &str, encoding: Option<&str>| {
+        let mut request = get(path);
+        *request.method_mut() = method.parse().unwrap();
+        if let Some(encoding) = encoding {
+            request
+                .headers_mut()
+                .insert("accept-encoding", encoding.parse().unwrap());
+        }
+        request
+    };
+    let mut lengths = Vec::new();
+    for encoding in [None, Some("gzip")] {
+        let got = call(&web, request("GET", encoding)).await;
+        let head = call(&web, request("HEAD", encoding)).await;
+        assert_eq!(head.status, Code::OK, "{encoding:?}");
+        assert_eq!(
+            head.header("content-encoding"),
+            encoding.map(|_| "gzip"),
+            "{encoding:?}"
+        );
+        assert_eq!(head.header("etag"), got.header("etag"), "{encoding:?}");
+        assert_eq!(head.header("vary"), Some("Accept-Encoding"));
+        assert_eq!(
+            head.header("content-length"),
+            Some(got.raw.len().to_string().as_str()),
+            "{encoding:?}"
+        );
+        assert!(head.raw.is_empty(), "{encoding:?}");
+        lengths.push(got.raw.len());
+    }
+    assert!(lengths[1] * 2 < lengths[0], "the lengths are per variant");
+}
+
+/// `Accept-Encoding` takes gzip when gzip is listed without `q=0`, or `*` is and gzip is not.
+#[test]
+fn accept_encoding_is_read_by_the_rules_of_the_header() {
+    use super::accepts_gzip;
+    let table: &[(&str, bool)] = &[
+        ("gzip", true),
+        ("GZIP", true),
+        (" gzip ; q=0 ", false),
+        ("gzip;Q=0", false),
+        ("gzip;q=0.5", true),
+        ("*", true),
+        ("*;q=0", false),
+        ("gzip;q=0, *", false),
+        ("gzip, *;q=0", true),
+        ("*;q=0, gzip", true),
+        ("br, gzip;q=0.8", true),
+        ("identity", false),
+        ("deflate", false),
+        ("Q=0", false),
+        ("", false),
+    ];
+    for (value, expected) in table {
+        let mut headers = hyper::HeaderMap::new();
+        headers.insert("accept-encoding", value.parse().unwrap());
+        assert_eq!(accepts_gzip(&headers), *expected, "{value:?}");
+    }
+    assert!(!accepts_gzip(&hyper::HeaderMap::new()), "no header");
+}
+
 /// With no sign-in asked for, every visitor is signed in: the page's frame, and a session that
 /// says so. With a token asked for and none shown, the sign-in page, naming the Host asked for
 /// in escaped text.

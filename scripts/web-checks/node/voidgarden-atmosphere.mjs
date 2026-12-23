@@ -9,12 +9,12 @@
 // sessions of an hour from `ATMO_FROM` (default 0): the proof run is `ATMO_SEEDS=250 ATMO_FROM=<n>` in shards.
 import assert from 'node:assert/strict';
 import {
-  ATMOS, CARRY, FITS, ROLL_CHANCE, energyBand, pickAtmo, rollIn, rollPick,
+  ATMOS, CARRY, FITS, RAIN_MAX, RAIN_MIN, ROLL_CHANCE, energyBand, rainAmount, pickAtmo, rollIn, rollPick,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js';
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
 import { BOLT, SEGMENTS, boltDue, flashAt, strikeFork } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/storm.js';
 import { LIGHTS } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/noir.js';
-import { ASH, gradeAsh } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ash.js'; // 0.44.0 2.2 hook
+import { ASH, LIGHT_SHARE, gradeAsh, pickAshLook } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/ash.js'; // 0.44.0 2.2 hook; 0.46.0 2.16 hook
 import { SAND, gradeSand } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/sandstorm.js'; // 0.44.0 2.2 hook
 import { SNOW, gradeSnow } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/snow.js'; // 0.44.0 2.2 hook
 import { luma, tintTo } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/drift.js'; // 0.44.0 2.2 hook
@@ -22,6 +22,7 @@ import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
   IDENTITY, WORLD_KINDS, createWorldRuntime, moduleOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
+import { worldOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
 import { songOf } from './fixtures/vj-songs.mjs';
@@ -293,6 +294,20 @@ ok('the_first_visit_of_a_page_builds_with_the_budgets_wfx_the_layer_was_made_wit
     assert.equal(ctx.atmo.wfx, wfx, 'the record starts with it');
     layer.build(5);
     assert.equal(fk.instances.at(-1).ctxAtmo.wfx, wfx, 'the first build sees it, before any update');
+  }
+});
+
+ok('a_still_builds_with_its_own_wfx_whatever_the_last_live_update_read', () => {
+  for (const [live, still] of [[false, true], [true, false]]) {
+    const ctx = fakeCtx();
+    const fk = fakeKinds();
+    const layer = atmosphereLayer(ctx, { kinds: fk.kinds, asked: 'storm' });
+    layer.build(5);
+    layer.update(FRAME({ budget: { wfx: live } }));
+    layer.setWfx(still);
+    layer.build(7, true);
+    assert.equal(fk.instances.at(-1).ctxAtmo.wfx, still, 'the still\'s build sees the still\'s word, not the live update\'s');
+    assert.equal(ctx.atmo.wfx, still);
   }
 });
 
@@ -628,7 +643,7 @@ ok('storm_lightning_needs_a_loud_hit_motion_above_still_and_a_second_between_bol
   assert.ok(last <= 1);
 });
 
-await okLater('storm_made_ahead_hands_every_free_back_and_a_live_storm_frees_at_once', async () => {
+await okLater('storm_made_ahead_hands_every_free_back_a_live_storm_frees_at_once_and_a_held_time_shows_no_bolt', async () => {
   const WEBDIR = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
   const T = await import(new URL('../../../bins/svolderd/web/themes/voidgarden/vendor/three.webgpu.js', import.meta.url).href);
   const S = await import(new URL('../../../bins/svolderd/web/themes/voidgarden/vendor/three.tsl.js', import.meta.url).href);
@@ -663,6 +678,31 @@ await okLater('storm_made_ahead_hands_every_free_back_and_a_live_storm_frees_at_
   assert.equal(ahead.scratch.root.children.length, 0, 'its objects are out of the group');
   const live = run(null);
   assert.ok(live.count >= live.meshes.length * 3, 'a live storm frees geometry, material and render object at once');
+
+  // a bolt while time is held (a stutter's dt 0) is not on the screen, and falls away once time runs
+  const stage = Object.create(base);
+  stage.atmo = base.atmo.scratch();
+  const storm = createStorm();
+  storm.build(stage, 3.3);
+  const shown = () => stage.atmo.root.children.filter((o) => o.visible).length;
+  const step = (dt, events = []) => storm.update(stage, {
+    dt, events, vj: { level: 1 }, u: { light: 1, loud: 0.8 }, cam: {
+      x: 0, y: 15, z: 0, lookX: 0, lookY: 9, lookZ: -34,
+    },
+  }, 1);
+  step(1 / 30);
+  const dark = shown();
+  step(1 / 30, [{ type: 'kick', amp: 1 }]);
+  assert.ok(shown() > dark, 'a loud kick brings a bolt');
+  for (let i = 0; i < 60; i++) {
+    step(0);
+    assert.equal(shown(), dark, 'a held time shows no bolt');
+  }
+  step(1 / 30);
+  assert.ok(shown() > dark, 'the rest of the bolt follows');
+  for (let i = 0; i < 30; i++) step(1 / 30);
+  assert.equal(shown(), dark, 'and it ends');
+  storm.dispose(stage);
 });
 
 ok('a_fork_is_seeded_reaches_the_ground_and_fits_its_table', () => {
@@ -843,22 +883,26 @@ ok('the_grading_lifts_a_night_to_the_looks_floors_and_the_fog_has_unit_brightnes
   assert.ok(luma(night.horC.value) < 0.07, 'the test sky is a night');
   const snow = nightEnv();
   gradeSnow(snow, 1);
-  assert.ok(luma(snow.horC.value) >= 0.43 && luma(snow.midC.value) >= 0.37 && luma(snow.zenC.value) >= 0.3, 'snow: a pale haze at night');
-  assert.ok(luma(snow.ambC.value) >= 0.32 && luma(snow.grassC.value) >= 0.23, 'snow: the land is lit and pale');
+  assert.ok(luma(snow.horC.value) >= 0.12 && luma(snow.midC.value) >= 0.1 && luma(snow.zenC.value) >= 0.08, 'snow: a dim pale haze at night');
+  assert.ok(luma(snow.ambC.value) >= 0.09 && luma(snow.grassC.value) >= 0.065, 'snow: the land is lit and pale');
   for (const name of ['albT', 'grassC', 'ambC']) {
     const c = snow[name].value;
     assert.ok(c.b / c.r < 1.12, `snow: ${name} is near neutral (blue over red ${(c.b / c.r).toFixed(2)}): the land reads white, not blue`);
   }
   const ash = nightEnv();
   gradeAsh(ash, 1);
-  assert.ok(luma(ash.horC.value) >= 0.27 && luma(ash.horC.value) < luma(snow.horC.value) * 0.8, 'ash: a mid grey, darker than snow');
-  assert.ok(luma(ash.grassC.value) >= 0.13 && sat(ash.grassC.value) < 0.06, 'ash: the land grey');
+  assert.ok(luma(ash.horC.value) >= 0.095 && luma(ash.horC.value) < luma(snow.horC.value) * 0.85, 'ash: a mid grey, a real step darker than snow');
+  assert.ok(luma(ash.grassC.value) >= 0.05 && sat(ash.grassC.value) < 0.06, 'ash: the land grey');
   assert.equal(ash.exposure.value, 1, 'ash: the light is not cut');
+  const light = nightEnv();
+  gradeAsh(light, 1, 'light');
+  assert.ok(luma(light.horC.value) >= 0.25 && luma(light.horC.value) > luma(ash.horC.value) * 2, 'ash light: the milky grey, well over the dim look');
+  assert.ok(luma(light.grassC.value) >= 0.12 && sat(light.grassC.value) < 0.08, 'ash light: the land pale and grey');
   const sand = nightEnv();
   gradeSand(sand, 1);
   const h = sand.horC.value;
-  assert.ok(luma(h) >= 0.42 && h.r > h.g * 1.5 && h.g > h.b * 1.8, `sandstorm: a warm orange horizon at night (${h.r.toFixed(2)}, ${h.g.toFixed(2)}, ${h.b.toFixed(2)})`);
-  assert.ok(sand.grassC.value.r > sand.grassC.value.b * 1.8 && luma(sand.ambC.value) >= 0.27, 'sandstorm: the land is lit and sand');
+  assert.ok(luma(h) >= 0.13 && h.r > h.g * 1.5 && h.g > h.b * 1.8, `sandstorm: a warm orange horizon at night (${h.r.toFixed(2)}, ${h.g.toFixed(2)}, ${h.b.toFixed(2)})`);
+  assert.ok(sand.grassC.value.r > sand.grassC.value.b * 1.8 && luma(sand.ambC.value) >= 0.07, 'sandstorm: the land is lit and sand');
   for (const [name, env] of [['snow', snow], ['ash', ash], ['sandstorm', sand]]) {
     assert.ok(Math.abs(luma(env.fogT.value) - 1) < 0.02, `${name}: the fog's tint has unit brightness (${luma(env.fogT.value).toFixed(3)})`);
   }
@@ -890,22 +934,22 @@ ok('tint_to_keeps_the_brightness_and_moves_the_hue_by_the_amount', () => {
   assert.ok(luma(dim) > 0.1 && luma(dim) < 0.2, 'the floor is scaled by the amount, and so is the step toward it');
 });
 
-ok('snow_whitens_the_land_into_a_cold_pale_haze_and_thickens_the_fog_by_the_roll_in', () => {
+ok('snow_whitens_the_land_into_a_pale_haze_and_thickens_the_fog_by_the_roll_in', () => {
   const env = dayEnv();
   const base = value(env);
   gradeSnow(env, 0);
   assert.deepEqual(value(env), { ...base, cloud: 0.1, stars: 0.4 }, 'k 0: nothing changes');
   gradeSnow(env, 1);
-  assert.ok(env.albT.value.r > base.albT.r * 3, `the albedo is scaled up (${env.albT.value.r.toFixed(2)})`);
+  assert.ok(env.albT.value.r > base.albT.r * 1.5, `the albedo is scaled up (${env.albT.value.r.toFixed(2)})`);
   assert.ok(sat(env.grassC.value) < sat(base.grassC) * 0.3 && luma(env.grassC.value) > luma(base.grassC), 'the grass is pale and cold');
-  assert.ok(env.horC.value.b > env.horC.value.r && sat(env.horC.value) < sat(base.horC), 'a pale cold haze at the horizon');
+  assert.ok(sat(env.horC.value) < sat(base.horC), 'a pale, near-neutral haze at the horizon');
   assert.ok(env.fogD.value > base.fogD * 3, 'thick fog');
   assert.ok(env.stars.value < 0.01 && env.cloud.value >= 0.3 && env.sunI.value > 0.7, 'no stars, a thin overcast, the sun kept as a pale disc');
   assert.ok(env.glowI.value > 1.4, 'with a wide glow');
   const half = dayEnv();
   gradeSnow(half, 0.5);
-  assert.ok(half.albT.value.r > base.albT.r * 1.5 && half.albT.value.r < env.albT.value.r, 'a roll-in is halfway');
-  assert.ok(SNOW.albedo > 2 && SNOW.rows.every((row) => dayEnv()[row[0]]), 'the rows name the sky\'s colours');
+  assert.ok(half.albT.value.r > base.albT.r * 1.2 && half.albT.value.r < env.albT.value.r, 'a roll-in is halfway');
+  assert.ok(SNOW.albedo > 0.5 && SNOW.rows.every((row) => dayEnv()[row[0]]), 'the rows name the sky\'s colours');
 });
 
 ok('ash_greys_the_land_warm_and_dims_the_sun', () => {
@@ -919,7 +963,27 @@ ok('ash_greys_the_land_warm_and_dims_the_sun', () => {
   assert.ok(env.sunI.value < 0.6 && env.exposure.value >= 1, 'a dull sun, the light not cut');
   assert.ok(env.fogD.value > base.fogD * 2 && env.cloud.value >= 0.5, 'a fog and an overcast');
   assert.ok(sat(env.wsC.value) < sat(base.wsC), 'the water greyed too');
-  assert.ok(ASH.rows.every((row) => dayEnv()[row[0]]));
+  assert.ok(ASH.looks.dim.rows.every((row) => dayEnv()[row[0]]));
+});
+
+ok('ash_picks_its_look_from_the_seed_half_and_half', () => {
+  assert.equal(LIGHT_SHARE, 0.5);
+  assert.deepEqual(Object.keys(ASH.looks).sort(), ['dim', 'light']);
+  assert.equal(ASH.looks.light.albedo, 3);
+  assert.equal(ASH.looks.dim.albedo, 0.8);
+  let light = 0;
+  for (let seed = 0; seed < 200; seed++) {
+    const look = pickAshLook(seed);
+    assert.ok(look === 'light' || look === 'dim');
+    assert.equal(pickAshLook(seed), look, `seed ${seed} always gets the same look`);
+    if (look === 'light') light++;
+  }
+  console.log(`  ash light share over 200 seeds: ${light / 200}`);
+  assert.ok(light >= 80 && light <= 120, `the share of light is near half (${light} of 200)`);
+  assert.equal(debugOf('?vg-debug=ash:light').ash, 'light');
+  assert.equal(debugOf('?vg-debug=ash:dim').ash, 'dim');
+  assert.equal(debugOf('?vg-debug=ash:dim').unknown.length, 0);
+  assert.deepEqual(debugOf('?vg-debug=ash:grey').unknown, ['ash:grey']);
 });
 
 ok('sandstorm_turns_the_light_orange_and_cuts_the_sight', () => {
@@ -1214,6 +1278,39 @@ await okLater('the_sandstorm_shimmers_the_picture_through_a_hook_that_exists_onl
   assert.equal(on.scratch.post(colour, S.float(0), null), colour, 'no picture: the colour unchanged');
   on.module.dispose(on.stage);
   assert.equal(on.scratch.post, identity, 'disposed: the pass is gone');
+});
+
+ok('rain_shows_in_about_one_world_in_seven_shown_and_its_density_rises_with_loudness_and_fades_with_the_roll_in', () => {
+  const rain = (name) => name === 'storm' || name === 'neonrain';
+  // per world SHOWN: the kinds in worldOf's own mix; a kind that never rains counts as dry
+  let seen = 0;
+  let total = 0;
+  for (let seed = 1; seed <= 500; seed++) {
+    for (let index = 0; index < 6; index++) { // the first six of each set
+      const world = worldOf(seed, index).kind;
+      for (const energy of [0.2, 0.5, 0.8]) {
+        let name = pickAtmo(seed, 0, world, energy);
+        if (!name && rollIn(seed, 1)) name = rollPick(seed, 1, world, energy);
+        total++;
+        if (rain(name)) seen++;
+      }
+    }
+  }
+  const share = seen / total;
+  console.log(`  rain over ${total} worlds shown (worldOf's mix, dry kinds counted): ${share.toFixed(3)}`);
+  assert.ok(share >= 0.11 && share <= 0.17, `rain shows in ${share.toFixed(3)} of the worlds shown (about 1 in 7)`);
+  let last = -1;
+  for (let loud = 0; loud <= 1.0001; loud += 0.05) {
+    const a = rainAmount(1, loud);
+    assert.ok(a >= last, `density rises with loudness (${loud})`);
+    assert.ok(a >= RAIN_MIN - 1e-9 && a <= RAIN_MAX + 1e-9, `density ${a} stays in its band`);
+    last = a;
+  }
+  assert.ok(rainAmount(1, 1) > rainAmount(1, 0) * 3, 'loud rain is much denser than quiet rain');
+  assert.equal(rainAmount(0, 1), 0, 'faded out: no rain');
+  assert.ok(rainAmount(0.5, 0.5) < rainAmount(1, 0.5) && rainAmount(0.5, 0.5) > 0, 'it fades in and out with the roll-in');
+  assert.equal(rainAmount(1, -3), RAIN_MIN);
+  assert.equal(rainAmount(1, 9), RAIN_MAX);
 });
 
 console.log(`${n} ok`);

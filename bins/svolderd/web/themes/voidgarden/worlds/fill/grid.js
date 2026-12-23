@@ -24,6 +24,7 @@
 
 import { registerFill } from '../fill.js';
 import { frameLevel } from '../../layers/marks.js';
+import { wrapWidth } from '../../tsl/atmo/edge.js'; // 0.46.0 2.4 hook
 import { GRID_SURFACES, gridLines, wireMaterial } from '../../tsl/grid.js';
 import { colourUniform } from '../../tsl/code-text.js';
 
@@ -159,7 +160,8 @@ const pyramids = {
     const size = S.select(left, S.float(PYRAMID_L.s), S.float(PYRAMID_R.s));
     const d = S.vec2(local.x, local.z).sub(centre);
     const bands = gridLines(S, local.y.div(size).div(8), S.float(0.05));
-    const edges = gridLines(S, S.atan(d.y, d.x).div(TAU).mul(4).add(0.5), S.float(0.03));
+    const turn = S.atan(d.y, d.x).div(TAU).mul(4); // 0.46.0 2.4 hook
+    const edges = gridLines(S, turn.add(0.5), S.float(0.03), wrapWidth(S, turn, 4)); // 0.46.0 2.4 hook
     return S.max(bands.mul(0.7), edges.mul(0.9)).mul(S.smoothstep(-2, 6, local.y.div(size)));
   }),
   weight: 1,
@@ -178,7 +180,8 @@ const arch = {
     const radial = S.length(local.xy);
     const t = radial.sub(0.93).div(0.07);
     const rim = S.max(S.float(1).sub(S.smoothstep(0, 0.2, t)), S.smoothstep(0.8, 1, t));
-    const rungs = gridLines(S, S.atan(local.y, local.x).div(Math.PI).mul(18), S.float(0.08)).mul(0.8);
+    const turn = S.atan(local.y, local.x).div(Math.PI).mul(18); // 0.46.0 2.4 hook
+    const rungs = gridLines(S, turn, S.float(0.08), wrapWidth(S, turn, 36)).mul(0.8); // 0.46.0 2.4 hook
     return S.max(rim, rungs);
   }),
   weight: 1,

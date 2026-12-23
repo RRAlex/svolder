@@ -13,7 +13,7 @@
 //   HITS       the full-page hits: white, black, plug, negative, strobe, tear, freeze, and the effects' blinders,
 //              strobe-run, ring-burst, sweep, camflash, crash, roll (a hit with no body draws nothing and holds
 //              its slot: the pick, the budget's cost and the memory are the real ones)
-//   WARPS      the transitions between worlds: streaks, portal, fold, flash, drift
+//   WARPS      the transitions between worlds: streaks, portal, fold, flash, drift, dip
 //   JERKY      the kinds Calm never picks; HEAVY the frame moments the `vjfx` rung sheds
 //   RARE       the rare specials by category (`moment`, `warp`, `hit`, `object`)
 //   EVENTS     the event types the conductor pushes into a step's `events`
@@ -49,7 +49,7 @@ export const HITS = Object.freeze([
  * nothing. A body removes its own line. */
 export const NO_BODY_MOMENTS = Object.freeze([
 ]);
-export const WARPS = Object.freeze(['streaks', 'portal', 'fold', 'flash', 'drift']);
+export const WARPS = Object.freeze(['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']); // 0.46.0 2.6 hook (dip: fade through black)
 export const JERKY = Object.freeze(['stutter', 'strobe', 'freeze', 'tear', 'shatter', 'strobe-run', 'roll']);
 export const HEAVY = Object.freeze(['shatter', 'screens', 'planet', 'wire']);
 export const RARE = Object.freeze({

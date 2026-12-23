@@ -1,15 +1,17 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The surprise budget: two buckets that refill with the music's density. One is spent by a crazy moment (1)
-// and a hit (0.5), the other, the warps' own, by a world change (1), so a moment a minute never starves the
-// big changes. Pure: no DOM, no clock; `sdt` is the step's seconds.
+// The surprise budget: a bucket that refills with the music's density, spent by a crazy moment (1) and a hit (0.5). A world
+// change comes from the scene clock (vj/scenes.js) and spends no token, but it is the "something between" two crazy moments
+// (`lastWasMoment`). The warps' own bucket is kept for the harnesses that read it. Pure: no DOM, no clock; `sdt` is the
+// step's seconds.
 //
 //   TUNING                     every number a look run may change, in one table (the conductor and the
 //                              memory read it live; `make voidgarden-vj-sim` prints it)
 //   densityOf(values, groove)  how dense the music is now, 0 to 1 (energy, flux, the kick's weight)
 //   createSurprise({ seed })   `tokens` (now), `density` (smoothed), `step(sdt, { values, groove, level })`
 //                              (refills), `can(cost, kind)` -> whether `cost` may be spent now (a
-//                              `'warp'` from the warps' bucket, the others from the first), `spend(kind, cost)`,
+//                              `'warp'` from the warps' bucket, the others from the first), `spend(kind, cost)` (a world
+//                              change spends a warp of 0: it only ends the run of crazy moments),
 //                              `warpTokens`, `lastWasMoment` (the last surprise was a crazy moment), `reset()`
 
 /** The tuning table. Tokens: the bucket's `cap` and `start`, the refill a minute `refillBase + refillGain
@@ -18,8 +20,7 @@
  * moment and the next, and `momentMeanS` the mean of the seeded extra wait after it (over 0.5 + density: about a
  * moment a minute at a normal density, fewer in a calm track); `momentWaitS` how long a due moment waits for a
  * warp, hit, journey or drift to come between it and the last moment (never two crazy moments in a row, bounded so
- * the rate holds). Off a drop a groove's downbeat brings a world change once `warpGapS` and a seeded extra of mean
- * `warpMeanS` (over 0.5 + density) have passed and the warps' bucket pays. Chances: `swapBase + swapGain x density` a downbeat in a groove, `breakSwapScale`
+ * the rate holds). Nothing draws on the warps' own bucket now (`TUNING.warp` feeds only vj.mjs's harness). Chances: `swapBase + swapGain x density` a downbeat in a groove, `breakSwapScale`
  * of it in a break, `swapGapBars` the least bars between two swaps, `dropHit` and `sectionHit` the
  * chance of a hit at a drop and at another section change, `dropSnap` the chance a drift ends by a
  * snap, `titleChance` a track's chance of a title (one draw from its seed). Rare specials: `rareAfterMs` since the
@@ -38,11 +39,9 @@ export const TUNING = {
   warp: {
     cap: 2, start: 1.5, refillBase: 0.1, refillGain: 0.5,
   },
-  momentGapS: 20,
+  momentGapS: 33, // 0.46.0 2.6 hook: was 20; a world change every 16-32 bars is now "something between" two moments, so the gap holds the moments at the base's 52 an hour
   momentMeanS: 12,
   momentWaitS: 25,
-  warpGapS: 45,
-  warpMeanS: 75,
   swapBase: 0.04,
   swapGain: 0.12,
   breakSwapScale: 0.35,

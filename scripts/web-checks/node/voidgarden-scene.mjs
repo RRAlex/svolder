@@ -243,8 +243,8 @@ await ok('each_draw_samples_the_budget_and_a_forced_draw_time_steps_it_down_then
   wired.driver.forceDrawMs(2);
   for (let i = 0; i < 60; i++) frames();
   // the VJ's rungs come back on draws in which their features drew (budget.js): none ran here, so the last of
-  // them (the second lens) waits on its trial
-  assert.equal(wired.driver.perf().step, 5, 'and back up to the VJ\'s rungs, whose trial waits for their features');
+  // them (the second lens) waits on its trial (the SMAA rung ahead of them is shed for good on this tier)
+  assert.equal(wired.driver.perf().step, 6, 'and back up to the VJ\'s rungs, whose trial waits for their features');
   assert.equal(wired.driver.perf().grit, true);
 });
 
@@ -287,11 +287,11 @@ await ok('the_budget_times_the_render_alone_not_the_feed_step_nor_the_step_liste
   };
   frames(60 * 12);
   assert.equal(wired.driver.perf().ms, 0, 'a listener that takes 20 ms a step is not the draw');
-  assert.equal(wired.driver.perf().step, 0, 'the budget did not move');
+  assert.equal(wired.driver.perf().step, 1, 'the budget did not move (it starts under the SMAA rung: this tier has none)');
   f.cost.ms = 20;
   frames(60 * 3);
   assert.equal(wired.driver.perf().ms, 20, 'a render that takes 20 ms is');
-  assert.ok(wired.driver.perf().step >= 2, `and it steps the budget down (${wired.driver.perf().step})`);
+  assert.ok(wired.driver.perf().step >= 3, `and it steps the budget down (${wired.driver.perf().step})`);
 });
 
 await ok('the_gpu_timers_reading_is_the_budgets_and_a_scale_change_refits_the_layers', async () => {
@@ -320,9 +320,9 @@ await ok('the_gpu_timers_reading_is_the_budgets_and_a_scale_change_refits_the_la
   wired.driver.hold(wired.driver.perf().rungs, 30);
   assert.ok(f.log.refits > refits, 'the frame\'s scale changed (its last resort): the layers take the new size');
   assert.equal(wired.driver.hold(0, 60), true);
-  assert.equal(wired.driver.perf().step, 0, 'a held step');
+  assert.equal(wired.driver.perf().step, 1, 'a held step (the top of this tier: no SMAA rung)');
   frames(60 * 4);
-  assert.equal(wired.driver.perf().step, 0, 'stays held');
+  assert.equal(wired.driver.perf().step, 1, 'stays held');
   reading = null;
   f.gpu.timer.read = () => null;
   frames(2);
@@ -400,7 +400,7 @@ await ok('a_gpu_reading_that_stopped_coming_expires_and_a_held_step_is_not_kept'
 
 await ok('the_kept_tier_applies_for_the_same_gpu_and_size_class_and_not_for_another', async () => {
   const tierFor = (device) => ({ v: BUDGET.version, key: `webgl2|${device}|35`, step: 6, fps: 30 });
-  for (const [device, want] of [['amd', 6], ['nvidia', 0]]) {
+  for (const [device, want] of [['amd', 6], ['nvidia', 1]]) {
     const f = fakes();
     f.gpu.caps = { tier: 'webgl2', timestamps: false, device: 'amd' };
     const r = rig(() => PAGES.base, { prefs: { tier: tierFor(device) } });
@@ -692,7 +692,7 @@ await ok('the_detail_pref_reaches_the_budget_at_the_start_and_at_run_time', asyn
   r.seen.loop.pace();
   r.draw(0.1, 2);
   assert.equal(wired.driver.perf().detail, 'high', 'read again at run time');
-  assert.equal(wired.driver.perf().step, 0);
+  assert.equal(wired.driver.perf().step, 1, 'High is the top of this tier (no SMAA rung)');
   assert.equal(r.prefs.tier, undefined, 'a pinned Detail is not kept as the held tier');
 });
 
@@ -1194,6 +1194,12 @@ await ok('the_tier_pick_keys_compares_and_decides', async () => {
   assert.equal(fastest({ webgpu: 20, webgl2: 41 }), 'webgl2');
   assert.equal(fastest({ webgpu: 38.6, webgl2: 40.1 }), 'webgpu', 'within the tie WebGPU stays');
   assert.equal(fastest({ webgpu: 60, webgl2: 30 }), 'webgpu');
+  // a near tie keeps WebGPU: WebGL2 must be more than a tenth faster
+  assert.equal(PROBE.tie, 0.10);
+  assert.equal(fastest({ webgpu: 57, webgl2: 60 }), 'webgpu', '60 vs 57');
+  assert.equal(fastest({ webgpu: 55, webgl2: 60 }), 'webgpu', '60 vs 55');
+  assert.equal(fastest({ webgpu: 57, webgl2: 66 }), 'webgl2', '66 vs 57');
+  assert.equal(keptPick({ v: 2, picks: [{ key, tier: 'webgl2' }] }, key), null, 'a pick of the old rule is measured again');
   assert.equal(fastest({ webgpu: null, webgl2: 30 }), 'webgl2');
   assert.equal(fastest({ webgpu: 30, webgl2: null }), 'webgpu');
   assert.equal(fastest({}), null);
@@ -1425,6 +1431,15 @@ await ok('a_forced_word_keeps_its_vj_rung_on_whatever_the_ladder_has_shed', () =
   assert.equal(budgetView(b, {}, words('?vg-debug=moment:drift')).drift, 1, 'and the drift moment');
   assert.equal(words('?vg-debug=vj:off,moment:shatter'), null, 'vj:off forces nothing');
   assert.equal(b.vjfx, false, 'the budget itself is untouched');
+});
+
+await ok('a_still_resets_the_atmosphere_wear_before_its_layers_are_built', async () => {
+  const src = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/scene-wire.js', import.meta.url), 'utf8');
+  const still = src.slice(src.indexOf('async function frameFor'), src.indexOf('return {\n    loop,'));
+  const wear = still.search(/\.setWfx\(\(onCanvas \? budget : createBudget\(\)\)\.wfx !== false\)/);
+  assert.ok(wear > 0, 'frameFor gives the atmosphere layer the still\'s own budget\'s wfx');
+  assert.ok(wear < still.indexOf('layers.build('), 'and before the layers are built');
+  assert.ok(wear > still.indexOf('stillPalette'), 'after the still\'s palette');
 });
 
 console.log(`voidgarden-scene: ${n} ok`);

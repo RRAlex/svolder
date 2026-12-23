@@ -1,19 +1,20 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // The worlds of Void Garden: the ground and seven others (sky, space, underwater, tunnel, grid, mirror, data),
-// each a module (worlds/<kind>.js) the scene shows one at a time. A track's set is six worlds, each a seed; the
-// kind of each is a pure function of the set and the index. Pure: no DOM, no clock, seeded hashes only (the
+// each a module (worlds/<kind>.js) the scene shows one at a time. A track's set is a run of worlds without end, each a
+// seed; the kind of each is a pure function of the set and the index. Pure: no DOM, no clock, seeded hashes only (the
 // runtime touches the layers' context it is handed, nothing else).
 //
-//   WORLD_KINDS, WORLD_SET     the kinds in order; the worlds in a set (the director walks them)
+//   WORLD_KINDS                the kinds in order
 //   JOURNEY_KINDS              the continuous moves between two worlds, in order
 //   MODULES, moduleOf(kind)    the modules by kind, one shared instance each, for what is fixed about a world
 //                              (`name`, `off`, `journey`); an unknown kind is the ground
-//   createModules()            -> a fresh module of each kind: the runtime of a mount owns these, so no state is
-//                              shared between two mounts
-//   worldOf(seed, index, salt) -> { kind, seed }: world `index` (mod `WORLD_SET`) of the set a track `seed` (and a
-//                              new set's `salt`, 0 for the first) makes; the first world of a set is the ground,
-//                              the rest one in two ground (about 7 in 12 over a set)
+//   createModules()            -> a fresh module of each kind: the runtime of a mount owns these. Some state
+//                              lives at page level (the cave mouth's MOUTH, the fill's form uniform); of it, creating
+//                              a runtime resets only tunnel-sponge.js's governor, budget read, visit flag and upcoming record
+//   worldOf(seed, index, salt) -> { kind, seed }: world `index` (0, 1, 2...) of the set a track `seed` (and a
+//                              new set's `salt`, 0 for the first) makes; world 0 is the ground, every later one
+//                              ground about one time in two
 //   kindWeights(part, energy)  -> `{ [kind]: weight }`: how much the music leans to each kind; the ground is 1,
 //                              calm favours the sky and the sea, a dense drop the tunnel and space
 //   journeyBetween(from, to, wet = true)  -> `{ kind, reverse }` when one world has a journey into the other (a
@@ -51,7 +52,7 @@
 // `ctx.world` is `{ kind, off, vertex, colour, post, fillWire }`: the kind on show, the layer names it hides, the hooks
 // and the fill's wiring a world sets in `build` (worlds/fill-kit.js; null: none).
 
-import { hashStr } from '../rng.js';
+import { hashStr, mulberry } from '../rng.js';
 import { LINGER_FRAMES, createFillKit } from './fill-kit.js'; // 0.44.0 4.1 hook, 0.44.0 4.1b hook (the kit's warm waits for the same frames)
 import { createData } from './data.js';
 import { createGrid } from './grid.js';
@@ -59,6 +60,7 @@ import { createMirror } from './mirror.js';
 import { createSky } from './sky.js';
 import { createSpace } from './space.js';
 import { createTunnel } from './tunnel.js';
+import { resetPage } from './tunnel-sponge.js';
 import { createUnderwater } from './underwater.js';
 
 export const WORLD_KINDS = Object.freeze(['ground', 'sky', 'space', 'underwater', 'tunnel', 'grid', 'mirror', 'data']);
@@ -66,11 +68,11 @@ export const JOURNEY_KINDS = Object.freeze([
   'climb', 'climb-further', 'dive', 'approach', 'dissolve', 'flip', 'glyph-rise',
 ]);
 
-/** The worlds in a track's set. */
-export const WORLD_SET = 6;
-
-/** The chance that a world after a set's first is the ground. */
+/** The chance that a world after a set's first is the ground, in the first six and past them. A scene is short, so a
+ * track soon walks past its first six, where no world is the ground by rule: a little more ground there keeps the
+ * ground's share of the time between 0.20 and 0.30. */
 const GROUND_SHARE = 0.5;
+const LATER_GROUND_SHARE = 0.52;
 
 const ABSTRACT = WORLD_KINDS.filter((k) => k !== 'ground');
 
@@ -106,13 +108,20 @@ export const moduleOf = (kind) => (Object.hasOwn(MODULES, kind) ? MODULES[kind] 
 
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
 
+/** The worlds drawn from the text's hash alone: a set's first six. */
+const HASHED = 6;
+
+/** A whole number under `of` for world `index`'s `text`. Past the first six the hash is scrambled: texts that differ
+ * in their last digit hash evenly spaced, which over a long set repeats kinds in runs. */
+const drawOf = (text, index, of) => (index < HASHED ? hashStr(text) % of : Math.floor(mulberry(hashStr(text))() * of));
+
 export function worldOf(seed, index, salt = 0) {
-  const k = ((index % WORLD_SET) + WORLD_SET) % WORLD_SET;
-  const own = salt === 0 && k === 0 ? seed : (hashStr(`${seed}\u0000${salt}\u0000${k}`) % 10000) / 100;
-  if (k === 0) return { kind: 'ground', seed: own };
-  const u = (hashStr(`kind:${seed}\u0000${salt}\u0000${k}`) % 100000) / 100000;
-  if (u < GROUND_SHARE) return { kind: 'ground', seed: own };
-  const at = Math.floor(((u - GROUND_SHARE) / (1 - GROUND_SHARE)) * ABSTRACT.length);
+  const own = salt === 0 && index === 0 ? seed : drawOf(`${seed}\u0000${salt}\u0000${index}`, index, 10000) / 100;
+  if (index === 0) return { kind: 'ground', seed: own };
+  const u = drawOf(`kind:${seed}\u0000${salt}\u0000${index}`, index, 100000) / 100000;
+  const share = index < HASHED ? GROUND_SHARE : LATER_GROUND_SHARE;
+  if (u < share) return { kind: 'ground', seed: own };
+  const at = Math.floor(((u - share) / (1 - share)) * ABSTRACT.length);
   return { kind: ABSTRACT[Math.min(at, ABSTRACT.length - 1)], seed: own };
 }
 
@@ -149,6 +158,7 @@ export const IDENTITY = (node) => node;
 const noRise = () => 0;
 
 export function createWorldRuntime(ctx, modules = createModules()) {
+  resetPage(); // the sponge's page-level state (governor hold, budget read, visit record) belongs to the mount's clock
   ctx.world = {
     kind: 'ground', off: modules.ground.off ?? [], vertex: IDENTITY, colour: IDENTITY, post: IDENTITY,
   };

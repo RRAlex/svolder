@@ -10,15 +10,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import {
-  CLASSIC, FLORA, FLORA_WORDS, KELP, KINDS, LAND_ROWS, floraRowOf,
+  CLASSIC, FLORA, FLORA_WORDS, KELP, KINDS, LAND_ROWS, SPIRE_COVERS, SPIRE_FORMS, SPIRE_WORDS, floraRowOf,
+  SPIRE_ARCH, SPIRE_LAND_COVER, spireOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora-kinds.js';
 import {
   WATER, WATER_WORDS, waterIndexOf, waterRowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
 import {
-  LATHE, SINK, floraLayer, lathe, ribbons, treesAround,
+  GRIDS, LATHE, SINK, SPIRE, floraLayer, lathe, ribbons, spireShape, treesAround,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora.js';
-import { createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
+import { ARCHETYPES, LANDS, createTerrain } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 
@@ -302,6 +303,283 @@ ok('the plants past the trees stay out of the first compile and are shown for a 
   ctx.plantsWarm(false);
   assert.ok(plants[0].visible, 'a plant planted meanwhile stays shown');
   assert.ok(plants.slice(1).every((m) => !m.visible) && !far[1].visible, 'the others are hidden again, as before the compile');
+});
+
+// ---------------------------------------------------------------- the rock spires
+const SPIRE_MAX = GRIDS.spire.n * GRIDS.spire.n;
+const spiresAt = (t, seed, ask = null, z = -600) => treesAround(t, seed, camAt(t, z), AHEAD, 1,
+  ['spire'], null, ask).spires;
+
+ok('a spire is a grid of 10 rings of 8 corners: a unit direction, a ring height and an id each', () => {
+  const { position, bark } = spireShape();
+  assert.equal(position.length, SPIRE.rings * SPIRE.around * 3);
+  assert.equal(bark.length, SPIRE.rings * SPIRE.around);
+  for (let i = 0; i < bark.length; i++) {
+    const [x, y, z] = position.slice(i * 3, i * 3 + 3);
+    assert.ok(Math.abs(Math.hypot(x, z) - 1) < 1e-9 && y >= 0 && y <= 1);
+    assert.equal(bark[i], i);
+  }
+});
+
+ok('every archetype and land type has spires; forms and covers are in range and the words list them', () => {
+  assert.deepEqual(SPIRE_FORMS, ['needles', 'slabs', 'columns']);
+  assert.deepEqual(SPIRE_COVERS, ['bare', 'moss', 'frost']);
+  assert.deepEqual(SPIRE_WORDS, [...SPIRE_FORMS, ...SPIRE_COVERS]);
+  const forms = new Set();
+  const covers = new Set();
+  for (const A of ARCHETYPES) {
+    for (const L of LANDS) for (const line of [10, 20]) {
+      const pick = spireOf({ name: A.name, landName: L.name }, line);
+      assert.ok(pick.form >= 0 && pick.form < 3 && pick.cover >= 0 && pick.cover < 3, A.name);
+      forms.add(pick.form);
+      covers.add(pick.cover);
+    }
+    assert.ok(spireOf({ name: A.name, landName: 'plain' }, 30).form >= 0, `${A.name} has a form`);
+  }
+  assert.equal(forms.size, 3);
+  assert.equal(covers.size, 3);
+});
+
+ok('the pick follows the landscape: needles cold, slabs on plateaus, columns by the coast; frost on ice, bare in the dry', () => {
+  const at = (name, landName = 'plain', line = 20) => spireOf({ name, landName }, line);
+  assert.equal(at('needle range').form, 0);
+  assert.equal(at('canyon').form, 0);
+  assert.equal(at('mesas').form, 1);
+  assert.equal(at('tablelands').form, 1);
+  assert.equal(at('coast').form, 2);
+  assert.equal(at('sea cliffs').form, 2);
+  assert.equal(at('valley', 'ice shelves').cover, 2, 'ice frosts');
+  assert.equal(at('valley', 'lava fields').cover, 0, 'lava is bare');
+  assert.equal(at('valley').cover, 1, 'green is moss');
+  assert.equal(at('valley', 'plain', 13).cover, 2, 'a low snow line frosts the moss');
+  assert.equal(at('mesas', 'plain', 13).cover, 0, 'bare rock stays bare');
+});
+
+ok('each land\'s spires: the same seed gives the same pick, all three forms and covers come up over 200 seeds', () => {
+  const forms = new Set();
+  const covers = new Set();
+  for (let seed = 1; seed <= 200; seed++) {
+    const t = createTerrain(seed);
+    const a = spiresAt(t, seed);
+    assert.deepEqual(a, spiresAt(createTerrain(seed), seed));
+    for (const sp of a) {
+      forms.add(Math.floor(sp.look / 4));
+      covers.add(sp.look % 4);
+      assert.ok(Number.isInteger(sp.look) && sp.look >= 0 && sp.look < 12);
+    }
+  }
+  assert.deepEqual([...forms].sort(), [0, 1, 2], 'needles, slabs and columns');
+  assert.deepEqual([...covers].sort(), [0, 1, 2], 'bare, moss and frost');
+});
+
+ok('a spire word forces a form or a cover everywhere, and both at once', () => {
+  const t = createTerrain(11);
+  for (const [form, cover] of [[0, null], [1, null], [2, null], [null, 1], [null, 2], [1, 2]]) {
+    const ask = { form, cover };
+    const found = spiresAt(t, 11, ask);
+    assert.ok(found.length > 20, `${found.length} spires`);
+    for (const sp of found) {
+      if (form !== null) assert.equal(Math.floor(sp.look / 4), form);
+      if (cover !== null) assert.equal(sp.look % 4, cover);
+    }
+  }
+  const d = debugOf('?vg-debug=spire:slabs,spire:frost');
+  assert.deepEqual(d.spire, { form: 1, cover: 2 });
+  assert.deepEqual(debugOf('?vg-debug=spire:needles').spire, { form: 0, cover: null });
+  assert.deepEqual(debugOf('?vg-debug=spire:moss').spire, { form: null, cover: 1 });
+  assert.equal(debugOf('?vg-debug').spire, null);
+  assert.deepEqual(debugOf('?vg-debug=' + SPIRE_WORDS.map((w) => `spire:${w}`).join(',')).unknown, []);
+  assert.deepEqual(debugOf('?vg-debug=spire:domes').unknown, ['spire:domes']);
+});
+
+ok('the placement is the same under every form but columns, whose clusters add 2-4 pieces and stay under the cap', () => {
+  for (const seed of [11, 7, 42]) {
+    const t = createTerrain(seed);
+    const needles = spiresAt(t, seed, { form: 0, cover: null });
+    const slabs = spiresAt(t, seed, { form: 1, cover: null });
+    const columns = spiresAt(t, seed, { form: 2, cover: null });
+    assert.ok(needles.length > 15);
+    assert.deepEqual(needles.map((s) => [s.x, s.y, s.z, s.size, s.turn, s.tint]),
+      slabs.map((s) => [s.x, s.y, s.z, s.size, s.turn, s.tint]), 'needles and slabs stand where the same sites are');
+    assert.ok(columns.length > needles.length && columns.length <= SPIRE_MAX);
+    const sites = new Set(needles.map((s) => `${s.x},${s.z}`));
+    assert.equal(columns.filter((s) => sites.has(`${s.x},${s.z}`)).length, needles.length, 'every site stays');
+    assert.ok(columns.length <= needles.length * 5, `${columns.length} of ${needles.length}`);
+  }
+  assert.equal(SPIRE_MAX, 676);
+});
+
+ok('spires stand uneven: size and tint spread above a floor, a cluster\'s pieces are all different', () => {
+  const t = createTerrain(11);
+  const spread = (list, key) => {
+    const mean = list.reduce((a, s) => a + s[key], 0) / list.length;
+    return Math.sqrt(list.reduce((a, s) => a + (s[key] - mean) ** 2, 0) / list.length) / mean;
+  };
+  const found = spiresAt(t, 11, { form: 0, cover: null });
+  assert.ok(spread(found, 'size') > 0.2, `size spread ${spread(found, 'size')}`);
+  assert.ok(spread(found, 'tint') > 0.4, `tint spread ${spread(found, 'tint')}`);
+  const columns = spiresAt(t, 11, { form: 2, cover: null });
+  let clusters = 0;
+  for (let i = 0; i < columns.length;) {
+    let j = i + 1;
+    while (j < columns.length && columns[j].turn !== columns[i].turn && Math.hypot(columns[j].x - columns[i].x,
+      columns[j].z - columns[i].z) < columns[i].size * 0.4 && j - i < 5) j++;
+    const cluster = columns.slice(i, j);
+    if (cluster.length >= 3) {
+      clusters++;
+      for (const key of ['size', 'turn', 'tint']) {
+        assert.equal(new Set(cluster.map((s) => s[key])).size, cluster.length, `a cluster repeats a ${key}`);
+      }
+    }
+    i = j;
+  }
+  assert.ok(clusters > 5, `${clusters} clusters seen`);
+});
+
+ok('the spire tables are whole: every archetype has a row, every cover key is a land, all five covers apply, an unknown name throws', () => {
+  assert.deepEqual(Object.keys(SPIRE_ARCH).sort(), ARCHETYPES.map((a) => a.name).sort());
+  const lands = LANDS.map((l) => l.name);
+  for (const key of Object.keys(SPIRE_LAND_COVER)) assert.ok(lands.includes(key), `'${key}' is no land`);
+  assert.deepEqual(Object.keys(SPIRE_LAND_COVER).sort(),
+    ['crater field', 'dunes', 'ice shelves', 'lava fields', 'salt flats']);
+  for (const [land, cover] of Object.entries(SPIRE_LAND_COVER)) {
+    for (const name of Object.keys(SPIRE_ARCH)) {
+      assert.equal(spireOf({ name, landName: land }, 30).cover, cover, `${land} under ${name}`);
+    }
+  }
+  assert.throws(() => spireOf({ name: 'salt flat', landName: 'plain' }, 20), /no spire row/);
+});
+
+ok('the cap holds: a world dense in spires fills SPIRE_MAX and never passes it, clusters included', () => {
+  for (const seed of [3, 11]) {
+    const t = createTerrain(seed);
+    const dense = Object.create(t);
+    dense.blendAt = (z) => {
+      const b = t.blendAt(z);
+      return { ...b, c: b.c.map((v, i) => (i === 1 ? 100 : v)) };
+    };
+    const found = treesAround(dense, seed, camAt(t, -600), AHEAD, 1, ['spire'], null,
+      { form: 2, cover: null }).spires;
+    assert.equal(found.length, SPIRE_MAX, `${found.length} spires, the cap is ${SPIRE_MAX}`);
+  }
+});
+
+ok('a cluster\'s pieces keep the main spire\'s clearance of the flight line, and stand apart from the main column', () => {
+  let pieces = 0;
+  let off = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const t = createTerrain(seed);
+    const w = t.params.ter[3] * 2.6;
+    const mains = new Set(spiresAt(t, seed, { form: 0, cover: null }).map((s) => `${s.x},${s.z}`));
+    let main = null;
+    for (const sp of spiresAt(t, seed, { form: 2, cover: null })) {
+      if (mains.has(`${sp.x},${sp.z}`)) { main = sp; continue; }
+      pieces++;
+      const g = t.groundX(sp.z);
+      if (g !== t.riverX(sp.z)) {
+        off++;
+        assert.ok(Math.abs(sp.x - g) >= w, `seed ${seed}: a piece ${Math.abs(sp.x - g)} from the flight line, clearance ${w}`);
+      }
+      const reach = Math.hypot(sp.x - main.x, sp.z - main.z) / main.size;
+      assert.ok(reach >= 0.179 && reach <= 0.301, `a piece ${reach} sizes from its main spire`);
+    }
+  }
+  assert.ok(pieces > 500 && off > 100, `${pieces} pieces, ${off} off a displaced flight line`);
+});
+
+ok('the spire shader: a planar slanted cut, a smooth normal, pixel-wide cracks, frost as the ground lies', () => {
+  const src = source('flora.js');
+  assert.ok(/const cut = ring\.greaterThan\(7\.5\)/.test(src) && /cutY/.test(src), 'rings 8 and 9 sit on a slanted cut plane');
+  assert.ok(!/pow\(t, 5\)|pow\(t, 10\)/.test(src), 'no tapering of the whole top and no spread slant');
+  assert.ok(/kind === 7 \? normalize\(vN\)/.test(src), 'a spire shades with its smooth normal, not a facet normal');
+  assert.ok(/wJoint[^\n]*dFdx\(crackN\)/.test(src) && /wBed[^\n]*dFdx\(band\)/.test(src), 'the crack widths follow the pixel');
+  assert.ok(/tsst\(140, 100, dist\)/.test(src), 'the cracks fade out with distance');
+  assert.ok(/tsst\(0\.45, 0\.8, n\.y/.test(src) && /vec3\(0\.62, 0\.66, 0\.72\)/.test(src), 'frost lies on up-facing faces in the ground\'s snow albedo');
+  assert.ok(/kind === 7 \? 0 : 1/.test(src), 'a spire does not sway');
+});
+
+ok('the crystal grove is shaded by crystalShade and glints only on hat events: none in silence, pause or mute, none at Still', () => {
+  const src = source('flora.js');
+  assert.ok(/import \{[^}]*crystalShade[^}]*\} from '\.\.\/tsl\/crystal\.js'/.test(src), 'the grove imports 4.3\'s shading');
+  assert.ok(/kind === 5\) \{[^}]*crystalShade\(ctx/.test(src.replace(/\n/g, ' ')), 'kind 5 is shaded by it');
+  const quiet = () => new Proxy(function standIn() {}, {
+    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
+    apply: () => quiet(),
+    construct: () => quiet(),
+  });
+  const own = (o) => new Proxy(o, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
+  class Mesh { constructor() { this.visible = true; this.count = 0; } }
+  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
+  const ctx = {
+    T: own({ Mesh, Group }), S: quiet(), lib: quiet(), u: quiet(),
+    sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
+    skyWarm: () => {},
+  };
+  const layer = floraLayer(ctx);
+  const run = (events, light = 1) => {
+    layer.update({ dt: 0.016, events, u: { light } });
+    return layer.glintNow();
+  };
+  assert.equal(run([]), 0, 'silent: no glint');
+  assert.equal(run([{ type: 'kick' }, { type: 'snare' }, { type: 'peak', flash: true }]), 0, 'only a hat raises it');
+  assert.equal(run([{ type: 'hat' }]), 1, 'a hat event glints');
+  const later = run([]);
+  assert.ok(later < 1 && later > 0.5, `it decays (${later})`);
+  for (let i = 0; i < 120; i++) run([]);
+  assert.ok(layer.glintNow() < 0.01, 'and is gone after a second or two without a hat');
+  assert.equal(run([{ type: 'hat' }], 0), 0, 'Still and reduced motion (light 0): no glint');
+  assert.equal(run([{ type: 'hat' }], 1) > 0 && run([], 0), 0, 'and it drops at once when the light goes');
+});
+
+ok('a still is pure: building a world clears the grove\'s glint, a hat before it leaves nothing', () => {
+  const quiet = () => new Proxy(function standIn() {}, {
+    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
+    apply: () => quiet(),
+    construct: () => quiet(),
+  });
+  class Mesh { constructor() { this.visible = true; this.count = 0; } }
+  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
+  const ctx = {
+    T: new Proxy({ Mesh, Group }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) }), S: quiet(), lib: quiet(), u: quiet(),
+    sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
+    skyWarm: () => {},
+  };
+  const layer = floraLayer(ctx);
+  layer.update({ dt: 0.016, events: [{ type: 'hat' }], u: { light: 1 } });
+  assert.equal(layer.glintNow(), 1, 'the hat glints');
+  layer.build(7);
+  layer.update({ dt: 0, events: [], u: { light: 1 } });
+  assert.equal(layer.glintNow(), 0, 'a frame made after build (dt 0, no events) shows no glint');
+});
+
+ok('every tree kind builds its colour: no shading branch leaves the one colour variable undefined', () => {
+  let undef = 0;
+  const stream = () => ({ next: () => ({ value: quiet(), done: false }) });
+  const quiet = () => new Proxy(function standIn() {}, {
+    get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0
+      : key === Symbol.iterator ? stream : quiet()),
+    apply: () => quiet(),
+    construct: () => quiet(),
+  });
+  const S = new Proxy({
+    Fn: (cb) => (...a) => cb(a),
+    mix: (first) => { if (first === undefined) undef++; return quiet(); },
+  }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) });
+  class Mesh { constructor() { this.visible = true; this.count = 0; } }
+  class Group { constructor() { this.children = []; } add(o) { this.children.push(o); } }
+  const ctx = {
+    T: new Proxy({ Mesh, Group }, { get: (t, k) => (k in t ? t[k] : quiet()[k]) }), S, lib: quiet(), u: quiet(),
+    sprites: { make: () => ({ visible: true, count: 0, material: quiet() }) },
+    skyWarm: () => {},
+  };
+  floraLayer(ctx);
+  assert.equal(undef, 0, 'no mix reads an undefined colour');
+});
+
+ok('the spire mesh is ONE instanced mesh: no pipeline per form, the cover is an instance value', () => {
+  const src = source('flora.js');
+  assert.equal((src.match(/treeMesh\(7,/g) ?? []).length, 1, 'one spire mesh');
+  assert.ok(!/kind === 7 &&[^\n]*form|spireForm\s*===/.test(src), 'the form is no compile-time branch');
 });
 
 console.log(`${n} passed`);

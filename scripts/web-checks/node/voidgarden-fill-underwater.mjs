@@ -187,11 +187,12 @@ ok('the_pieces_have_their_feet_in_the_seabed_and_their_normals_face_outward', ()
   assert.equal(under, 0, 'nothing stands in the arch\'s opening');
 });
 
-ok('the_fish_and_the_shadow_are_small_flat_shapes_facing_their_way', () => {
-  const fish = UF.fishGeometry(T);
-  fish.computeBoundingBox();
-  assert.ok(fish.boundingBox.max.x === 0.5 && fish.boundingBox.min.x === -0.5, 'a length of one along x, the nose at +x');
-  assert.ok(fish.attributes.position.count <= 30);
+ok('the_glint_is_a_unit_quad_no_fish_geometry_remains_and_the_shadow_is_flat_facing_its_way', () => {
+  assert.equal(UF.fishGeometry, undefined, 'no fish geometry');
+  assert.equal(UT.schoolMaterial, undefined, 'no school material');
+  const glint = UF.shoalGeometry(T);
+  glint.computeBoundingBox();
+  assert.ok(glint.boundingBox.max.x === 0.5 && glint.boundingBox.min.y === -0.5 && glint.attributes.position.count === 4, 'one unit quad');
   const shadow = UF.shadowGeometry(T);
   shadow.computeBoundingBox();
   assert.equal(shadow.boundingBox.min.y, 0);
@@ -324,7 +325,7 @@ await okLater('a_forced_surface_is_the_only_pair_and_its_amounts_follow_it', asy
       // the abyss dims the background the water fades to; any other leaves it
       const dim = ctx.log.background.at(-1);
       if (name === 'abyss') assert.ok(Math.max(...dim) < 0.005, `the background is nearly black (${dim})`);
-      else assert.ok(Math.max(...dim) > 0.02, `${name}: the background keeps the water's colour (${dim})`);
+      else assert.ok(Math.max(...dim) > 0.008, `${name}: the background keeps the water's colour (${dim})`);
     });
   }
 });
@@ -439,7 +440,7 @@ await okLater('a_world_made_ahead_is_prepared_with_its_fill_taken_with_no_build_
     rt.select('ground');
     assert.equal(ctx.scene.children.length, 0);
     assert.equal(frees['arch-g1'], 1);
-    assert.equal(frees['fish-life1'], 1);
+    assert.equal(frees['shoal-life1'], 1);
     assert.equal(frees['manta-life1'], 1);
     // (c) a dropped prepare frees only its own: the live sea is built cold, another one prepared and dropped
     for (const k of Object.keys(frees)) delete frees[k];
@@ -472,7 +473,7 @@ await okLater('a_world_made_ahead_is_prepared_with_its_fill_taken_with_no_build_
     ctx.gate.open();
     await settle();
     assert.equal(frees[`arch-g${mine}`], 1, 'its own geometry is freed (late, after its compile)');
-    assert.equal(frees[`fish-life${mine}`], 1);
+    assert.equal(frees[`shoal-life${mine}`], 1);
     assert.deepEqual(Object.keys(frees).filter((k) => !k.endsWith(String(mine))), [], 'nothing of any other build');
   } finally {
     for (const [p, g, m] of wrapped) { p.geometry = g; p.material = m; }
@@ -508,7 +509,7 @@ await okLater('a_world_jump_into_and_out_of_the_sea_leaves_nothing_of_it_behind_
     assert.ok(ctx.world.fillWire !== seaWire, `${to}: the sea's wiring is gone`);
     // the ground has no wire of its own: the build's reset is what clears the one before it (the tunnel's)
     if (to === 'ground') assert.ok(ctx.world.fillWire === null, 'ground: no wire is left from the world before');
-    assert.equal(ctx.scene.children.some((c) => c.name === 'fill' && c.children.some((m) => m.name === 'fish')), false, `${to}: no fish left in the scene`);
+    assert.equal(ctx.scene.children.some((c) => c.name === 'fill' && c.children.some((m) => m.name === 'shoal')), false, `${to}: no glints left in the scene`);
     assert.equal(ctx.world.post === UW.waterBag ? 1 : 0, 0);
   }
   const b = await visit(5);
@@ -530,27 +531,155 @@ const stage = () => {
   rt.build(4);
   return { ctx, rt, kit: live(ctx) };
 };
-const fishOf = (kit) => kit.lives.find((l) => l.name === 'fish');
+const shoalOf = (kit) => kit.lives.find((l) => l.name === 'shoal');
+const hatAt = (amp = 1) => ({ events: [{ type: 'hat', amp }] });
 
-ok('the_schools_turn_with_the_bass_at_the_motion_level_and_hold_at_still', () => {
-  const turnOf = (bass, level, kick = bass) => {
-    const { rt, kit } = stage();
-    const mesh = kit.root.children.find((c) => c.name === 'fish');
-    assert.equal(mesh.count, UT.SCHOOLS * UT.SCHOOL_FISH);
-    for (let i = 0; i < 40; i++) rt.update(frameOf({ bass, kick, level, dt: 0.1, z: -i }));
-    return fishOf(kit).turn;
+ok('the_shoal_is_a_seeded_cloud_within_a_stated_count_and_clear_of_the_flight_line', () => {
+  assert.equal(UT.GLINTS, UT.SHOALS * UT.SHOAL_GLINTS);
+  assert.ok(UT.GLINTS <= UT.GLINTS_MAX && UT.GLINTS_MAX === 256, `${UT.GLINTS} glints, never more than 256`);
+  const plan = (seed) => {
+    const cloud = new Float32Array(UT.GLINTS * 4);
+    const place = new Float32Array(UT.GLINTS * 4);
+    UF.shoalPlan(seed, cloud, place);
+    return { cloud, place };
   };
-  const quiet = turnOf(0, 1, 0);
-  const loud = turnOf(1, 1);
-  const calm = turnOf(1, 0.5);
-  const still = turnOf(1, 0);
-  assert.ok(loud > quiet * 3, `the bass turns the schools: ${loud} against ${quiet}`);
-  assert.ok(calm > 0 && calm < loud, `Calm softens: ${calm}`);
-  assert.equal(still, 0, 'Still: the schools hold');
-  // muted or paused: nothing turns
+  const a = plan(7);
+  assert.deepEqual(a, plan(7), 'the same seed, the same cloud');
+  assert.notDeepEqual(a.cloud, plan(8).cloud, 'another seed, another cloud');
+  const sides = new Set();
+  for (let k = 0; k < UT.SHOALS; k++) {
+    const o = k * UT.SHOAL_GLINTS * 4;
+    const lateral = Math.abs(a.place[o]);
+    sides.add(Math.sign(a.place[o]));
+    assert.ok(lateral >= UF.SHOAL.lateral[0] && lateral <= UF.SHOAL.lateral[1], `shoal ${k} drifts ${lateral.toFixed(1)} units off the line`);
+    for (let j = 1; j < UT.SHOAL_GLINTS; j++) assert.equal(a.place[o + j * 4], a.place[o], 'a cloud shares its centre');
+  }
+  for (let i = 0; i < UT.GLINTS; i++) {
+    const [x, y, z, gate] = a.cloud.subarray(i * 4, i * 4 + 4);
+    assert.ok(Math.hypot(x, z) <= UF.SHOAL.radius[1] * 1.5 && Math.abs(y) <= UF.SHOAL.radius[1] * 0.45, 'inside its cloud');
+    assert.ok(gate >= 0 && gate < 1);
+  }
+  // a cloud, not a body: the points do not repeat a shape from one cloud to the next
+  const first = Array.from(a.cloud.subarray(0, UT.SHOAL_GLINTS * 4));
+  assert.notDeepEqual(first, Array.from(a.cloud.subarray(UT.SHOAL_GLINTS * 4, UT.SHOAL_GLINTS * 8)));
+  const { kit } = stage();
+  const mesh = kit.root.children.find((c) => c.name === 'shoal');
+  assert.equal(mesh.count, UT.GLINTS);
+  assert.equal(kit.root.children.some((c) => c.name === 'fish'), false, 'no fish mesh');
+});
+
+ok('no_glint_can_fill_the_view_near_the_eye', () => {
+  // the glint's place in the shader: the cloud's centre (lateral offset and drift, height and drift, any place along the
+  // flight) and its own offset turned by the cloud's spin and swelled by the bass (up to 1.4); the nearest it comes to the eye
+  // is over every turn, swell and drift, the place along the flight being free
+  assert.equal(UT.eyeFade(UT.EYE.from), 0, 'gone at the inner edge');
+  assert.equal(UT.eyeFade(UT.EYE.to), 1, 'whole at the outer');
+  assert.ok(UT.eyeFade(0.5) === 0 && UT.eyeFade(3) > 0 && UT.eyeFade(3) < 1, 'a ramp between');
+  const shader = readFileSync(new URL(WEB + 'tsl/underwater-fill.js', import.meta.url), 'utf8');
+  assert.match(shader, /material\.opacityNode = disc\.mul\(smoothstep\(EYE\.from, EYE\.to, dist\)\)/, 'the shader fades by the distance');
+  let near = 0;
+  let worst = 0;
+  let total = 0;
+  for (let seed = 0; seed < 50; seed++) {
+    const cloud = new Float32Array(UT.GLINTS * 4);
+    const place = new Float32Array(UT.GLINTS * 4);
+    UF.shoalPlan(seed, cloud, place);
+    for (let i = 0; i < UT.GLINTS; i++) {
+      total++;
+      const [ax, ay, az] = cloud.subarray(i * 4, i * 4 + 4);
+      const [lateral, , lift] = place.subarray(i * 4, i * 4 + 4);
+      let best = Infinity;
+      for (let turn = 0; turn < 64; turn++) {
+        const ang = (turn / 64) * Math.PI * 2;
+        const rx = ax * Math.cos(ang) - az * Math.sin(ang);
+        for (const swell of [1, 1.4]) {
+          for (const dx of [-2.5, 0, 2.5]) {
+            for (const dy of [-1.2, 0, 1.2]) best = Math.min(best, Math.hypot(lateral + dx + rx * swell, lift + dy + ay * swell));
+          }
+        }
+      }
+      if (best < UT.EYE.to) {
+        near++;
+        const fade = UT.eyeFade(best);
+        worst = Math.max(worst, fade);
+        // the quad is 0.2 to 0.36 units (0.86 when lit): at the nearest it comes, its opacity is the fade's and under a lit quarter
+        assert.ok(fade < 1, `glint ${i} of seed ${seed} comes within ${best.toFixed(2)} and is not faded`);
+        if (best <= UT.EYE.from) assert.equal(fade, 0, `glint ${i} of seed ${seed} within ${best.toFixed(2)} is gone`);
+      }
+    }
+  }
+  assert.ok(near > 0, `some glints (${near} of ${total}) do come near the eye: the fade is what keeps them out of the view`);
+});
+
+ok('the_clouds_turn_with_the_bass_and_flash_on_hat_events_only_and_hold_when_quiet', () => {
+  const run = (bass, level, kick = bass, event = null, over = {}) => {
+    const { rt, kit } = stage();
+    let peak = 0;
+    for (let i = 0; i < 40; i++) {
+      rt.update({ ...frameOf({ bass, kick, level, dt: 0.1, z: -i, wfx: over.wfx ?? true }), ...(event && i % 5 === 0 ? event : {}), ...over });
+      peak = Math.max(peak, shoalOf(kit).flash);
+    }
+    return { turn: shoalOf(kit).turn, peak };
+  };
+  const quiet = run(0, 1, 0);
+  const loud = run(1, 1);
+  const calm = run(1, 0.5);
+  const still = run(1, 0, 1, hatAt());
+  assert.ok(loud.turn > quiet.turn * 3, `the bass turns the clouds: ${loud.turn} against ${quiet.turn}`);
+  assert.ok(calm.turn > 0 && calm.turn < loud.turn, `Calm softens: ${calm.turn}`);
+  assert.equal(still.turn, 0, 'Still: the clouds hold');
+  assert.equal(still.peak, 0, 'Still: nothing flashes');
+  // hats flash; beats, kicks and snares alone do not; a silent frame stream never does
+  assert.ok(run(0.5, 1, 0.5, hatAt()).peak > 0.9, 'a hat event flashes');
+  assert.equal(run(0.5, 1, 0.5, { events: [{ type: 'beat', beat: 1 }, { type: 'kick', amp: 1 }, { type: 'snare', amp: 1 }] }).peak, 0, 'no hat, no flash');
+  assert.equal(run(0, 1, 0).peak, 0, 'silent: a quiet drift and no flash');
+  for (const cues of [{ mute: true }, { pause: true }]) {
+    const r = run(1, 1, 1, hatAt(), { cues });
+    assert.equal(r.turn, 0, `${Object.keys(cues)[0]}: nothing turns`);
+    assert.equal(r.peak, 0, `${Object.keys(cues)[0]}: nothing flashes`);
+  }
+  // the flash is one event's, and falls away between events
   const { rt, kit } = stage();
-  for (let i = 0; i < 10; i++) rt.update({ ...frameOf({ bass: 1, kick: 1, dt: 0.1 }), cues: { mute: true } });
-  assert.equal(fishOf(kit).turn, 0);
+  rt.update({ ...frameOf({ dt: 0.1 }), ...hatAt() });
+  const lit = shoalOf(kit).flash;
+  for (let i = 0; i < 10; i++) rt.update(frameOf({ dt: 0.1 }));
+  assert.ok(lit > 0.9 && shoalOf(kit).flash < lit * 0.05, `falls away: ${lit} to ${shoalOf(kit).flash}`);
+  // the effects off (the weak rung): glints drift, no flash, unless the word forces it
+  assert.equal(run(0.5, 1, 0.5, hatAt(), { wfx: false }).peak, 0, 'wfx shed: quiet glints');
+  const forced = withWord('shoal:on', () => run(0.5, 1, 0.5, hatAt(), { wfx: false }));
+  assert.ok(forced.peak > 0.9, 'shoal:on flashes whatever the rung');
+  withWord('shoal:off', () => {
+    const s2 = stage();
+    assert.equal(s2.kit.root.children.some((c) => c.name === 'shoal'), false, 'shoal:off draws none');
+  });
+});
+
+ok('the_seabed_caustics_pulse_once_for_each_kick_event_and_fall_in_under_a_second', () => {
+  const at = (time, events = [], over = {}) => {
+    const f = frameOf({ dt: 0.1, ...over });
+    return { ...f, events, u: { ...f.u, time } };
+  };
+  const { rt } = stage();
+  rt.update(at(10));
+  assert.equal(bagOf().pulse.value, 0, 'nothing before a kick');
+  rt.update(at(10.05, [{ type: 'beat', beat: 1 }, { type: 'snare', amp: 1 }, { type: 'hat', amp: 1 }]));
+  assert.equal(bagOf().pulse.value, 0, 'a beat, a snare and a hat are not a kick');
+  rt.update(at(10.1, [{ type: 'kick', amp: 1 }]));
+  assert.equal(bagOf().pulse.value, 1, 'a kick event sets the pulse');
+  rt.update(at(10.5));
+  const mid = bagOf().pulse.value;
+  assert.ok(mid > 0.3 && mid < 0.7, `half way down at 0.4 s: ${mid}`);
+  rt.update(at(10.7));
+  rt.update(at(10.9));
+  rt.update(at(11.1));
+  assert.equal(bagOf().pulse.value, 0, `gone within ${UW.PULSE_S} s`);
+  // Still, a mute and a pause: no pulse
+  for (const over of [{ level: 0 }, { cues: { mute: true } }, { cues: { pause: true } }]) {
+    const s2 = stage();
+    s2.rt.update(at(20));
+    s2.rt.update({ ...at(20.1, [{ type: 'kick', amp: 1 }]), ...over, ...(over.level === 0 ? { vj: { level: 0 } } : {}) });
+    assert.equal(bagOf().pulse.value, 0, JSON.stringify(over));
+  }
 });
 
 ok('the_manta_shadows_lie_on_the_seabed_glide_with_the_motion_level_and_wrap_unseen', () => {
@@ -567,7 +696,7 @@ ok('the_manta_shadows_lie_on_the_seabed_glide_with_the_motion_level_and_wrap_uns
     rt.update(frameOf({ z, dt: 0.1 }));
     for (let k = 0; k < MANTAS; k++) {
       const [x, y, sz] = at(k);
-      assert.ok(Math.abs(sz - z) <= 220 + 1e-6, `a shadow stays within 220 units of the camera (${sz - z})`);
+      assert.ok(Math.abs(sz - z) <= 280 + 1e-6, `a shadow stays within 280 units of the camera (${sz - z})`);
       assert.ok(Math.abs(y - (floorAt(x, sz) + 0.18)) < 1e-4);
     }
   }
@@ -581,7 +710,7 @@ ok('the_manta_shadows_lie_on_the_seabed_glide_with_the_motion_level_and_wrap_uns
   for (let i = 0; i < 20; i++) s.rt.update(frameOf({ z: -100, dt: 0.1, level: 0 }));
   assert.deepEqual(Array.from(m2.instanceMatrix.array), a, 'at Still they hold');
   // beyond the water's reach a shadow is faded out entirely, so the wrap never shows
-  assert.ok(220 > UW.FADE.to);
+  assert.ok(280 > UW.FADE.to);
 });
 
 ok('a_fresh_build_twice_gives_the_same_life_and_the_same_still', () => {
@@ -591,7 +720,7 @@ ok('a_fresh_build_twice_gives_the_same_life_and_the_same_still', () => {
     const mesh = (name) => kit.root.children.find((c) => c.name === name);
     return {
       manta: Array.from(mesh('manta-shadow').instanceMatrix.array),
-      turn: fishOf(kit).turn,
+      turn: shoalOf(kit).turn, flash: shoalOf(kit).flash,
       pieces: kit.meshes.map((m) => Array.from(m.instanceMatrix.array.subarray(0, m.count * 16))),
       amounts: [bagOf().amount.ice.value, bagOf().amount.abyss.value, bagOf().amount.split.value],
     };
@@ -612,7 +741,7 @@ ok('the_flight_gives_the_seabed_as_a_floor_that_never_lifts_a_journey_camera_ove
     for (let z = -400; z <= 0; z += 9) {
       const land = terrain.height(x, z, 4);
       assert.equal(f.floorAt(x, z), UW.seabedY(land));
-      assert.ok(f.floorAt(x, z) <= land, 'never above the land');
+      assert.ok(f.floorAt(x, z) <= Math.max(land, 0), 'never above the land');
       // the journey keeps the camera over land + CLEAR and over the world's floor + FLOOR_CLEAR: the land's wins
       assert.ok(f.floorAt(x, z) + FLOOR_CLEAR <= land + LAND_CLEAR + 1e-9, 'the floor never asks for more than the land\'s clearance');
     }

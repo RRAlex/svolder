@@ -10,7 +10,7 @@ use hyper::HeaderMap;
 use hyper::header;
 
 use super::api::embed;
-use super::assets::Entry;
+use super::assets::{Entry, web_bytes};
 
 /// One theme.
 pub(crate) struct Theme {
@@ -59,7 +59,7 @@ macro_rules! theme_files {
         &[$((
             concat!("themes/", $id, "/", $name),
             theme_files!(@mime $kind),
-            include_bytes!(concat!("../../web/themes/", $id, "/", $name)),
+            web_bytes!(concat!("themes/", $id, "/", $name)),
         )),*]
     };
     (@mime js) => { "text/javascript; charset=utf-8" };
@@ -226,13 +226,14 @@ pub(crate) static THEMES: &[Theme] = &[
             js "scope.js", js "scope-fixture.js", js "palette.js", js "rng.js", js "pointer.js",
             js "layers/sky.js", js "layers/sky-kinds.js", js "layers/land.js", js "layers/land-cache.js", js "layers/river.js",
             js "layers/land-morph.js", // 0.41.0 3.1 hook
+            js "layers/ground-mix.js", // 0.46.0 3.3 hook
             js "layers/land-types.js", // 0.43.0 2.2b hook
             js "layers/flora.js", js "layers/flora-kinds.js", js "layers/water-kinds.js", // 0.43.0 2.1 hook
             js "layers/beacons.js", js "layers/beacon-kinds.js", js "layers/hero.js", js "layers/particles.js",
             js "layers/hero-life.js", // 0.41.0 2.2 hook
             js "layers/centre.js", js "layers/centre-host.js", // 0.44.0 3.1 hook
-            js "layers/centre/bars.js", js "layers/centre/landbars.js", // 0.44.0 3.2 hook
-            js "layers/centre/flight-spot.js", js "layers/centre/ribbon.js", js "layers/centre/monolith.js", // 0.44.0 3.3 hook
+            js "layers/centre/landbars.js", // 0.44.0 3.2 hook; 0.46.0 1.2 hook (the centre kinds are landbars, ribbon, monolith)
+            js "layers/centre/flight-spot.js", js "layers/centre/ribbon.js", js "layers/centre/monolith.js", js "layers/centre/slab-plan.js", // 0.44.0 3.3 hook; 0.46.0 3.6 hook
             js "layers/marks.js", js "layers/marks-plan.js",
             js "layers/river-pulse.js",
             js "layers/light-rig.js", // 0.41.0 4.2 hook
@@ -243,28 +244,37 @@ pub(crate) static THEMES: &[Theme] = &[
             js "layers/objects/space-physics.js", js "layers/objects/space-draw.js", js "tsl/blackhole.js", // 0.43.0 3.6 hook
             js "layers/post.js",
             js "layers/lens.js", js "tsl/lens.js", js "tsl/lens-plans.js", // 0.41.0 2.4 hook; 0.44.0 1.2 hook
+            js "layers/lens-forms.js", js "tsl/lens-forms.js", // 0.46.0 3.1
             js "layers/lens-looks.js", js "tsl/lens-looks.js", // 0.44.0 5.3 hook
             js "tsl/lib.js", js "tsl/sprite.js", js "tsl/post.js",
             js "tsl/drift.js", js "tsl/hits.js", js "tsl/moments.js", // 0.43.0 1.1 hook
             js "vj/state.js", js "vj/categories.js", js "vj/grammar.js", js "vj/surprise.js", js "vj/memory.js",
             js "vj/conductor.js", js "vj/timewarp.js", js "vj/journey.js", // 0.43.0 2.1 hook
+            js "vj/cadence.js", // 0.46.0 1.1 hook
+            js "vj/slowstart.js", // 0.46.0 5.2 hook
+            js "layers/fogwar.js", js "tsl/fogwar.js", // 0.46.0 3.5 hook
+            js "layers/bands.js", js "tsl/bands.js", // 0.46.0 3.4 hook
+            js "vj/scenes.js", // 0.46.0 2.6 hook
             js "tsl/tunnel.js", // 0.43.0 2.7 hook
-            js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js",
+            js "worlds/index.js", js "worlds/field.js", js "worlds/sky.js", js "worlds/space.js", js "worlds/underwater.js", js "worlds/tunnel.js", js "worlds/tunnel-sponge.js", js "tsl/sponge.js", // 0.46.0 4.1 hook
             js "worlds/grid.js", js "worlds/mirror.js", js "worlds/data.js", // 0.43.0 2.1 hook
             js "tsl/underwater.js", js "tsl/mirror.js", // 0.43.0 2.6 hook
             js "worlds/looks.js", js "tsl/code-text.js", js "tsl/horizon.js", js "tsl/cover.js", // 0.43.0 L2.3 hook
+            js "tsl/crystal.js", // 0.46.0 4.3 hook
             js "layers/journey-cover.js", // 0.43.0 L2.3 hook
-            js "layers/cover-lens.js", js "layers/cover-effects.js", js "tsl/cover-lens.js", // 0.44.0 1.5 hook
+            js "layers/cover-lens.js", js "layers/cover-effects.js", js "tsl/cover-lens.js", js "tsl/cover-blend.js", // 0.44.0 1.5 hook, 0.46.0 5.1 hook
             js "layers/atmosphere.js", js "layers/atmosphere-kinds.js", js "tsl/atmosphere.js", // 0.44.0 2.1 hook
             js "layers/veil.js", js "layers/veil-kinds.js", js "tsl/veil.js", // 0.44.0 5.1 hook
             js "layers/flash.js", js "tsl/flash.js", // 0.44.0 5.1 hook
+            js "layers/shafts.js", js "tsl/shafts.js", // 0.46.0 2.5 hook
             js "layers/whipblur.js", js "tsl/whipblur.js", // 0.44.0 5.6 hook
-            js "layers/glyph-lens.js", js "tsl/lens-glyphs.js", // 0.44.0 5.2 hook
+            js "layers/glyph-lens.js", js "tsl/lens-type.js", js "tsl/lens-ascii.js", // 0.44.0 5.2 hook
             js "layers/atmo/storm.js", js "layers/atmo/noir.js", // 0.44.0 2.1 hook
             js "layers/atmo/neonrain.js", js "layers/atmo/blacklight.js", js "tsl/atmo/neonrain.js", js "tsl/atmo/blacklight.js", // 0.44.0 2.3 hook
             js "layers/atmo/snow.js", js "layers/atmo/ash.js", js "layers/atmo/sandstorm.js", // 0.44.0 2.2 hook
-            js "layers/atmo/drift.js", js "tsl/atmo/fall.js", // 0.44.0 2.2 hook
+            js "layers/atmo/drift.js", js "tsl/atmo/fall.js", js "tsl/atmo/edge.js", // 0.44.0 2.2 hook; 0.46.0 2.4 hook
             js "worlds/fill.js", js "worlds/fill-kit.js", js "worlds/fill/tunnel.js", // 0.44.0 4.1 hook
+            js "worlds/tunnel-shape.js", // 0.46.0 4.2 hook
             js "worlds/cave-mouth.js", // 0.44.0 4.3 hook
             js "worlds/fill/sky.js", js "tsl/sky.js", // 0.44.0 4.6 hook
             js "worlds/fill/underwater.js", js "tsl/underwater-fill.js", // 0.44.0 4.8 hook
@@ -273,7 +283,8 @@ pub(crate) static THEMES: &[Theme] = &[
             js "worlds/fill/data.js", js "tsl/data.js", // 0.44.0 4.5 hook
             js "worlds/fill/mirror.js", // 0.44.0 4.9 hook
             js "draw/hud.js", js "draw/panel.js", js "draw/dash.js", js "draw/card.js",
-            js "vendor/three.core.js", js "vendor/three.tsl.js", js "vendor/three.webgpu.js"
+            js "vendor/three.core.js", js "vendor/three.tsl.js", js "vendor/three.webgpu.js",
+            js "vendor/SMAANode.js", // 0.46.0 2.3 hook
         ]
     },
 ];

@@ -173,6 +173,34 @@ export function createSwitcher({ core, window, root, timeoutMs = LOAD_MS }) {
     core.frame.toast(FAILED_TOAST, { label: 'Reload', href: window.location.href }, { ms: 0 });
   }
 
+  /** `before` is unmounted and the theme `id` mounted in its place, the menu and the modals shut
+   * first. False when not even the fallback could start. */
+  async function swap(before, id) {
+    core.frame.closeMenu(false);
+    core.modal.closeAll();
+    // The old theme's wants end and the new one's begin as one change: one reopen at most.
+    const settled = core.stream.batch();
+    try {
+      try {
+        await before?.unmount();
+      } catch (error) {
+        console.warn('svolder: the theme did not unmount cleanly', error);
+      }
+      root.replaceChildren();
+      current = null;
+      core.frame.fade(false);
+      core.frame.anchor(null);
+      await mount(id);
+    } catch (error) {
+      fail(error);
+      return false;
+    } finally {
+      settled();
+    }
+    core.frame.dismissToast(FAILED_TOAST);
+    return true;
+  }
+
   return {
     /** The theme on show, `{ id, unmount }`, or nothing before the first mount. */
     current: () => current,
@@ -221,30 +249,23 @@ export function createSwitcher({ core, window, root, timeoutMs = LOAD_MS }) {
             : `${entry.label} could not start here.`);
           return;
         }
-        core.frame.closeMenu(false);
-        core.modal.closeAll();
-        // The old theme's wants end and the new one's begin as one change: one reopen at most.
-        const settled = core.stream.batch();
-        try {
-          try {
-            await before?.unmount();
-          } catch (error) {
-            console.warn('svolder: the theme did not unmount cleanly', error);
-          }
-          root.replaceChildren();
-          current = null;
-          core.frame.fade(false);
-          core.frame.anchor(null);
-          await mount(id);
-        } catch (error) {
-          fail(error);
-          return;
-        } finally {
-          settled();
-        }
-        core.frame.dismissToast(FAILED_TOAST);
+        if (!(await swap(before, id))) return;
         if (current.id !== id) keep(current.id);
         document.getElementById('fx-button')?.focus();
+      } finally {
+        busy = false;
+      }
+    },
+
+    /** The theme on show unmounts and mounts again with its files in place (a setting that only a
+     * fresh mount can take, such as the renderer a canvas is made for). Nothing before the first
+     * mount or while a switch is going. */
+    async again() {
+      if (!current || busy) return;
+      busy = true;
+      try {
+        // the focus goes to the menu button, as after a pick (the new mount has placed it anew)
+        if (await swap(current, current.id)) document.getElementById('fx-button')?.focus();
       } finally {
         busy = false;
       }

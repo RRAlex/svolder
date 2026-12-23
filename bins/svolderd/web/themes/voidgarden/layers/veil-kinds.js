@@ -8,6 +8,7 @@
 //
 //   VEILS                          the names, in order
 //   SHARE                          the share of sections that show a veil
+//   WEIGHTS                        a veil's weight in the pick (1 where none is listed): the scanlines, a CRT look, half
 //   veilSeed(seed, section)        -> a number in [0, 1) for the section: the veil's own seed (where its marks sit)
 //   pickVeil(seed, section, avail = VEILS)
 //                                  -> a name | null: the veil of the section numbered `section` of the track `seed`;
@@ -20,12 +21,22 @@ export const VEILS = Object.freeze(['grain', 'leaks', 'scanlines', 'dirt', 'corn
 /** The share of sections that show a veil. */
 export const SHARE = 1 / 3;
 
+/** A veil's weight in the pick, 1 where none is listed. The scanlines are the glitch family's CRT look: half as often. */
+export const WEIGHTS = Object.freeze({ scanlines: 0.5 });
+
 const unit = (text) => mulberry(hashStr(text))();
 
 export function pickVeil(seed, section, avail = VEILS) {
   if (avail.length === 0) return null;
   if (unit(`veil:show:${seed}:${section}`) >= SHARE) return null;
-  return avail[Math.min(avail.length - 1, Math.floor(unit(`veil:pick:${seed}:${section}`) * avail.length))];
+  let total = 0;
+  for (const name of avail) total += WEIGHTS[name] ?? 1;
+  let at = unit(`veil:pick:${seed}:${section}`) * total;
+  for (const name of avail) {
+    at -= WEIGHTS[name] ?? 1;
+    if (at < 0) return name;
+  }
+  return avail[avail.length - 1];
 }
 
 /** A number in [0, 1) for the section numbered `section` of the track `seed`: the veil's own seed (where its marks sit). */

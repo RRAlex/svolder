@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// The underwater world, reachable with `?vg-debug=world:underwater` and by diving into the river (`dive`): the land
-// pressed down to a seabed under a surface seen from below, kelp strands rooted in it, bubbles rising, the water's
-// colour on everything, and, while the budget's `wfx` allows, a pass of its own (haze, ripples of light, shafts).
-// The sky, the river and the trees give way to the surface, the kelp and the bubbles. The module's contract is
+// The underwater world, reachable with `?vg-debug=world:underwater` and by diving into the river (`dive`): the land's
+// own river-less ground sunk to a seabed under a far surface seen from below, kelp strands rooted in it, bubbles
+// rising, the water's colour on everything, and, while the budget's `wfx` allows, a pass of its own (haze, ripples
+// of light, shafts). The sky, the river and the trees give way to the surface, the kelp and the bubbles. The module's contract is
 // worlds/index.js's. What it keeps lives in the factory's closure.
 //
 //   createUnderwater()   the module
@@ -29,8 +29,8 @@
 // (glowing strands in a window of rows that follows the camera) and replaces the trees: the flora layer is hidden.
 
 import {
-  ABYSS_DIM, DIVE_DEPTH, DIVE_RAMP, FLECKS, JELLY, SURFACE_RISE, WATER_DEEP, bubblePosition, createHazeHook, createKelpWindow,
-  fleckPosition, jellyPosition, kelpPosition, seabedNode, seabedY, setWater, surfaceMaterial, waterBag, waterColour, KELP,
+  ABYSS_DIM, DIVE_DEPTH, DIVE_RAMP, FLECKS, GRADE, JELLY, PULSE_S, SURFACE_RISE, WATER_DEEP, bubblePosition, createHazeHook, createKelpWindow,
+  fleckPosition, jellyPosition, kelpPosition, lifeColour, seabedNode, seabedY, setVary, setWater, surfaceMaterial, varyOf, waterBag, waterColour, KELP,
 } from '../tsl/underwater.js';
 import {
   ABYSS, ICE, WATERLINE, iceCover, waterColourWith,
@@ -46,7 +46,7 @@ const smooth = (k) => k * k * (3 - 2 * k);
 /** The share of the surface `k` in the run `s` (`{ a, b, mix }`: this run's surface, the next one's, the blend): 0 to 1. */
 const shareOf = (s, k) => (s ? (s.a === k ? 1 - s.mix : 0) + (s.b === k ? s.mix : 0) : 0);
 const BUBBLES = 240;
-export const SURFACE_SIZE = 460;
+export const SURFACE_SIZE = 640;
 
 /** The dive: dip by `DIVE_DEPTH` at the middle (a bell, 0 at both ends) and tip the view down by half as much. Before
  * the switch (k 0.5) the dip is held down until the cover is up (`DIVE_RAMP`): the full depth only under it. */
@@ -68,7 +68,7 @@ export const createUnderwater = () => {
   const visit = {
     mood: -1, key0: '', key1: '', look: {}, rgb: [0, 0, 0], deep: [0, 0, 0], extras: null, beat: 0, last: null,
     // the camera-level amounts of the fill's surfaces, eased; the share of the deep colour the background keeps
-    ice: 0, abyss: 0, split: 0, keep: 1, first: true,
+    ice: 0, abyss: 0, split: 0, keep: 1, first: true, pulse: 0,
   };
   /** The land's colour hook for the pair (a, b): its blend of the two surfaces seen through the water (one function for each
    * pair, made once by the kit's table). */
@@ -97,12 +97,15 @@ export const createUnderwater = () => {
   const paint = (ctx, pal, bag) => {
     waterLook(visit.mood, pal, visit.look);
     const l = visit.look;
-    setWater(bag, 'deep', linearOf(l.deep, visit.rgb));
+    linearOf(l.deep, visit.rgb);
+    for (let i = 0; i < 3; i++) visit.rgb[i] *= GRADE.deep;
+    setWater(bag, 'deep', visit.rgb);
     setWater(bag, 'light', linearOf(l.light, visit.rgb));
     setWater(bag, 'glow', linearOf(l.glow, visit.rgb));
     setWater(bag, 'fleck', linearOf(l.fleck, visit.rgb));
     setWater(bag, 'absorb', l.absorb);
     linearOf(l.deep, visit.rgb);
+    for (let i = 0; i < 3; i++) visit.rgb[i] *= GRADE.deep;
     visit.deep[0] = visit.rgb[0];
     visit.deep[1] = visit.rgb[1];
     visit.deep[2] = visit.rgb[2];
@@ -143,13 +146,17 @@ export const createUnderwater = () => {
     const dt = visit.last === null ? 0 : Math.min(0.25, Math.max(0, now - visit.last));
     visit.last = now;
     visit.beat *= Math.exp(-dt * 2.6);
+    visit.pulse = Math.max(0, visit.pulse - dt / PULSE_S);
     if (level > 0 && frame.events && !frame.cues?.mute && !frame.cues?.pause) {
       for (const e of frame.events) {
         if (e.type === 'beat') visit.beat = Math.max(visit.beat, level * ((e.beat | 0) % 4 === 0 ? 1 : 0.6));
+        else if (e.type === 'kick') visit.pulse = level;
       }
     }
     if (level === 0 || wfx === false) visit.beat = 0;
+    if (level === 0) visit.pulse = 0;
     bag.beat.value = visit.beat;
+    bag.pulse.value = visit.pulse;
     amounts(ctx, frame, bag);
     if (visit.extras && wfx !== null) for (const o of visit.extras) o.visible = wfx;
   };
@@ -159,16 +166,19 @@ export const createUnderwater = () => {
     off: Object.freeze(['sky', 'river', 'flora']),
     journey: Object.freeze({ from: 'ground', kind: 'dive' }),
     fill,
-    // the seabed's top at a place: the fill's pieces stand on it (the journey's camera stays over the land, which is never lower)
+    // the seabed's top at a place: the fill's pieces stand on it (the journey's camera stays over the land, which is never lower);
+    // groundY is the ground's own (unsunk) mean level: it only feeds the look; the camera's floor is the rig's, over max(land, 0)
     flight: (terrain) => ({
       flightX: (z) => (terrain.ground?.flightX ?? terrain.riverX)(z), // 0.43.0 2.2a hook
       flightY: () => -1.5,
+      groundY: (z) => (terrain.ground?.groundY ? terrain.ground.groundY(z) : 0),
       floorAt: (x, z) => seabedY(terrain.height(x, z, 4)),
     }),
     build(ctx, seed) {
       dispose(ctx);
       const { T, S, lib, sprites, u } = ctx;
       hooks.vertex ??= (p) => seabedNode(ctx.S, p);
+      hooks.vertex.dry = true; // 0.46.0 4.5 hook: the land makes a river-less ground for the sea (layers/land.js)
       hooks.colour ??= (c) => waterColour(ctx.S, ctx.u, c);
       hooks.post ??= createHazeHook(ctx.S, ctx.u);
       post = hooks.post;
@@ -195,7 +205,7 @@ export const createUnderwater = () => {
         position: { element: () => where.node },
         size: { element: () => S.clamp(S.float(2).add(where.size.mul(9)), 1.5, 11) },
         mode: 'px',
-        colour: lib.finish(S.vec3(0.55, 0.95, 1).mul(0.55), u),
+        colour: lib.finish(lifeColour(S, S.vec3(0.55, 0.95, 1).mul(0.55)), u),
         round: true,
       });
       objects.push(bubbles);
@@ -208,7 +218,7 @@ export const createUnderwater = () => {
         position: { element: () => kelp.node },
         size: { element: () => S.clamp(S.float(13).mul(S.float(1.15).sub(kelp.s)).mul(S.float(0.7).add(kelp.phase.mul(0.5))), 3, 14) },
         mode: 'px',
-        colour: lib.finish(S.mix(S.vec3(0.05, 0.5, 0.3), S.mix(u.colA, S.vec3(0.7, 1, 0.8), 0.5), kelp.s).mul(S.float(0.35).add(kelp.s.mul(0.5))), u),
+        colour: lib.finish(lifeColour(S, S.mix(S.vec3(0.05, 0.5, 0.3), S.mix(u.colA, S.vec3(0.7, 1, 0.8), 0.5), kelp.s).mul(S.float(0.35).add(kelp.s.mul(0.5)))), u),
         round: true,
       });
       objects.push(strands);
@@ -221,7 +231,7 @@ export const createUnderwater = () => {
         position: { element: () => jelly.node },
         size: { element: () => S.select(bell, S.float(24).add(jelly.scale.mul(14)).add(jelly.pulse.mul(4)), S.float(8).sub(jelly.part.mul(1.2))) },
         mode: 'px',
-        colour: lib.finish(bag.glow.node.mul(S.select(bell, jelly.pulse.mul(0.25).add(0.85), S.float(0.5).sub(jelly.part.mul(0.09)))), u),
+        colour: lib.finish(lifeColour(S, bag.glow.node.mul(S.select(bell, jelly.pulse.mul(0.25).add(0.85), S.float(0.5).sub(jelly.part.mul(0.09))))), u),
         round: true,
       });
       objects.push(swarm);
@@ -233,7 +243,7 @@ export const createUnderwater = () => {
         position: { element: () => fleck.node },
         size: { element: () => S.float(2).add(lit.mul(3.5)) },
         mode: 'px',
-        colour: lib.finish(bag.fleck.node.mul(S.float(0.1).add(S.sin(u.time.mul(0.9).add(fleck.phase.mul(6.28))).mul(0.04)).add(lit.mul(1.3))), u),
+        colour: lib.finish(lifeColour(S, bag.fleck.node.mul(S.float(0.1).add(S.sin(u.time.mul(0.9).add(fleck.phase.mul(6.28))).mul(0.04)).add(lit.mul(1.3)))), u),
         round: true,
       });
       objects.push(sparks);
@@ -264,6 +274,8 @@ export const createUnderwater = () => {
       visit.split = 0;
       visit.keep = 1;
       visit.first = true;
+      visit.pulse = 0;
+      setVary(bag, varyOf(seed));
       setWater(bag, 'deep', linearOf(WATER_DEEP, visit.rgb));
       visit.deep[0] = WATER_DEEP[0];
       visit.deep[1] = WATER_DEEP[1];

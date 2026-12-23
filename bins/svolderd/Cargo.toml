@@ -48,6 +48,11 @@ tokio-stream.workspace = true
 # does.
 libc.workspace = true
 rumqttd = { workspace = true, optional = true }
+# The web files are stored gzipped by build.rs and unpacked for a client that does not take gzip.
+flate2.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
 
 [dev-dependencies]
 # The loopback AutoEq server the service's tests point the daemon's client at.

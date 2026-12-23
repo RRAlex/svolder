@@ -27,6 +27,7 @@
 //                                       budget's levels now (scene part)
 //                                       (scene part; the checks and the measure); false: refused
 //   heroAt() -> [x, y, front] | null   the hero's centre on the canvas, clip units (scene part)
+//   slowStart() -> number | null       the slow-start pace the VJ uses now, 1 when off (scene part, 0.46.0 5.2 hook)
 //   post() -> object | null             the post chain (tsl/post.js `createPost`: its `held` targets and
 //                                       `stages`), for a check's expression (scene part)
 //   textures() -> number | null         the renderer's texture count (`info.memory`, scene part)
@@ -77,6 +78,7 @@ export const driver = {
   freeze: () => first('freeze', [], false, false),
   still: (seed, t) => first('still', [seed, t], null, null),
   heroAt: () => first('heroAt', [], null, null),
+  slowStart: () => first('slowStart', [], null, null), // 0.46.0 5.2 hook
   post: () => first('post', [], null, null), // 0.43.0 1.1 hook
   textures: () => first('textures', [], null, null), // 0.43.0 1.1 hook
   layerCtx: () => first('layerCtx', [], null, null), // 0.43.0 2.1 hook

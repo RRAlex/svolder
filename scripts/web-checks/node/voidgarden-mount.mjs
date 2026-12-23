@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { page } from './dom.mjs';
 import * as freeze from '../../../bins/svolderd/web/core/freeze.js';
 import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
+import { createPrefs } from '../../../bins/svolderd/web/core/prefs.js';
 import { bindDriver } from '../../../bins/svolderd/web/themes/voidgarden/driver.js';
 import { theme } from '../../../bins/svolderd/web/themes/voidgarden/voidgarden.js';
 
@@ -209,6 +210,53 @@ await ok('the_driver_forwards_the_scenes_calls_to_the_bound_part_and_unmount_unb
   mounted.unmount();
   assert.equal(d.tier(), null, 'unmount unbinds');
   assert.equal(d.forceDrawMs(40), false);
+});
+
+/** A browser storage over a Map; `refused` makes every call throw (blocked site data). */
+function storageFake(refused = false) {
+  const kept = new Map();
+  const no = () => { throw new Error('refused'); };
+  return refused ? { getItem: no, setItem: no, removeItem: no } : {
+    getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k),
+  };
+}
+
+/** One mount of the theme over `storage`: `use` gets its menu rows and its prefs, then it unmounts. */
+function mountOver(storage, use) {
+  const r = rig();
+  r.core.prefs = createPrefs('voidgarden', storage);
+  r.core.remount = () => {};
+  const mounted = theme.mount(r.root, r.core);
+  const rows = mounted.menuRows();
+  use(rows, r.core.prefs);
+  mounted.unmount();
+}
+
+const checkedRows = (rows) => rows.filter((x) => (x.kind === 'radio' || x.kind === 'check') && x.checked()).map((x) => x.id);
+const rowById = (rows, id) => rows.find((x) => x.id === id);
+
+await ok('where_the_browser_keeps_nothing_a_choice_stands_for_the_mount_that_follows_the_renderer_row', async () => {
+  const storage = storageFake(true);
+  mountOver(storage, (rows, prefs) => {
+    rowById(rows, 'vg-motion-still').choose();
+    rowById(rows, 'vg-slow-start').flip();
+    rowById(rows, 'vg-renderer-webgl2').choose();
+    assert.equal(prefs.get('renderer', 'auto'), 'webgl2', 'what was set is read in the same mount');
+  });
+  mountOver(storage, (rows, prefs) => {
+    assert.deepEqual(checkedRows(rows).filter((id) => /motion|slow|renderer/.test(id)),
+      ['vg-motion-still', 'vg-slow-start', 'vg-renderer-webgl2']);
+    for (const name of ['motion', 'slow-start', 'renderer']) prefs.remove(name);
+  });
+  mountOver(storage, (rows) => assert.deepEqual(checkedRows(rows).filter((id) => /motion|slow|renderer/.test(id)),
+    ['vg-motion-full', 'vg-renderer-auto'], 'a removed value is gone'));
+});
+
+await ok('where_the_browser_keeps_the_choice_another_tabs_change_wins_on_the_next_mount', async () => {
+  const storage = storageFake();
+  mountOver(storage, (rows) => rowById(rows, 'vg-renderer-webgl2').choose());
+  createPrefs('voidgarden', storage).set('renderer', 'webgpu');
+  mountOver(storage, (rows) => assert.ok(checkedRows(rows).includes('vg-renderer-webgpu')));
 });
 
 console.log(`voidgarden-mount: ${n} ok`);

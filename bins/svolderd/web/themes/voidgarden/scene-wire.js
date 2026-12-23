@@ -34,20 +34,22 @@ import {
 import { History } from './history.js';
 import { createLayers, needsBuild } from './layers.js';
 import { levelOf } from './layers/light-rig.js'; // 0.41.0 4.2 hook
-import { FRAME_WARPS, createVj } from './vj/conductor.js'; // 0.43.0 1.1 hook
-import { HEAVY } from './vj/state.js';
-import { createJourneyCam } from './vj/journey.js'; // 0.43.0 2.1 hook
+import { DIP_IN_S, FRAME_JOURNEYS, FRAME_WARPS, createVj } from './vj/conductor.js'; // 0.43.0 1.1 hook
+import { HEAVY, createV, neutral } from './vj/state.js';
+import { JOURNEYS, createJourneyCam } from './vj/journey.js'; // 0.43.0 2.1 hook
 import { createMemory } from './vj/memory.js';
 import { createTimewarp } from './vj/timewarp.js';
-import { holdOf } from './tsl/hits.js';
+import { flashLength, holdOf } from './tsl/hits.js';
 import { createRig, keepFrame, motionOf, paceOf } from './motion.js';
-import { PALETTES, fromCover, palette as paletteOf } from './palette.js';
+import { PALETTES, forcedPalette, fromCover, palette as paletteOf } from './palette.js'; // 0.46.0 2.2 hook
 import { createPointer, listen } from './pointer.js';
 import { preview } from './preview.js';
 import { pickTier } from './tier-probe.js';
 import { ASKED, forcedRungs } from './debug.js';
+import { slowStartOn } from './states.js'; // 0.46.0 5.2 hook
 import { fixtureView } from './scope-fixture.js';
 import { Scope, placementOf } from './scope.js';
+import { noteDrawMs, stillSpan } from './worlds/tunnel-sponge.js'; // 0.46.0 4.1 hook
 
 /** The longest a world's change waits for the world made ahead to finish compiling, seconds (a bar). */
 const HOLD_CAP_S = 2; // 0.44.0 1.4 hook
@@ -106,7 +108,13 @@ const GPU_MS_FRESH = 2000;
 /** The small target a readback is made into: statistics, never a picture. */
 const READ = Object.freeze({ w: 160, h: 100 });
 
+/** How long a still waits for the SMAA pass to be ready (ms), and how often it looks. */
+const SMAA_WAIT_MS = 60000;
+const SMAA_POLL_MS = 50;
+
 /** The steps the readback frame of a seed runs from rest to its time, per second. */
+/** A forced transition's still repeats it: the transition, then this many seconds of the plain scene (`journey:<kind>`, `warp:dip`). */
+const STILL_REST_S = 1; // 0.46.0 2.6 hook
 const FRAME_STEPS_PER_S = 30;
 
 /** The most draws a held picture may skip in a row, and the longest it may stay held, seconds. */
@@ -171,11 +179,11 @@ export function createHoldGuard() {
 }
 
 /** What of the budget's VJ rungs (budget.js) drew a frame, into `out` (`{ drift, vjfx, wfx, lenses }`): a drift
- * held, a heavy moment or a frame warp, the world's own effects (`layers.worldEffects`), the lenses drawn at once
+ * held, a heavy moment, a frame warp or a frame journey, the world's own effects (`layers.worldEffects`), the lenses drawn at once
  * (`layers.lensesDrawn`). A step back up into one of those rungs counts only such frames. */
 export function drewOf(V, layers, out) {
   out.drift = V?.drift?.on === true;
-  out.vjfx = HEAVY.includes(V?.moment?.kind) || FRAME_WARPS.includes(V?.warp?.kind) || (V?.hit?.kind === 'camflash' && V.hit.hold === true); // 0.44.0 5.1 hook (camflash's frozen frame)
+  out.vjfx = HEAVY.includes(V?.moment?.kind) || FRAME_WARPS.includes(V?.warp?.kind) || FRAME_JOURNEYS.includes(V?.journey?.kind) || (V?.hit?.kind === 'camflash' && V.hit.hold === true); // 0.44.0 5.1 hook (camflash's frozen frame)
   out.wfx = layers?.worldEffects === true;
   out.lenses = layers?.lensesDrawn ?? 0;
   return out;
@@ -194,6 +202,7 @@ export function createFeed({
   // the VJ's step input, rewritten in place each step (with the one `jump` closure)
   const vjIn = {
     director: null, values: null, events: null, level: 1, afford: null, wallMs: 0, gapS: 0, // 0.43.0 1.6 hook
+    slowStart: null, // 0.46.0 5.2 hook
     cover: false, // 0.44.0 1.5 hook (a drawable cover is in hand)
     centre: ASKED?.centre ?? null, // 0.44.0 3.1 hook (the debug word's centre kind: the VJ cues no swap)
     jump: (index, cover, kind) => director.jump?.(index, cover, vjIn.events, kind), // 0.43.0 1.2 hook, 2.1 kind
@@ -240,7 +249,7 @@ export function createFeed({
     /** The cover of the track on show, as 32x32 RGBA bytes: the palette's pair from it, or the
      * track's seeded pair for none (no cover, one that is gone, or a grey one). */
     cover(pixels, copy = null) {
-      pair = paletteOf(pixels, text);
+      pair = forcedPalette(ASKED?.pal, trackKey) ?? paletteOf(pixels, text); // 0.46.0 2.2 hook
       // the cover lens is offered only for a cover with colour in it and a copy to draw
       vjIn.cover = Boolean(copy) && fromCover(pixels) !== null;
     },
@@ -261,7 +270,7 @@ export function createFeed({
      * read.
      */
     step(dt, pageMs, {
-      page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0, holdBuild = false, // 0.44.0 1.4 hook
+      page, changed = false, side = 'device', nowMs = null, level = 1, afford = AFFORD_ALL, wallMs = 0, gapS = 0, holdBuild = false, slowStart = null, // 0.44.0 1.4 hook
     }) {
       const running = capture?.state === 'running';
       const { frame } = model.step(pageMs);
@@ -286,7 +295,7 @@ export function createFeed({
         const first = trackKey === null;
         trackKey = key;
         text = { title, artist: track?.artist };
-        pair = paletteOf(null, text);
+        pair = forcedPalette(ASKED?.pal, key) ?? paletteOf(null, text); // 0.46.0 2.2 hook
         if (first) director.state.seed = seedOf(title, track?.artist);
         else director.track(title, track?.artist);
       }
@@ -312,6 +321,7 @@ export function createFeed({
         vjIn.afford = afford;
         vjIn.wallMs = wallMs;
         vjIn.gapS = gapS; // 0.43.0 1.6 hook
+        vjIn.slowStart = slowStart; // 0.46.0 5.2 hook
         vjIn.holdBuild = holdBuild; // 0.44.0 1.4 hook
         vj.step(dt, vjIn);
       }
@@ -427,6 +437,9 @@ function vjView(V, memory) {
 export function budgetView(budget, into = {}, forced = null) {
   Object.assign(into, budget.levels);
   into.capped = budget.capped;
+  into.smaaable = budget.smaaable; // 0.46.0 2.3 hook (the SMAA pass is loaded where the tier may use it)
+  into.step = budget.step; // 0.46.0 5.1 hook (the cover lens's reflection is off at the ladder's last step)
+  into.steps = budget.steps; // 0.46.0 5.1 hook
   if (forced?.drift) into.drift = 1;
   if (forced?.vjfx) into.vjfx = true;
   if (forced?.wfx) into.wfx = true;
@@ -497,6 +510,7 @@ export function wireScene(vg, {
     holder: null,
     css: { width: 1, height: 1, density: 1 },
     motion: 'full', motionAt: -Infinity, motionWas: 'full', gpuMs: null, still: null,
+    slowStart: { on: false, word: ASKED?.slowstart ?? null }, // 0.46.0 5.2 hook (the option and the debug word; read at the Motion poll)
     // the scene's draw count and the steps sent
     draws: 0,
     sent: 0,
@@ -643,6 +657,7 @@ export function wireScene(vg, {
         return;
       }
       budget.device(`${gpu.caps?.tier ?? gpu.tier}|${gpu.caps?.device ?? ''}`);
+      budget.allowSmaa((gpu.caps?.tier ?? gpu.tier) === 'webgpu'); // 0.46.0 2.3 hook (the SMAA pass is a WebGPU one)
       run.layers = makeLayers(gpu, { seed: feed.director.state.seed, kind: feed.director.state.worldKind, wfx: budget.wfx }); // 0.43.0 2.1 hook; 0.44.0 F2 hook (wfx)
       run.load.layers = clock();
       run.gpu = gpu;
@@ -664,6 +679,7 @@ export function wireScene(vg, {
     if (ms - run.motionAt >= MOTION_READ_MS) {
       run.motionAt = ms;
       run.motion = motionOf(core.prefs, reduced());
+      run.slowStart.on = slowStartOn(core.prefs) || (run.slowStart.word !== null && run.slowStart.word !== 'off'); // 0.46.0 5.2 hook (a pinning debug word asks for the option too)
       if (budget.setDetail(detailPref())) fit();
     }
     return run.motion;
@@ -751,6 +767,7 @@ export function wireScene(vg, {
       afford: forcedDrift ? budgetView(budget, affordInto, forcedDrift) : budget.levels,
       wallMs: wall(),
       gapS: run.gapS, // 0.43.0 1.6 hook
+      slowStart: run.slowStart, // 0.46.0 5.2 hook
       holdBuild: run.hold.active, // 0.44.0 1.4 hook (the change waits for its world: the journey and its cover wait too)
     });
     const live = pointer.step(dt);
@@ -766,8 +783,11 @@ export function wireScene(vg, {
       vj: state.vj, // 0.43.0 1.7 hook
       aspect: run.css.width / Math.max(1, run.css.height),
       terrain: run.layers?.ctx.terrain ?? undefined,
+      budget: budget.levels, // 0.46.0 2.1 hook (the speed's ceiling follows the land's step)
+      scenes: feed.vj?.scenes, // 0.46.0 2.1 hook (the shots change on the scene clock's boundaries)
     });
     rig.u.light = levelOf(run.motion, reduced()); // 0.41.0 4.2 hook
+    rig.u.calm = rig.u.light < 1 ? 1 : 0; // 0.46.0 2.3 hook: the layers' hit gate is the same level as the light's (reduced motion under a kept Full too)
     // the camera, the uniforms and the time the layers draw from: the live camera through the
     // timewarp (the rig's own with a neutral VJ)
     warpIn.cam = journeyCam.pose(rig.cam, state.vj.journey, state.t, run.layers?.builds ?? 0, run.layers?.ctx.terrain ?? null); // 0.43.0 2.1 hook: a journey's move of the camera
@@ -781,7 +801,7 @@ export function wireScene(vg, {
     if (state.vj.moment.kind === 'bullet' || state.vj.hit.kind === 'crash') { // 0.43.0 L2.1 hook; 0.44.0 5.1 hook (crash)
       const lc = run.layers?.ctx;
       subjects.hero.hs = lc?.hero ? lc.hero.hs : 0;
-      const at = state.vj.hit.kind === 'crash' ? lc?.hero?.at : null; // 0.44.0 5.1 hook (the centre record's place)
+      const at = lc?.hero?.at; // 0.44.0 5.1 hook (the centre record's place); 0.46.0 3.6 hook (the bullet reads it too: a slab's `pos` is its foot, sunk under the ground while it rises)
       if (at) {
         subjects.hero.x = at.x;
         subjects.hero.y = at.y;
@@ -928,6 +948,7 @@ export function wireScene(vg, {
     // the draw a new seed was built on is not a measure of the scene (the land cache fills on it)
     const reseeded = state.seed !== run.paintedSeed;
     run.paintedSeed = state.seed;
+    if (!reseeded) noteDrawMs(Math.max(took, run.gpuMs ?? 0)); // 0.46.0 4.1 hook (the sponge's fall-back reads the budget's own draw ms)
     const changed = reseeded ? false : budget.sample({
       ms: took, gpuMs: run.gpuMs, seconds, full: run.asked === 0, drew: drewOf(state.vj, layers, run.drew),
     });
@@ -1034,6 +1055,39 @@ export function wireScene(vg, {
   }, { once: true });
   init();
 
+  /** A still of a forced transition (`journey:<kind>` or `warp:dip`): the VJ's state with that transition `t` seconds into it
+   * (it begins again every length + `STILL_REST_S`), held, so a still or a clip made of stills shows the cover or the dip it is
+   * about (`{}` when nothing is forced: a still has no `vj` key). */
+  const stillV = createV(); // 0.46.0 2.6 hook
+  const stillHold = { vj: stillV };
+  const NO_TRANSITION = Object.freeze({});
+  function stillTransition(t) { // 0.46.0 2.6 hook
+    const kind = vjAsked?.journey ?? null;
+    const dip = !kind && vjAsked?.warp === 'dip';
+    if (!kind && !dip) return NO_TRANSITION;
+    neutral(stillV);
+    if (kind) {
+      const J = stillV.journey;
+      J.kind = kind;
+      J.dur = JOURNEYS[kind].dur;
+      J.age = t % (J.dur + STILL_REST_S);
+      J.k = Math.min(1, J.age / J.dur);
+    } else {
+      const switchAt = (DIP_IN_S[0] + DIP_IN_S[1]) / 2;
+      const dur = flashLength(switchAt);
+      stillV.warp.kind = 'dip';
+      stillV.warp.switchAt = switchAt;
+      stillV.warp.dur = dur;
+      stillV.hit.kind = 'black';
+      stillV.hit.dur = dur;
+      stillV.hit.k = 1;
+      stillV.warp.age = t % (dur + STILL_REST_S);
+      stillV.hit.age = stillV.warp.age;
+    }
+    stillHold.vj = stillV;
+    return stillHold;
+  }
+
   /** One frame of the scene for `seed` at `t` seconds, from rest with no feed: the rig stepped
    * 30 a second, the layers built for the seed, the audio buffers silent, a small readback's
    * statistics. Same seed and time, same statistics whatever the live loop was playing; the live
@@ -1051,35 +1105,50 @@ export function wireScene(vg, {
     const was = layers.seed;
     const wasWorld = layers.asked ?? layers.world;
     // the still's own colour pair is the eased pair before the layers are built: a world's pick reads it, and no earlier frame may set it
-    const stillPalette = paletteOf(null, { title: `seed ${seed}`, artist: '' });
+    const stillPalette = forcedPalette(ASKED?.pal, `seed ${seed}`) ?? paletteOf(null, { title: `seed ${seed}`, artist: '' }); // 0.46.0 2.2 hook
     layers.ctx.u.baseA.set(stillPalette[0]);
     layers.ctx.u.baseB.set(stillPalette[1]);
+    layers.ctx.u.baseAccent?.set(stillPalette[2]); // 0.46.0 2.2 hook
+    layers.ctx.u.baseBase?.set(stillPalette[3]); // 0.46.0 2.2 hook
+    // 0.46.0 1.2 hook; 0.46.0 G1 fix A hook: the monolith's glass/opaque wear follows `atmo.wfx`, which the atmosphere's build sets from its own word (the live budget's, kept from the last update), so the still gives it its own budget's first
+    layers.list?.find((l) => l.name === 'atmosphere')?.setWfx((onCanvas ? budget : createBudget()).wfx !== false);
     // built first: the land layer sets the seed's terrain then, and the probe's camera flies
     // over it
-    layers.build(Number(seed));
-    for (let i = 0; i < steps; i++) {
-      probe.step(1 / FRAME_STEPS_PER_S, {
-        motion: 'full',
-        features: values,
-        cues: {},
-        director: director.state,
-        events: [],
-        aspect: onCanvas ? run.css.width / Math.max(1, run.css.height) : READ.w / READ.h,
-        terrain: layers.ctx.terrain ?? undefined,
+    const stillBudget = budgetView(onCanvas ? budget : createBudget());
+    stillSpan(stillBudget, () => { // 0.46.0 4.1 hook (a still's tunnel kind is picked from its own budget, never the live frames' or the governor's; a throw in the span leaves no still budget set)
+      layers.build(Number(seed));
+      for (let i = 0; i < steps; i++) {
+        probe.step(1 / FRAME_STEPS_PER_S, {
+          motion: 'full',
+          features: values,
+          cues: {},
+          director: director.state,
+          events: [],
+          aspect: onCanvas ? run.css.width / Math.max(1, run.css.height) : READ.w / READ.h,
+          terrain: layers.ctx.terrain ?? undefined,
+        });
+      }
+      layers.ctx.audio.set({
+        left: new Float32Array(BANDS), right: new Float32Array(BANDS), bins: new Float32Array(BINS),
       });
-    }
-    layers.ctx.audio.set({
-      left: new Float32Array(BANDS), right: new Float32Array(BANDS), bins: new Float32Array(BINS),
-    });
-    layers.update({
-      t, dt: 0, cam: probe.cam, u: { ...probe.u, colRate: 1 }, budget: budgetView(onCanvas ? budget : createBudget()),
-      palette: stillPalette, seed: Number(seed),
-      events: [], director: director.state, section: director.state.section, cues: {},
-      // the scope draws a fixed recorded window, so a seed's frame is the same each time
-      scope: fixtureView(),
-      placement: place ?? placementOf({ seed: Number(seed), section: director.state.section }),
+      layers.update({
+        t, dt: 0, whole: true, cam: probe.cam, u: { ...probe.u, colRate: 1 }, budget: stillBudget,
+        palette: stillPalette, seed: Number(seed),
+        events: [], director: director.state, section: director.state.section, cues: {},
+        ...(onCanvas ? { stillAt: t } : null), // 0.46.0 2.8 hook (the light rig's held blackout cue is a function of the still's time)
+        ...stillTransition(t), // 0.46.0 2.6 hook (`{ vj }` for a forced transition, nothing else)
+        // the scope draws a fixed recorded window, so a seed's frame is the same each time
+        scope: fixtureView(),
+        placement: place ?? placementOf({ seed: Number(seed), section: director.state.section }),
+      });
     });
     if (onCanvas) {
+      // the SMAA pass draws once it is compiled and its lookups have decoded: a still waits for that, so it is the same picture
+      // whenever it is made (a bound keeps a pass that never comes from holding it)
+      const post = layers.list?.find((l) => l.name === 'post')?.post;
+      for (let waited = 0; post?.smaa.pass === 'pending' && waited < SMAA_WAIT_MS; waited += SMAA_POLL_MS) {
+        await new Promise((resolve) => setTimeout(resolve, SMAA_POLL_MS));
+      }
       // twice: the post chain's second frame is the settled one
       layers.draw();
       layers.draw();
@@ -1099,6 +1168,7 @@ export function wireScene(vg, {
       // for the stills: the live loop stops, and one frame at (seed, t) is drawn on the canvas
       freeze: () => { loop.stop(); return true; },
       still: (seed, t) => frameFor(seed, t, true),
+      slowStart: () => feed.vj.start.k, // 0.46.0 5.2 hook (the slow-start pace the VJ uses now: for the checks)
       pixels: async () => (run.layers ? run.layers.readStats(run.target) : null),
       // for the checks: the hero's centre on the canvas as of the last draw, in clip units
       // (`[x, y, inFront]`), or null

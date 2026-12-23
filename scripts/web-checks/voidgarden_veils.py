@@ -5,10 +5,11 @@ pass of its own drawn over the post chain's picture. A cell is one engine at one
 software renderer. The pixel cases are mean absolute differences of two 640 x 400 readbacks (0 to 255).
   veil_<name>_differs_from_rest     `veil:<name>` over the ground and the grid differs from `veil:none` (each its own number) and shows at Motion Still
   veil_<name>_is_soft               the veil changes the picture by less than a hard cut of it would (a cap on the difference)
-  a_still_is_deterministic          a still of a seed with each veil, twice (the VJ neutral and running), draws the same pixels
+  a_still_is_deterministic          a still of a seed with each veil, twice (no hit, then a snare in its frames), draws the same pixels
   the_pass_exists_only_while_shown  the layer has a pass with a veil and none with `veil:none`
   the_next_veil_is_made_ahead       for each veil, on a page of its own: the section change takes the veil made ahead, its first draw
                                     and the first frame it shows build no node of the veil's own, where a veil with nothing ahead builds at the swap
+Every frame carries a snare hit: the scanlines veil is drawn only with the snare (vj/cadence.js), so a frame without one shows none.
 With WEB_CHECK_SHOTS=<dir>, a still per veil is written there as veil-<engine>-<cell>-<name>-<world>.png.
 Usage: python3 voidgarden_veils.py chromium|firefox [webgl2,webgpu]"""
 import base64
@@ -68,7 +69,7 @@ CASES = """(async (withShots, mode, target) => {
   const cam = { x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const director = (sections = 0) => ({ groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections });
   const VJ = createV(); VJ.level = 1;
-  const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(o.sections ?? 0), section: 'build', events: [], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
+  const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(o.sections ?? 0), section: 'build', events: [{ type: 'snare', amp: 1 }], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
@@ -158,9 +159,10 @@ CASES = """(async (withShots, mode, target) => {
     const a = await shot('none', { f });
     out.motion = {};
     for (const name of NAMES) out.motion[name] = diff(a[1], (await shot(name, { f }))[1]); }
-  // a still is deterministic: the same seed, the veil built as a still, the same pixels twice (the VJ neutral, then running)
-  for (const name of NAMES) for (const [label, vj] of [['neutral', null], ['running', Object.assign(createV(), { level: 1, tension: 0.9 })]]) {
-    const f = (o = {}) => frame({ ...o, vj: vj ?? undefined });
+  // a still is deterministic: the same seed, the veil built as a still, the same pixels twice (no hit in its frames, then a snare)
+  for (const name of NAMES) for (const [label, events] of [['neutral', []], ['snare', [{ type: 'snare', amp: 1 }]]]) {
+    // a still has no VJ (no accent fires on it, a hit changes nothing): the scanlines are whole, not a burst; a snare in its frames draws the same pixels twice
+    const f = (o = {}) => frame({ ...o, vj: undefined, events });
     const a = await shot(name, { seed: 5, f, still: true });
     await shot('none', { seed: 9, still: true });
     const b = await shot(name, { seed: 5, f, still: true });

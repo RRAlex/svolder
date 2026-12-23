@@ -69,6 +69,8 @@ CASES = """(async (shotNames) => {
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(W, H);
   const layers = createLayers(gpu, { seed: 7 });
+  // the air (haze and shafts) has its own check (voidgarden_atmosphere.py): the pixel counts here are the beacons' own
+  const air = layers.list.find((l) => l.name === 'shafts'); air.force('off'); air.forceHaze('off');
   out.tier = gpu.tier;
   // the land layer's build sets the context's terrain: the ground an eruption lands on is that one
   layers.build(7); const terrain = layers.ctx.terrain;
@@ -145,7 +147,7 @@ CASES = """(async (shotNames) => {
   const twice = async (name, v) => { await shot(effFrame(0)); return shot(effFrame(-3), () => { post.post.strengths[name].value = v; }); };
   const base0 = {};
   for (const name of EFFECTS) {
-    const zero = (n) => { for (const e of EFFECTS) post.post.strengths[e].value = (e === n ? 1 : (e === 'bloom' || e === 'grain' ? 0 : 0)); };
+    const zero = (n) => { for (const e of EFFECTS) post.post.strengths[e].value = (e === n ? 1 : (e === 'bloom' || e === 'grain' ? 0 : 0)); post.post.setDof(n === 'dof', 12); };
     await shot(effFrame(0), () => zero(null));
     const a = await shot(effFrame(-3), () => zero(null));
     await shot(effFrame(0), () => zero(null));
@@ -159,6 +161,64 @@ CASES = """(async (shotNames) => {
   const noGrit = await shot(frame({ budget: { grit: false, bloom2: true, q: 1 } }));
   const noBloom2 = await shot(frame({ budget: { grit: false, bloom2: false, q: 1 } }));
   out.budget = { grit: diff(full, noGrit), bloom2: diff(noGrit, noBloom2), gritLevel: post.levels().strengths.grain };
+  // the edge smoothing: the same still with none, with the edge pass (FXAA) and, on WebGPU, with SMAA, each against the still drawn
+  // at twice the size and box-filtered down (the supersampled picture the smoothing approaches): the mean luma error on the pixels
+  // within 1 px of an edge of the unsmoothed picture, and the brightness the smoothing keeps
+  {
+    const P2 = post.post;
+    const aaFrame = (b) => frame({ cam: cam(-6), dt: 0, budget: b });
+    const lum = (px, i) => 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+    const mean2 = (px) => { let t = 0; for (let i = 0; i < px.length; i += 4) t += lum(px, i); return t / (W * H); };
+    const grabAt = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return x.getImageData(0, 0, w, h).data; };
+    // the centre (the VU slab's hairline light bars and its glass) is off: thin one-pixel lines are where the edge pass is
+    // farther from the supersampled still than none is, and the slab has its own checks
+    layers.setOff(['hero']);
+    const bBase = { grit: true, bloom2: true, q: 1 };
+    const bNone = { ...bBase, fxaa: false, smaa: false };
+    const bFx = { ...bBase, fxaa: true, smaa: false };
+    const bSm = { ...bBase, fxaa: true, smaa: true, smaaable: true };
+    await shot(aaFrame(bNone)); const aNone = await shot(aaFrame(bNone)); const lvOff = P2.aaLevel;
+    await shot(aaFrame(bFx)); const aFx = await shot(aaFrame(bFx)); const lvFx = P2.aaLevel;
+    const none = await shot(aaFrame(budget)); const lvNone = P2.aaLevel;
+    // SMAA: loaded, compiled and both lookup textures decoded (until then the edge pass draws)
+    let aSm = null; let lvSm = null; let smaaDrawn = false; let waited = 0;
+    if (gpu.tier === 'webgpu') {
+      for (; waited < 240; waited++) { await shot(aaFrame(bSm)); if (P2.smaa.ready) break; await new Promise((r) => setTimeout(r, 500)); }
+      aSm = await shot(aaFrame(bSm)); lvSm = P2.aaLevel; smaaDrawn = P2.smaa.drawn;
+    }
+    // the reference: the still at twice the size, 2x2 box-filtered (the budget with the smoothing shed, as the unsmoothed picture)
+    gpu.size(2 * W, 2 * H);
+    await shot(aaFrame(bNone));
+    layers.update(aaFrame(bNone)); layers.draw();
+    const big = grabAt(2 * W, 2 * H); // in the task of the draw: the canvas is read before it is presented
+    gpu.size(W, H);
+    await shot(aaFrame(bNone));
+    const ref = new Float32Array(W * H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      let t = 0; for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) t += lum(big, ((2 * y + dy) * 2 * W + 2 * x + dx) * 4);
+      ref[y * W + x] = t / 4;
+    }
+    layers.setOff([]);
+    // the edge band: a luma step over 24/255 to a neighbour of the unsmoothed picture, grown by one pixel
+    const edge = new Uint8Array(W * H);
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      const l = lum(aNone, (y * W + x) * 4);
+      if (Math.abs(l - lum(aNone, (y * W + x + 1) * 4)) > 24 || Math.abs(l - lum(aNone, (y * W + x - 1) * 4)) > 24
+        || Math.abs(l - lum(aNone, ((y + 1) * W + x) * 4)) > 24 || Math.abs(l - lum(aNone, ((y - 1) * W + x) * 4)) > 24) edge[y * W + x] = 1;
+    }
+    const band = new Uint8Array(W * H); let bandN = 0;
+    for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
+      let hit = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) hit |= edge[(y + dy) * W + x + dx];
+      if (hit) { band[y * W + x] = 1; bandN++; }
+    }
+    const err = (px) => { let t = 0; for (let i = 0; i < W * H; i++) if (band[i]) t += Math.abs(lum(px, i * 4) - ref[i]); return t / Math.max(1, bandN); };
+    out.aa = {
+      refMean: ref.reduce((t, v) => t + v, 0) / (W * H),
+      lvOff, lvFx, lvNone, lvSm, smaaDrawn, waited, bandPx: bandN, errNone: err(aNone), errFxaa: err(aFx), errSmaa: aSm ? err(aSm) : null,
+      meanNone: mean2(aNone), meanFxaa: mean2(aFx), meanSmaa: aSm ? mean2(aSm) : null, diffFxaa: diff(aNone, aFx), diffSmaa: aSm ? diff(aNone, aSm) : null,
+      noneSame: diff(none, aNone), smaa: gpu.tier === 'webgpu' ? P2.smaa : null,
+    };
+  }
   // the haze
   const h0 = await shot(frame({ u: { haze: 0 } })); const l0 = post.levels().strengths.haze;
   const h1 = await shot(frame({ u: { haze: 1 } })); const l1 = post.levels().strengths.haze;
@@ -293,9 +353,15 @@ CASES = """(async (shotNames) => {
     await still(); await new Promise((r) => setTimeout(r, 0));
     const with_ = await still();
     layers.setOff(['marks']); const without = await still(); layers.setOff([]);
-    const shed = await still({ budget: { grit: false, bloom2: false, q: 1 } });
+    // the first frames after a new seed's land is started from rest and after a budget change draw a little differently from the
+    // ones that follow (stills in a row differ by up to 3000 px for a dozen frames, then not at all), so each of the two shed stills
+    // is read after 30 of the same
+    const SHED = { budget: { grit: false, bloom2: false, q: 1 } };
+    for (let i = 0; i < 30; i++) await still(SHED);
+    const shed = await still(SHED);
     const shedOn = mk.probe().plan.state.title.on;
-    layers.setOff(['marks']); const offGrit = await still({ budget: { grit: false, bloom2: false, q: 1 } }); layers.setOff([]);
+    layers.setOff(['marks']); for (let i = 0; i < 30; i++) await still(SHED);
+    const offGrit = await still(SHED); layers.setOff([]);
     out.title = { on, form, wrote, diff: diff(with_, without), shed: diff(shed, offGrit), shedOn };
   }
   // the objects: a kept black hole (a shaded shadow, the lens pulled in around it) over the same
@@ -421,8 +487,9 @@ def cases(b, cell):
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
     check(f'[{cell}] the materials compile and the chain draws', got['compiled'])
     bc = got['beacons']
+    # a crystal body and a soft beam also shade the bright sky behind them, so the lit count moves either way; the diff is the draw
     check(f'[{cell}] the beacons draw pixels, and the bisect switch removes them',
-          bc['on'] > bc['off'] + 200 and bc['diff'] > 0.05, bc)
+          abs(bc['on'] - bc['off']) > 200 and bc['diff'] > 0.05, bc)
     mk = got['marks']
     check(f'[{cell}] marks: a forced beat and a horizon moment draw (lights and letters) and change the picture against off',
           mk['lights'] > 0 and mk['glyphs'] > 0 and mk['diff'] > 0.003, mk)
@@ -454,6 +521,16 @@ def cases(b, cell):
     bg = got['budget']
     check(f'[{cell}] the grit step and then the bloom\'s second octave each change the picture',
           bg['grit'] > 0.01 and bg['bloom2'] > 0.005 and bg['gritLevel'] == 1, bg)
+    aa = got['aa']
+    print(f'edge smoothing [{cell}]', aa)
+    check(f'[{cell}] the edge smoothing: the budget\'s fxaa step sets its level (shed 0, kept 1), a frame with no budget draws none',
+          aa['lvOff'] == 0 and aa['lvFx'] == 1 and aa['lvNone'] == 0 and aa['noneSame'] < 0.01, aa)
+    print(f'edge error vs the 2x still box-filtered down, mean luma on {aa["bandPx"]} px within 1 px of an edge [{cell}]: none {aa["errNone"]:.3f}, FXAA {aa["errFxaa"]:.3f}, SMAA {aa["errSmaa"] if aa["errSmaa"] is None else round(aa["errSmaa"], 3)}')
+    check(f'[{cell}] the edge smoothing keeps its brightness (within 1.5/255) and comes closer to the supersampled still at the edges than none does',
+          aa['diffFxaa'] > 0.02 and abs(aa['meanFxaa'] - aa['meanNone']) < 1.5 and aa['errFxaa'] < aa['errNone'] and aa['bandPx'] > 500, aa)
+    if got['tier'] == 'webgpu':
+        check(f'[{cell}] SMAA (WebGPU): loaded and drawn in place of the edge pass, brightness kept, and closer to the supersampled still at the edges than none',
+              aa['lvSm'] == 2 and aa['smaaDrawn'] and aa['diffSmaa'] > 0.02 and abs(aa['meanSmaa'] - aa['meanNone']) < 1.5 and aa['errSmaa'] < aa['errNone'], aa)
     hz = got['haze']
     check(f'[{cell}] the heat haze follows the changed path', hz['l0'] == 0 and hz['l1'] == 1 and hz['diff'] > 0.01, hz)
     rs = got['rest']

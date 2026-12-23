@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The underwater world's fill in a browser (the surfaces sand, rock, coral, ice, abyss and waterline; the pieces arch,
-pillar and vent; the fish and the manta shadows). A cell is one engine at one tier (as voidgarden_fill.py); every cell is the
+pillar and vent; the shoals of glints and the manta shadows). A cell is one engine at one tier (as voidgarden_fill.py); every cell is the
 software renderer. The pixel cases are a 640 x 400 readback (mean absolute difference of two of them).
   every_surface_differs         each of the six surfaces forced by its word (`underwater:<name>`) differs from rest and from
                                 every other surface (a pixel case for each pair)
@@ -10,7 +10,7 @@ software renderer. The pixel cases are a 640 x 400 readback (mean absolute diffe
                                 sand's; the waterline's top rows are the air's (brighter than the water's)
   every_piece_differs           each piece forced by its word is one instanced mesh holding pieces, differs from rest and from
                                 the others
-  the_life_is_in_the_picture    the fish hidden and shown differ, so do the shadows; the schools turn with the bass (two
+  the_life_is_in_the_picture    the glints hidden and shown differ, so do the shadows; the clouds turn with the bass (two
                                 pictures at a turn and a bass apart differ)
   a_scheduled_run_swaps_its_pair  flown past several boundaries the pair's hook swaps, the surfaces show in turn and the picture
                                 keeps drawing
@@ -72,7 +72,7 @@ SETUP = """
   const layers = createLayers(gpu, { seed: 7 });
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
-  const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));
+  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (w && w.includes('tube:') ? w : 'tube:land' + (w ? ',' + w : ''))); // 0.46.0 4.1 hook (half the seeds are the sponge corridor: the land tube unless a word names one)
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
   const cam = { x: 0, y: 7, z: -20, lookX: 0, lookY: 5, lookZ: -60, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
@@ -138,6 +138,13 @@ CASES = """(async (withShots) => {""" + SETUP + """
   for (let i = 0; i < names.length; i++) for (let j = i + 1; j < names.length; j++) out.pairs[names[i] + '/' + names[j]] = diff(surf[names[i]], surf[names[j]]);
   out.top = Object.fromEntries(names.map((n) => [n, band(surf[n], 0, 0.3)]));
   out.all = Object.fromEntries(names.map((n) => [n, band(surf[n], 0, 1)]));
+  // the abyss against sand with the glints off and on (the life must not lift the abyss: the dark is the surface's)
+  out.abyssLife = {};
+  for (const life of ['off', 'on']) {
+    const pair = {};
+    for (const n of ['sand', 'abyss']) pair[n] = band((await shot('underwater:' + n + ',shoal:' + life))[1], 0, 1);
+    out.abyssLife[life] = pair;
+  }
   const again = {};
   for (const n of ['rock', 'abyss', 'waterline']) { const g = await shot('underwater:' + n); again[n] = diff(surf[n], g[1]); }
   out.surfaceTwice = again;
@@ -163,13 +170,17 @@ CASES = """(async (withShots) => {""" + SETUP + """
   const live = layers.ctx.fill.live;
   out.restMeshes = live.meshes.length;
   out.lifeMeshes = live.root.children.map((c) => c.name).filter((n) => !n.startsWith('fill-'));
-  // the life: hidden and shown, from five headings round the camera (the fish and the shadows are placed round it)
-  const fish = live.root.children.find((c) => c.name === 'fish');
+  // the life: hidden and shown, from five headings round the camera (the glints and the shadows are placed round it)
+  const shoal = live.root.children.find((c) => c.name === 'shoal');
   const shade = live.root.children.find((c) => c.name === 'manta-shadow');
-  out.life = { fish: await added(fish), shadow: await added(shade), fishCount: fish.count, shadowCount: shade.count };
+  out.life = { shoal: await added(shoal), shadow: await added(shade), shoalCount: shoal.count, shadowCount: shade.count };
   const quiet = await shot('', { steps: 40, f: { u: { bass: 0, loud: 0 }, director: { ...director, groove: { ...director.groove, kick: 0 } } } });
   const loud = await shot('', { steps: 40, f: { u: { bass: 1, loud: 1 }, director: { ...director, groove: { ...director.groove, kick: 1 } } } });
   out.turn = diff(quiet[1], loud[1]);
+  // the seabed is the land's own river-less ground, for a seed whose ground has a river as for one that has none
+  out.ground = [];
+  for (const seed of [7, 3, 11, 19]) { await shot('', { seed }); const form = layers.ctx.land.mirror.params.form; out.ground.push([seed, form.name, form.none]); }
+  await shot('');
   // the schedule: flown past several boundaries the pair's hook swaps and the picture keeps drawing
   const run = await shot('');
   const kit = layers.ctx.fill;
@@ -335,6 +346,8 @@ def cases(b, cell):
     t = got['top']
     a = got['all']
     check(f'[{cell}] the abyss is dark: its mean {a["abyss"]:.1f} against sand\'s {a["sand"]:.1f}', a['abyss'] < a['sand'] * 0.5, a)
+    for life, pr in got['abyssLife'].items():
+        check(f'[{cell}] the abyss is dark with the glints {life}: its mean {pr["abyss"]:.2f} against sand\'s {pr["sand"]:.2f} ({pr["abyss"] / pr["sand"]:.3f})', pr['abyss'] < pr['sand'] * 0.5, pr)
     check(f'[{cell}] the ice is overhead: its top rows {t["ice"]:.1f} differ from sand\'s {t["sand"]:.1f}', abs(t['ice'] - t['sand']) > 3, t)
     check(f'[{cell}] the waterline has air over it: its top rows {t["waterline"]:.1f} are brighter than sand\'s {t["sand"]:.1f}', t['waterline'] > t['sand'] + 8, t)
     sh = got['shed']
@@ -345,10 +358,11 @@ def cases(b, cell):
               p['meshes'] == 1 and p['kind'] == n and p['count'] >= 1 and p['d'] > 0.3, p)
     for pair, d in got['piecePairs'].items():
         check(f'[{cell}] every_piece_differs: {pair} differ by {d:.2f}', d > 0.3, got['piecePairs'])
-    check(f'[{cell}] the rest sea has {got["restMeshes"]} piece draws and the lives {got["lifeMeshes"]}', got['restMeshes'] == 3 and sorted(got['lifeMeshes']) == ['fish', 'manta-shadow'], got)
+    check(f'[{cell}] the sea\'s ground has no river: {got["ground"]}', all(g[2] == 1 for g in got['ground']), got['ground'])
+    check(f'[{cell}] the rest sea has {got["restMeshes"]} piece draws and the lives {got["lifeMeshes"]}', got['restMeshes'] == 3 and sorted(got['lifeMeshes']) == ['manta-shadow', 'shoal'], got)
     lf = got['life']
-    check(f'[{cell}] the_life_is_in_the_picture: {lf["fishCount"]} fish (most seen) differ by {lf["fish"]:.3f}, {lf["shadowCount"]} shadows by {lf["shadow"]:.3f}', lf['fish'] > 0.02 and lf['shadow'] > 0.002, lf)
-    check(f'[{cell}] the_life_is_in_the_picture: the schools turn with the bass (quiet against loud by {got["turn"]:.2f})', got['turn'] > 0.3, got['turn'])
+    check(f'[{cell}] the_life_is_in_the_picture: {lf["shoalCount"]} glints (most seen) differ by {lf["shoal"]:.3f}, {lf["shadowCount"]} shadows by {lf["shadow"]:.3f}', lf['shoal'] > 0.05 and lf['shadow'] > 0.002, lf)
+    check(f'[{cell}] the_life_is_in_the_picture: the clouds turn with the bass (quiet against loud by {got["turn"]:.2f})', got['turn'] > 0.3, got['turn'])
     rn = got['run']
     check(f'[{cell}] a_scheduled_run_swaps_its_pair: over about 2000 units the pair changed {rn["swaps"]} times ({rn["distinct"]} pairs, {rn["surfacesSeen"]} surfaces), the picture moved by up to {rn["widest"]:.1f}',
           rn['swaps'] >= 3 and rn['distinct'] >= 3 and rn['widest'] > 3, rn)
@@ -387,7 +401,7 @@ def one_cell(cell):
             made[mode].append(r['made'])
             links[mode].append(r['links'])
             outside[mode].append(r['allBuilt'] - r['made'])
-            check(f'[{cell}] the_next_world_is_built_ahead: the {mode} take shows the vent ({r["meshes"]} mesh {r["kind"]}, lives {r["lives"]})', r['meshes'] == 1 and r['kind'] == 'vent' and r['lives'] == ['fish', 'manta'], r)
+            check(f'[{cell}] the_next_world_is_built_ahead: the {mode} take shows the vent ({r["meshes"]} mesh {r["kind"]}, lives {r["lives"]})', r['meshes'] == 1 and r['kind'] == 'vent' and r['lives'] == ['shoal', 'manta'], r)
             if mode == 'prepared':
                 check(f'[{cell}] the_next_world_is_built_ahead: the prepared fill is the live one (adopted, nothing built at the take)', r['prepared'] and r['adopted'], r)
             else:

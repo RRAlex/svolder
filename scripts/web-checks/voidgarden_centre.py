@@ -17,7 +17,7 @@ is a hash of a 160 x 100 readback, so "equal" is pixel for pixel.
                                     take with the centre pinned to the sphere in both worlds), each on a page of its own
   a_vj_return_to_the_sphere_is_made_ahead   in one world another kind shows from the first update, then the VJ's swap brings the sphere back: its parts
                                     make no node build and no pipeline (a cold return makes both)
-  a_made_ahead_take_builds_no_centre_or_land_node   a ground world (seed 27 -> 28) whose pick is each kind with a module (bars, ribbon,
+  a_made_ahead_take_builds_no_centre_or_land_node   a ground world (seed 27 -> 28) whose pick is each kind with a module (ribbon,
                                     monolith, landbars) prepared ahead, then taken: the node builds of the centre layer and of the land
                                     layer, counted per layer, are 0 (taken cold the kind builds its own), each on a page of its own
   no_console_error_or_warning       the cell's whole log, CSP and page errors
@@ -225,14 +225,14 @@ def a_still_is_deterministic(b, cell):
 
 def kinds_without_a_module(b, cell, folder):
     got = {}
-    for k in ('sphere', 'bars', 'ribbon', 'monolith', 'landbars'):
+    for k in ('sphere', 'ribbon', 'monolith', 'landbars'):
         # one kind a call: a kind with a module of its own compiles for a while on the software renderer
         got[k] = js(b, f"""const layers = h.make('{k}', 5);
           const f = await h.frame(layers, {{ seed: 5, steps: 6 }});
           layers.dispose(); return f;""")
     logs = b.page('window.__vg.info') or []
     sphere = got['sphere']
-    for k in ('bars', 'ribbon', 'monolith', 'landbars'):
+    for k in ('ribbon', 'monolith', 'landbars'):
         f = got[k]
         if f['active'] == 'sphere':
             check(f'[{cell}] centre:{k} has no module yet and draws the sphere\'s picture', f['hash'] == sphere['hash'] and f['shown'] == k, f)
@@ -267,7 +267,7 @@ def the_sections_pick_shows_at_once(b, cell):
 
 def every_kind_builds_at_the_phone_budget(b, cell):
     got = {}
-    for k in ('sphere', 'bars', 'ribbon', 'monolith', 'landbars'):
+    for k in ('sphere', 'ribbon', 'monolith', 'landbars'):
         # one kind a call (a kind with a module of its own compiles for a while on the software renderer)
         got[k] = js(b, f"""const layers = h.make('{k}', 4);
           const t = performance.now();
@@ -522,7 +522,7 @@ def poll_worldtake(b, kind, mode, limit=1500.0):
 
 def a_made_ahead_take_builds_no_centre_or_land_node(b, cell, url):
     found = []
-    for kind in ('bars', 'ribbon', 'monolith', 'landbars'):
+    for kind in ('ribbon', 'monolith', 'landbars'):
         got = {}
         for mode in ('cold', 'prepared'):
             b.goto(url, settle=1.0)

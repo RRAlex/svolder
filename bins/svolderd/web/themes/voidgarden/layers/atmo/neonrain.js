@@ -15,6 +15,7 @@
 //   NIGHT              the sky's night colours the body leans the lights toward
 
 import { hashStr, mulberry } from '../../rng.js';
+import { RAIN_MAX, rainAmount } from '../atmosphere-kinds.js';
 import { rainMesh } from '../../tsl/atmosphere.js';
 import { lampMesh, neonTint, wetHook } from '../../tsl/atmo/neonrain.js';
 
@@ -67,7 +68,7 @@ export function createNeonRain() {
       const shares = sharesOf(seed);
       const mix = ctx.S.uniform(new ctx.T.Vector3(shares[0], shares[1], shares[2]));
       const rain = rainMesh(ctx, {
-        count: web ? 1000 : 1500, seedK, speed: 26, slant: 0.1, length: 1.3, width: 0.018, tintOf: (h) => neonTint(ctx.S, h, mix),
+        count: web ? 650 : 980, fullAt: RAIN_MAX, seedK, speed: 26, slant: 0.1, length: 1.3, width: 0.018, tintOf: (h) => neonTint(ctx.S, h, mix),
       });
       const lamps = lampMesh(ctx, { count: web ? 36 : 56, seedK, shares: mix });
       rain.mesh.name = 'atmo:neonrain:rain';
@@ -95,7 +96,7 @@ export function createNeonRain() {
         for (let i = 0; i < events.length; i++) if (events[i].type === 'beat') parts.pulse = Math.min(1, level);
       }
       const loud = frame.u?.loud ?? 0;
-      parts.rain.amount.value = k * (0.75 + 0.25 * Math.min(1, loud * 1.6));
+      parts.rain.amount.value = rainAmount(k, loud);
       parts.lamps.amount.value = k;
       // the lamps stand on the ground the land shows under the camera (a world's squashed land included; eased: a number, no allocation)
       const land = ctx.land?.mirror ?? ctx.terrain;
@@ -116,7 +117,6 @@ export function createNeonRain() {
         env.cloud.value = Math.max(env.cloud.value, 0.3 * k);
         env.stars.value = Math.max(env.stars.value, 0.75 * k);
         env.sunI.value *= 1 - 0.92 * k;
-        env.exposure.value *= 1 - 0.18 * k;
         env.fogD.value *= 1 + 0.5 * k;
         lean(env.fogT.value, 0.3, 0.12, 0.4, k);
         env.fogK.value = Math.max(env.fogK.value, 0.55 * k);

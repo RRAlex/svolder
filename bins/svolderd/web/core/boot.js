@@ -39,6 +39,7 @@ export const core = createCore({
   pick: (id) => switcher.to(id),
 });
 switcher = createSwitcher({ core, window, root: document.getElementById('theme') });
+core.remount = () => switcher.again(); // 0.46.0 5.10 hook
 
 /**
  * Spend a link the page was opened with, and on a guest's page ask the session once: a browser

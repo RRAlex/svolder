@@ -3,8 +3,8 @@
 // Node harness for the live VJ's wave-1 integration (0.43.0 task 1.9): the conductor's V read by the
 // stages and the camera it was written for. Hit lengths come from tsl/hits.js's HIT_SPEC (a bar for the
 // inverse and blackout moments), k always set by the conductor and Calm's halving owned by it alone
-// (read at every stage), a timewarp that never goes NaN without a k, and the blackout's mask (no
-// allocation per call, a beacon above the horizon lights the top rows). Run: node voidgarden-vj-integration.mjs
+// (read at every stage), a timewarp that never goes NaN without a k, and the fog of war (no
+// allocation per step and raster). Run: node voidgarden-vj-integration.mjs
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import v8 from 'node:v8';
@@ -19,6 +19,7 @@ const { createVj } = await load('vj/conductor.js');
 const { createMemory } = await load('vj/memory.js');
 const { HITS, JERKY, createV } = await load('vj/state.js');
 const hits = await load('tsl/hits.js');
+const { createFog, rasterize } = await load('layers/fogwar.js');
 const moments = await load('tsl/moments.js');
 const { SWING_PIVOT, createTimewarp } = await load('vj/timewarp.js');
 const { HIT_SPEC, FREEZE, createHitStage, hitEnvelope } = hits;
@@ -218,41 +219,31 @@ await ok('a_timewarp_and_the_moment_looks_without_a_k_never_go_nan', async () =>
   }
 });
 
-await ok('the_beacon_mask_allocates_nothing_per_call', async () => {
+await ok('the_fog_allocates_nothing_per_step_and_raster', async () => {
   v8.setFlagsFromString('--expose-gc');
   const gc = runInNewContext('gc');
-  const cam = { x: 0, y: 6, z: 0, lookX: 0, lookY: 6, lookZ: -50, fov: 55, aspect: 1.6 };
-  const members = [{ x: 0, y: 4, z: -30, h: 6 }, { x: 8, y: 4, z: -40, h: 6 }, { x: -9, y: 4, z: -20, h: 3 }];
-  const out = new Uint8Array(hits.MASK_W * hits.MASK_H);
-  for (let i = 0; i < 200; i++) hits.beaconMask(members, cam, out, hits.MASK_W, hits.MASK_H);
+  const fog = createFog();
+  const packed = new Uint8Array(4 * hits.OPEN_W * hits.OPEN_H);
+  const events = [{ type: 'kick', amp: 0.9 }, { type: 'hat', amp: 0.7 }];
+  const input = {
+    on: true, level: 1, still: false, events, bpm: 120, bass: 0.5, age: 1, seed: 9,
+  };
+  let frames = 0;
+  const frame = (raster) => {
+    input.age += 1 / 60;
+    frames++;
+    input.events = frames % 4 === 0 ? events : null;
+    fog.step(1 / 60, input);
+    if (raster) rasterize(fog.out, fog.hat, packed, hits.OPEN_W, hits.OPEN_H, 16 / 9);
+  };
+  // the tier-up of a rarely hot path allocates once: the steps run long before the measure, the raster (a hot loop) a while
+  for (let i = 0; i < 20000; i++) frame(i % 50 === 0);
+  for (let i = 0; i < 300; i++) frame(true);
   gc();
   const before = process.memoryUsage().heapUsed;
-  for (let i = 0; i < 4000; i++) hits.beaconMask(members, cam, out, hits.MASK_W, hits.MASK_H);
+  for (let i = 0; i < 4000; i++) frame(true);
   const grown = process.memoryUsage().heapUsed - before;
-  assert.ok(grown < 150000, `4000 calls grew the heap by ${grown} bytes`);
-});
-
-await ok('a_beacon_above_the_horizon_lights_the_top_rows', async () => {
-  const { MASK_W: W, MASK_H: H } = hits;
-  const cam = { x: 0, y: 6, z: 0, lookX: 0, lookY: 6, lookZ: -50, fov: 55, aspect: 1.6 };
-  const out = new Uint8Array(W * H);
-  // a beacon whose foot is 6 m over the camera: all of it is above the horizon
-  hits.beaconMask([{ x: 0, y: 12, z: -30, h: 6 }], cam, out, W, H);
-  let top = 0;
-  let bottom = 0;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) if (out[y * W + x] > 0) (y < H / 2 ? (top += 1) : (bottom += 1));
-  }
-  assert.ok(top > 4, `lit in the top half (${top})`);
-  assert.equal(bottom, 0, 'and none in the bottom half');
-  // one below it lights the bottom half only
-  hits.beaconMask([{ x: 0, y: -8, z: -30, h: 3 }], cam, out, W, H);
-  top = 0;
-  bottom = 0;
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) if (out[y * W + x] > 0) (y < H / 2 ? (top += 1) : (bottom += 1));
-  }
-  assert.ok(bottom > 4 && top === 0, `a beacon below the horizon is in the bottom rows (${top} / ${bottom})`);
+  assert.ok(grown < 150000, `4000 steps and rasters grew the heap by ${grown} bytes`);
 });
 
 console.log(`voidgarden-vj-integration: ${n} ok`);

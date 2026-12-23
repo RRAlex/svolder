@@ -29,7 +29,7 @@ import { FORM_WORDS, askedGround } from '../../../bins/svolderd/web/themes/voidg
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
 import {
-  CACHE, FILL_PER_FRAME, PREFILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
+  CACHE, FILL_MAX, FILL_PER_FRAME, PREFILL_PER_FRAME, RES, cacheBytes, cacheTexel, createLandCache, levelOct, levelStep, levelTexel,
   levelTile, slotOf, slotRects, tileWorld, windowOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-cache.js';
 
@@ -1215,7 +1215,8 @@ ok('a prefilled second set is swapped in at the new seed: no level is drawn at o
     const tiles = cache.stats().tiles;
     cache.update(groundFlight(u, -100 - 39 * 0.5), u);
     assert.equal(cache.stats().sync, syncs, 'no level drawn at once');
-    assert.ok(cache.stats().tiles - tiles <= FILL_PER_FRAME, 'the step draws the flight\'s few at most');
+    // (the new world's flight line is a few units off the old one: that move is a frame's move, and a frame draws the most it does at speed)
+    assert.ok(cache.stats().tiles - tiles <= FILL_MAX, 'the step draws the flight\'s few at most');
     assert.equal(cache.prefilled(), null, 'the set is the live one now');
     assert.equal(cache.stats().bytes, bytes, 'and its memory is the one set\'s again');
     cache.levels.forEach((L, k) => {

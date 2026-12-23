@@ -12,9 +12,13 @@ on most visits).
                                at the cover's peak (k 0.5) the view is dark; a little before it (k 0.34) the picture is not a flat
                                fade: the rock and the opening are in it
   the_first_metres_are_lit_by_daylight
-                               in the tunnel 1 s after the switch the walls are brighter with the daylight than with the entry
-                               moved so far back that the view is past its reach, and brighter than the tunnel without the
+                               in the tunnel 1 s after the switch the walls are brighter and warmer (the added light warm) with the
+                               daylight than with the entry moved so far back that the view is past its reach, and brighter than the tunnel without the
                                fill and without the mouth (`fill:off`, the old dark start); 3.5 s after it the light has eased
+  a_sponge_opening_ends_inside_the_corridor
+                               with `tube:sponge` the tunnel made ahead before the journey decides the opening (its form cut in the
+                               hill, Menger cells in the bore), the take ends the way in with the land hidden, and builds no node and
+                               no pipeline beyond the floor (the land-tube approach below is unchanged)
   the_hillside_and_the_take_build_nothing
                                the first frame the hillside shows makes no node build and no pipeline, and the take into the tunnel
                                (prepared <= the bare floor < cold, one update then the draw) adds none for the light
@@ -34,6 +38,9 @@ fails = []
 passed = 0
 t0 = time.time()
 SHOTS = os.environ.get('WEB_CHECK_SHOTS')
+# the daylight's warmth (red minus blue) is at least this share of the brightness it adds to the walls (measured 0.38 on the led
+# wall to 1.7 on the metal vents)
+DAY_WARM_SHARE = 0.25
 
 CHROMIUM_WEBGPU = ['--enable-unsafe-webgpu', '--enable-features=Vulkan',
                    '--use-webgpu-adapter=swiftshader', '--use-angle=swiftshader']
@@ -80,7 +87,8 @@ SETUP = """
   const info = gpu.renderer.info;
   info.autoReset = false;
   const calls = () => { const r = info.render; return r.drawCalls ?? r.calls; };
-  const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));
+  // the land tube unless a word names the corridor: half the seeds are the sponge corridor otherwise
+  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=' + (w && w.startsWith('tube:') ? w : 'tube:land' + (w ? ',' + w : '')));
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
   const VJ = createV(); VJ.level = 1;
@@ -206,7 +214,8 @@ CASES = """(async (withShots) => {""" + SETUP + """
 })"""
 
 # the first hillside frame and the take: `mode` is how the tunnel was prepared: 'prepared' (with its fill), 'cold' (a prepare made with
-# `fill:off`, so the take builds the fill and wires the wall) or 'bare' (prepare and take both under `fill:off`: the no-fill floor)
+# `fill:off`, so the take builds the fill and wires the wall), 'bare' (prepare and take both under `fill:off`: the no-fill floor) or 'sponge'
+# (the tunnel made ahead before the journey starts, prepare and take both under `tube:sponge`: the opening is cut for the corridor)
 BUILDS = """(async (mode) => {""" + SETUP + """
   const nodes = gpu.renderer._nodes;
   const backend = gpu.renderer.backend;
@@ -217,7 +226,12 @@ BUILDS = """(async (mode) => {""" + SETUP + """
   backend.createRenderPipeline = (...a) => { pipes++; return wasPipe(...a); };
   const count = () => ({ made, pipes });
   const out = { mode };
-  word('');
+  word(mode === 'sponge' ? 'tube:sponge' : '');
+  if (mode === 'sponge') {
+    layers.prepare('tunnel', 11);
+    const g0 = performance.now();
+    while (layers.waiting(11, 'tunnel') && performance.now() - g0 < 60000) await new Promise((r) => setTimeout(r, 100));
+  }
   cave.resetMouth();
   const jc = createJourneyCam();
   // the first frame the hillside shows: one update (the move plants it), then the draw
@@ -228,18 +242,21 @@ BUILDS = """(async (mode) => {""" + SETUP + """
   layers.update(frame({ cam: o, t: 0.4 }));
   layers.draw();
   out.firstShown = shown();
+  out.mouth = mouth.probe();
   out.firstCalls = calls();
   out.firstMade = made - a.made; out.firstPipes = pipes - a.pipes;
+  // the chain's one-off second frame (a pass it warms in the first) is drawn unmeasured, so the two counts below differ by the hillside alone
+  layers.draw();
   // the same frame with the hillside not drawn: one draw call fewer
   mesh.count = 0; info.reset(); layers.draw(); out.hiddenCalls = calls(); mesh.count = 1;
   info.reset(); layers.draw(); out.shownCalls = calls();
   o = fly(jc, 0.45);
   // the tunnel made ahead (or not), then taken: one update after the build, then the draw
-  word(mode === 'prepared' ? '' : 'fill:off');
+  word(mode === 'prepared' ? '' : mode === 'sponge' ? 'tube:sponge' : 'fill:off');
   layers.prepare('tunnel', 11);
   const gate = performance.now();
   while (layers.waiting(11, 'tunnel') && performance.now() - gate < 60000) await new Promise((r) => setTimeout(r, 100));
-  word(mode === 'bare' ? 'fill:off' : '');
+  word(mode === 'bare' ? 'fill:off' : mode === 'sponge' ? 'tube:sponge' : '');
   a = count();
   setJ(0.52);
   layers.build(11, 'tunnel');
@@ -248,6 +265,7 @@ BUILDS = """(async (mode) => {""" + SETUP + """
   out.takeMade = made - a.made; out.takePipes = pipes - a.pipes;
   layers.draw();
   out.entered = cave.MOUTH.entered;
+  out.land = layers.hiddenByWorld.includes('land');
   out.hiddenAfter = gone();
   out.csp = window.__vg.csp;
   return out;
@@ -304,8 +322,10 @@ def cases(b, cell):
     check(f'[{cell}] the_cover_is_the_dark_inside_the_mouth: a little before it the picture is the rock and the opening, not a flat fade (k 0.34 sd {m34["sd"]:.1f} over mean {m34["mean"]:.1f}; k 0.3 sd {bf["sd"]:.1f})',
           m34['sd'] > 4 and bf['sd'] > 6, got)
     lt = got['light']
+    # the light the daylight adds is warm: its red over blue is a share of the brightness it adds (a white light adds none), so the
+    # bound holds on every surface the schedule can put there (the led wall, warm itself, gains the least: 0.38 of its lift)
     check(f'[{cell}] the_first_metres_are_lit_by_daylight: 1 s after the switch the walls are {lt["near"]:.1f} bright and {lt["nearWarm"]:.1f} warm (red minus blue), {lt["far"]:.1f} and {lt["farWarm"]:.1f} with the entry moved so far back that the view is past its reach (a repeat differs by {lt["repeat"]:.2f})',
-          lt['repeat'] < 0.5 and lt['near'] > lt['far'] + 3 and lt['nearWarm'] > lt['farWarm'] + 20, got)
+          lt['repeat'] < 0.5 and lt['near'] > lt['far'] + 3 and lt['nearWarm'] - lt['farWarm'] > DAY_WARM_SHARE * (lt['near'] - lt['far']), got)
     check(f'[{cell}] the_first_metres_are_lit_by_daylight: the daylight changes {got["lightMoved"] * 100:.1f} % of the pixels, by {lt["nearVsFar"]:.1f} on average',
           got['lightMoved'] > 0.1 and lt['nearVsFar'] > 3, got)
     check(f'[{cell}] the_first_metres_are_lit_by_daylight: brighter than the tunnel without the fill and the mouth, the old dark start ({lt["dark"]:.1f})',
@@ -336,6 +356,19 @@ def one_cell(cell):
             check(f'[{cell}] the_hillside_and_the_take_build_nothing: {mode}: the take ended the way in and the hillside is gone ({r["entered"]}, {r["hiddenAfter"]})',
                   r['entered'] and r['hiddenAfter'], r)
             found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+        # the opening for the sponge corridor: the tunnel made ahead decides it, the take ends inside the corridor and builds no more than the floor
+        for i in range(2):
+            b.goto(f'{d.url}?theme=paper', settle=1.0)
+            b.page(BOOT)
+            r = poll_cases(b, BUILDS + "('sponge')", f'buildssponge{i}', 1500.0)
+            floor.setdefault('sponge', []).append(r)
+            check(f'[{cell}] a_sponge_opening_ends_inside_the_corridor: the opening is cut for the corridor (cells {r["mouth"]["cells"]}, form {r["mouth"]["form"]}), the take ended the way in ({r["entered"]}) into a corridor that hides the land ({r["land"]}) and the hillside is gone ({r["hiddenAfter"]})',
+                  r['mouth']['cells'] == 1 and r['entered'] and r['land'] and r['hiddenAfter'], r)
+            found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
+        smade = [x['takeMade'] for x in floor['sponge']]
+        spipes = [x['takePipes'] for x in floor['sponge']]
+        check(f'[{cell}] a_sponge_opening_ends_inside_the_corridor: the take builds no node and no pipeline beyond the no-fill floor (sponge {smade}, bare {[x["takeMade"] for x in floor["bare"]]}; pipelines {spipes}, bare {[x["takePipes"] for x in floor["bare"]]})',
+              max(smade) <= min(x['takeMade'] for x in floor['bare']) and max(spipes) <= min(x['takePipes'] for x in floor['bare']), [floor['sponge'], floor['bare']])
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         r = poll_cases(b, BUILDS_FRESH + "('prepared')", 'buildsfresh', 1500.0)

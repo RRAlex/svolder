@@ -11,11 +11,11 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
-  ARCHETYPES, LANDS, archOfWord, createTerrain, formOfWord, landOfWord,
+  ARCHETYPES, LANDS, RIPPLE, archOfWord, createTerrain, formOfWord, landLayer, landOfWord, rippleBand,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { CELL_CLEAR } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-types.js';
 import {
-  ARCH_WORDS, FORCED_S, LAND_WORDS, MORPH_AMOUNT, MORPH_GAP_S, MORPH_Q, MORPH_STEP_QUANTA, askedArch, askedLand, createMorph, createWall, leanOf,
+  ARCH_WORDS, FORCED_S, LAND_WORDS, MORPH_AMOUNT, MORPH_GAP_S, MORPH_Q, MORPH_STEP_QUANTA, askedArch, askedLand, askedRipple, createMorph, createWall, leanOf,
   targetOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/land-morph.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
@@ -667,6 +667,94 @@ ok('?vg-debug=arch:<name> keeps one of the sixteen archetypes in every world, th
   assert.deepEqual(debugOf('?vg-debug=arch:swamp').unknown, ['arch:swamp']);
   assert.equal(askedArch('?vg-debug=arch:swamp'), null);
   assert.equal(askedArch(''), null);
+});
+
+// the kick's light band over the ground: the numbers before (the 0.45 tuning) and after, on a camera 6 units up looking down the flight
+const RIPPLE_BASE = Object.freeze({ height: 1, speed: 48, grow: 6, width: 2.5, decay: 1.6, fade: [150, 40] });
+/** The band's peak strength and the share of the frame it lights over one kick's life (a strength-1 kick, the place 22 ahead). */
+const rippleStats = (K) => {
+  let peak = 0;
+  let lit = 0;
+  let all = 0;
+  const cam = [0, 6];
+  for (let age = 0.05; age <= 1.5; age += 0.05) {
+    for (let z = 4; z <= 160; z += 2) {
+      for (let x = -80; x <= 80; x += 4) {
+        const kd = Math.hypot(x, z - 22);
+        const dist = Math.hypot(x, z, cam[1]);
+        const b = rippleBand(kd, age, K.height, dist, K);
+        peak = Math.max(peak, b);
+        const weight = 1 / (z * z);
+        all += weight;
+        if (b > 0.04) lit += weight;
+      }
+    }
+  }
+  return { peak, share: lit / all };
+};
+ok('the_kick_ripple_is_about_half_as_high_and_takes_less_of_the_frame', () => {
+  const before = rippleStats(RIPPLE_BASE);
+  const after = rippleStats(RIPPLE);
+  console.log(`  ripple peak ${before.peak.toFixed(3)} -> ${after.peak.toFixed(3)}, share of the frame lit ${before.share.toFixed(4)} -> ${after.share.toFixed(4)}`);
+  assert.ok(Math.abs(after.peak / before.peak - 0.5) < 0.06, `the peak is about half (${(after.peak / before.peak).toFixed(2)})`);
+  assert.ok(after.share < before.share * 0.6, `the lit share falls (${before.share} -> ${after.share})`);
+  assert.equal(rippleBand(10, 0, 0, 20), 0, 'no strength, no band');
+  const src = here('../../../bins/svolderd/web/themes/voidgarden/layers/land.js');
+  assert.match(src, /\* RIPPLE\.height/, 'the kick\'s strength is scaled by RIPPLE.height');
+  assert.match(src, /rip\.z\.mul\(RIPPLE\.speed\)/, 'the shader reads the same numbers');
+});
+
+/** A stand-in for the vendored namespaces: every property is the stand-in, every call returns it. */
+const stand = () => new Proxy(function standIn() {}, {
+  get: (_, key) => (key === 'then' ? undefined : stand()),
+  apply: () => stand(),
+  construct: () => stand(),
+});
+/** A land layer built with real vectors and uniforms in the standing-in namespaces, for the address `search`; its
+ * `ctx.land.light(frame)` sets the groove's uniforms. */
+const grooveLayer = (search) => {
+  class V4 {
+    constructor(x = 0, y = 0, z = 0, w = 0) { Object.assign(this, { x, y, z, w }); }
+    set(x, y, z, w) { Object.assign(this, { x, y, z, w }); return this; }
+  }
+  const Tp = new Proxy(stand(), { get: (t, k) => (k === 'Vector4' ? V4 : t[k]) });
+  const Sp = new Proxy(stand(), { get: (t, k) => (k === 'uniform' ? (v) => ({ value: v }) : t[k]) });
+  const was = globalThis.location;
+  globalThis.location = { search };
+  try {
+    const ctx = { T: Tp, S: Sp, lib: stand(), u: stand(), sprites: stand() };
+    const layer = landLayer(ctx);
+    layer.build(7);
+    return ctx;
+  } finally {
+    if (was === undefined) delete globalThis.location; else globalThis.location = was;
+  }
+};
+const kickFrame = (energy) => ({
+  cam: { x: 0, y: 6, z: -300 }, dt: 0, u: { calm: 0 },
+  director: { groove: { kick: 0, snare: 0, hat: 0, energy, bar: 0, down: 0 }, beat: 0, bpm: 120, hits: [0, 0], section: 'build' },
+});
+ok('?vg-debug=ripple:<age> seeds the kick\'s band at that age in a still: the band is there at the tuned height, and without the word none', () => {
+  assert.deepEqual(debugOf('?vg-debug=ripple:0.15').unknown, [], 'a word of the address');
+  assert.deepEqual(debugOf('?vg-debug=ripple:abc,ripple:9').unknown, ['ripple:abc', 'ripple:9']);
+  assert.equal(askedRipple('?vg-debug=ripple:0.15'), 0.15);
+  assert.equal(askedRipple('?vg-debug=ripple:0'), 0);
+  assert.equal(askedRipple('?vg-debug=world:tunnel'), null);
+  const on = grooveLayer('?vg-debug=ripple:0.15');
+  on.land.light(kickFrame(0));
+  const rip = on.land.groove.rip.value;
+  assert.equal(rip.z, 0.15, 'the age');
+  assert.ok(Math.abs(rip.w - 0.8 * RIPPLE.height) < 1e-9, `the strength (a middling kick): ${rip.w}`);
+  assert.ok(Math.abs(rip.y - (-300 - 21)) < 1e-9, 'born 21 units ahead of the camera');
+  on.land.light(kickFrame(0));
+  assert.equal(on.land.groove.rip.value.z, 0.15, 'the age holds from frame to frame');
+  assert.ok(on.land.groove.gr.value.z > 0, 'and the band is lit although the music is silent');
+  // the band's height at the front, where the shader reads it: strength x the age's decay
+  const front = rippleBand(0.15 * RIPPLE.speed, 0.15, rip.w, 25);
+  assert.ok(Math.abs(front - rip.w * Math.exp(-0.15 * RIPPLE.decay)) < 1e-9 && front > 0.2, `band height ${front}`);
+  const off = grooveLayer('');
+  off.land.light(kickFrame(0));
+  assert.equal(off.land.groove.rip.value.w, 0, 'without the word no band in a still');
 });
 
 console.log(`voidgarden-land-types.mjs: ${n} passed`);

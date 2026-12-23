@@ -257,7 +257,8 @@ const lightning = () => {
       const quiet = frame.cues?.mute || frame.cues?.pause;
       const level = quiet ? 0 : frameLevel(frame);
       flashStep(state, Math.min(frame.dt ?? 0, 0.25), snares, level, frame.u?.loud ?? 0, state.seed, t);
-      if (state.uniform) state.uniform.value = state.flash * level;
+      // 0.46.0 5.18 hook: a held time (stutter, dt 0) shows no lightning; a flash frozen there held the picture white
+      if (state.uniform) state.uniform.value = (frame.dt ?? 0) > 0 ? state.flash * level : 0;
     },
     dispose() {
       if (state.uniform) state.uniform.value = 0;

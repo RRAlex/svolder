@@ -15,6 +15,10 @@
 //   VIOLET               the target of a light's colour: a lightness `l` becomes `l * mul + add` in each channel
 
 import { blacklightHook, haloMesh } from '../../tsl/atmo/blacklight.js';
+
+/** The size the halo takes from a centre piece of size `size` as the atmosphere rolls in (`k`, 0 to 1): eased down to at most 5, so a big piece's
+ * halo does not flood the lower half. Other readers of the piece's size are not touched. */
+export const haloSizeOf = (size, k) => size - k * Math.max(0, size - 5); // 0.46.0 4.3 hook
 import { LIGHTS } from './noir.js';
 
 export const VIOLET = Object.freeze({ mul: Object.freeze([0.55, 0.1, 1.1]), add: Object.freeze([0.02, 0.004, 0.06]) });
@@ -78,7 +82,6 @@ export function createBlacklight() {
         for (let i = 0; i < LIGHTS.length; i++) violet(env[LIGHTS[i]].value, k * 0.9);
         env.stars.value = Math.max(env.stars.value, 0.5 * k);
         env.sunI.value *= 1 - 0.6 * k;
-        env.exposure.value *= 1 - 0.1 * k;
       }
       if (u) {
         const boost = 1 + 0.7 * parts.pulse * k;
@@ -98,7 +101,7 @@ export function createBlacklight() {
       const { halo } = parts;
       if (hero?.at && hero.t === frame.t && hero.at.size > 0) {
         halo.at.value.set(hero.at.x, hero.at.y, hero.at.z);
-        halo.radius.value = hero.at.size * 1.8;
+        halo.radius.value = haloSizeOf(hero.at.size, k) * 1.8; // 0.46.0 4.3 hook
         halo.level.value = k * (0.3 + 0.9 * parts.pulse);
         halo.mesh.visible = true;
       } else {

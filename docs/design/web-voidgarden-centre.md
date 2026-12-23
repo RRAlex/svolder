@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Void Garden: the centre piece
 
 What hangs over the river at the middle of the scene is a kind the theme picks per section: today's hero (fourteen
-forms and the sculpture) is the kind `sphere`; four more are named (`bars`, `ribbon`, `monolith`, `landbars`). The
+forms and the sculpture) is the kind `sphere`; three more are named (`ribbon`, `monolith`, `landbars`). The
 theme's page is [web-voidgarden.md](web-voidgarden.md); the hero's own life and instrument are in its "Hero" part.
 This page is the seam: how a kind is picked, hosted, swapped and published, and what reads the published record.
 
@@ -16,14 +16,14 @@ This page is the seam: how a kind is picked, hosted, swapped and published, and 
 | `layers/centre.js` | pure: the kind names, the pick, `HERO_FIELDS` and the record, the VJ's cue |
 | `layers/centre-host.js` | the layer (still named `hero` in `layers.js`): hosts the kind on show, swaps, warms, publishes `ctx.hero` |
 | `layers/hero.js` | the kind `sphere` (`sphereKind(ctx)`) and everything the hero was: forms, life, instrument, state |
-| `layers/centre/<kind>.js` | one file per further kind (`bars.js`, `landbars.js`; a kind that has no module draws the sphere, see below) |
+| `layers/centre/<kind>.js` | one file per further kind (`landbars.js`, `ribbon.js`, `monolith.js`; a kind that has no module draws the sphere, see below) |
 | `vj/conductor.js` | `centreStep`: the warm-up cue and the swap under a flash (marked hook lines) |
 | `debug.js` | the word `centre:<name>`; `layers.js` takes it as the `centre` option and hands it on as `ctx.centreWord` |
 
 ## The pick
 
 `pickCentre(seed, section, world, last)` is pure. About half the picks are `sphere` (`SPHERE_SHARE` 0.5, read off one
-seeded draw per pick). The other half chooses among `bars`, `ribbon`, `monolith` and `landbars`, never `last` (so an
+seeded draw per pick). The other half chooses among `ribbon`, `monolith` and `landbars`, never `last` (so an
 alternative never follows itself) and never `landbars` in a world with no land under the flight line (`NO_LAND`: sky,
 space, underwater, tunnel).
 
@@ -48,8 +48,8 @@ builds a fresh director, so it always shows section 0's pick; nothing live (the 
 to every consumer, so nothing is made per frame; a kind writes into it and never replaces it. A kind adds its own
 object as `kind.object` (the host adds and removes it) and registers itself by replacing its `null` in
 `FACTORIES` (`layers/centre-host.js`). The sphere is built with the layer and only hidden while another kind shows
-(its compute passes stop). A name with no module draws the sphere under its own name (`centre.shown` is `bars`,
-`centre.active` is `sphere`) and logs once, `voidgarden: centre <name> has no module yet, drawing the sphere`.
+(its compute passes stop). A name with no module (every named kind has one today) draws the sphere under its own name (`centre.shown` is
+that name, `centre.active` is `sphere`) and logs once, `voidgarden: centre <name> has no module yet, drawing the sphere`.
 
 `layer.centre` is the handle the checks and the VJ's events use: `shown`, `want`, `active`, `warm`
 (`{ name, ready }` or null), `swap(name)` and `prepare(name)`.
@@ -152,20 +152,6 @@ compile that reads them has settled. A taken twin is not retired: it is the live
 
 A world change builds the layer anew (`layers.build`), which frees the kind on show and shows the new pick at once.
 
-## The bars ring (`layers/centre/bars.js`)
-
-64 spectrum bars stand in a circle (radius 5) on the flight line, 23 units ahead of the camera's anchor where the hero would
-hang, over the highest of eight floor samples under the ring (the world's own `floorAt` where it has one, else the ground; a tube: on the axis). One `InstancedMesh`, one draw: each bar's
-height is its spectrum bin read in the vertex stage (`ctx.audio.spectrum`, the bins mirrored round the ring so the lows stand at
-the far side), so the heights follow the feed, and in a still the scope fixture's, with nothing written per frame but the ring's
-place and turn. The ring turns at `0.1` rad/s times the motion level (`frame.u.light`: Still holds it, Calm halves it), from a
-seeded start. At Calm, Still and reduced motion the heights and the glow are scaled by 0.6 (`motionAmp`, the rule landbars follows too); at Still the heights follow the feed, a still's scope fixture, at that scale. The colour is the palette's pair along the ring, brighter with the bin and toward the tip (kept under white so the hue shows), fogged by distance. The ring stands 23 units ahead, so the camera reaches it only through the hero shots.
-
-The bars light the land through the light the land already has: the record's `pos` is the ring's centre, and the land's hero
-light (its place, the strength from the loudness and the bass) falls on the ground inside the ring. No point lights are added.
-The record: `at`/`pos` the ring's centre (the floor plus 4.5), `size` and `hs` the radius, `swarm` 0 (no swarm round it), `px` and
-`foc` as the sphere's. Nothing is allocated per step.
-
 ## Land as the bars (`layers/centre/landbars.js`)
 
 No object over the river but one line. The ring stands 23 units ahead of the camera's anchor, so the camera reaches it only
@@ -185,7 +171,11 @@ show adopts the set matching the hooks it finds (`adoptBars`), wiring a fresh on
 materials and puts them back on leaving (`dropBars`) without wiring, so the next `applyWorld` compares against what they were
 wired with; both swaps set the mesh's material at once, so a swap inside a frame never draws one freed. The wave table and the
 sets are shared per audio feed and freed with the last holder (`free`); a twin's meshes use the rings' current grids
-(`placeBars`). `at`/`pos` is the ground point under the hero's usual place (plus 1.5), `size` 8.
+(`placeBars`). `at`/`pos` is the ground point under the hero's usual place (plus 1.5), `size` 8 (the blacklight atmosphere's halo takes
+1.8 times the size and flooded the lower half, so it eases the size it reads down to 5 as it rolls in: `haloSizeOf`; other readers keep 8).
+While the spares show, the rings' own materials are compiled once on meshes in a scene of their own (`ctx.land.parked()`, kept per
+land and made once: a later visit compiles nothing; a refit, a swapped material or an in-place rewire parks new ones and lets the old go
+once those have compiled), so leaving landbars makes no pipeline: the own materials come back as the same objects, already compiled.
 
 ## The kind `ribbon`
 
@@ -207,24 +197,53 @@ alongside and over it. Record: `at`/`pos` the band's centre line at the spot, `s
 
 ## The kind `monolith`
 
-`layers/centre/monolith.js`. A tall thin glass slab (about 2 x 9 x 0.6 units, seeded proportions) standing on the flight
-line at the spot, standing on the world's floor (its own `floorAt` where it has one, else the ground; a tube's hangs on the axis), sways slowly at the Motion level. Inside it the spectrum
-rises as light: twelve columns, each lit from a quarter of the slab's height up to nearly all of it by its band's level (the 64
-spectrum bins, on both tiers; the quarter is the idle floor that keeps the slab alive in a still, where the audio is silent), a
-bright tip, a bright outline from the slab's own edges, a rim by the view angle and a warm glow at the foot. Now and then, seeded per section (`rowOf(seed, sections)`, about
-a third of the sections, the director's count read at the kind's first frame), the kind is a row of three slabs across the
-flight line 6.5 units apart, each lit by a third of the spectrum (low, middle, high), of seeded heights; the record is the
-middle slab. A single slab hangs 23 units ahead of the camera like the sphere and is never reached. A row stands still in the
-world: it is placed 43 units ahead of the camera's anchor at the kind's first frame, the middle slab on the flight line, so the
-camera flies through its glass (the slab is transparent with no depth write; the opaque variant is passed in a frame), and the next
-row is placed 43 units ahead once the camera is 3 units past it. The record is the middle slab, which is then off the 23-unit spot
-the shots assume while the row is placed.
+`layers/centre/monolith.js` (the kind), `layers/centre/slab-plan.js` (the pure part: picks, timing, burst). The VU slab is 36
+bars of light, one a band of the spectrum, laid out as a **form**: a tall `pane`, a low wide `strip`, a curved `ribbon`, a
+`ring` round the flight line (the bars point outward; never put to the side), a cluster of six `shards` (one band each) or a
+`ground` of bars standing out of the floor. The bars' corners are rewritten into one small geometry each frame (nothing is
+allocated); a morph blends two forms' points. The row of three slabs is gone: the shards are its successor.
+
+Each **appearance** (`appearanceOf(seed, sections, index)`, pure) picks 2 to 4 grid steps of 8 bars, a form per step (a form
+that differs from the last one morphs in over 3.2 s at that step), a body, a size (1.9 units, a person, up to 23, a monolith;
+the larger ones stand farther down the line, 23 to 45 units, so the air pass fogs them: the slab writes depth) and an
+off-centre place (4 units plus half its size to a seeded side of the line). The grid is the lens's (`GRID_BARS`, from
+the section's entry: its first bar start is grid bar 0, and a `section` event counts from its entry again). An appearance
+enters at the kind's entry rising over 2.4 s; it leaves at the grid bar its steps end on (falling over 2.4 s), rests one grid
+step (8 bars) and the next appearance enters on the grid. `slabBar(st)` is called only on bar starts (`beat` events with
+`beat % 4 === 0`), so with no beat events nothing leaves or morphs.
+
+**The record** (`ctx.hero`, read by the halo, the land light, the flash, the lens ring and focus, the beacons and the VJ's
+crash and bullet) is the form actually drawn: `at` its centre, `pos` its foot (the land light), and `at.size` / `hs` its
+half-size (held to 1.5 to 4.5 units) times the envelope, so 0 through the rest between appearances. A size of 0 is no centre: the halo, the beacons and the crash pass it by, and so
+do the lens ring and its focus, the flash's ring burst, the river's ripples and the grid's polar rings (which ease their
+centre back to the camera's way). The land light, which cannot be dimmed, is sunk 20 units under the ground as the
+envelope goes, and the bullet and the crash read `at`, not that foot. The place never steps: a new appearance's plan lands
+as an offset from where the record stood, fading over about a second.
+
+**Bodies:** `frosted`, `clear` and `tinted` glass, or `none`: the bars are light in the haze with a thin glowing edge. A
+`ground` form has no body. The bars read through the glass: frosted blurs them (wider edges) and scatters their light up
+through the frost, clear keeps them sharp inside a bright Fresnel rim, tinted takes the palette's colour. The body has fine
+detail in both tiers (a grain, a bevel line inside the edge, a slanted sheen, a Fresnel rim from a normal tilted across the
+face) and the frost's scatter is one hash of both screen coordinates a pixel (a hash of each apart shows as a plaid). Colours
+are the palette's roles only (`colA` to `colB` across the bars, `colAccent` for the glints and the edge).
+
+**The reflection** is a second mesh of the same geometry and material that reads its strength from its own object
+(`userData.mirror`, 0 for the slab itself), fading from the foot up the bars: on water a mirrored copy under the foot, on dry
+ground a pool of the light, the form laid flat on the ground toward the camera (length 0.4 of its height), dimmer; none where
+there is no ground (a tube).
+
+**Music:** the bars' levels are smoothed here from the spectrum's bins (rise 28 per second, fall 3.2: a smooth fall); a `hat`
+event flashes glints at the tips of some bars (new bars each hat); the bass leans the form back (0.1 rad at most); a drop
+(`section` event of `drop`, or a `vj-part` of `drop`) bursts the bars into 96 particles (one instanced mesh, count 0 when
+idle) that fly out and are back at their bars within 2 bars (`burstStep`; one burst at a time). Calm, Still and reduced motion
+(`u.calm`, `light` under 1, or a still frame): the bars swing less, with no lean, glint or burst.
 
 **With `wfx`** the glass bends the frame behind it: the material reads three's viewport texture (a copy of the framebuffer
 as drawn so far, one copy a frame however many slabs there are) at the screen position bent by the face's normal and by the
 place across the slab. `bendOf` is that bend in JS and the node graph repeats it: `screenUV`'s y runs down while the view's
-y runs up, so the view's y is negated. **Without `wfx`** the slab is opaque tinted glass (the same light, no copy, nothing
-transparent). The two are separate materials, built when first wanted: the one not worn is never compiled, and the glass
+y runs up, so the view's y is negated. **Without `wfx`** the glass is blended instead (see-through: clear a little, frosted more, tinted most of the colour; no copy).
+Through the rest, and for body `none`, no frame copy is made (the node's own update is skipped) and through the rest nothing
+is drawn (the draw range is empty; the object stays compiled). The two are separate materials, built when first wanted: the one not worn is never compiled, and the glass
 variant is the only owner of the frame copy. The variant is chosen once, at `build`, from `ctx.atmo.wfx` (the atmosphere keeps a
 visit's `wfx`), so a kind built ahead and the swap that takes its place agree; the budget's `wfx` changing mid-visit changes
 nothing until the next visit.
@@ -235,9 +254,11 @@ them alone, and a retired twin frees only its own, never the live instance's.
 
 ## The debug word
 
-`?vg-debug=centre:<name>` (`sphere`, `bars`, `ribbon`, `monolith`, `landbars`) holds one kind for every section and
+`?vg-debug=centre:<name>` (`sphere`, `ribbon`, `monolith`, `landbars`) holds one kind for every section and
 world: the pick, the VJ's swaps and warms are ignored, and a world where the kind makes no sense still shows it.
-A kind with no module yet shows the sphere and says so in the log.
+A kind with no module yet shows the sphere and says so in the log. `slab:<form>` (`pane`, `strip`, `ribbon`, `ring`, `shards`, `ground`)
+holds the slab's form and `slabbody:<body>` (`frosted`, `clear`, `tinted`, `none`) its body, for the stills; they hold nothing without
+`centre:monolith`.
 
 ## What holds it
 

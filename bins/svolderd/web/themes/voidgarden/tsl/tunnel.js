@@ -4,7 +4,7 @@
 // its walls. The vertex function is the twin of `bendOf` in worlds/tunnel.js (same constants, same order of
 // operations; the checks read it back against that mirror).
 //
-//   createTunnelNodes(ctx, TUBE) -> { vertex(node), colour(node), setPhases({ p1, p2 }), setWired(on), axisY, axisX, extras, light, lamp, tri, colourOf(style), colourWith(surface) }
+//   createTunnelNodes(ctx, TUBE) -> { vertex(node), colour(node), setPhases({ p1, p2 }), setShape(shape), setWired(on), axisY, axisX, extras, light, lamp, tri, colourOf(style), colourWith(surface) }
 //     (and, 0.44.0 4.3 hook, mouthK and mouthZ: the cave mouth's daylight uniforms)
 //     vertex   the ring's flat world position (vec3: x across, the land's height, z along) to its place on the wall
 //     colour   the land's shaded colour (vec4) to the wall's: the land's own detail and art modes lit by the tube's
@@ -13,7 +13,7 @@
 //     axisY    the uniform of the axis' height, `axisX` the centre's offset across from the flight line; `extras` 0 or 1 (the budget's `wfx`: the beat's pulse in the lights),
 //              `light` 0 to 1 (Motion: Still and reduced stop the pulse)
 // The wall's look is a surface (`SURFACES`, the order of `SURFACE_ORDER`): neon rings, hex panels, organic veins, a data wall of
-// scrolling code, carved stone with glowing inlays, metal panels with vents, a crystal geode, cables and pipes, an LED wall
+// scrolling code, carved stone with glowing inlays, metal panels with vents, a crystal geode, an LED wall
 // showing the spectrum, ice, a glass tube (sky and land seen outside), a liquid tube (water caustics, and the walls
 // wobble with the bass in the vertex function). A surface is `(ctx, uvw) -> colour` over the wall's coordinates (`zc` along
 // the flight in units, `sc` round the wall in units, `ang`, `round` 0 floor to 1 roof, `pulse`, `lamp` the lamps' colour,
@@ -25,13 +25,14 @@
 import { codeCell, colourUniform, hash21, inkOf } from './code-text.js';
 import { BLEND } from '../worlds/fill.js';
 import { REACH } from '../worlds/cave-mouth.js'; // 0.44.0 4.3 hook
+import { BEND, RING, SECTION } from '../worlds/tunnel-shape.js';
 
 const TAU = Math.PI * 2;
 const sq = (x) => x.mul(x);
 
-/** The names of the fill's surfaces in the order the schedule indexes them: the first four styles, then the other eight. */
+/** The names of the fill's surfaces in the order the schedule indexes them: the first four styles, then the other seven. */
 export const SURFACE_ORDER = Object.freeze([
-  'rings', 'hex', 'veins', 'data', 'carved', 'vents', 'geode', 'cables', 'led', 'ice', 'glass', 'liquid',
+  'rings', 'hex', 'veins', 'data', 'carved', 'vents', 'geode', 'led', 'ice', 'glass', 'liquid',
 ]);
 export const LIQUID = SURFACE_ORDER.indexOf('liquid');
 
@@ -204,30 +205,6 @@ const geode = (ctx, w) => {
   return hue.mul(shade).add(w.lamp.mul(edge).mul(w.pulse.mul(0.6).add(0.55))).add(float(0.9).mul(spark));
 };
 
-/** Cables and pipes: bundles running along the tube, each its own thickness, shaded like a cylinder, with clamp bands;
- * some are cables whose packets of light run along them. */
-const cables = (ctx, w) => {
-  const { S, u } = ctx;
-  const {
-    vec3, float, floor, fract, smoothstep, step, sin, abs, sqrt, max, pow, mix,
-  } = S;
-  const q = w.sc.div(2.6);
-  const row = floor(q);
-  const h1 = hash21(S, row, float(4.1));
-  const h2 = hash21(S, row, float(8.3));
-  const p = fract(q).mul(2).sub(1);
-  const width = h2.mul(0.4).add(0.55);
-  const cyl = sqrt(max(float(1).sub(sq(p.div(width))), 0));
-  const spec = pow(max(float(1).sub(abs(p.div(width).add(0.4))), 0), 6);
-  const band = step(0.92, fract(w.zc.div(14).add(h1.mul(3))));
-  const pipe = w.tint.mul(pow(cyl, 1.5).mul(0.45).add(0.05)).add(vec3(0.85, 0.9, 0.95).mul(spec).mul(0.18)).mul(float(1).sub(band.mul(0.65)));
-  const way = step(0.5, h2).mul(2).sub(1);
-  const packet = pow(max(sin(w.zc.mul(0.35).sub(u.time.mul(h1.mul(4).add(2)).mul(way)).add(h2.mul(30))), 0), 6);
-  const cable = w.lamp.mul(pow(cyl, 1.2)).mul(packet.mul(1.1).add(0.15).add(w.pulse.mul(0.5)));
-  const exists = smoothstep(0.2, 0.26, h1);
-  return mix(pipe, cable, step(0.72, h1)).mul(exists).mul(smoothstep(0, 0.12, cyl));
-};
-
 /** An LED wall showing the spectrum: columns every 1.3 units along the tube each a band of the spectrum, bars rising from the
  * floor up both walls in rows of round dots, a bright dot at the peak. */
 const led = (ctx, w) => {
@@ -268,14 +245,14 @@ const ice = (ctx, w) => {
   return pale.mul(n.mul(0.24).add(0.2)).add(mix(pale, w.lamp, 0.5).mul(crack).mul(w.pulse.mul(0.5).add(0.55))).add(glint.mul(0.8));
 };
 
-/** A glass tube: the sky above the horizon and the land below it, seen from inside through struts that run along it and
- * ring it every 12 units, with a streak of glint. */
-const glass = (ctx, w) => {
+/** The outside seen through the wall at world position `P` from the camera: the sky above the horizon, the land below it
+ * (a glass tube's view, and a window's), `lamp` the lamps' colour in the land's grid. */
+export const outsideOf = (ctx, P, lamp) => {
   const { S, u } = ctx;
   const {
-    vec3, float, fract, smoothstep, sin, abs, pow, max, clamp, mix, normalize, cameraPosition,
+    vec3, float, fract, smoothstep, sin, abs, pow, clamp, mix, normalize, cameraPosition,
   } = S;
-  const rd = normalize(w.P.sub(cameraPosition));
+  const rd = normalize(P.sub(cameraPosition));
   const up = clamp(rd.y, 0, 1);
   const down = clamp(rd.y.negate(), 0, 1);
   const horizon = mix(u.colB, u.colA, 0.35).mul(0.55);
@@ -285,9 +262,19 @@ const glass = (ctx, w) => {
   const far = mix(horizon.mul(0.45), u.colA.mul(0.03), smoothstep(0, 0.5, down));
   const gz = rd.z.div(down.add(0.06));
   const gx = rd.x.div(down.add(0.06));
-  const field = float(1).sub(smoothstep(0.02, 0.1, abs(fract(gz.mul(0.8).add(w.P.z.mul(0.01))).sub(0.5)))).mul(smoothstep(0.1, 0.4, down))
+  const field = float(1).sub(smoothstep(0.02, 0.1, abs(fract(gz.mul(0.8).add(P.z.mul(0.01))).sub(0.5)))).mul(smoothstep(0.1, 0.4, down))
     .add(float(1).sub(smoothstep(0.02, 0.1, abs(fract(gx.mul(0.7)).sub(0.5)))).mul(smoothstep(0.1, 0.4, down)).mul(0.5));
-  const outside = mix(sky.add(vec3(0.7, 0.8, 0.9).mul(cloud).mul(0.12)), far.add(w.lamp.mul(field).mul(0.07)), smoothstep(-0.02, 0.02, rd.y.negate()));
+  return mix(sky.add(vec3(0.7, 0.8, 0.9).mul(cloud).mul(0.12)), far.add(lamp.mul(field).mul(0.07)), smoothstep(-0.02, 0.02, rd.y.negate()));
+};
+
+/** A glass tube: the outside (`outsideOf`) seen from inside through struts that run along it and ring it every 12 units, with
+ * a streak of glint. */
+const glass = (ctx, w) => {
+  const { S, u } = ctx;
+  const {
+    float, fract, smoothstep, sin, abs, pow, max, mix,
+  } = S;
+  const outside = outsideOf(ctx, w.P, w.lamp);
   const ring = float(1).sub(smoothstep(0.1, 0.35, abs(fract(w.zc.div(12).add(0.5)).sub(0.5)).mul(12)));
   const mullion = float(1).sub(smoothstep(0.03, 0.09, abs(fract(w.ang.div(Math.PI / 6).add(0.5)).sub(0.5))));
   const strut = max(ring, mullion);
@@ -318,7 +305,6 @@ export const SURFACES = Object.freeze({
   carved,
   vents,
   geode,
-  cables,
   led,
   ice,
   glass,
@@ -326,7 +312,32 @@ export const SURFACES = Object.freeze({
 });
 
 
+/** The section's reach (0 to 1 of the ellipse) at the angle `phi` round the wall (0 the floor, pi the roof) for the form weights
+ * `formW` (a vec4 node: round, square, hex, flower): the forms' reaches times their weights (worlds/tunnel-shape.js
+ * `sectionScale`). The wall's vertex function and the set pieces that follow the section (fill/tunnel.js) read it. */
+export const reachOf = (S, formW, phi) => {
+  const { float, cos } = S;
+  const c4 = cos(phi.mul(4));
+  const c6 = cos(phi.mul(6));
+  return formW.x
+    .add(formW.y.mul(float(SECTION.square.mean).sub(c4.mul(SECTION.square.swing))))
+    .add(formW.z.mul(float(SECTION.hex.mean).sub(c6.mul(SECTION.hex.swing))))
+    .add(formW.w.mul(float(SECTION.flower.mean).add(c6.mul(SECTION.flower.swing))));
+};
+
 const WOBBLE = 1.5;
+/** How far the highs (0 to 1) turn the lamps' and the rims' colour toward the accent. */
+const HIGH_LEAN = 0.5;
+const AXES = ['x', 'y', 'z'];
+
+/** The two uniforms that quiet the tunnel's lights, one pair for a mount (keyed on its uniform block, which every world made ahead inherits): `extras` (0 when the budget sheds the effects) and
+ * `light` (0 to 1, Motion: Still and reduced stop the pulse). The wall's nodes and the fill's pieces and openings read the same pair. */
+const LIGHTS = new WeakMap();
+export const lightsOf = (ctx) => {
+  let pair = LIGHTS.get(ctx.u);
+  if (!pair) LIGHTS.set(ctx.u, (pair = { extras: ctx.S.uniform(1), light: ctx.S.uniform(1) }));
+  return pair;
+};
 
 export function createTunnelNodes(ctx, TUBE) {
   const { S, u } = ctx;
@@ -338,16 +349,32 @@ export function createTunnelNodes(ctx, TUBE) {
   const axisX = uniform(0);
   const p1 = uniform(0);
   const p2 = uniform(0);
-  const extras = uniform(1);
-  const light = uniform(1);
+  const { extras, light } = lightsOf(ctx);
   const lamp = uniform(0);
   const mouthK = uniform(0); // 0.44.0 4.3 hook: the cave mouth's daylight (0 to 1) and the world z of the entry it comes in at
   const mouthZ = uniform(0); // 0.44.0 4.3 hook
   const wired = uniform(0);
   const tri = colourUniform(S, [0.5, 1, 0.5]);
+  // the shape (worlds/tunnel-shape.js): the form's weights, the bend, the kick rings (depth, envelope). The openings (windows, the
+  // fork) are not the wall's: they are patches of their own (`windowMaterial`, `forkMaterial`)
+  const formW = uniform(new ctx.T.Vector4(1, 0, 0, 0));
+  // the bend as a function of depth (shape.bendAt): the value before every turn, then each turn's start depth and change
+  const bendP = uniform(new ctx.T.Vector4());
+  const bendQ = uniform(new ctx.T.Vector4());
+  const ringZ = uniform(new ctx.T.Vector4());
+  const ringE = uniform(new ctx.T.Vector4());
+  const accent = u.colAccent ?? mix(u.colA, u.colB, 0.5);
 
-  const pathAt = (z) => sin(z.mul(TAU / TUBE.len1).add(p1)).mul(TUBE.wave1)
-    .add(sin(z.mul(TAU / TUBE.len2).add(p2)).mul(TUBE.wave2));
+  const bendAt = (z) => bendP.x
+    .add(bendP.z.mul(smoothstep(0, 1, bendP.y.sub(z).div(BEND.ramp))))
+    .add(bendQ.y.mul(smoothstep(0, 1, bendQ.x.sub(z).div(BEND.ramp))));
+  const pathAt = (z) => {
+    const b = bendAt(z);
+    const keep = float(1).sub(b.mul(BEND.shrink));
+    return sin(z.mul(TAU / TUBE.len1).add(p1)).mul(keep.mul(TUBE.wave1))
+      .add(sin(z.mul(TAU / TUBE.len2).add(p2)).mul(keep.mul(TUBE.wave2)))
+      .add(b.mul(BEND.amp).mul(sin(z.mul(TAU / BEND.len).add(p1).add(p2.mul(2)))));
+  };
   const ribAt = (z) => {
     const c = cos(z.mul(TAU / TUBE.ribEvery)).mul(0.5).add(0.5);
     return c.mul(c).mul(c);
@@ -366,13 +393,26 @@ export function createTunnelNodes(ctx, TUBE) {
     return mix(here, next, k).mul(wired).mul(extras).mul(light).mul(swell).mul(u.bass.mul(1.1).add(0.35)).mul(WOBBLE);
   };
 
+  // the kick rings' ripple (units): each ring's envelope in a bump along the flight
+  const ripple = (z) => {
+    let r = float(0);
+    for (let i = 0; i < RING.max; i++) {
+      const x = z.sub(ringZ[AXES[i]]).div(RING.width);
+      r = r.add(ringE[AXES[i]].mul(exp(x.mul(x).negate())));
+    }
+    return r.mul(RING.ripple * TUBE.b);
+  };
+
+  const reach = (phi) => reachOf(S, formW, phi);
+
   const vertex = (p) => {
     const path = pathAt(p.z).add(axisX);
     const phi = clamp(p.x.sub(path).div(TUBE.arc), -Math.PI, Math.PI);
-    const d = smoothstep(0, TUBE.reliefAt, p.y).mul(TUBE.relief).add(ribAt(p.z).mul(TUBE.ribDepth)).add(wobble(p.z, phi));
+    const d = smoothstep(0, TUBE.reliefAt, p.y).mul(TUBE.relief).add(ribAt(p.z).mul(TUBE.ribDepth)).add(wobble(p.z, phi)).add(ripple(p.z));
+    const s = reach(phi);
     return vec3(
-      path.add(sin(phi).mul(d.negate().add(TUBE.a))),
-      axisY.sub(cos(phi).mul(d.negate().add(TUBE.b))),
+      path.add(sin(phi).mul(d.negate().add(s.mul(TUBE.a)))),
+      axisY.sub(cos(phi).mul(d.negate().add(s.mul(TUBE.b)))),
       p.z,
     );
   };
@@ -389,7 +429,9 @@ export function createTunnelNodes(ctx, TUBE) {
     const tint = mix(u.colA, u.colB, smoothstep(0.35, 1, round));
     // the lamps' colour wanders between the palette's two and the third with the music
     const wander = sin(lamp).mul(0.5).add(0.5);
-    const lampCol = mix(mix(u.colA, u.colB, wander), tri.node, sin(lamp.mul(0.63).add(1.3)).mul(0.5).add(0.5).mul(0.7));
+    const lampCol0 = mix(mix(u.colA, u.colB, wander), tri.node, sin(lamp.mul(0.63).add(1.3)).mul(0.5).add(0.5).mul(0.7));
+    // the highs lean the lamps' colour to the accent
+    const lampCol = mix(lampCol0, accent, u.high.mul(HIGH_LEAN));
     // lit from the floor: the lamps are the lane and the ribs, the roof is dark
     const lit0 = mix(float(1), float(0.04), smoothstep(0.08, 0.65, round));
     // the land's detail (its brightness, capped, so the land's sun is not the tube's) in the tube's own two colours
@@ -414,7 +456,15 @@ export function createTunnelNodes(ctx, TUBE) {
     // the style's surface (or the fill's own blend of two), the same functions: a surface gives its colour for the wall's coordinates
     const patInk = surface ? surface(ctx, uvw) : SURFACES[SURFACE_ORDER[style]](ctx, uvw);
     const ink = patInk.mul(near).mul(float(0.55).add(round.mul(0.25)));
-    const lit = wall.add(ribGlow).add(lampCol.mul(lane.mul(0.8))).add(u.colA.mul(roof)).add(ink);
+    const lit0w = wall.add(ribGlow).add(lampCol.mul(lane.mul(0.8))).add(u.colA.mul(roof)).add(ink);
+    // the kick rings: a band of the accent colour round the tube at each ring's depth
+    let ringsLit = float(0);
+    for (let i = 0; i < RING.max; i++) {
+      const x = P.z.sub(ringZ[AXES[i]]).div(RING.width * 0.55);
+      ringsLit = ringsLit.add(ringE[AXES[i]].mul(exp(x.mul(x).negate())));
+    }
+    const withRings = lit0w.add(accent.mul(ringsLit).mul(2.2));
+    const lit = withRings;
     const far = smoothstep(40, 330, dist);
     // 0.44.0 4.3 hook: daylight from the cave mouth behind the entry, on the wall's own rock after the surface's colour: the wall turns toward
     // warm sunlit stone (the land's own detail, `lum`), a seventh of the surface's colour showing through; full over the first half of `REACH`
@@ -445,7 +495,9 @@ export function createTunnelNodes(ctx, TUBE) {
   };
 
   // the uniforms the vertex function reads, for the checks
-  vertex.uniforms = { axisY, axisX, p1, p2 };
+  vertex.uniforms = {
+    axisY, axisX, p1, p2, formW, bendP, bendQ, ringZ, ringE,
+  };
 
   return {
     vertex,
@@ -468,5 +520,88 @@ export function createTunnelNodes(ctx, TUBE) {
       p1.value = ph.p1;
       p2.value = ph.p2;
     },
+    /** Write the live shape (worlds/tunnel-shape.js `createShape`) into the uniforms: the form's weights, the bend and the rings. */
+    setShape(shape) {
+      formW.value.set(shape.w[0], shape.w[1], shape.w[2], shape.w[3]);
+      bendP.value.set(shape.bend0, shape.rampZ[0], shape.rampD[0], 0);
+      bendQ.value.set(shape.rampZ[1], shape.rampD[1], 0, 0);
+      ringZ.value.set(shape.ringZ[0], shape.ringZ[1], shape.ringZ[2], 0);
+      ringE.value.set(shape.ringE[0], shape.ringE[1], shape.ringE[2], 0);
+    },
   };
+}
+
+// ---- the openings: patches of their own, drawn only while an opening shows (worlds/fill/tunnel.js `openings`)
+
+/** The depth of a side bore (units) before its far end glows. */
+export const BORE = 70;
+
+/** The material of a window's patch (a grid whose `uv` runs -1 to 1 over it): the outside (`outsideOf`) seen through it, a lit rim
+ * at its edge, the lamps' colour leaning to the accent with the highs. */
+export function windowMaterial(ctx) {
+  const { S, T, u } = ctx;
+  const {
+    float, vec4, uv, abs, max, exp, mix, smoothstep, length, positionWorld, cameraPosition,
+  } = S;
+  const m = new T.MeshBasicNodeMaterial();
+  m.side = T.DoubleSide; // the patch is seen from inside the tube whichever way its grid winds
+  const P = positionWorld;
+  const accent = u.colAccent ?? mix(u.colA, u.colB, 0.5);
+  const lamp = mix(mix(u.colA, u.colB, 0.5), accent, u.high.mul(HIGH_LEAN));
+  const lights = lightsOf(ctx);
+  const pulse = lights.light.mul(lights.extras).mul(u.bass.mul(0.8).add(u.loud.mul(0.5)));
+  const q = max(abs(uv().x), abs(uv().y));
+  const e = q.sub(0.97).div(0.035);
+  const rim = exp(e.mul(e).negate());
+  // the pane: the outside seen through it, darker toward its edges, behind a cross of dark mullions
+  const bar = max(float(1).sub(smoothstep(0.015, 0.05, abs(uv().x))), float(1).sub(smoothstep(0.02, 0.06, abs(uv().y))));
+  const outside = outsideOf(ctx, P, lamp).mul(1.5).mul(float(1).sub(q.mul(q).mul(0.4))).add(mix(u.colA, u.colB, 0.5).mul(0.08));
+  const pane = mix(outside, u.colA.mul(0.05), bar.mul(0.85));
+  const rimCol = mix(lamp, accent, 0.5).mul(float(0.7).add(pulse.mul(0.8))).mul(2.2);
+  const far = smoothstep(40, 330, length(P.sub(cameraPosition)));
+  m.colorNode = vec4(mix(pane.add(rimCol.mul(rim)), u.colA.mul(0.035), far).mul(u.fade), 1);
+  return m;
+}
+
+/** The material of the fork's patch (a disc grid): a side bore cast by ray from the camera, so it has real depth. The bore is an
+ * elliptic cylinder of half sizes `size` (x along the flight, y across the wall, units) round the axis `down` (unit, out of the
+ * tube) through the wall point `at`, `across` the unit tangent of the wall there; its walls carry rings of the accent colour that
+ * run down it with the lamps' phase `lamp` (the music's, not a clock), the far end glows. Returns `{ material, at, across, down,
+ * size, lamp }` (uniforms the life writes). */
+export function forkMaterial(ctx) {
+  const { S, T, u } = ctx;
+  const {
+    float, vec2, vec4, uniform, sin, exp, max, pow, mix, dot, sqrt, normalize, length, smoothstep, positionWorld, cameraPosition,
+  } = S;
+  const m = new T.MeshBasicNodeMaterial();
+  m.side = T.DoubleSide;
+  const at = uniform(new T.Vector3());
+  const across = uniform(new T.Vector3(1, 0, 0));
+  const down = uniform(new T.Vector3(0, -1, 0));
+  const size = uniform(new T.Vector2(15, 15));
+  const lamp = uniform(0);
+  const P = positionWorld;
+  const accent = u.colAccent ?? mix(u.colA, u.colB, 0.5);
+  const lampCol = mix(mix(u.colA, u.colB, 0.5), accent, u.high.mul(HIGH_LEAN));
+  const lights = lightsOf(ctx);
+  const pulse = lights.light.mul(lights.extras).mul(u.bass.mul(0.8).add(u.loud.mul(0.5)));
+  // the fragment and the ray, in the bore's coordinates (the section's unit circle, the depth in units)
+  const rel = P.sub(at);
+  const p = vec2(rel.z.div(max(size.x, 1e-3)), dot(rel, across).div(max(size.y, 1e-3)));
+  const rd = normalize(P.sub(cameraPosition));
+  const r = vec2(rd.z.div(max(size.x, 1e-3)), dot(rd, across).div(max(size.y, 1e-3)));
+  const into = max(dot(rd, down), 0.02);
+  const a = max(dot(r, r), 1e-5);
+  const b = dot(p, r);
+  const c = dot(p, p).sub(1);
+  const hit = sqrt(max(b.mul(b).sub(a.mul(c)), 0)).sub(b).div(a);
+  const depth = hit.mul(into);
+  const rings = pow(max(sin(depth.mul(0.42).sub(lamp.mul(2.2))), 0), 4).mul(exp(depth.mul(-0.025)));
+  const end = smoothstep(BORE * 0.8, BORE * 1.3, depth);
+  const bore = u.colB.mul(0.05).add(accent.mul(rings).mul(0.9)).add(mix(u.colB, accent, 0.4).mul(end).mul(0.9));
+  const e = length(p).sub(0.96).div(0.05);
+  const rimCol = mix(lampCol, accent, 0.5).mul(float(0.7).add(pulse.mul(0.8))).mul(2.2);
+  const far = smoothstep(40, 330, length(P.sub(cameraPosition)));
+  m.colorNode = vec4(mix(bore.add(rimCol.mul(exp(e.mul(e).negate()))), u.colA.mul(0.035), far).mul(u.fade), 1);
+  return { material: m, at, across, down, size, lamp };
 }

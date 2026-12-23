@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The theme Void Garden's centre kinds `bars` and `landbars` in a browser, both tiers, against the REAL host (the layer's
+"""The theme Void Garden's centre kind `landbars` in a browser, both tiers, against the REAL host (the layer's
 `centre` handle) and a real renderer. A cell is one engine at one tier (as voidgarden_centre.py); every cell is the software
 renderer. A picture is a hash of a 160 x 100 readback.
-  the_kinds_draw_their_own_pictures  bars on the ground and on the grid, landbars on the ground: lit, not the sphere's picture, and the
+  the_kinds_draw_their_own_pictures  landbars on the ground and on the grid: lit, not the sphere's picture, and the
                                      same twice; landbars' land alone differs from the plain land alone
   null_hook_is_the_base_land         the land alone after landbars was shown and left draws the plain land's pixels (the rings are wired back)
   made_ahead_compiles_once           `centre.prepare(kind)` compiles the kind on a stage twin and the swap that follows reuses it: node builds at the
                                      take are fewer than taking the kind cold (a page of its own for each)
-  a_dropped_warm_frees_its_own      a landbars twin dropped beside live bars frees only its own materials (counted by the object), never the
+  a_dropped_warm_frees_its_own      a landbars twin dropped beside a live ribbon frees only its own materials (counted by the object), never the
                                      live ones nor the land rings' geometry; the live land's `bars` hook survives a warm and a drop of landbars
   first_swap_frame_cold_vs_warm      the first draw after the swap, ms, cold and warmed, fresh pages, per kind (printed; the warmed one is not slower)
   no_console_error_or_warning        the cell's whole log, CSP and page errors
@@ -102,7 +102,7 @@ CASES = """(async (withShots) => {
 """ + SETUP + """
 const out = { tier: gpu.tier, pics: {}, shots: {} };
 // the pictures of each kind (forced words), twice
-for (const [kind, world] of [['sphere', 'ground'], ['bars', 'ground'], ['landbars', 'ground'], ['sphere', 'grid'], ['bars', 'grid'], ['landbars', 'grid']]) {
+for (const [kind, world] of [['sphere', 'ground'], ['landbars', 'ground'], ['sphere', 'grid'], ['landbars', 'grid']]) {
   const layers = make(kind, world);
   up(layers); layers.draw(); layers.draw();
   const a = await pic(layers);
@@ -140,10 +140,10 @@ for (const [kind, world] of [['sphere', 'ground'], ['bars', 'ground'], ['landbar
   const disposed = new Set();
   for (const proto of [T.Material.prototype, T.BufferGeometry.prototype]) { const real = proto.dispose; proto.dispose = function (...a) { disposed.add(this); return real.apply(this, a); }; }
   up(layers);
-  centre.swap('bars'); up(layers, 3, {}, false);
+  centre.swap('ribbon'); up(layers, 3, {}, false);
   const live = layers.ctx.scene.children.length;
   const lands = layers.list.find((l) => l.name === 'land').object.children.map((m) => [m.geometry, m.material]);
-  const bars = layers.list.find((l) => l.name === 'hero').object.children.at(-1).children[0];
+  const liveKind = layers.list.find((l) => l.name === 'hero').object.children.at(-1).children[0];
   disposed.clear();
   centre.prepare('landbars');
   const ok1 = await ready(centre);
@@ -155,7 +155,7 @@ for (const [kind, world] of [['sphere', 'ground'], ['bars', 'ground'], ['landbar
     ready: ok1,
     liveScene: layers.ctx.scene.children.length === live,
     landKept: lands.every(([g, m]) => !disposed.has(g) && !disposed.has(m)),
-    barsKept: !disposed.has(bars.material) && !disposed.has(bars.geometry),
+    liveKept: !disposed.has(liveKind.material) && !disposed.has(liveKind.geometry),
     freedTypes: freed.map((o) => o.type),
     hookNull: layers.ctx.land.bars === null,
   };
@@ -264,22 +264,22 @@ def save(name, data_url):
 
 
 def cases(b, cell):
-    got = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ")", 'bars')
+    got = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ")", 'landbars')
     p = got['pics']
-    for key in ('bars:ground', 'landbars:ground', 'bars:grid', 'landbars:grid'):
+    for key in ('landbars:ground', 'landbars:grid'):
         r = p[key]
         kind = key.split(':')[0]
         check(f'[{cell}] the_kinds_draw_their_own_pictures: {key} is drawn ({r["shown"]}), lit ({r["a"]["lit"]}) and the same twice',
               r['shown'] == kind and r['a']['lit'] > 20 and r['same'], r)
-    check(f'[{cell}] the_kinds_draw_their_own_pictures: bars are not the sphere\'s picture, on the ground and on the grid',
-          p['bars:ground']['a']['hash'] != p['sphere:ground']['a']['hash'] and p['bars:grid']['a']['hash'] != p['sphere:grid']['a']['hash'], p)
+    check(f'[{cell}] the_kinds_draw_their_own_pictures: landbars is not the sphere\'s picture, on the ground and on the grid',
+          p['landbars:ground']['a']['hash'] != p['sphere:ground']['a']['hash'] and p['landbars:grid']['a']['hash'] != p['sphere:grid']['a']['hash'], p)
     land = got['land']
     check(f'[{cell}] the_kinds_draw_their_own_pictures: landbars\' land alone differs from the plain land alone', land['wired'] and land['hooked'] != land['plain'], land)
     check(f'[{cell}] null_hook_is_the_base_land: after landbars the land alone draws the pixels of the same frames with no swap (hook null: {land["unwired"]})',
           land['unwired'] and land['after'] == land['control'], land)
     d = got['drop']
-    check(f'[{cell}] a_dropped_warm_frees_its_own: the warm compiled ({d["ready"]}), the live scene and the live bars and the land rings kept',
-          d['ready'] and d['liveScene'] and d['barsKept'] and d['landKept'], d)
+    check(f'[{cell}] a_dropped_warm_frees_its_own: the warm compiled ({d["ready"]}), the live scene and the live kind and the land rings kept',
+          d['ready'] and d['liveScene'] and d['liveKept'] and d['landKept'], d)
     check(f'[{cell}] a_dropped_warm_frees_its_own: it freed its spare materials ({d["freedTypes"].count("MeshBasicNodeMaterial")}) and no geometry but its own river line',
           d['freedTypes'].count('MeshBasicNodeMaterial') >= 3 and d['freedTypes'].count('BufferGeometry') <= 1 and d['hookNull'], d)
     h = got['hook']
@@ -300,7 +300,7 @@ def one_cell(cell):
         found += cases(b, cell)
         leaves = {}
         leaveBuilds = {}
-        for kind in ('bars', 'landbars'):
+        for kind in ('ribbon', 'landbars'):
             ms = {'cold': [], 'prepared': []}
             made = {'cold': [], 'prepared': []}
             leave = {'cold': [], 'prepared': []}
@@ -322,15 +322,15 @@ def one_cell(cell):
             leaves[kind] = min(leaveIn)
             fewer = max(made['prepared']) < min(made['cold'])
             # the count of node builds is the engine's own bookkeeping (Firefox's WebGPU builds again at the draw); the cost it stands for is
-            # the first draw, which must drop by half for landbars (whose rings are the heavy graph); bars cost almost nothing either way
+            # the first draw, which must drop by half for landbars (whose rings are the heavy graph); the ribbon costs almost nothing either way
             if kind == 'landbars':
                 check(f'[{cell}] made_ahead_compiles_once: landbars taken warmed draws its first frame in under half the cold time, or with fewer node builds (prepared {made["prepared"]}, cold {made["cold"]}; best {min(ms["prepared"]):.0f} against {min(ms["cold"]):.0f} ms)',
                       fewer or min(ms['prepared']) * 2 <= min(ms['cold']), [ms, made])
             check(f'[{cell}] first_swap_frame_cold_vs_warm: {kind} warmed first draw (best {min(ms["prepared"]):.0f}) is not slower than cold (25 ms of noise allowed; best {min(ms["cold"]):.0f} ms)',
                   min(ms['prepared']) <= min(ms['cold']) * 1.1 + 25, [ms, made])
-        # the frame that leaves landbars inside update draws the land's own materials: no graph is built and it is no slower than leaving bars
-        check(f'[{cell}] leave_frame_draws_no_freed_spares: landbars leaves inside update with no node build ({leaveBuilds["landbars"]}) and its draw ({leaves["landbars"]:.0f} ms) is not slower than the bars\' ({leaves["bars"]:.0f} ms, 40 ms of noise)',
-              max(leaveBuilds['landbars']) == 0 and leaves['landbars'] <= leaves['bars'] * 1.5 + 40, [leaves, leaveBuilds])
+        # the frame that leaves landbars inside update draws the land's own materials: no graph is built and it is no slower than leaving the ribbon
+        check(f'[{cell}] leave_frame_draws_no_freed_spares: landbars leaves inside update with no node build ({leaveBuilds["landbars"]}) and its draw ({leaves["landbars"]:.0f} ms) is not slower than the ribbon\'s ({leaves["ribbon"]:.0f} ms, 40 ms of noise)',
+              max(leaveBuilds['landbars']) == 0 and leaves['landbars'] <= leaves['ribbon'] * 1.5 + 40, [leaves, leaveBuilds])
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         errs = b.errors if engine == 'chromium' else b.collect_errors()

@@ -9,7 +9,7 @@
 // detail in two rounds (the sky's, the water's, the land's detail normals and rings, the trees'
 // density, then the backdrop's share of the resolution: the sky, the land, the river and the trees
 // drawn smaller and laid under the rest), then the particles, then the post chain's cost (its bloom
-// drawn smaller), then the effects (the bloom's second octave, the grit layers), then the hero's
+// drawn smaller), then the effects (the bloom's second octave, the grit layers, the end of the chain's edge smoothing), then the hero's
 // particles, and only then the whole frame's resolution (to what the reference build's budget
 // reached), the one step that softens the sphere. While the target is 60 only the backdrop's steps
 // are spent chasing it; when the last of them has not held 60, the target becomes 30 and the
@@ -39,7 +39,7 @@
 //
 //   createBudget({ coarse, start, detail, device, seed })   `seed` (the retry of 60's jitter),
 //                                     `size(w, h, density)`, `device(id)` (the GPU,
-//                                     once known), `offer(frameMs)` (a frame the display offered),
+//                                     once known), `allowSmaa(on)` (false on a tier with no SMAA), `offer(frameMs)` (a frame the display offered),
 //                                     `sample({ ms, gpuMs, seconds, full, drew })` (true when the
 //                                     render scale changed; `drew` `{ drift, vjfx, wfx, lenses }`: what
 //                                     of the VJ's rungs the draw drew, null: every rung), `probe()`,
@@ -47,7 +47,7 @@
 //                                     `setDetail(detail)`, `hold(step, fps)` (the checks and the
 //                                     measure: a step held); reads the levels (`sky`, `water`,
 //                                     `det`, `rings`, `flora`, `back`, `q`, `post`, `bloom2`,
-//                                     `grit`, `hero`, `scale`, `drift`, `vjfx`, `wfx`, `lenses`), `capped`, `target`, `step`,
+//                                     `grit`, `fxaa`, `smaa`, `hero`, `scale`, `drift`, `vjfx`, `wfx`, `lenses`), `capped`, `target`, `step`,
 //                                     `steps`, `tier`, `held`, `levels`
 //   baseScale(w, h, density)          the backing pixels per CSS pixel before any step
 //   paceUnder({ asked, capped })      the least ms between draws once the cap is counted
@@ -168,8 +168,8 @@ export const BUDGET = Object.freeze({
   /** How long a probe reads fast, seconds. */
   probeS: 2,
   /** The kept tier's format version, and the most steps it may name. */
-  version: 7,
-  maxStep: 40,
+  version: 9,
+  maxStep: 44,
 });
 
 /** The slack a comparison of two clock readings gets: a clock that is a sum of steps is not
@@ -225,7 +225,10 @@ const VJ_LADDER = Object.freeze([
 ]);
 /** The lenses at once (3, 2, 1) the post chain's slots draw, after the VJ's other rungs. */ // 0.43.0 3.1 hook
 const LENS_LADDER = Object.freeze([Object.freeze({ what: 'lenses', value: 2 }), Object.freeze({ what: 'lenses', value: 1 })]);
-const VJ_RUNGS = VJ_LADDER.length + LENS_LADDER.length; // 0.43.0 3.1 hook
+/** The SMAA pass, the first rung of all (shed first: it is the one that costs most): on and off, grouped with the VJ's rungs
+ * (it comes first and is no part of the chase's backdrop steps). */
+const SMAA_LADDER = Object.freeze([Object.freeze({ what: 'smaa', value: 0 })]);
+const VJ_RUNGS = SMAA_LADDER.length + VJ_LADDER.length + LENS_LADDER.length; // 0.43.0 3.1 hook
 
 /** The ladder's groups, in the order they are given up: the live VJ's (the motion image drift's size,
  * then the heavy frame moments), the backdrop, the particles, the post chain's cost, the effects, the
@@ -233,9 +236,9 @@ const VJ_RUNGS = VJ_LADDER.length + LENS_LADDER.length; // 0.43.0 3.1 hook
 export const GROUPS = Object.freeze(['vj', 'backdrop', 'particles', 'post', 'effects', 'hero']);
 
 const GROUP_OF = Object.freeze({
-  lenses: 'vj', // 0.43.0 3.1 hook
+  lenses: 'vj', smaa: 'vj', // 0.43.0 3.1 hook
   drift: 'vj', vjfx: 'vj', wfx: 'vj', sky: 'backdrop', water: 'backdrop', det: 'backdrop', rings: 'backdrop', flora: 'backdrop',
-  back: 'backdrop', q: 'particles', post: 'post', bloom2: 'effects', grit: 'effects', hero: 'hero',
+  back: 'backdrop', q: 'particles', post: 'post', bloom2: 'effects', grit: 'effects', fxaa: 'effects', hero: 'hero',
   scale: 'hero',
 });
 
@@ -248,14 +251,16 @@ export const groupOfStep = (step) => step?.group ?? groupOf(step?.what);
 
 /** The steps of the ladder for a base scale `base`, in order: `{ what, value }`, `what` one of
  * `drift` (the motion image drift's size), `vjfx` (the heavy frame moments), `wfx` (the abstract worlds' own effects), `sky`, `water`, `det`, `rings`, `flora`, `back` (the backdrop's share of the resolution), `q`
- * (the particles), `post` (the bloom's share), `bloom2`, `grit`, `hero` (the hero's particles),
+ * (the particles), `post` (the bloom's share), `bloom2`, `grit`, `fxaa` (the chain's edge smoothing), `hero` (the hero's particles),
  * `scale` (the whole frame's backing pixels per CSS pixel). The backdrop's two rounds come first (each the
  * sky, the water, the land, the trees, then the backdrop's share), then the particles, the post
  * chain's cost, the effects, the hero's particles, and the frame's resolution last of all. A phone
  * (`coarse`) keeps a backdrop share of 0.6 at least and has 0.75 for its frame's last resort. */
 export function ladderOf(base, coarse = false) {
   // the live VJ first: the drift at half size, the drift off, the heavy frame moments off
-  const out = [...VJ_LADDER, ...LENS_LADDER].map((step) => ({ ...step })); // 0.43.0 3.1 hook
+  const out = [...SMAA_LADDER, ...VJ_LADDER, ...LENS_LADDER].map((step) => ({ ...step })); // 0.43.0 3.1 hook
+  // a phone starts with the edge smoothing shed (its rung comes with the head's, before the backdrop's)
+  if (coarse) out.push({ what: 'fxaa', value: 0, group: 'vj' });
   const backFloor = coarse ? BUDGET.phoneBackFloor : 0;
   // a frame denser than 1.0 CSS px (a hi-DPI screen) gives the density above 1.0 up with the
   // backdrop's first round (hardly seen on such a screen), by `scaleStep` to 1.0
@@ -279,6 +284,7 @@ export function ladderOf(base, coarse = false) {
   for (const value of BUDGET.q) out.push({ what: 'q', value });
   for (const value of BUDGET.post) out.push({ what: 'post', value });
   out.push({ what: 'bloom2', value: 0 }, { what: 'grit', value: 0 });
+  if (!coarse) out.push({ what: 'fxaa', value: 0 });
   for (const value of BUDGET.hero) out.push({ what: 'hero', value });
   if (coarse) {
     for (const value of BUDGET.phoneScaleLast) out.push({ what: 'scale', value });
@@ -297,12 +303,12 @@ export function ladderOf(base, coarse = false) {
 
 /** The levels at the top of the ladder for a base scale `base`. */
 const topLevels = (base) => ({
-  sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true,
+  sky: 1, water: 1, det: 1, rings: 1, flora: 1, back: 1, q: 1, post: 1, bloom2: true, grit: true, fxaa: true, smaa: true,
   hero: 1, scale: base, drift: 1, vjfx: true, wfx: true, lenses: 3, // 0.43.0 3.1 hook
 });
 
 /** The steps that are a switch (their level is on or off). */
-const OFF_ONLY = new Set(['bloom2', 'grit', 'vjfx', 'wfx']);
+const OFF_ONLY = new Set(['bloom2', 'grit', 'fxaa', 'smaa', 'vjfx', 'wfx']);
 
 /** Fold step `s` into the levels `lv`. */
 function apply(lv, s) {
@@ -321,6 +327,7 @@ function taken(lv, s) {
 function drewRung(s, drew) {
   if (!drew) return true;
   if (s.what === 'lenses') return (drew.lenses ?? 0) > s.value;
+  if (s.what === 'smaa' || s.what === 'fxaa') return true; // a pass that draws whenever it is on
   return drew[s.what] === true;
 }
 
@@ -360,8 +367,12 @@ export function createBudget({
   let sized = false;
   let pending = start?.v === BUDGET.version && typeof start.key === 'string'
     && Number.isInteger(start.step) && start.step >= 0 && start.step <= BUDGET.maxStep ? start : null;
-  // a phone starts one backdrop step down, with the live VJ's rungs all shed
-  let n = coarse ? VJ_RUNGS + 1 : 0;
+  // a phone starts one backdrop step down, with the live VJ's rungs all shed (the SMAA's among them) and the edge smoothing
+  // shed (its rung is the one after the lenses')
+  let n = coarse ? VJ_RUNGS + 2 : 0;
+  // whether the SMAA pass can run (a WebGPU tier, not a phone): where it cannot, its rung is shed from the start and never tried
+  let smaaOk = !coarse;
+  const floorStep = () => (smaaOk ? 0 : 1);
   let target = coarse ? 30 : 60;
   let forced = null;
   let mode = DETAILS.includes(detail) ? detail : 'auto';
@@ -433,6 +444,7 @@ export function createBudget({
     lv = topLevels(base);
     const upto = Math.min(n, total());
     for (let i = 0; i < upto; i++) apply(lv, ladder[i]);
+    if (!smaaOk) lv.smaa = false;
     // the backdrop never draws under `backLeast` px per CSS px: as the frame's last resort goes
     // under 1.0, the backdrop's share of it rises back
     if (lv.scale < 1 - EPS) lv.back = Math.max(lv.back, Math.min(1, BUDGET.backLeast / lv.scale));
@@ -442,7 +454,7 @@ export function createBudget({
   /** A pinned level's step: the top is 0 at 60, the lowest is the last at 30. */
   function pin() {
     if (mode === 'high') {
-      n = 0;
+      n = floorStep();
       target = 60;
     } else if (mode === 'low') {
       n = total();
@@ -458,7 +470,7 @@ export function createBudget({
     const kept = pending;
     pending = null;
     if (kept.key !== tierKey(dev, base)) return;
-    n = Math.min(kept.step, total());
+    n = Math.max(floorStep(), Math.min(kept.step, total()));
     target = coarse || kept.fps === 30 ? 30 : 60;
     pin();
   }
@@ -537,7 +549,7 @@ export function createBudget({
     const was = api.scale;
     reset(seconds);
     if (probing) probeEnd = seconds + BUDGET.probeS;
-    n = Math.max(0, Math.min(total(), to));
+    n = Math.max(floorStep(), Math.min(total(), to));
     target = fps;
     lv = null;
     return api.scale !== was;
@@ -633,6 +645,13 @@ export function createBudget({
       pin();
     },
 
+    /** Whether the SMAA pass can run on this tier (false: the rung is shed and stays so). */
+    allowSmaa(on) {
+      smaaOk = on !== false && !coarse;
+      if (!smaaOk && n < 1) n = 1;
+      lv = null;
+    },
+
     /** The GPU's id (the tier and the adapter or renderer), once the renderer says it. */
     device(id) {
       dev = String(id ?? '');
@@ -677,6 +696,11 @@ export function createBudget({
     /** The post chain's bloom share of its resolution. */
     get post() { return level().post; },
     get grit() { return level().grit; },
+    get fxaa() { return level().fxaa; },
+    /** Whether the tier may use the SMAA pass at all (a WebGPU tier, not a phone): the post loads and compiles it then. */
+    get smaaable() { return smaaOk; },
+    /** Whether the SMAA pass is on (it replaces the edge pass; the top rung). */
+    get smaa() { return level().smaa; },
     get bloom2() { return level().bloom2; },
     /** The share of the hero's particles that is drawn. */
     get hero() { return level().hero; },
@@ -716,7 +740,7 @@ export function createBudget({
       const was = api.scale;
       mode = 'hold';
       trial = null;
-      n = Math.max(0, Math.min(total(), step));
+      n = Math.max(floorStep(), Math.min(total(), step));
       target = fps === 30 ? 30 : 60;
       lv = null;
       reset(null);
@@ -872,16 +896,16 @@ export function createBudget({
       }
       calmSince ??= seconds;
       // the step above was given up not long ago: it is not tried again yet
-      const failed = n > 0 && seconds - (failedAt[n - 1] ?? -Infinity) < BUDGET.retryStepS;
+      const failed = n > floorStep() && seconds - (failedAt[n - 1] ?? -Infinity) < BUDGET.retryStepS;
       // a GPU that is clearly idle (its own time, read and not forced, far under the limit, the draws
       // at their floor since the step) climbs on a shorter calm spell; each step is still on trial, so
       // one too many comes straight back. A phone keeps the long spell (its heat builds slowly)
       const idle = !coarse && forced === null && gpuMid !== null && cost <= BUDGET.idle * limit()
         && rateOkSince !== null;
       // (a VJ rung on trial that has not drawn enough yet keeps the way up shut)
-      if (seconds - calmSince < (idle ? BUDGET.upIdleS : BUDGET.upAfterS) - EPS || seconds < blockedUntil - EPS || n === 0
+      if (seconds - calmSince < (idle ? BUDGET.upIdleS : BUDGET.upAfterS) - EPS || seconds < blockedUntil - EPS || n <= floorStep()
           || failed || trial?.rung) {
-        if (n === 0) calmSince = null;
+        if (n <= floorStep()) calmSince = null;
         return false;
       }
       return raise(seconds);

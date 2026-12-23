@@ -27,12 +27,18 @@
 import { ASKED } from '../debug.js';
 import { BODIES, SHADERS, createVeilMaterial } from '../tsl/veil.js';
 import { pickVeil as pickVeilName, veilSeed } from './veil-kinds.js';
+import { createBurst } from '../vj/cadence.js';
 
 /** Fade-in and fade-out of a veil at a section change, seconds. */
 export const IN_S = 1.2;
 /** The bars into a section at which the next section's veil is made, on a half bar. */
 export const AHEAD_BARS = 2;
 export const OUT_S = 0.5;
+/** How fast a veil gives way to a hit or a lens, and comes back, per second; and how much of it stays meanwhile. */
+export const DUCK_RATE = 4;
+export const DUCK_LEFT = 0.15;
+
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 export const veilLayer = (ctx, {
   asked: askedWord = ASKED?.veil ?? null, bodies = BODIES, shaders = SHADERS, pick: pickVeil = pickVeilName,
@@ -56,13 +62,19 @@ export const veilLayer = (ctx, {
   let made = 0;
   let warmed = 0;
   let hidden = false;
+  let live = false;
+  let level = 1;
   // the next section's pick, made once when a section starts (no pick per frame); the seconds into the section; whether the
   // half bar that makes the next pass has come
   let nextPick = null;
   let sectionAge = 0;
   let aheadDue = false;
+  // the focus: a veil is an accent, so it gives way (`duck`, 0 to 1) to a hit, to an extra lens and, in a breakdown, to the
+  // lens; and the scanlines (a CRT look) come only with the snare (`burst`). A frame with no VJ (a still) shows it whole.
+  let duck = 0;
+  const burst = createBurst();
   const state = {
-    name: null, k: 0, next: null, made: 0, warmed: 0, wanted: null, drawAmount: 0,
+    name: null, k: 0, next: null, made: 0, warmed: 0, wanted: null, drawAmount: 0, duck: 0,
   };
 
   const forced = () => {
@@ -117,8 +129,9 @@ export const veilLayer = (ctx, {
     if (ahead) warm(ahead);
     if (!current) return;
     warm(current);
-    if (current.k < 0.003) return;
-    drawAt(current, current.k);
+    const amount = current.k * (1 - (1 - DUCK_LEFT) * duck) * (current.name === 'scanlines' && live ? burst.level * level : 1);
+    if (amount < 0.003) return;
+    drawAt(current, amount);
   }
 
   /** Put `name` on show (`k` 0 to 1 where it starts): the pass made ahead when it is that one, else a new one. */
@@ -136,6 +149,34 @@ export const veilLayer = (ctx, {
   function drop() {
     free(current);
     current = null;
+  }
+
+  /** The step's focus: the snare's burst (for the scanlines) and how far the veil gives way. */
+  function focus(frame) {
+    const vj = frame.vj ?? null;
+    const dt = frame.dt ?? 0;
+    live = vj !== null && (vj.level ?? 1) > 0;
+    level = live ? clamp01(vj.level ?? 1) : 1;
+    let snare = 0;
+    if (live && frame.events) {
+      for (let i = 0; i < frame.events.length; i++) {
+        if (frame.events[i].type === 'snare') snare = Math.max(snare, frame.events[i].amp ?? 1);
+      }
+    }
+    burst.step(dt, snare);
+    let goal = 0;
+    // no live VJ (a still, a frame of a seed): nothing is carried over from a live hit
+    if (!live) duck = 0;
+    else {
+      const slots = ctx.lensSlots;
+      let extra = false;
+      if (slots) for (let i = 0; i < slots.length; i++) extra = extra || slots[i].on || slots[i].amt > 0.05;
+      const lensOn = Boolean(ctx.lensState && (ctx.lensState.on || ctx.lensState.amt > 0.05));
+      if (vj.hit?.kind || extra || (vj.part === 'break' && lensOn)) goal = 1;
+    }
+    duck += (goal - duck) * (1 - Math.exp(-dt * DUCK_RATE));
+    if (duck < 0.003 && goal === 0) duck = 0;
+    state.duck = duck;
   }
 
   function sync() {
@@ -170,6 +211,9 @@ export const veilLayer = (ctx, {
       // the next update reads the track's key again (a build may hand over another director)
       dirSeed = null;
       seed = next;
+      duck = 0;
+      burst.reset();
+      state.duck = 0;
       section = null;
       wanted = null;
       nextPick = null;
@@ -187,6 +231,7 @@ export const veilLayer = (ctx, {
     over,
     update(frame) {
       hidden = false;
+      focus(frame);
       const f = forced();
       const sections = frame.director?.sections ?? 0;
       const dt = frame.dt ?? 0;

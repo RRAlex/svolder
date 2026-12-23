@@ -15,6 +15,9 @@
 
 import { SWING, swingScale } from './pointer.js';
 import { hashStr, mulberry } from './rng.js';
+import { levelOf } from './layers/light-rig.js';
+import { moveLimit } from './layers/land-cache.js';
+import { barOf } from './vj/scenes.js';
 
 /** The levels, in the menu's order. */
 export const MOTIONS = ['full', 'calm', 'still'];
@@ -66,10 +69,10 @@ const ease = (dt, rate) => 1 - Math.exp(-dt * rate);
 
 /** The flight by section: altitude, speed factor, field of view. */
 export const FLY = Object.freeze({
-  intro: { alt: 6, v: 1, fov: 55 },
-  build: { alt: 10, v: 0.95, fov: 54 },
-  drop: { alt: 2.6, v: 1.3, fov: 60 },
-  break: { alt: 16, v: 0.6, fov: 50 },
+  intro: { alt: 6, v: 1.1, fov: 55 },
+  build: { alt: 10, v: 1.15, fov: 54 },
+  drop: { alt: 2.6, v: 2, fov: 62 },
+  break: { alt: 16, v: 0.9, fov: 46 },
 });
 
 /**
@@ -126,18 +129,78 @@ const SECTION_W = Object.freeze({
 });
 const FAST = ['skim', 'roll', 'track', 'chase', 'handheld', 'race', 'slalom'];
 
-/** A build's tension (the VJ's, 0 to 1) slows the flight by up to this share and narrows the field of
- * view by up to `BUILD_PUSH`. */
-const BUILD_SLOW = 0.3;
-const BUILD_PUSH = 0.12;
+/** A build's dolly zoom (the VJ's tension, or the seeded build's own progress over `BUILD_BARS` bars, 0
+ * to 1): the flight speeds up by up to `DOLLY_SPEED` of itself while the lens narrows by up to
+ * `DOLLY_FOV`; the drop releases both (the lens opens faster, at `RELEASE_RATE`). */
+const DOLLY_SPEED = 0.25;
+const DOLLY_FOV = 0.16;
+const BUILD_BARS = 4;
+const RELEASE_RATE = 1.8;
 
 /** The tension the VJ's `V` puts on the camera: its build's, scaled by the Motion level (Still and
  * reduced motion none), 0 with no `V`. */
 const buildTension = (vj) => (vj && vj.part === 'build' ? clamp(vj.tension) * clamp(vj.level ?? 1) : 0);
 
-/** The most the speed factor can reach (the tiles are drawn a few a frame). */
-const SPEED_MAX = 2.2;
-const SPEED_MIN = 0.3;
+/** The speed factor's floor (an orbit or a crane still drifts forward) and ceiling; the ceiling the
+ * budget's weakest land step allows (the land cache draws fewer tiles a frame there); a drop's base
+ * (the flight's speed factor on a drop, before the tempo and the surges). */
+export const SPEED_MIN = 0.8;
+export const SPEED_MAX = 3.8;
+export const SPEED_WEAK = 2.6;
+export const DROP_BASE = 2;
+
+/** The most speed factor a shot's own speed gives on a calm passage: the break holds about its 0.9 and the intro
+ * glides, whatever the seeded shot (a skim's 2.7 is for a drop). The tempo's gain on a loud passage comes on top. */
+export const CALM_SHOT_V = Object.freeze({ break: 0.9, intro: 1.3 });
+
+/** The land budget's `rings` share (budget.js) at and under which the speed cap is `SPEED_WEAK`, and at
+ * and over which it is `SPEED_MAX` (between, in line). */
+/** The speed factor above which the flight's climb over rising ground quickens with it. */
+const CLIMB_SPEED = 2.2;
+
+const RINGS_WEAK = 0.4;
+const RINGS_FULL = 1;
+
+/** The speed factor's ceiling for the land budget's `rings` share (1 with none). */
+export function speedCap(rings = 1) {
+  const q = clamp((rings - RINGS_WEAK) / (RINGS_FULL - RINGS_WEAK));
+  return lerp(SPEED_WEAK, SPEED_MAX, q);
+}
+
+/** The tempo's share of the speed: from `TEMPO_FROM` bpm a loud passage flies faster (up to `TEMPO_GAIN[0]`
+ * more by `TEMPO_MID`), and on toward `TEMPO_TO` and beyond (up to `TEMPO_GAIN[1]` more again). `energy`
+ * (0 to 1) scales it; no tempo (0 bpm) or no energy is 1. */
+export const TEMPO_FROM = 100;
+export const TEMPO_MID = 130;
+export const TEMPO_TO = 170;
+export const TEMPO_GAIN = Object.freeze([0.35, 0.4]);
+export function tempoGain(bpm, energy) {
+  if (!(bpm > 0) || !(energy > 0)) return 1;
+  const a = smooth3(clamp((bpm - TEMPO_FROM) / (TEMPO_MID - TEMPO_FROM)));
+  const b = smooth3(clamp((bpm - TEMPO_MID) / (TEMPO_TO - TEMPO_MID)));
+  return 1 + clamp(energy) * (TEMPO_GAIN[0] * a + TEMPO_GAIN[1] * b);
+}
+
+/** The surge a peak adds to a drop's speed (a share of the factor), and how long it lasts (seconds). */
+const SURGE = 0.3;
+const SURGE_S = 1.4;
+
+/** The lens' top end is a soft one: from `LENS_KNEE` degrees under the range's top the lens eases into it (a punch or a breathe on a wide
+ * drop lens shows, scaled down, and is never cut off flat by the range); the bottom is the range's. */
+const LENS_KNEE = 8;
+const softTop = (x) => {
+  const k = LENS_RANGE[1] - LENS_KNEE;
+  const y = x > k ? k + LENS_KNEE * Math.tanh((x - k) / LENS_KNEE) : x;
+  return clamp(y, LENS_RANGE[0], LENS_RANGE[1]);
+};
+
+/** The tempo's reading: the seconds without a beat event after which the music has no tempo, the
+ * beats it takes to count one, and the loudness range the energy reads (0 at `ENERGY_LO`, 1 at
+ * `ENERGY_HI`). */
+const TEMPO_LOST_S = 3;
+const TEMPO_BEATS = 4;
+const ENERGY_LO = 0.2;
+const ENERGY_HI = 0.8;
 
 /** How fast a shot gives way where it would not keep the clearance (a share a second), and the
  * highest the aerial flies (units, after the volume's stand-back). */
@@ -230,9 +293,12 @@ export function rankShots(input) {
  * clamps the final lens again, after a journey's or the timewarp's widening); the share of shots
  * that carry a vertigo (a dolly zoom), the share of the subject's distance it moves over, its length in bars
  * and the breathe's size (degrees) on a strong beat. */
-export const WIDE_FOV = Object.freeze([90, 110]);
-export const TELE_FOV = Object.freeze([25, 35]);
+export const WIDE_FOV = Object.freeze([85, 95]);
+export const TELE_FOV = Object.freeze([33, 38]);
 export const FOV_MAX = 120;
+/** The rig's own lens range (degrees): the calm telephoto to the drop's wide; a journey or the timewarp may widen
+ * it past (to `FOV_MAX`), the rig never does. */
+export const LENS_RANGE = Object.freeze([32, 98]);
 const VERT_CHANCE = 0.3;
 const VERT_PUSH = Object.freeze([0.3, 0.42]);
 const VERT_BARS = 1;
@@ -254,7 +320,7 @@ export function shotOf({ seed, song = songOf(seed), name, section = 'intro', cou
   const sh = {
     name, alt: 6, v: 1, fov: 55, fov2: 55, wide: 100, tele: 30, vert: 2, vsign: 1, vmag: 0.35, side: 0, push: 0, yaw: 0, pitch: 0, roll: 0, rate: 0.2,
     alt2: NaN, tilt: 0, hand: 0, grow: 0, ramp: 0, weave: 0,
-    until: (5 + r() * 20) * song.dwell,
+    until: (7 + r() * 11) * song.dwell,
   };
   const fov = (lo, span) => lo + r() * span + song.fov;
   // the lens' band by song part and the vertigo, from a stream of their own (the shots' numbers above stay)
@@ -313,7 +379,7 @@ export function shotOf({ seed, song = songOf(seed), name, section = 'intro', cou
   } else if (name === 'race') {
     // low and fast along the flight line, the speed ramping up over the shot, the lens opening with it
     Object.assign(sh, {
-      alt: (1.6 + r() * 1.4) * h, v: 1.25 + r() * 0.35, ramp: 0.5 + r() * 0.4, fov: fov(76, 14), side: (1 + r() * 2) * sign(),
+      alt: (1.6 + r() * 1.4) * h, v: 1.25 + r() * 0.35, ramp: 0.5 + r() * 0.4, fov: fov(60, 12), side: (1 + r() * 2) * sign(),
       tilt: 0.03 + r() * 0.03, roll: 0.03 + r() * 0.03, rate: 0.1,
     });
     sh.fov2 = sh.fov + 6 + r() * 6;
@@ -374,8 +440,34 @@ export const RACE_CRUISE = 0.3;
 export const RACE_FOV = 12;
 export const RACE_PENDING_S = 3.5;
 
-/** The narrowest field of view the camera ever has (degrees). */
-const FOV_MIN = 14;
+/** A kick's field-of-view punch: the lens opens by `PUNCH_DEG` degrees (a quiet kick to a hard one) and
+ * settles in `PUNCH_S` seconds; Calm shows half of it, Still none. */
+export const PUNCH_DEG = Object.freeze([1.5, 5]);
+export const PUNCH_S = 0.25;
+
+/** The hard cuts: the least beats between two (4 bars), how long a big hit waits for the next downbeat to cut on
+ * (seconds), the beats of a phrase a shot change waits for (4 bars) and the seconds it waits past a phrase's length when a beat is
+ * counted (the music's own tempo, 60 bpm at the slowest), and how long a shot change that is a cut lands in (seconds, at `SNAP_RATE`). */
+export const CUT_BEATS = 16;
+export const CUT_ARM_S = 1.2;
+export const PHRASE_BEATS = 16;
+export const PHRASE_BARS = PHRASE_BEATS / 4;
+/** The bars a shot lasts at an ordinary loudness (`SHOT_ENERGY`: the music's give a second, loud 0.6 and flux 0.2), from its seeded draw: with a change only on
+ * a phrase boundary (4 bars) and a new shot at every landing, a world of 12 to 24 bars takes 3 or 4 shots, now and then 2 (the
+ * cases in voidgarden-camera-moves.mjs print the tables). */
+/** The most shots a world takes. */
+export const SHOT_MAX = 4;
+export const SHOT_BARS = Object.freeze([3.4, 5.6]);
+const SHOT_ENERGY = 1.13;
+export const PHRASE_SLACK_S = 1;
+const SNAP_S = 0.6;
+const SNAP_RATE = 5;
+
+/** The composition on a calm passage (an intro or a break): the horizon sits off centre (the view tilts up by
+ * `HORIZON_DEG`, which puts the horizon about a fifth of the frame under the top, from about a ninth) and the hero off to a side (the view turns by `FRAME_DEG`
+ * away from it, the side seeded per shot). */
+export const HORIZON_DEG = 3.5;
+export const FRAME_DEG = 4;
 
 /** How long a tear lasts after the link drops, seconds. */
 const TEAR_S = 1;
@@ -429,7 +521,7 @@ const NO_LIFT = () => 0;
  * `aspect`, `vj` (the live VJ's state: none is today's flight), `mouse` `{ x, y }` (-1 to 1 from the
  * canvas's centre), `swing` `{ x, y }` (the drag's offset, -1 to 1 of the range), `flood` (0 to 1: the light a click lets in), `terrain`.
  * `force` (the page's debug words): `{ shot: a shot's name kept on (`plain` for the old flight, no shots), cut: true to cut on each pick
- * and each peak }`.
+ * and each peak, part: the song part held (intro, build, drop or break) }`.
  */
 export function createRig({ seed = 0, force = null } = {}) {
   let seeded = seed;
@@ -465,11 +557,17 @@ export function createRig({ seed = 0, force = null } = {}) {
   const rv = [0, 0, 0];
   const ax = [0, 0, 0];
   let ts = 1;
+  // the Motion level the punch, the dolly and the cuts read (set each step)
+  let level = 1;
+  // the bars counted from the last section on the scene clock's grid (a phrase is a fourth of them)
+  const grid = { bar: -1 };
   let shockAge = 99;
   let staticLevel = 0;
   let tearT = 0;
   const flight = { s: 0, v: 8, alt: 6, cy: 6, lift: 0, mx: 0, my: 0, roll: 0, t: 0 }; // 0.43.0 2.2a hook (lift)
   let distF = 1;
+  // the length of a step on the scene's clock, smoothed (the speed's ceiling follows it)
+  let frameS = 1 / 60;
   let swingOk = 1;
   let fovE = 55;
   let shotOk = 1;
@@ -481,9 +579,31 @@ export function createRig({ seed = 0, force = null } = {}) {
   // `journeyed`: the last step ran a journey; `owed`: a VJ swap's shot held while a journey runs
   const shot = {
     sh: null, n: 0, energy: 0, phase: 0, section: '', count: 0, peaks: 0, journeyed: false, owed: null, vertDone: true,
-    plan: false, wait: 0, rolling: false, // the whip planned for this shot's change, its wait for a downbeat, the roll hit's barrel in force
+    bars: 6, plan: false, wait: 0, world: -1, inWorld: 0, rolling: false, // the whip planned for this shot's change, its wait for a downbeat, the roll hit's barrel in force
   };
   const kick = { kind: null, dir: 1, age: 99, yaw: 0, pitch: 0, fov: 0, roll: 0 };
+  // the tempo the beat events give (`beats` counted since they began, `age` seconds since the last, `energy` the
+  // loudness it flies faster on) and the surges of a drop's peaks
+  // (`audible`: not muted, not paused, not silent; `heard`: audible with a tempo counted: the only time a cut, a punch or a dolly lives)
+  const tempo = {
+    bpm: 0, beats: 0, beat: 0, age: 99, energy: 0, surge: 0, audible: false, heard: false,
+  };
+  // the kick's field-of-view punch (its `age`, size in degrees)
+  const punch = { age: 99, amp: 0, deg: 0 };
+  // the hard cuts: the beat of the last (a cut waits CUT_BEATS after it), the cut a big hit or a drop has armed for the next
+  // downbeat (`t` seconds left, `n` counts the arms), the shot change's landing (`snap` seconds left), the landing a mid-bar
+  // shot change owes the next downbeat (`owe`, `owet` seconds left)
+  const gate = {
+    last: -1e9, arm: null, t: 0, n: 0, snap: 0, owe: false, owet: 0, log: [],
+  };
+  // the dolly zoom through a build (`age` seconds in it, `q` its eased share) and the song part the shot step read
+  const build = { age: 0, q: 0, part: 'intro' };
+  // the composition on a calm passage (its eased share and the seeded side)
+  const comp = { q: 0, side: 1, sx: 0 };
+  // the speed factor's parts at the last step (the shot's, the tempo's gain, the factor under its ceiling)
+  const pace = {
+    base: 1, gain: 1, speed: 1, dolly: 0,
+  };
   // the lens: its share of the wide (a drop) and of the telephoto (a break) band, the breathe on a strong beat, the
   // vertigo (a dolly zoom: its age, length, direction, share of the subject's distance and eased shape)
   const lens = {
@@ -508,6 +628,9 @@ export function createRig({ seed = 0, force = null } = {}) {
   function cues(dt, input) {
     const { cues: c = {}, motion = 'full', features: f = {}, director: d = null } = input;
     const calm = motion !== 'full';
+    // the Motion level the punch, the dolly and the cuts read: the kept one (levelOf, as the lights read it), and the V's own level
+    // (the scene's `levelOf(motion, reduced)`: 0 under reduced motion at any kept level)
+    level = Math.min(levelOf(motion), Number.isFinite(input.vj?.level) ? input.vj.level : 1);
     const tsT = (c.mute ? 0 : c.pause ? 0.12 : 1) * TIME_SCALE[motion];
     ts += (tsT - ts) * ease(dt, 3);
     const sdt = dt * ts;
@@ -519,14 +642,44 @@ export function createRig({ seed = 0, force = null } = {}) {
         if (Number.isFinite(f[k])) u[k] = f[k];
       }
     }
+    punch.age += dt;
     for (const e of input.events ?? []) {
       if (e.type === 'peak') {
         shockAge = 0;
         roam.n++;
         roam.swoop = 1;
+        tempo.surge = 1;
         if (force?.cut) cutNow(cutOf({ seed: seeded, song, count: 1e6 + shot.peaks++, force: true, only: force.cut }), !!input.terrain?.tube);
+        else if (!calm && level >= 1) armCut(cutOf({ seed: seeded, song, count: 2e6 + gate.n++ }));
+      } else if (e.type === 'beat') {
+        tempo.age = 0;
+        tempo.beats++;
+        // (the bar number the director's beat phase gives: the beat event's own count runs one beat ahead of the bar line)
+        tempo.beat = Number.isFinite(d?.beat) ? Math.round(d.beat) : e.beat;
+        if (Number.isFinite(e.bpm) && e.bpm > 0) tempo.bpm = tempo.beats > 1 && tempo.bpm > 0 ? lerp(tempo.bpm, e.bpm, 0.3) : e.bpm;
+      } else if (e.type === 'kick') {
+        // (a kick the music did not make audible punches nothing: muted, paused or silent)
+        if (!c.mute && !c.pause && u.loud > ENERGY_LO) {
+          punch.age = 0;
+          punch.amp = clamp(Number.isFinite(e.amp) ? e.amp : 0.5);
+          punch.deg = lerp(PUNCH_DEG[0], PUNCH_DEG[1], punch.amp);
+        }
       }
     }
+    // the tempo is lost when the beats stop (silence, a pause, a beatless passage): the energy it flies faster on goes with it
+    tempo.age += dt;
+    if (tempo.age > TEMPO_LOST_S) tempo.beats = 0;
+    tempo.audible = !c.mute && !c.pause && u.loud > ENERGY_LO;
+    const heard = tempo.beats >= TEMPO_BEATS && tempo.audible;
+    tempo.heard = heard;
+    tempo.energy += ((heard ? clamp((u.loud - ENERGY_LO) / (ENERGY_HI - ENERGY_LO)) : 0) - tempo.energy) * ease(dt, 1.5);
+    tempo.surge *= Math.exp(-sdt / SURGE_S);
+    // an armed cut and a landing owed lapse on the page's clock (a mute stops the scene's, which would hold them for good) and with the
+    // music: no mute, pause or silence keeps one
+    gate.t = Math.max(0, gate.t - dt);
+    gate.owet = Math.max(0, gate.owet - dt);
+    if (gate.t === 0 || !heard) gate.arm = null;
+    if (gate.owet === 0 || !heard) gate.owe = false;
     u.peak = d ? clamp(d.peak * (calm ? 0.3 : 1)) : 0;
     shockAge += sdt;
     u.shock = Math.min(1, shockAge / 1.8);
@@ -557,25 +710,56 @@ export function createRig({ seed = 0, force = null } = {}) {
     return { sdt, calm };
   }
 
+  /** A big hit or a drop's start arms `cut` (null: none) for the next downbeat, for `CUT_ARM_S` seconds. */
+  function armCut(cut) {
+    if (!cut) return;
+    gate.arm = cut;
+    gate.t = CUT_ARM_S;
+  }
+
+  /** Whether a hard cut may land at `beat`: `CUT_BEATS` beats after the last (a track that began again
+   * counts from its start). */
+  function cutOpen(beat) {
+    if (beat < gate.last) gate.last = -1e9;
+    return beat - gate.last >= CUT_BEATS;
+  }
+
   /** Start a cut: a whip-pan, a snap to top-down or a field-of-view punch, drawn from its start. */
-  function cutNow(cut, tube = false) {
-    if (!cut || shot.rolling || (tube && !TUBE_CUTS.includes(cut.kind))) return;
+  function cutNow(cut, tube = false, beat = null) {
+    if (!cut || shot.rolling || (tube && !TUBE_CUTS.includes(cut.kind))) return false;
     kick.kind = cut.kind;
     kick.dir = cut.dir;
     kick.age = 0;
+    if (beat !== null) cutLanded(beat);
+    return true;
+  }
+
+  /** A hard cut landed at `beat`: the next waits `CUT_BEATS` (the log keeps the last few, for the checks). */
+  function cutLanded(beat) {
+    gate.last = beat;
+    if (gate.log.length >= 64) gate.log.shift();
+    gate.log.push(beat);
   }
 
   /** Begin the shot `name` for a section's number `count`. */
-  function startShot(name, section, count) {
+  function startShot(name, section, count, world = 0) {
     shot.sh = shotOf({ seed: seeded, song, name, section, count, n: shot.n });
     shot.n++;
     shot.energy = 0;
+    shot.bars = lerp(SHOT_BARS[0], SHOT_BARS[1], clamp((shot.sh.until / song.dwell - 7) / 11));
     shot.phase = 0;
     shot.section = section;
     shot.count = count;
     shot.vertDone = !(shot.sh.vert <= 1);
     shot.plan = mulberry(hashStr(`whip:${seeded}:${shot.n}`))() < WHIP_SHARE;
+    comp.side = mulberry(hashStr(`frame:${seeded}:${shot.n}`))() < 0.5 ? -1 : 1;
     shot.wait = 0;
+    // the shots begun in this world (the scene clock's scene), counted from its change
+    if (shot.world !== world) {
+      shot.world = world;
+      shot.inWorld = 0;
+    }
+    shot.inWorld++;
   }
 
   /** The slalom's side target: a weave over the shot's phase, leaning to the lower ground ahead (the lower of the two
@@ -596,20 +780,46 @@ export function createRig({ seed = 0, force = null } = {}) {
     const vj = input.vj ?? null;
     const d = input.director ?? null;
     const f = input.features ?? {};
-    const section = d?.section ?? 'intro';
+    const section = force?.part ?? d?.section ?? 'intro';
     const count = d?.sections ?? 0;
     const loud = Number.isFinite(f.loud) ? f.loud : 0.35;
     const flux = Number.isFinite(f.flux) ? f.flux : 0;
     const first = shot.sh === null;
     const tube = input.terrain?.tube ?? null;
     const changed = !first && (section !== shot.section || count !== shot.count);
-    const full0 = (input.motion ?? 'full') === 'full';
+    // the cuts and the landings are Full's at the full level (reduced motion keeps none under any kept level)
+    const full0 = (input.motion ?? 'full') === 'full' && level >= 1;
+    const heard = tempo.heard;
+    // the downbeats (a bar's first beat) and the phrase boundaries (a section, or a bar four on) of this step's events
     let downbeat = false;
-    if (input.events) for (const e of input.events) if (e.type === 'beat' && e.beat % 4 === 0) downbeat = true;
+    let phrase = false;
+    let beatNo = tempo.beat;
+    const phase = Number.isFinite(d?.beat) ? d.beat : null;
+    const sceneClock = input.scenes ?? null;
+    if (input.events) {
+      for (const e of input.events) {
+        // a bar starts on the grid the scene clock reads (`barOf` of the director's beat phase; with no phase, the event's own count)
+        if (e.type === 'beat' && (phase !== null ? barOf(phase) : e.beat % 4 === 0)) {
+          downbeat = true;
+          beatNo = phase !== null ? Math.round(phase) : e.beat;
+          grid.bar++;
+          // a phrase: the scene clock's boundary, or a fourth bar counted from the last section as it counts them
+          if (grid.bar % PHRASE_BARS === 0 || sceneClock?.boundary === true) phrase = true;
+        } else if (e.type === 'section') {
+          phrase = true;
+          grid.bar = -1;
+        }
+      }
+    }
+    const beating = tempo.beats >= TEMPO_BEATS;
     // the song's part: the VJ's build, drop or break, else the section's name (a groove or a new track changes nothing)
     const part = vj?.part === 'build' || vj?.part === 'drop' || vj?.part === 'break' ? vj.part : section;
     const rush = part === 'drop' || part === 'build';
-    shot.energy += sdt * (0.25 + loud * 1.2 + flux);
+    build.part = part;
+    // the music's give to a shot is per bar, not per second: a shot lasts its `shot.bars` bars at an ordinary loudness (a loud passage
+    // fewer, a quiet one more), whatever the tempo
+    const barSec = beating ? 240 / Math.max(tempo.bpm, 30) : 2;
+    if (shot.sh) shot.energy += sdt * (shot.sh.until / (shot.bars * barSec)) * clamp((0.45 + loud * 0.8 + flux) / SHOT_ENERGY, 0.85, 1.2);
     // a journey owns the camera: no pick and no cut while it runs (the energy keeps building, the pick follows it)
     const journeying = !!vj?.journey?.kind;
     const landed = shot.journeyed && !journeying;
@@ -626,20 +836,26 @@ export function createRig({ seed = 0, force = null } = {}) {
       kick.age = 0;
     }
     shot.rolling = rolling;
-    // a live shot change the music asks for may wait for a downbeat and turn on it (a whip)
+    // a shot change the music asks for waits for a phrase boundary while beats are counted (a section, or a bar four on),
+    // and a live one that planned a whip turns on it
     const energyDue = !first && shot.energy >= shot.sh.until;
     let whipNow = false;
     let holding = false;
-    if (energyDue && !journeying && !changed && !wrong && vjLive && tube === null && !force?.shot && !force?.cut) {
-      if (shot.plan) {
-        if (downbeat) whipNow = true;
-        else {
-          shot.wait += sdt;
-          holding = shot.wait < WHIP_WAIT_S;
-        }
+    if (energyDue && !journeying && !changed && !wrong && !force?.shot && !force?.cut && beating) {
+      if (phrase) whipNow = shot.plan && vjLive && tube === null && downbeat && heard;
+      else {
+        shot.wait += sdt;
+        holding = shot.wait < (PHRASE_BEATS * 60) / Math.max(tempo.bpm, 60) + PHRASE_SLACK_S;
       }
     }
-    if (first || (!journeying && !holding && (changed || wrong || energyDue))) {
+    // (a world change that lands starts a shot of its own, with no cut: the journey was the move)
+    // a world takes at most `SHOT_MAX` shots: the last runs to the world's change (a section start or an energy change begins none)
+    const capped = !first && !wrong && !force?.shot && sceneClock !== null && shot.world === sceneClock.scenes && shot.inWorld >= SHOT_MAX;
+    if (capped && changed) {
+      shot.section = section;
+      shot.count = count;
+    }
+    if (first || (!journeying && !holding && !capped && (changed || wrong || energyDue || landed))) {
       const prev = shot.sh?.name ?? null;
       let name;
       if (SHOTS.includes(force?.shot)) name = force.shot;
@@ -656,15 +872,48 @@ export function createRig({ seed = 0, force = null } = {}) {
           seed: seeded, song, section, count, n: shot.n, prev, loud, rush,
         }).find((x) => TUBE_SHOTS.includes(x));
       } else name = pickShot({ seed: seeded, song, section, count, n: shot.n, prev, loud, rush });
-      startShot(name, section, count);
+      startShot(name, section, count, sceneClock?.scenes ?? 0);
       if (!first && !landed) {
+        let armed = false;
         if (changed && section === 'drop') {
-          // the drop's change lands wherever the director's timer ends, so a live VJ's whip is the planned one on a downbeat, not this
+          // the drop's change lands wherever the director's timer ends: the seeded cut waits for the next downbeat (a live VJ's
+          // whip is the planned one on a phrase boundary, not this)
           const cut = cutOf({ seed: seeded, song, count, force: !!force?.cut, only: force?.cut });
-          if (!(vjLive && !force?.cut && cut?.kind === 'whip')) cutNow(cut, tube !== null);
+          if (force?.cut) cutNow(cut, tube !== null);
+          else if (full0 && heard && !(vjLive && cut?.kind === 'whip')) {
+            armCut(cut);
+            armed = cut !== null;
+          }
         }
         else if (force?.cut) cutNow(cutOf({ seed: seeded, song, count: 1e3 + shot.n, force: true, only: force.cut }), tube !== null);
-        else if (whipNow) cutNow({ kind: 'whip', dir: mulberry(hashStr(`whipdir:${seeded}:${shot.n}`))() < 0.5 ? -1 : 1 }, false);
+        else if (whipNow) {
+          if (cutOpen(beatNo)) cutNow({ kind: 'whip', dir: mulberry(hashStr(`whipdir:${seeded}:${shot.n}`))() < 0.5 ? -1 : 1 }, false, beatNo);
+        }
+        // a shot change on a phrase boundary is a cut in itself: the new shot lands in a moment, not a glide, and on a downbeat (one
+        // a section brings mid-bar owes it to the next downbeat)
+        if (full0 && heard && !armed && !force?.shot && (changed || phrase)) {
+          if (!downbeat) {
+            gate.owe = true;
+            gate.owet = (240 / Math.max(tempo.bpm, 60)) + PHRASE_SLACK_S;
+          } else if (cutOpen(beatNo)) {
+            gate.snap = SNAP_S;
+            cutLanded(beatNo);
+          }
+        }
+      }
+    }
+    // a big hit or a drop that armed a cut: it lands on this step's downbeat, if the last cut was four bars ago
+    if (gate.arm !== null && downbeat && full0 && !journeying && !landed) {
+      if (cutOpen(beatNo)) cutNow(gate.arm, tube !== null, beatNo);
+      gate.arm = null;
+      gate.t = 0;
+    }
+    // a shot change that came mid-bar lands on the next downbeat (if the last cut was four bars ago)
+    if (gate.owe && downbeat && full0 && heard && !journeying && !landed) {
+      gate.owe = false;
+      if (cutOpen(beatNo)) {
+        gate.snap = SNAP_S;
+        cutLanded(beatNo);
       }
     }
     // the VJ's swap: the shot it names, held until the next pick (and while a journey runs, until it lands)
@@ -674,17 +923,20 @@ export function createRig({ seed = 0, force = null } = {}) {
           && (tube === null || TUBE_SHOTS.includes(e.item))) shot.owed = e.item;
       }
     }
+    if (shot.owed !== null && !force?.shot && sceneClock !== null && shot.world === sceneClock.scenes && shot.inWorld >= SHOT_MAX) shot.owed = null; // (a swap past the world's last shot is let go)
     if (shot.owed !== null && !journeying) {
-      startShot(shot.owed, section, count);
+      startShot(shot.owed, section, count, sceneClock?.scenes ?? 0);
       shot.owed = null;
     }
     const sh = shot.sh;
     const prog = clamp(shot.energy / sh.until);
     const ps = prog * prog * (3 - 2 * prog);
     shot.phase += sdt * sh.rate * (0.4 + loud * 1.6) * 2 * Math.PI;
-    const k = ease(sdt, 0.5);
+    const snapping = gate.snap > 0;
+    gate.snap = Math.max(0, gate.snap - sdt);
+    const k = ease(sdt, snapping ? 0.5 + SNAP_RATE : 0.5);
     const weaving = sh.weave > 0;
-    const kw = weaving ? ease(sdt, 2) : k;
+    const kw = weaving ? ease(sdt, snapping ? 2 + SNAP_RATE : 2) : k;
     // the race's speed ramp is the whole of it on a drop, less elsewhere
     const ramp = 1 + sh.ramp * (part === 'drop' ? 1 : 0.45) * ps;
     // a race's charge into a drop: the build's tension or the pending drop's approach (a live VJ at Full only)
@@ -694,7 +946,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     // a live race cruises below its top speed and builds up to it as the charge fills
     const racing = vjLive && sh.name === 'race' ? 1 - RACE_CRUISE * (1 - cur.charge) : 1;
     cur.alt += (lerp(sh.alt, sh.alt2, ps) - cur.alt) * k;
-    cur.v += (clamp(sh.v * ramp * song.pace * (1 + RACE_SPEED * cur.charge), SPEED_MIN, SPEED_MAX) * racing - cur.v) * k;
+    cur.v += (clamp(sh.v * ramp * song.pace * (1 + RACE_SPEED * cur.charge) * racing, SPEED_MIN, SPEED_MAX) - cur.v) * ease(sdt, 0.5);
     cur.fov += (lerp(sh.fov, sh.fov2, ps) - cur.fov) * k;
     cur.side += (sh.side + (weaving ? slalomSide(sh, input.terrain ?? FLAT) : 0) - cur.side) * kw;
     cur.push += (sh.push * ps - cur.push) * k;
@@ -736,7 +988,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     cur.hp = cur.hand * 0.8 * (Math.sin(u.time * 7.3 + 2.1) + 0.6 * Math.sin(u.time * 12.9));
     cur.hr = cur.hand * 0.014 * (Math.sin(u.time * 5.3 + 0.7) + 0.6 * Math.sin(u.time * 9.1 + 2.9));
     // the cut's kick: a function of the time since it began; no cuts below Full
-    if (input.motion !== undefined && input.motion !== 'full') kick.kind = null;
+    if ((input.motion !== undefined && input.motion !== 'full') || level < 1) kick.kind = null;
     kick.age += sdt;
     kick.yaw = 0; kick.pitch = 0; kick.fov = 0; kick.roll = 0;
     u.whip = 0;
@@ -774,7 +1026,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     const flightX = terrain.flightX ?? terrain.riverX;
     const flightY = terrain.flightY ?? NO_LIFT;
     shotStep(dt, sdt, input);
-    const section = d?.section ?? 'intro';
+    const section = force?.part ?? d?.section ?? 'intro';
     const fly = FLY[section] ?? FLY.build;
     const tall = aspect < 0.9;
     const vol = Number.isFinite(u.volume) ? u.volume : 0.5;
@@ -782,9 +1034,34 @@ export function createRig({ seed = 0, force = null } = {}) {
     const fl = flight;
     fl.t += sdt;
     const loud = f.loud ?? 0.35;
-    // a build's tension: slower, and the lens pushing in
+    // a build's dolly zoom: the VJ's tension, or the seeded build's progress; the flight speeds up while the lens narrows,
+    // and the drop lets both go
     const tension = buildTension(input.vj) * (1 - cur.charge);
-    const vt = (5 + 11 * loud) * lerp(fly.v, cur.v, lvl) * (calm ? 0.5 : 1) * (1 - BUILD_SLOW * tension);
+    const part = build.part;
+    const dollyOn = part === 'build' && lvl > 0 && level > 0 && tempo.audible;
+    build.age = dollyOn ? build.age + sdt : part === 'build' ? build.age : 0;
+    const barS = 240 / (tempo.bpm > 30 ? tempo.bpm : 120);
+    // (eased on the music's time: a pause or a mute holds the lens where it is, and none starts one)
+    build.q += ((dollyOn ? clamp(build.age / (BUILD_BARS * barS)) : 0) - build.q) * ease(sdt, dollyOn ? 1.5 : RELEASE_RATE);
+    const dolly = input.vj?.part === 'build' ? tension : Math.max(tension, build.q * Math.min(lvl, level));
+    // the speed: the shot's (a drop never under its base), the tempo's gain on a loud passage, a drop's surges on its peaks,
+    // the dolly's; under the ceiling the land budget's step allows
+    const shotV = Math.min(cur.v, CALM_SHOT_V[part] ?? Infinity);
+    const base = part === 'drop' ? Math.max(lerp(fly.v, cur.v, lvl), DROP_BASE) : lerp(fly.v, shotV, lvl);
+    const gain = tempoGain(tempo.bpm, tempo.energy * lvl);
+    // (the frame's move holds under what the land cache draws in a frame: a slow frame rate lowers the ceiling)
+    frameS += (sdt - frameS) * (fl.t <= sdt ? 1 : ease(dt, 2));
+    const perFrame = (5 + 11 * loud) * (calm ? 0.5 : 1) * Math.max(frameS, 1e-4);
+    const speed = Math.min(
+      base * gain * (part === 'drop' ? 1 + SURGE * tempo.surge * lvl : 1) * (1 + DOLLY_SPEED * dolly),
+      speedCap(input.budget?.rings),
+      Math.max(moveLimit(input.budget?.rings) / perFrame, SPEED_MIN),
+    );
+    pace.base = base;
+    pace.gain = gain;
+    pace.speed = speed;
+    pace.dolly = dolly;
+    const vt = (5 + 11 * loud) * speed * (calm ? 0.5 : 1);
     fl.v += (vt - fl.v) * ease(dt, 0.6);
     fl.s += fl.v * sdt;
     const z = -fl.s;
@@ -814,7 +1091,8 @@ export function createRig({ seed = 0, force = null } = {}) {
     // 0.43.0 2.2a hook: the first step starts clear of the ground ahead (the flight starts at rest, low)
     if (fl.t <= sdt && cyT > fl.cy) fl.cy = cyT; // 0.43.0 2.2a hook
     const floor = Math.max(g0 + 2.4, 2.2);
-    fl.cy += (cyT - fl.cy) * ease(dt, cyT > fl.cy ? 2.4 : 1.1);
+    // the climb keeps up with the flight: the faster it goes, the sooner it rises to the ground ahead
+    fl.cy += (cyT - fl.cy) * ease(dt, cyT > fl.cy ? 2.4 * Math.max(1, speed / CLIMB_SPEED) : 1.1);
     if (fl.cy < floor) fl.cy += (floor - fl.cy) * ease(dt, 9);
     fl.cy = Math.max(fl.cy, g0 + 1.3);
     // the groove: a bob on the bar, a dip on the kick, a sway over two bars (Full only)
@@ -869,6 +1147,13 @@ export function createRig({ seed = 0, force = null } = {}) {
       roamY = lift + ryg;
       if (tube) terrain.roamY = roamY;
     }
+    // the composition on a calm passage: the view tilts up (the horizon sits low, off centre) and turns off the hero (it sits to a
+    // side); a tube keeps its look down the axis
+    comp.q += ((part === 'break' || part === 'intro' ? lvl : 0) - comp.q) * ease(dt, 0.6);
+    comp.sx += (comp.side * comp.q - comp.sx) * ease(dt, 1);
+    const off = 1 - roam.k;
+    cam.lookY += Math.tan((HORIZON_DEG * Math.PI) / 180) * 34 * comp.q * off;
+    cam.lookX += Math.tan((FRAME_DEG * Math.PI) / 180) * 34 * comp.sx * off;
     const kc = flightX(z - 30) - 2 * flightX(z - 15) + rx;
     fl.roll += (clamp(-kc * 0.02, -0.16, 0.16) - fl.mx * 0.04 * pr - fl.roll) * ease(dt, 1.2);
     cam.roll = fl.roll + gr * 0.016 * Math.sin((2 * Math.PI * beat) / 8 + 1)
@@ -880,8 +1165,10 @@ export function createRig({ seed = 0, force = null } = {}) {
     const fb = lerp(fly.fov, cur.fov, lvl);
     const lensT = fb + ((sh0.wide - fb) * lens.wide + (sh0.tele - fb) * lens.tele + RACE_FOV * cur.charge) * lvl;
     u.race = cur.charge * lvl;
-    fovE += (lensT * (tall ? 1.25 : 1) * (1 - BUILD_PUSH * tension) - fovE) * ease(dt, 0.8);
-    cam.fov = clamp(fovE + (kick.fov * lvl + 5 * shakeA + lens.breath) * (tall ? 1.25 : 1), FOV_MIN, FOV_MAX);
+    fovE += (lensT * (tall ? 1.25 : 1) * (1 - DOLLY_FOV * dolly) - fovE) * ease(dt, part === 'drop' ? RELEASE_RATE : 0.8);
+    // the kick's punch: the lens opens and settles (Calm half, Still none)
+    const pop = punch.age < 4 * PUNCH_S ? punch.deg * Math.exp((-4 * punch.age) / PUNCH_S) * level : 0;
+    cam.fov = softTop(fovE + (kick.fov * lvl + 5 * shakeA + lens.breath + pop) * (tall ? 1.25 : 1));
     cam.aspect = aspect;
     cam.dist = distF;
     cam.anchorY = cam.y - roamY + (tb ? roam.k * tb.below * tb.b : 0);
@@ -890,7 +1177,7 @@ export function createRig({ seed = 0, force = null } = {}) {
     // the vertigo: the lens opens (or closes) as the camera moves in (or out) so the subject keeps its size
     if (sw.vEff !== 0) {
       const ratio = sw.vDist / Math.max(sw.vDist - sw.vEff, 0.35 * sw.vDist);
-      cam.fov = clamp(2 * Math.atan(Math.tan((cam.fov * Math.PI) / 360) * ratio) * (180 / Math.PI), FOV_MIN, FOV_MAX);
+      cam.fov = softTop(2 * Math.atan(Math.tan((cam.fov * Math.PI) / 360) * ratio) * (180 / Math.PI));
     }
     if (shakeA > 1e-3) {
       const v = flicker('shake');
@@ -1081,6 +1368,14 @@ export function createRig({ seed = 0, force = null } = {}) {
     },
     /** The shot in force (for the checks and the readout), or null before the first step. */
     shotName() { return shot.sh?.name ?? null; },
+    /** The shots begun so far (a count that only goes up), for the checks. */
+    shotCount() { return shot.n; },
+    /** The speed factor's parts at the last step `{ base, gain, speed }` and the build's dolly share `dolly`, for the checks. */
+    pace() { return pace; },
+    /** The flight's speed now, units a second (the camera's own drift off the line by a shot is not in it), for the checks. */
+    flightV() { return flight.v; },
+    /** The beats the hard cuts landed on (the last few), for the checks. */
+    cuts() { return gate.log; },
     /** The vertigo's shape now, 0 to 1 (0 with none running), for the checks. */
     vertigo() { return lens.vq; },
     /** The seed the flicker is drawn from. */
@@ -1094,11 +1389,28 @@ export function createRig({ seed = 0, force = null } = {}) {
       roam.p3 = (hashStr(`roam:${next}:3`) % 10000) / 10000 * 2 * Math.PI;
       shot.sh = null;
       shot.n = 0;
+      grid.bar = -1;
       shot.journeyed = false;
       shot.owed = null;
+      shot.world = -1;
+      shot.inWorld = 0;
+      build.age = 0;
+      build.q = 0;
+      build.part = 'intro';
+      punch.age = 99;
+      punch.amp = 0;
+      punch.deg = 0;
+      gate.owe = false;
+      gate.owet = 0;
+      gate.snap = 0;
       lens.vAge = -1;
       lens.vq = 0;
       kick.kind = null;
+      tempo.beats = 0;
+      gate.arm = null;
+      gate.t = 0;
+      gate.last = -1e9;
+      gate.log.length = 0;
       for (const cell of Object.values(cells)) cell.n = NaN;
     },
   };

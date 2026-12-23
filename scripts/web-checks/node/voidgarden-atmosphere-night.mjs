@@ -12,7 +12,7 @@ import { ATMOS, FITS } from '../../../bins/svolderd/web/themes/voidgarden/layers
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
 import { createNeonRain, sharesOf, NIGHT } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/neonrain.js';
 import { composeHook } from '../../../bins/svolderd/web/themes/voidgarden/tsl/atmosphere.js';
-import { createBlacklight, VIOLET } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
+import { createBlacklight, haloSizeOf, VIOLET } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
@@ -384,6 +384,14 @@ ok('blacklight_glows_the_centre_piece_from_the_hero_record_whatever_kind_it_is',
   assert.equal(halo.visible, true, 'another kind of centre piece (another place and size)');
   m.dispose(ctx);
   assert.equal(ctx.atmo.root.children.length, 0);
+});
+
+ok('the_halo_takes_a_big_pieces_size_eased_down_to_5_as_the_atmosphere_rolls_in_and_a_small_one_whole', () => {
+  assert.equal(haloSizeOf(8, 0), 8, 'not yet in: the piece\'s size');
+  assert.equal(haloSizeOf(8, 1), 5, 'in: capped at 5');
+  assert.ok(haloSizeOf(8, 0.5) > 5 && haloSizeOf(8, 0.5) < 8, 'eased between');
+  assert.equal(haloSizeOf(3, 1), 3, 'a small piece is whole');
+  assert.equal(haloSizeOf(12, 0), 12, 'another reader of the size sees the old meaning at the roll-in\'s start');
 });
 
 ok('the_body_writes_the_sky_violet_and_the_river_colours_fluorescent_and_a_night_dark_with_the_effects_off', () => {

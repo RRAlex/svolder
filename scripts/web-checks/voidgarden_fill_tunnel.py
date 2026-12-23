@@ -1,16 +1,18 @@
 # SPDX-FileCopyrightText: 2026 the svolder authors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The tunnel's fill in a browser: twelve surfaces, five set pieces and three lives of the tunnel world. A cell
+"""The tunnel's fill in a browser: eleven surfaces, five set pieces and three lives of the tunnel world. A cell
 is one engine at one tier (as voidgarden_fill.py); every cell is the software renderer. The pixel cases are a 640 x 400 readback
 (mean absolute difference of two of them).
-  the_old_styles_are_neutral     `tunnel:<style>` of today's four styles with the kit draws the same pixels as `fill:off,tunnel:<style>`
+  the_old_styles_are_neutral     `tunnel:<style>` of today's four styles with the kit draws the same pixels as `fill:off,tunnel:<style>`, both with the round section (`tubeform:round`) and no fork (`tubefork:off`, so the pictures are the base's)
                                  (the kit's blend of one surface is the style's own hook)
-  every_surface_differs          each of the twelve surfaces forced by its word differs from the visit as it comes (the schedule) and
+  highs_move_the_wall_colour     the same visit with the highs at 0 and at 1 differs (the lamps' colour leans to the accent)
+  every_surface_differs          each of the eleven surfaces forced by its word differs from the visit as it comes (the schedule) and
                                  from every other surface (the least pair is reported), and is deterministic (the same word twice)
   every_piece_differs            each of the five pieces forced by its word is one instanced mesh in the window, differs from the visit
                                  and from the other pieces, and its own pixels show (hidden, the picture changes by more than a floor)
   the_life_shows                 the racers, the steam and a snare's sparks are in the picture (each hidden changes it), and a snare
                                  throws sparks
+  the_streaks_light_the_wall     after beat events the streak pool adds lit pixels to the wall and darkens none (no NaN blocks)
   a_scheduled_visit_swaps        the visit flown past several boundaries swaps its pair and keeps drawing
   a_world_jump_in_and_out        grid -> tunnel -> ground -> tunnel: the fill is built and freed each time, and every frame draws
   the_next_world_is_built_ahead  the tunnel prepared with its fill is taken with the prepared fill adopted (nothing built at the take)
@@ -66,7 +68,8 @@ SETUP = """
   const layers = createLayers(gpu, { seed: 7 });
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
-  const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));
+  // `tubefork:off` on every picture: with no fork in view the round tube draws the base's pixels (a plan's fork is the tube's own)
+  const word = (w) => history.replaceState(null, '', '?theme=paper&vg-debug=tubefork:off,' + (w && w.includes('tube:') ? w : 'tube:land' + (w ? ',' + w : ''))); // 0.46.0 4.1 hook (half the seeds are the sponge corridor: the land tube unless a word names one)
   const baseU = { time: 3, gt: 3, bass: 0.5, mid: 0.4, high: 0.3, l: .4, r: .4, width: .6, loud: .6, flux: .2, cent: .4, flat: .2, peak: 0, shock: 1, morph: 0, frost: 0, haze: 0, cross: 0, grain: 0, static: 0, tear: 0, tearY: 0, fade: 1, seed: 7, calm: 0, colRate: 1, volume: .5, light: 1 };
   const cam = { x: 0, y: 7, z: -20, lookX: 14, lookY: 4, lookZ: -54, fov: 55, roll: 0, aspect: W / H, dist: 1 };
   const director = { groove: { kick: 0.5, snare: 0.2, hat: 0.1, energy: 0.7, bar: 0.2, down: 0.1 }, beat: 9, bpm: 120, hits: [3, 1, 0], section: 'build', sections: 1 };
@@ -77,12 +80,12 @@ SETUP = """
   const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   const pink = (d) => { let n = 0; for (let i = 0; i < W * H * 4; i += 4) if (d[i + 1] > 200 && d[i] < 110 && d[i + 2] < 110) n++; return n; };
   // one picture of the tunnel of `seed` with the debug word `w` in the address
-  const shot = async (w, { seed = 7, steps = 3 } = {}) => {
+  const shot = async (w, { seed = 7, steps = 3, u = {} } = {}) => {
     word(w);
-    layers.update(frame({ dt: 0 }));
+    layers.update(frame({ dt: 0, u }));
     layers.build(seed, 'tunnel');
-    for (let i = 0; i < steps; i++) layers.update(frame());
-    layers.update(frame({ dt: 0 }));
+    for (let i = 0; i < steps; i++) layers.update(frame({ u }));
+    layers.update(frame({ dt: 0, u }));
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g;
   };
@@ -93,7 +96,7 @@ SETUP = """
 
 
 STYLES = ['rings', 'hex', 'veins', 'data']
-SURFACES = STYLES + ['carved', 'vents', 'geode', 'cables', 'led', 'ice', 'glass', 'liquid']
+SURFACES = STYLES + ['carved', 'vents', 'geode', 'led', 'ice', 'glass', 'liquid']
 PIECES = ['chamber', 'branch', 'catwalk', 'fan', 'gate']
 
 CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
@@ -115,8 +118,10 @@ CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g[1];
   };
-  for (const s of styles) out.neutral[s] = diff(await bare('tunnel:' + s), await bare('fill:off,tunnel:' + s));
+  for (const s of styles) out.neutral[s] = diff(await bare('tubeform:round,tunnel:' + s), await bare('tubeform:round,fill:off,tunnel:' + s));
   for (const s of surfaces) out.surf[s] = diff(rest[1], snap[s]);
+  // the highs lean the lamps' colour to the accent: the same visit with the highs at 0 and at 1 differs on the wall (ribs, lane, rings)
+  out.highs = diff((await shot('tunnel:rings', { u: { high: 0 } }))[1], (await shot('tunnel:rings', { u: { high: 1 } }))[1]);
   let least = [1e9, '', ''];
   const nearest = {};
   for (let i = 0; i < surfaces.length; i++) {
@@ -155,6 +160,29 @@ CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
     if (d < leastP[0]) leastP = [d, pieces[i], pieces[j]];
   }
   out.leastPiece = leastP;
+  // the light streaks: a beat launches them, and the picture with the pool shown has lit pixels on the wall the hidden pool's does not
+  // (a streak drawn off the box's own length is flung off screen or a slab, and its colour is NaN: black blocks, nothing added)
+  {
+    await shot('world:tunnel,tubewin:off,tubeform:round');
+    const kit = layers.ctx.fill.live;
+    for (let i = 0; i < 3; i++) layers.update(frame({ events: [{ type: 'beat', beat: i * 4 + 1, bpm: 120 }], dt: 0.1 }));
+    for (let i = 0; i < 3; i++) layers.update(frame({ dt: 0.1 }));
+    const sk = kit.root.children.find((c) => c.name === 'streaks');
+    const live = Array.from({ length: sk.count }, (_, i) => sk.instanceMatrix.array[i * 16]).filter((v) => v !== 0).length;
+    layers.draw(); layers.draw();
+    const on = grab()[1]; await tick();
+    sk.visible = false; layers.draw(); layers.draw();
+    const off = grab()[1]; await tick();
+    sk.visible = true;
+    let added = 0, darker = 0, nan = 0;
+    for (let i = 0; i < W * H * 4; i += 4) {
+      const d = (on[i] + on[i + 1] + on[i + 2]) - (off[i] + off[i + 1] + off[i + 2]);
+      if (d > 30) added++;
+      if (d < -6) darker++;
+      if (on[i] + on[i + 1] + on[i + 2] === 0 && off[i] + off[i + 1] + off[i + 2] > 60) nan++;
+    }
+    out.streaks = { live, added, darker, nan };
+  }
   // the life: each pool hidden in turn on a still of the visit
   const lifeShot = await shot('world:tunnel');
   const fill = layers.ctx.fill.live;
@@ -192,7 +220,7 @@ CASES = """(async (withShots, surfaces, pieces, styles) => {""" + SETUP + """
   const wire = layers.ctx.world.fillWire;
   out.pairs = [];
   let before = lastShot;
-  for (const [x, y] of [[3, 4], [8, 10], [6, 11], [5, 7], [1, 9], [11, 3]]) {
+  for (const [x, y] of [[3, 4], [7, 9], [6, 10], [5, 7], [1, 8], [10, 3]]) {
     layers.ctx.world.colour = wire.colour(x, y);
     layers.ctx.land.applyWorld();
     layers.update(frame({ dt: 0.1 }));
@@ -300,6 +328,8 @@ def cases(b, cell):
     got = poll_cases(b, CASES + "(" + ('true' if SHOTS else 'false') + ", " + repr(SURFACES) + ", " + repr(PIECES) + ", " + repr(STYLES) + ")", 'fill', 3000.0)
     want = 'webgpu' if cell == 'webgpu' else 'webgl2'
     check(f'[{cell}] the tier is {want}', got['tier'] == want, got['tier'])
+    check(f'[{cell}] highs_move_the_wall_colour: the same visit with the highs at 0 and 1 differs by {got["highs"]:.3f}',
+          got['highs'] > 0.05, got['highs'])
     for s in STYLES:
         check(f'[{cell}] the_old_styles_are_neutral: tunnel:{s} with the kit differs from fill:off by {got["neutral"][s]:.4f}',
               got['neutral'][s] < 0.01, got['neutral'])
@@ -316,6 +346,9 @@ def cases(b, cell):
         check(f'[{cell}] every_piece_differs: piece:{p} twice differs by {pc["twice"]:.4f}', pc['twice'] < 0.01, pc)
     lp = got['leastPiece']
     check(f'[{cell}] every_piece_differs: the least pair is {lp[1]} / {lp[2]} at {lp[0]:.2f}', lp[0] > 0.3, lp)
+    sr = got['streaks']
+    check(f'[{cell}] the_streaks_light_the_wall: {sr["live"]} streaks live add {sr["added"]} lit pixels (40 to 2 % of the frame), none darker ({sr["darker"]}), no black blocks ({sr["nan"]})',
+          sr['live'] >= 1 and 40 <= sr['added'] <= 5120 and sr['darker'] == 0 and sr['nan'] == 0, sr)
     lf = got['life']
     check(f'[{cell}] the_life_shows: hiding the racers changes the picture by {lf["racers"]:.2f}, the steam by {lf["steam"]:.2f}',
           lf['racers'] > 0.15 and lf['steam'] > 0.05, lf)

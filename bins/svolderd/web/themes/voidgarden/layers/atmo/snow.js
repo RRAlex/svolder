@@ -3,7 +3,7 @@
 // The snow atmosphere: slow flakes falling through thick fog, the land gone white, the sun a pale disc in the haze.
 // The flakes are one instanced draw (tsl/atmo/fall.js `flakeMesh`: round soft discs in a box that wraps round the
 // camera, swaying as they fall); the rest is the light: the sky written into a pale overcast haze, the albedo scaled up
-// and its hue taken to a cold white so the land reads as snow, the fog thick and cold, the sun kept as a pale disc with
+// and its hue taken to a neutral white (the light and the albedo a touch warm against the palette's blue) so the land reads as snow, the fog thick, the sun kept as a pale disc with
 // a wide glow. The flakes fall at the Motion level (Still holds them in the air). No part of it waits for the world
 // effects, so a phone reaches it whole.
 //
@@ -22,27 +22,27 @@ export const SNOW = Object.freeze({
   fall: 1.5,
   size: [0.05, 0.17],
   /** Sky and light: `[name, tint, amount, boost, floor]`, the tint taken at the colour's own brightness times the boost
-   * and at least the floor (a night is lifted to a pale haze); the cold is in the sky and the fog, the land's tints are
-   * near neutral (they multiply, so a cold tint on each would read blue). */
+   * and at least the floor (a night is lifted to a pale haze); the sky, fog and land tints are near neutral and the lights a touch warm (they multiply with the
+   * palette's blue, so a cold tint on each would read blue). */
   rows: Object.freeze([
-    ['horC', [0.8, 0.83, 0.88], 0.9, 1.1, 0.55],
-    ['midC', [0.68, 0.72, 0.8], 0.9, 1.1, 0.48],
-    ['zenC', [0.55, 0.6, 0.7], 0.9, 1.05, 0.4],
-    ['skyB', [0.74, 0.78, 0.84], 0.9, 1.05, 0.5],
-    ['sunC', [1, 0.96, 0.88], 0.55, 1, 0],
-    ['ambC', [0.95, 0.97, 1], 0.9, 2.4, 0.4],
-    ['lightC', [0.97, 0.98, 1], 0.6, 1.2, 0.35],
-    ['light2C', [0.97, 0.98, 1], 0.6, 1.2, 0.3],
-    ['albT', [1, 1, 1.02], 0.9, 1, 0],
-    ['grassC', [1, 1, 1.02], 0.9, 1.1, 0.3],
-    ['folC', [1, 1, 1.02], 0.7, 1, 0.2],
+    ['horC', [0.86, 0.86, 0.86], 0.9, 1.1, 0.149],
+    ['midC', [0.76, 0.76, 0.76], 0.9, 1.1, 0.13],
+    ['zenC', [0.67, 0.67, 0.68], 0.9, 1.05, 0.108],
+    ['skyB', [0.8, 0.8, 0.8], 0.9, 1.05, 0.135],
+    ['sunC', [1, 0.93, 0.8], 0.8, 1, 0],
+    ['ambC', [1, 0.97, 0.92], 1, 2.4, 0.108],
+    ['lightC', [1, 0.97, 0.92], 0.9, 1.2, 0.095],
+    ['light2C', [1, 0.97, 0.92], 0.9, 1.2, 0.081],
+    ['albT', [1, 0.93, 0.76], 1, 1, 0],
+    ['grassC', [1, 0.98, 0.92], 1, 1.1, 0.081],
+    ['folC', [1, 1, 1], 0.9, 1, 0.054],
   ]),
   /** How much the albedo is scaled up (the land's dark rock and grass read as snow) at full roll-in. */
-  albedo: 6,
+  albedo: 0.8,
 });
 
 /** The fog's tint, at unit brightness (the sky takes the fog's colour at the sky's own brightness). */
-const FOG = Object.freeze([0.96, 1.005, 1.07]);
+const FOG = Object.freeze([1, 1, 1]);
 
 export function gradeSnow(env, k) {
   gradeColours(env, SNOW.rows, k);
@@ -55,7 +55,6 @@ export function gradeSnow(env, k) {
   env.mist.value = Math.max(env.mist.value, 0.5 * k);
   fogTo(env, FOG, k);
   env.fogK.value = Math.max(env.fogK.value, 0.55 * k);
-  env.exposure.value *= 1 + 0.25 * k;
 }
 
 export function createSnow() {

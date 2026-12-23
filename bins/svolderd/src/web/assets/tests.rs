@@ -570,3 +570,21 @@ fn the_walk_page_names_the_idle_bound_the_daemon_keeps() {
         "walk.js says {said:?}, the daemon's bound"
     );
 }
+
+/// Every embedded file is served as the source file on disk: the tag byte `build.rs` stores is
+/// never part of what a client gets, so no row ships a byte short.
+#[test]
+fn every_embedded_file_is_served_as_its_source_file() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    let names: Vec<&str> = FILES
+        .iter()
+        .chain(THEMES.iter().flat_map(|theme| theme.files))
+        .map(|(name, ..)| *name)
+        .collect();
+    assert!(names.len() > 100, "{} files", names.len());
+    for name in names {
+        let served = Assets::Embedded.get(name).expect("a listed file");
+        let source = std::fs::read(root.join(name)).expect("the source file");
+        assert!(*served.bytes == *source, "{name} differs from its source");
+    }
+}

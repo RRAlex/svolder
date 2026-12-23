@@ -76,13 +76,22 @@ CASES = """(async () => {
   layers.update(frame());
   await gpu.compile(layers.ctx.scene, layers.ctx.camera);
   // the first draw of the chain runs every pass, and compiles the second composite (the full and the lean one are both
-  // drawn once at the first render): one render more than a later draw, which must run every other pass again
+  // drawn once at the first render) and runs the depth of field's pass (compiled with the rest, though it is off): two
+  // renders more than a settled draw, which must run every other pass again; the fog of war's two quarter-size blur
+  // passes (their render targets follow the fog, compiled with the first render) run once more in it: four in all
   layers.update(frame()); const f0 = renders(); layers.draw(); out.firstRenders = renders() - f0; await rest();
+  // the draw after it runs the depth of field's pass once more (three refreshes a render-target pass once after it is
+  // first reached, whether it is on or off); the chain is settled from the third draw on
+  layers.update(frame()); const s0 = renders(); layers.draw(); out.settleRenders = renders() - s0; await rest();
   // one draw of the chain
   zero(d); layers.update(frame()); const r0 = renders(); layers.draw(); out.chainRenders = renders() - r0; out.once = { ...d }; out.oncePeak = peak();
   // two draws in one task, no update between: each draws the scene
   zero(d); const t0 = renders(); layers.draw(); const t1 = renders(); layers.draw(); out.twiceRenders = [t1 - t0, renders() - t1];
   out.twice = { ...d }; out.twicePeak = peak();
+  // the depth of field's pass runs while it is on and no more: one render more than the settled draw, then the settled count
+  const post = layers.list.find((l) => l.name === 'post').post;
+  layers.update(frame()); post.setDof(true, 28); const q0 = renders(); layers.draw(); out.dofRenders = renders() - q0;
+  layers.update(frame()); const q1 = renders(); layers.draw(); out.dofOffRenders = renders() - q1;
   // a live loop: every frame draws each object once
   out.live = await loop(d);
   layers.dispose();
@@ -94,7 +103,7 @@ CASES = """(async () => {
   // first half), and the passes over the post chain's picture (cover lens, whip blur, flash, veil: a quad each, no scene
   // object; whip blur and flash draw only with the live VJ, the veil's own off word is `veil:none`); the atmosphere's is
   // the word `atmo:none` (the page is opened with it)
-  out.order = ORDER.filter((n) => !['post', 'cover', 'cavemouth', 'coverlens', 'whipblur', 'flash', 'veil', 'atmosphere'].includes(n));
+  out.order = ORDER.filter((n) => !['post', 'cover', 'cavemouth', 'coverlens', 'whipblur', 'flash', 'veil', 'shafts', 'atmosphere'].includes(n));
   const sets = [named.slice(0, Math.ceil(named.length / 2)), named.slice(Math.ceil(named.length / 2))];
   const words = (set) => Object.entries(LAYER_SWITCHES).filter(([word, layer]) => set.includes(layer) && word !== 'nopost').map(([word]) => word);
   out.switches = [];
@@ -163,8 +172,11 @@ def cases(b, cell):
     check(f'[{cell}] every frame of a live loop draws each object once, and runs every pass of the chain',
           len(live) == 5 and all(f['peak'] == 1 and f['renders'] == got['chainRenders'] for f in live),
           {'live': live, 'chainRenders': got['chainRenders']})
-    check(f'[{cell}] a later draw runs as many passes as the first less the one composite it compiled (no pass is skipped for good)',
-          got['chainRenders'] == got['firstRenders'] - 1 and got['chainRenders'] > 8, [got['firstRenders'], got['chainRenders']])
+    check(f'[{cell}] a settled draw runs as many passes as the first less the second composite it compiled, the depth of field and the fog\'s two blur passes it warmed (no pass is skipped for good)',
+          got['chainRenders'] == got['firstRenders'] - 4 and got['chainRenders'] > 8, [got['firstRenders'], got['settleRenders'], got['chainRenders']])
+    check(f'[{cell}] the depth of field\'s pass runs while it is on (one render more) and not once it is off again',
+          got['dofRenders'] == got['chainRenders'] + 1 and got['dofOffRenders'] == got['chainRenders'],
+          [got['chainRenders'], got['dofRenders'], got['dofOffRenders']])
     check(f'[{cell}] two draws in one task each draw the scene again and run the whole chain again',
           got['twicePeak'] == 2 and all(twice[k] == 2 * once[k] for k in once)
           and got['twiceRenders'] == [got['chainRenders']] * 2,

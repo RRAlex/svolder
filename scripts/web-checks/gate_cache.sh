@@ -186,7 +186,7 @@ sys.path.insert(0, here)
 import fingerprint as f
 neutral = {'PATH', 'HOME', 'SMOKE_WEB', 'SMOKE_EMBEDDED', 'SVOLDERD', 'SVOLDER', 'SVOLDER_AUTOEQ_URL', 'SVOLDER_SPEAKERS_URL',
            'SVOLDER_WEB_ASSETS', 'SVOLDER_TMP_BASE', 'BASELINE_COMMIT', 'WEB_CHECKS_BASE', 'WEB_CHECKS_BROWSER_VERSION',
-           'WEB_CHECKS_CACHE', 'WEB_CHECKS_ROOT'}
+           'WEB_CHECKS_CACHE', 'WEB_CHECKS_ROOT', 'VG_PROBE_HOST', 'TMPDIR', 'VG_GRADE_OUT'}
 bad = set()
 for n in os.listdir(here):
     if not n.endswith('.py') or n.startswith('mutate_') or n in ('fingerprint.py', 'touched.py'):

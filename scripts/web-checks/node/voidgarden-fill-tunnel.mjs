@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 // Node harness for the tunnel's fill (themes/voidgarden/worlds/fill/tunnel.js, tsl/tunnel.js's surfaces, worlds/tunnel.js's
-// wiring): twelve surfaces and five set pieces built with the vendored three.js and TSL (nodes made, no GPU), the life's
+// wiring): eleven surfaces and five set pieces built with the vendored three.js and TSL (nodes made, no GPU), the life's
 // pools and clock, and the fill's hand-over through the real worlds/index.js record: made ahead, taken without a build,
 // a dropped one frees only its own, a world jump into and out of the tunnel.
 // Run: node voidgarden-fill-tunnel.mjs [part of a case's name].
@@ -13,11 +13,14 @@ const T = await import(`${WEB}vendor/three.webgpu.js`);
 const S = await import(`${WEB}vendor/three.tsl.js`);
 const FILL = await import(`${WEB}worlds/fill.js`);
 const { SURFACE_ORDER, SURFACES, LIQUID } = await import(`${WEB}tsl/tunnel.js`);
+const { createTunnelNodes, windowMaterial, forkMaterial, lightsOf } = await import(`${WEB}tsl/tunnel.js`);
+const SPONGE = await import(`${WEB}worlds/tunnel-sponge.js`);
 const { createFillKit } = await import(`${WEB}worlds/fill-kit.js`);
 const { createWorldRuntime, moduleOf, createModules } = await import(`${WEB}worlds/index.js`);
 const { debugOf } = await import(`${WEB}debug.js`);
 const { TUBE } = await import(`${WEB}worlds/tunnel.js`);
-await import(`${WEB}worlds/fill/tunnel.js`);
+const { GATE, around } = await import(`${WEB}worlds/fill/tunnel.js`);
+const SHAPE = await import(`${WEB}worlds/tunnel-shape.js`);
 
 const { CLEAR, CELL, fillOf, surfaceNames, pieceNames, surfaceWord, pieceWord, placePieces } = FILL;
 
@@ -77,12 +80,18 @@ function rig() {
 
 // ---------------------------------------------------------------- surfaces
 
-ok('the_tunnel_registers_twelve_surfaces_and_five_pieces_and_no_test_fill', () => {
+ok('the_pipes_and_cables_surface_is_gone_from_the_order_the_functions_and_the_registry', () => {
+  assert.ok(!SURFACE_ORDER.includes('cables'));
+  assert.ok(!('cables' in SURFACES));
+  assert.ok(!surfaceNames('tunnel').includes('cables'));
+});
+
+ok('the_tunnel_registers_eleven_surfaces_and_five_pieces_and_no_test_fill', () => {
   assert.deepEqual(surfaceNames('tunnel'), [...SURFACE_ORDER]);
-  assert.equal(surfaceNames('tunnel').length, 12);
+  assert.equal(surfaceNames('tunnel').length, 11);
   assert.deepEqual(surfaceNames('tunnel').slice(0, 4), ['rings', 'hex', 'veins', 'data'], 'today\'s styles come first');
   assert.deepEqual(pieceNames('tunnel'), ['chamber', 'branch', 'catwalk', 'fan', 'gate']);
-  assert.equal(LIQUID, 11);
+  assert.equal(LIQUID, 10);
   for (const name of SURFACE_ORDER) {
     assert.equal(surfaceWord(`tunnel:${name}`).surface, name);
     assert.deepEqual(debugOf(`?vg-debug=world:tunnel,tunnel:${name}`).unknown, [], name);
@@ -113,7 +122,7 @@ ok('every_surface_makes_a_colour_node_graph_and_each_has_its_own_code', () => {
     // a surface is a vec3 colour
     seen.add(SURFACES[name].toString());
   }
-  assert.equal(seen.size, 12, 'twelve different bodies');
+  assert.equal(seen.size, 11, 'eleven different bodies');
   // without the atlas the data wall is the rings (as before)
   const bare = { ...ctx, atlas: null };
   assert.ok(SURFACES.data(bare, uvw));
@@ -229,7 +238,7 @@ ok('a_visit_wires_the_fill_and_starts_on_the_schedule_s_first_run_with_a_blend_t
       names.add(s.a);
       names.add(s.b);
     }
-    assert.ok(names.size >= 8, `${names.size} of 12 surfaces over 6000 units`);
+    assert.ok(names.size >= 8, `${names.size} of 11 surfaces over 6000 units`);
     assert.equal(r.rt.module.probe().name, SURFACE_ORDER[first.a]);
   } finally { done(); }
 });
@@ -304,6 +313,149 @@ ok('the_life_builds_three_pools_under_the_root_and_the_racers_ride_the_wall', ()
       assert.ok(Math.abs(Math.hypot(ex, ey) - 1) < 0.02, `racer ${i} on the wall (${Math.hypot(ex, ey)})`);
       assert.ok(z < -100 + 1 && z > -100 - 400, `racer ${i} ahead of the camera (${z})`);
     }
+  } finally { done(); }
+});
+
+/** The nearest distance from a point (relative to the tube's centre, `x` across, `y` up) to the section's edge for the shape's
+ * weights, and whether the point is inside it: a scan of the edge's angle. */
+const edgeOf = (w, x, y) => {
+  let best = Infinity;
+  let at = 0;
+  for (let k = 0; k <= 3600; k++) {
+    const phi = -Math.PI + (k / 3600) * Math.PI * 2;
+    const sc = SHAPE.sectionScale(w, phi);
+    const d = Math.hypot(x - TUBE.a * sc * Math.sin(phi), y - (-TUBE.b * sc * Math.cos(phi)));
+    if (d < best) { best = d; at = phi; }
+  }
+  const sc = SHAPE.sectionScale(w, at);
+  const inside = Math.hypot(x / TUBE.a, y / TUBE.b) <= Math.hypot(sc * Math.sin(at), sc * Math.cos(at)) + 1e-6;
+  return { dist: best, inside };
+};
+
+ok('the_life_sits_on_the_wall_of_every_section_form_within_its_inset', () => {
+  const INSET = 1.6; // the life's own insets are 1 to 1.2 units; the scan's nearest edge point and the radial inset differ by a little
+  for (const form of SHAPE.FORMS) {
+    try {
+      const r = visit(7, `?vg-debug=world:tunnel,tubeform:${form}`);
+      const seam = r.ctx.terrain;
+      for (let i = 0; i < 4; i++) r.rt.update(frame({ z: -100 - i, events: [{ type: 'beat', beat: i * 4, bpm: 120 }] }));
+      const m = liveMeshes(r);
+      let checked = 0;
+      for (const name of ['racers', 'streaks']) {
+        for (let i = 0; i < m[name].count; i++) {
+          if (m[name].instanceMatrix.array[i * 16] === 0) continue;
+          const [x, y, z] = posOf(m[name], i);
+          const e = edgeOf(seam.shape.w, x - seam.flightX(z) - seam.axis.axisX, y - seam.axis.axisY);
+          assert.ok(e.inside, `${form} ${name} ${i}: inside the section`);
+          assert.ok(e.dist <= INSET, `${form} ${name} ${i}: ${e.dist.toFixed(2)} units from the edge (stated inset ${INSET})`);
+          checked++;
+        }
+      }
+      assert.ok(checked >= 20, `${form}: ${checked} pieces checked`);
+      assert.deepEqual(Array.from(seam.shape.w), SHAPE.FORMS.map((f) => (f === form ? 1 : 0)), 'the word holds the form');
+    } finally { done(); }
+  }
+});
+
+ok('the_streaks_launch_on_beat_events_rush_at_the_camera_and_end_when_the_music_stops', () => {
+  try {
+    const r = visit(7);
+    const seam = r.ctx.terrain;
+    const live2 = () => live(liveMeshes(r).streaks);
+    for (let i = 0; i < 6; i++) r.rt.update(frame({ z: -100, dt: 0.016 }));
+    assert.equal(live2(), 0, 'no events, no streaks');
+    r.rt.update(frame({ z: -100, events: [{ type: 'beat', beat: 1, bpm: 120 }] }));
+    r.rt.update(frame({ z: -100 }));
+    assert.ok(live2() >= 1, `a beat launches streaks (${live2()})`);
+    const m = liveMeshes(r).streaks;
+    const z0 = posOf(m, Array.from({ length: 24 }, (_, i) => i).find((i) => m.instanceMatrix.array[i * 16] !== 0))[2];
+    for (let i = 0; i < 5; i++) r.rt.update(frame({ z: -100, dt: 0.1 }));
+    const k = Array.from({ length: 24 }, (_, i) => i).find((i) => m.instanceMatrix.array[i * 16] !== 0);
+    assert.ok(k === undefined || posOf(m, k)[2] > z0, 'a streak runs toward the camera');
+    // a pause or a mute ends them, and Still launches none
+    for (const cues of [{ pause: true }, { mute: true }]) {
+      const q = visit(7);
+      q.rt.update(frame({ z: -100, events: [{ type: 'beat', beat: 1, bpm: 120 }] }));
+      q.rt.update(frame({ z: -100 }));
+      assert.ok(live(liveMeshes(q).streaks) >= 1);
+      q.rt.update({ ...frame({ z: -100, dt: 0.1 }), cues });
+      q.rt.update({ ...frame({ z: -100, dt: 0.1 }), cues });
+      assert.equal(live(liveMeshes(q).streaks), 0, `${Object.keys(cues)[0]}: they end`);
+    }
+    const still = visit(7);
+    still.rt.update(frame({ z: -100, level: 0, events: [{ type: 'beat', beat: 1, bpm: 120 }] }));
+    still.rt.update(frame({ z: -100, level: 0 }));
+    assert.equal(live(liveMeshes(still).streaks), 0, 'Still: none');
+    assert.ok(seam.shape && seam.shape.streakOn, 'the shape is the seam\'s');
+  } finally { done(); }
+});
+
+ok('the_openings_are_patches_of_their_own_that_draw_only_while_shown_and_lie_on_the_wall', () => {
+  const INSET = 3.2; // the patch's own 1.2 inside the wall, plus a rib's 1.6 where one crosses it
+  const patchOf = (words, z = -100, n = 3) => {
+    const r = visit(7, `?vg-debug=world:tunnel,tubeform:hex,${words}`);
+    for (let i = 0; i < n; i++) r.rt.update(frame({ z: z - i }));
+    return { r, m: liveMeshes(r), seam: r.ctx.terrain };
+  };
+  const checkOn = (name, m, seam) => {
+    const a = m[name].geometry.attributes.position.array;
+    let worst = 0;
+    for (let i = 0; i < a.length / 3; i++) {
+      const e = edgeOf(seam.shape.w, a[i * 3] - seam.flightX(a[i * 3 + 2]) - seam.axis.axisX, a[i * 3 + 1] - seam.axis.axisY);
+      assert.ok(e.inside, `${name} vertex ${i}: inside the section`);
+      assert.ok(e.dist <= INSET, `${name} vertex ${i}: ${e.dist.toFixed(2)} units from the edge (stated ${INSET})`);
+      worst = Math.max(worst, e.dist);
+    }
+    return worst;
+  };
+  try {
+    // shut: nothing is drawn (the meshes stay in the scene, empty, so the take compiles them)
+    const shut = patchOf('tubefork:off,tubewin:off');
+    for (const name of ['window-0', 'window-1', 'fork']) {
+      assert.ok(shut.m[name], `${name} is in the fill`);
+      assert.equal(shut.m[name].count, 0, `${name} shut: nothing drawn`);
+    }
+    assert.notEqual(shut.m.fork.material, shut.m['window-0'].material, 'a material of their own each');
+    // the fork on its word: one patch drawn, on the wall
+    const fork = patchOf('tubefork:on,tubewin:off');
+    assert.equal(fork.m.fork.count, 1);
+    assert.equal(fork.m['window-0'].count + fork.m['window-1'].count, 0);
+    const w1 = checkOn('fork', fork.m, fork.seam);
+    // a still is one update of the world: the patches are on the wall after it (the fill's own update runs a frame before the world's)
+    assert.equal(patchOf('tubefork:on,tubewin:on', -100, 1).m.fork.count, 1, 'one update shows the fork');
+    assert.ok(patchOf('tubefork:off,tubewin:on', -100, 1).m['window-0'].count >= 1, 'and the windows');
+    // windows on their word: up to two, on the wall
+    const win = patchOf('tubefork:off,tubewin:on');
+    const shown = win.m['window-0'].count + win.m['window-1'].count;
+    assert.ok(shown >= 1 && shown <= 2 && win.m.fork.count === 0, `windows shown: ${shown}`);
+    for (const name of ['window-0', 'window-1']) if (win.m[name].count) checkOn(name, win.m, win.seam);
+    console.log(`   (fork patch at most ${w1.toFixed(2)} units from the wall's edge)`);
+  } finally { done(); }
+  // the wall's colour hook carries the ring terms only: no outside view, no portal
+  const text = read('tsl/tunnel.js');
+  const hook = text.slice(text.indexOf('const makeColour'), text.indexOf('const hooks = []'));
+  assert.doesNotMatch(hook, /outsideOf|openK|openA/, 'the wall hook has no opening terms');
+  assert.equal((text.match(/outsideOf\(ctx/g) ?? []).length, 2, 'outsideOf is run by the glass surface and the window patch, once each');
+});
+
+ok('the_fork_opens_only_on_the_plans_cells_in_the_visit', () => {
+  try {
+    const r = visit(7);
+    const seam = r.ctx.terrain;
+    const got = {};
+    const cell = {};
+    let showing = 0;
+    for (let z = -4000; z < 100; z += 53) {
+      r.rt.update(frame({ z }));
+      SHAPE.forkAt(7, z, got);
+      assert.equal(seam.shape.openK[2], got.on ? 1 : 0, `z ${z}`);
+      if (!got.on) continue;
+      showing++;
+      let hit = false;
+      for (let c = Math.floor(z / SHAPE.SHAPE.forkCell) - 3; c <= Math.floor(z / SHAPE.SHAPE.forkCell) + 3; c++) hit ||= SHAPE.forkCell(7, c, cell).z === seam.shape.openZ[2];
+      assert.ok(hit, `z ${z}: a plan cell's fork`);
+    }
+    assert.ok(showing > 20, `forks showed (${showing})`);
   } finally { done(); }
 });
 
@@ -468,22 +620,23 @@ ok('the_lives_steps_allocate_nothing_and_the_fill_is_pure', () => {
   };
   const bodies = [];
   let from = 0;
+  bodies.push(bodyOf('update(ctx) {'));
   for (let k = 0; k < 4; k++) {
     from = text.indexOf('update(ctx, frame, kit) {', from);
     assert.ok(from >= 0);
     bodies.push(bodyOf('update(ctx, frame, kit) {', from));
     from += 10;
   }
-  bodies.push(bodyOf('function onWall'), bodyOf('function put'), bodyOf('function clockOf'), bodyOf('const hash2 = (a, b) => {'));
+  bodies.push(bodyOf('function place(seam)'), bodyOf('function onWall'), bodyOf('function put'), bodyOf('function clockOf'), bodyOf('const hash2 = (a, b) => {'));
   for (const body of bodies) {
     assert.doesNotMatch(body, /\bnew\b|function\b|[=(,]\s*[[{]|return\s*[[{]|\.slice\(|\.map\(|\.filter\(|\.concat\(|\[\.\.\.|\.keys\(|\.entries\(|`|for \(const/, 'a step allocates');
     assert.doesNotMatch(body, /=>/, 'no closure in a step');
   }
 });
 
-ok('the_five_pieces_have_distinct_geometry_and_the_four_lives_are_named', () => {
+ok('the_five_pieces_have_distinct_geometry_and_the_seven_lives_are_named', () => {
   const spec = fillOf('tunnel');
-  assert.deepEqual(spec.life.map((f) => f().name), ['racers', 'vents', 'gates', 'fans']);
+  assert.deepEqual(spec.life.map((f) => f().name), ['racers', 'vents', 'gates', 'fans', 'streaks', 'section', 'openings']);
   const counts = new Set();
   for (const name of pieceNames('tunnel')) {
     const g = spec.pieces[name].geometry(T);
@@ -536,7 +689,7 @@ await okLater('the_fill_is_made_ahead_on_the_real_record_taken_with_no_build_and
       assert.equal(r.log.length, 1, 'the compile sees the stage');
       assert.deepEqual(r.hidden, [], 'every object of the stage is visible when the compile runs (a hidden one would be skipped by it)');
       const stagedKinds = rec.root.children.map((c) => c.name).sort();
-      assert.deepEqual(stagedKinds, ['fill-branch', 'fill-catwalk', 'fill-chamber', 'fill-fan', 'fill-gate', 'racers', 'sparks', 'steam']);
+      assert.deepEqual(stagedKinds, ['fill-branch', 'fill-catwalk', 'fill-chamber', 'fill-fan', 'fill-gate', 'fork', 'racers', 'sparks', 'steam', 'streaks', 'window-0', 'window-1']);
       const built = geoBuilds;
       assert.equal(built, 5);
       r.gate.open();
@@ -740,6 +893,142 @@ await okLater('a_fill_made_ahead_with_the_effects_off_gets_its_gates_and_fans_wh
     const a = fan.material.userData.spin.value;
     rt.update(frame({ z: -200, dt: 0.1 }));
     assert.notEqual(fan.material.userData.spin.value, a, 'the late fan turns');
+  } finally { done(); }
+});
+
+ok('the_gates_lamps_follow_the_section_of_every_form_within_a_stated_inset_of_its_edge', () => {
+  // the weights tried: each form, and the half way points of the morphs between them
+  const weights = [];
+  for (let i = 0; i < 4; i++) weights.push([0, 1, 2, 3].map((k) => (k === i ? 1 : 0)));
+  for (const [i, j] of [[0, 1], [1, 2], [2, 3], [3, 0], [1, 3]]) weights.push([0, 1, 2, 3].map((k) => (k === i || k === j ? 0.5 : 0)));
+  const p = [0, 0];
+  let least = 9;
+  let most = -9;
+  for (const w of weights) {
+    for (let k = 0; k < GATE.lamps; k++) {
+      const t = (k * Math.PI * 2) / GATE.lamps;
+      around(w, GATE.a * Math.cos(t), GATE.y + GATE.b * Math.sin(t), p);
+      const phi = Math.atan2(p[0], -(p[1] - GATE.y));
+      const s = SHAPE.sectionScale(w, phi);
+      // the section's edge along this lamp's direction from the axis (the ellipse scaled by the reach), no relief
+      const edge = s / Math.hypot(Math.sin(phi) / TUBE.a, Math.cos(phi) / TUBE.b);
+      const inset = edge - Math.hypot(p[0], p[1] - GATE.y);
+      least = Math.min(least, inset);
+      most = Math.max(most, inset);
+    }
+  }
+  // the round gate's own state (a lamp 0.5 over at the floor, 3 inside at the sides) holds in every form
+  assert.ok(least >= -0.6 && most <= 3.2, `lamp centres sit between ${least.toFixed(2)} and ${most.toFixed(2)} units inside the edge`);
+  console.log(`   (lamp centres ${least.toFixed(2)} to ${most.toFixed(2)} units inside the edge over ${weights.length} section weights)`);
+  // without the scaling the flat forms swallow the ring: the inset runs to minus several units
+  const flat = weights[1];
+  const raw = [GATE.a * Math.cos(Math.PI), GATE.y + GATE.b * Math.sin(Math.PI)];
+  const phi = Math.atan2(raw[0], -(raw[1] - GATE.y));
+  const edge = SHAPE.sectionScale(flat, phi) / Math.hypot(Math.sin(phi) / TUBE.a, Math.cos(phi) / TUBE.b);
+  assert.ok(edge - Math.hypot(raw[0], raw[1] - GATE.y) < -2, 'the unscaled ring sinks into the square\'s flat');
+  // the pieces' materials carry the scaling in their vertex stage (the `around` kinds), the others none
+  const { ctx } = makeCtx();
+  for (const name of ['chamber', 'branch', 'catwalk', 'gate']) {
+    const m = fillOf('tunnel').pieces[name].material(ctx);
+    assert.ok(fillOf('tunnel').pieces[name].place === 'around' && m.positionNode, `${name} is placed around and follows the section in its vertex stage`);
+    m.dispose();
+  }
+});
+
+// ---------------------------------------------------------------- vertex stages of the instanced pieces
+
+/** Every node a graph is made of. */
+const nodesOf = (root) => {
+  const seen = new Set();
+  root.traverse((x) => seen.add(x));
+  return seen;
+};
+
+/** A vertex stage of an instanced mesh must read the piece's own space (`positionGeometry`): `positionLocal` is already the
+ * instance's place there, so a move made about the piece's axis would be made about the world's origin. The result goes through
+ * the instance's matrix. */
+const readsOwnSpace = (m) => {
+  const g = nodesOf(m.positionNode);
+  return {
+    local: g.has(S.positionLocal),
+    geometry: g.has(S.positionGeometry),
+    matrix: [...g].some((x) => x.property === 'instanceMatrix'),
+  };
+};
+
+ok('the_gates_follow_the_section_and_the_fans_turn_in_the_pieces_own_space_then_take_the_instance_matrix', () => {
+  const { ctx } = makeCtx();
+  for (const name of ['chamber', 'branch', 'catwalk', 'gate', 'fan']) {
+    const m = fillOf('tunnel').pieces[name].material(ctx);
+    const r = readsOwnSpace(m);
+    assert.ok(r.geometry && !r.local, `${name}'s vertex stage reads positionGeometry and not the instance-placed positionLocal`);
+    assert.ok(r.matrix, `${name}'s vertex stage ends in the instance's matrix`);
+    m.dispose();
+  }
+});
+
+ok('the_streaks_taper_and_light_from_the_boxes_own_length_then_take_the_instance_matrix', () => {
+  try {
+    const r = visit(7);
+    const m = liveMeshes(r).streaks.material;
+    const g = readsOwnSpace(m);
+    assert.ok(g.geometry && !g.local && g.matrix, 'the streak places its vertices from positionGeometry through the instance matrix');
+    assert.ok(!nodesOf(m.colorNode).has(S.positionLocal), 'the streak\'s light along its length reads the box, not the world');
+  } finally { done(); }
+});
+
+ok('the_windows_forks_and_pieces_share_the_wall\'s_light_and_extras_so_still_stops_their_pulse', () => {
+  const { ctx } = makeCtx();
+  const nodes = createTunnelNodes(ctx, TUBE);
+  const w = windowMaterial(ctx);
+  const f = forkMaterial(ctx);
+  const piece = fillOf('tunnel').pieces.chamber.material(ctx);
+  for (const [name, m] of [['window', w], ['fork', f.material], ['chamber', piece]]) {
+    const g = nodesOf(m.colorNode);
+    assert.ok(g.has(nodes.light), `${name} reads the tunnel's light`);
+    assert.ok(g.has(nodes.extras), `${name} reads the tunnel's extras`);
+  }
+});
+
+ok('a_new_runtime_starts_the_sponge_governor_unheld_and_the_budget_read_fresh', () => {
+  SPONGE.governor.reset();
+  SPONGE.governor.feed(60, 0.5, 7200);
+  SPONGE.governor.feed(60, 0.5, 7200 + 31);
+  assert.equal(SPONGE.governor.held(7300), true, 'the weak page trips the governor late in a mount');
+  SPONGE.SEEN.t = 7300;
+  SPONGE.SEEN.back = 0.4;
+  const { ctx } = makeCtx();
+  createWorldRuntime(ctx, { ...createModules() });
+  assert.equal(SPONGE.governor.held(0), false, 'the next mount (its clock from 0) is not held');
+  assert.equal(SPONGE.governor.held(10), false);
+  assert.equal(SPONGE.SEEN.back, 1);
+  assert.equal(SPONGE.SEEN.t, 0);
+});
+
+await okLater('a_second_and_third_tunnel_visit_made_ahead_pulse_no_more_than_the_first_at_still', async () => {
+  globalThis.location = { search: '' };
+  try {
+    const r = rig();
+    const { ctx, rt } = r;
+    r.gate.open();
+    for (let visitNo = 0; visitNo < 3; visitNo++) {
+      rt.prepare('tunnel', 7 + visitNo, frame({ z: 0 }));
+      await settle();
+      rt.select('tunnel');
+      rt.build(7 + visitNo);
+      rt.update(frame({ z: -50, level: 0 }));
+      rt.update(frame({ z: -50, level: 0 }));
+      const root = ctx.fill.live.root;
+      const lights = lightsOf(ctx).light;
+      assert.equal(lights.value, 0, `visit ${visitNo + 1}: the mount's light is 0 at Still`);
+      for (const name of ['fill-chamber', 'window-0', 'fork']) {
+        const m = root.children.find((c) => c.name === name).material;
+        assert.ok(nodesOf(m.colorNode).has(lights), `visit ${visitNo + 1}: ${name} reads the mount's light uniform, the one the world writes`);
+      }
+      rt.select('ground');
+      rt.build(3);
+      rt.update(frame({ z: -50 }));
+    }
   } finally { done(); }
 });
 

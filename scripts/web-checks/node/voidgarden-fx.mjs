@@ -14,6 +14,8 @@ import { readFileSync } from 'node:fs';
 import { page as domPage } from './dom.mjs';
 import { wireScene } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
+import { createLightRig } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
+import { debugOf, shedOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
   ACCENT_GAP_S, FAMILIES, createAccents,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/post.js';
@@ -22,7 +24,7 @@ import {
   SHAPE_LISTS, UNFOLD, calmness, placeBeacons, unfold, widthClass, worldKinds,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js';
 import {
-  EFFECTS, GRIT, BLOOM2, createMix, createSurge, eventsOf, grooveOf, levelsOf, mixOf,
+  EFFECTS, GRIT, BLOOM2, createMix, createSurge, cueOf, eventsOf, grooveOf, levelsOf, mixOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 import * as POST from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 
@@ -455,8 +457,10 @@ ok('the packed integers read back: kind, light mode, wet, width, index, size, sh
     assert.equal(bits(BITS.n, 6), m.n);
     // decoded as the shader does (beacons.js: wq / 10 - 1), not with packInts' own helper
     near(bits(BITS.wq, 5) / 10 - 1, m.w, 0.051, 'the width, decoded');
-    assert.ok(Number.isInteger(m.shape) && m.shape >= 0 && m.shape < SHAPE_LISTS[m.kind].length,
-      `kind ${m.kind} starts at ${m.shape} of its ${SHAPE_LISTS[m.kind].length} shapes`);
+    // a crystal's shape field also carries its form (four a form)
+    const start = m.kind === 0 ? m.shape % 4 : m.shape;
+    assert.ok(Number.isInteger(start) && start >= 0 && start < SHAPE_LISTS[m.kind].length,
+      `kind ${m.kind} starts at ${start} of its ${SHAPE_LISTS[m.kind].length} shapes`);
   }
   assert.equal(widthClass(-1), 0);
   assert.equal(widthClass(1), 20);
@@ -464,7 +468,7 @@ ok('the packed integers read back: kind, light mode, wet, width, index, size, sh
 
 ok('the bodies cycle the sculpted shapes of their kind: crystal, monolith, ring, lantern, obelisk, octahedron', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(SHAPE_LISTS)),
-    { 0: [0, 5], 1: [5], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2] });
+    { 0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2] });
   const seen = new Set();
   for (const seed of [1, 2, 3, 4, 5, 6]) {
     for (const m of placeBeacons({ seed, cells: cellsAt(-600), terrain: hills })) {
@@ -760,6 +764,71 @@ ok('the lean composite leaves out every effect\'s code, and the latch watches ev
   for (const name of ['st.haze', 'st.vhs', 'st.mosh', 'st.sort', 'st.barcode', 'st.dither', 'st.lens', 'lensU.more', 'hole.r', 'u.tear', 'drift, hits, moments']) {
     assert.ok(watched.includes(name), `the latch watches ${name}`);
   }
+});
+
+ok('the film finish: the grade is a strength of its own, the depth of field is a calm passage with the music quiet, the cue scales the exposure', () => {
+  const { AA, FINISH, aaLevelOf } = POST;
+  const strengthsOf = (over = {}) => levelsOf({ ...base(), budget: { grit: true, bloom2: true, fxaa: true }, ...over });
+  assert.equal(strengthsOf().strengths.grade, 1);
+  assert.equal(strengthsOf({ off: new Set(['grade']) }).strengths.grade, 0, 'the bisect switch');
+  // the mix eases toward a section's share: a break holds the depth of field, a drop none
+  const settle = (section) => { const m = createMix(); for (let i = 0; i < 600; i++) m.step(0.1, section); return m.state; };
+  const dof = (section, energy, budget) => levelsOf({ ...base(), mix: settle(section), groove: { energy, kick: 0 }, budget }).strengths.dof;
+  const full = { grit: true, bloom2: true };
+  near(dof('break', 0, full), 1, 1e-6, 'a quiet break: all of it');
+  assert.ok(dof('intro', 0, full) > 0.5 && dof('intro', 0, full) < 1, 'an intro: a share');
+  near(dof('drop', 0, full), 0, 1e-6, 'a drop: none');
+  near(dof('build', 0, full), 0, 1e-6, 'a build: none');
+  near(dof('break', FINISH.dofEnergy, full), 0, 1e-6, 'a loud break: none');
+  assert.ok(dof('break', FINISH.dofEnergy / 2, full) > 0 && dof('break', FINISH.dofEnergy / 2, full) < 1, 'between: a share');
+  near(dof('break', 0, { grit: true, bloom2: false }), 0, 1e-6, 'the budget that sheds the second octave sheds the blur');
+  assert.equal(levelsOf({ ...base(), mix: settle('break'), groove: { energy: 0, kick: 0 }, off: new Set(['dof']) }).strengths.dof, 0, 'the bisect switch');
+  // the blackout cue's multiplier
+  const e1 = levelsOf(base()).exposure;
+  near(levelsOf({ ...base(), cue: 0.5 }).exposure / e1, 0.5, 1e-9, 'the cue scales the exposure');
+  assert.ok(levelsOf({ ...base(), cue: 0 }).exposure > 0, 'a cue of nothing is not black');
+  // the edge smoothing's level
+  assert.equal(aaLevelOf(null, null), AA.off, 'a frame with no budget');
+  assert.equal(aaLevelOf({ fxaa: false }, null), AA.off, 'shed');
+  assert.equal(aaLevelOf({ fxaa: true }, null), AA.fxaa);
+  assert.equal(aaLevelOf({ fxaa: true }, new Set(['fxaa'])), AA.off, 'the bisect switch');
+  assert.deepEqual([...AA.reach], [1, 2.5, 4.5, 8.5, 20.5], 'FXAA 3.11\'s quality preset 12');
+});
+
+ok('the depth of field word holds a strength; the readout names the shed edge smoothing', () => {
+  assert.equal(debugOf('?vg-debug=dof:1').dof, 1);
+  assert.equal(debugOf('?vg-debug=dof:0.5').dof, 0.5);
+  assert.equal(debugOf('?vg-debug=dof:0').dof, 0);
+  assert.equal(debugOf('?vg-debug=rest').dof, null);
+  assert.deepEqual(debugOf('?vg-debug=dof:1,atmo:none').unknown, []);
+  assert.deepEqual(debugOf('?vg-debug=dof:2').unknown, ['dof:2']);
+  assert.ok(shedOf({ drift: 1, lenses: 3, fxaa: false }).includes('fxaa'));
+  assert.ok(!shedOf({ drift: 1, lenses: 3, fxaa: true }).includes('fxaa'));
+});
+
+ok('the blackout cue is in the exposure only under the word light:blackout: a drop\'s cues leave the default exposure at 1', () => {
+  // a rig in a drop, stepped by beats: 8 bars of its cues (about every 2 bars), the blackout among them (the word forces it)
+  const dark = (asked, force) => {
+    const rig = createLightRig({ seed: 9, force });
+    let beat = 0;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < 8 * 4 * 2 * 15; i++) {
+      const events = i % 15 === 0 ? [{ type: 'beat', beat: beat++, bpm: 120 }] : [];
+      rig.step(1 / 30, { section: 'drop', events, loud: 0.5, level: 1 });
+      const cue = cueOf(rig.L.exp, asked);
+      lo = Math.min(lo, cue);
+      hi = Math.max(hi, cue);
+      // the exposure the post draws with: its default is the same as with no cue at all
+      if (asked === null) assert.equal(levelsOf({ ...base(), cue }).exposure, levelsOf(base()).exposure, 'the default exposure ignores the rig\'s cue');
+    }
+    return { lo, hi };
+  };
+  const live = dark('blackout', 'blackout');
+  assert.ok(live.lo < 0.2 && live.hi > 1.5, `the cue is live under the word (${live.lo.toFixed(2)} to ${live.hi.toFixed(2)})`);
+  const quiet = dark(null, 'blackout');
+  assert.deepEqual([quiet.lo, quiet.hi], [1, 1], 'the cue plays, the default exposure stays at 1 through a drop\'s blackouts');
+  assert.deepEqual([cueOf(0.3, 'sky'), cueOf(0.3, null), cueOf(0.3, 'blackout')], [1, 1, 0.3]);
 });
 
 console.log(`voidgarden-fx.mjs: ${n} passed`);

@@ -1135,6 +1135,15 @@ def put_back(b, found):
     b.sleep(1.0)
 
 
+def loneliest(t):
+    """The bubble farthest from every other one (a finger takes the nearest bubble, and the points a window size
+    leaves can stack two bubbles on one spot): `(band, x, y)`."""
+    def apart(bub):
+        return min((math.hypot(bub['x'] - o['x'], bub['y'] - o['y']) for o in t['bubbles'] if o is not bub), default=1e9)
+    bub = max(t['bubbles'], key=apart)
+    return bub['band'], bub['x'], bub['y']
+
+
 def touch(d, size):
     """A finger on the mountains (Chromium, touch emulation) in a window of `size`: a phone upright, a phone on its
     side, a desktop-sized window."""
@@ -1149,7 +1158,15 @@ def touch(d, size):
         time.sleep(0.5)
         b.page('window.__posts.length = 0')
         flip(b, 'computer')
-        seed(b, 4)
+        # the same four points at every window size (a size's own drags and pinches leave the table moved and
+        # re-sorted, and two bubbles may stand on one spot)
+        (first, *rest) = PLAN[:4]
+        b.page(f"(async () => {{ const a = __core.actions.computer; while ({POINTS}.length > 1) await a.removePoint({POINTS}.length);"
+               f" await a.setPoint(1, {json.dumps(dict(zip(('type', 'f', 'g', 'q'), first)))}, {{ done: true }});"
+               f" for (const [type, f, g, q] of {json.dumps(rest)}) await a.addPoint({{ type, f, g, q }}); return 1; }})()")
+        poll(lambda: b.page(f'{POINTS}.length') == 4)
+        time.sleep(0.5)
+        clear(b)
         # the points as this window size found them: whatever it changes or adds is put back at the end, so the next
         # window size starts from the same four points
         found = b.page(f'{POINTS}.map((p) => ({{ type: p.type, f: p.f, g: p.g, q: p.q }}))')
@@ -1163,6 +1180,15 @@ def touch(d, size):
 
         def lift():
             b.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+
+        def curve_up(at):
+            """The curve is up (a window this size is slow to draw, and the curve's grace after the last touch may
+            have run out): a touch on the scene only shows it, and the bubbles are read after."""
+            if b.page(TUNE)['m'] >= 0.5:
+                return
+            touch_at([at])
+            lift()
+            poll(lambda: b.page(TUNE)['m'] >= 0.5, 2.0)
         t = b.page(TUNE)
         spot0 = (t['w'] * 0.5, t['H'] + 0.02 * t['h'])
         # the first touch only shows the curve
@@ -1187,8 +1213,9 @@ def touch(d, size):
         got = posts(b, 'api/v1/host/eq/points')
         check(f'{name}: a tap on an empty spot, the curve up, adds a PK', len(got) == 1 and got[0][1]['type'] == 'PK', got)
         clear(b)
+        curve_up(spot)
         t = b.page(TUNE)
-        x, y = next((bub['x'], bub['y']) for bub in t['bubbles'] if bub['band'] == 2)
+        band, x, y = loneliest(t)
         scroll = b.page('window.scrollY')
         touch_at([(x, y)])
         for mx, my in path_to(x, y, [(x + 30, y - 20)]):
@@ -1196,15 +1223,16 @@ def touch(d, size):
             b.sleep(0.03)
         lift()
         b.sleep(1.2)
-        log = posts(b, 'api/v1/host/eq/points/2')
+        log = posts(b, f'api/v1/host/eq/points/{band}')
         check(f'{name}: a finger on a bubble drags it, done at the lift, no scroll',
-              len(log) >= 2 and log[-1][1].get('done') is True and b.page('window.scrollY') == scroll, [len(log), scroll])
+              len(log) >= 2 and log[-1][1].get('done') is True and b.page('window.scrollY') == scroll, [len(log), scroll, b.page(TUNE)['m']])
         clear(b)
+        curve_up(spot)
         t = b.page(TUNE)
-        x, y = next((bub['x'], bub['y']) for bub in t['bubbles'] if bub['band'] == 2)
+        band, x, y = loneliest(t)
         # nothing in hand: two fingers pinch the point nearest their middle (a point in hand is pinched wherever they are)
         b.page('__core.computer.pick(null)')
-        q0 = b.page(f'{POINTS}[1].q')
+        q0 = b.page(f'{POINTS}[{band - 1}].q')
         a, c = (x - 40, y), (x + 40, y)
         touch_at([a, c])
         for i in range(1, 11):
@@ -1212,7 +1240,7 @@ def touch(d, size):
             b.sleep(0.03)
         lift()
         b.sleep(1.2)
-        q1 = b.page(f'{POINTS}[1].q')
+        q1 = b.page(f'{POINTS}[{band - 1}].q')
         check(f'{name}: two fingers twice as far apart halve the Q', abs(q1 - q0 / 2) <= q0 / 2 * 0.2, [q0, q1])
         # the band that takes a touch is the window the curve is drawn in (+12 to -12 dB) and a hand's reach beyond it
         t = b.page(TUNE)
@@ -1222,14 +1250,17 @@ def touch(d, size):
         marks = [(bub['x'], bub['y']) for bub in t['bubbles']]
         fx = next(f / 20 * t['w'] for f in range(1, 20) if all(abs(f / 20 * t['w'] - mx) > 60 for mx, _ in marks))
         clear(b)
-        have = len(b.page(POINTS))
+        before = b.page(POINTS)
         touch_at([(fx, top + 1)])
         lift()
         b.sleep(1.0)
         t = b.page(TUNE)
         added = [bub for bub in t['bubbles'] if abs(bub['x'] - fx) < 3]
+        new = [p for p in b.page(POINTS) if p not in before]
+        # the point is +12 dB itself; the neighbours' bells add to it, so it is drawn a little under the window's top edge
         check(f'{name}: a tap at the top of the band adds a point drawn inside it, at +12 dB',
-              len(b.page(POINTS)) == have + 1 and len(added) == 1 and top < added[0]['y'] <= t['H'] - (WINDOW_BASE + WINDOW_SPAN) * v + 1, [added, top, t['H']])
+              len(new) == 1 and abs(new[0].get('g', 0) - 12) < 0.05 and len(added) == 1
+              and top < added[0]['y'] <= t['H'] - (WINDOW_BASE + WINDOW_SPAN / 2) * v, [new, added, top, t['H']])
         mode = b.page(TUNE_ON)
         touch_at([(added[0]['x'], added[0]['y'])])
         b.sleep(0.3)

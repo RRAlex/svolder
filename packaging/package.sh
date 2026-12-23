@@ -170,6 +170,8 @@ cp $rpmtop/licenses/LICENSE $rpmtop/licenses/THIRD-PARTY-LICENSES %{buildroot}/u
 %license /usr/share/licenses/$name/LICENSE
 %license /usr/share/licenses/$name/THIRD-PARTY-LICENSES
 EOF
+# rpm's own strip step is off: the binaries come out of the release profile already stripped
+# (`strip = "symbols"`), and the package carries the same bytes as the tarball and the .deb.
 HOME=$rpmtop rpmbuild -bb --quiet --nodeps \
   --define "_topdir $rpmtop" \
   --define "_buildhost svolder" \

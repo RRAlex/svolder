@@ -94,9 +94,11 @@ SETUP = """
 # the sea's billow noise is read once and held: 2 calls measured (the old program, noise in each branch: 16)
 FLOORS_MAX = 3
 FLOORS_MIN = 2
-# the pillar's own pixels against what is behind it, measured: 42 near and 12 at the far end (the fade to the rim colour: 62)
+# the pillar's own pixels against what is behind it, measured: 42 near and 12 at the far end (the fade
+# to the rim colour: 62); the far end stays under FAR_FAR_MAX and under 1/FAR_RATIO of the near one
 FAR_NEAR_MIN = 30
 FAR_FAR_MAX = 24
+FAR_RATIO = 1.5
 SURFACES = ['cloudsea', 'cloudcanyon', 'nightsea', 'lowsun']
 PIECES = ['skyisle', 'cloudpillar', 'cloudanvil', 'farstorm', 'skyhalo', 'sunrays']
 
@@ -371,7 +373,7 @@ def cases(b, cell):
           got['twice']['surface'] < 0.01 and got['twice']['piece'] < 0.01 and got['restTwice'] < 0.01, got)
     fv = got['far']
     check(f'[{cell}] a_piece_at_the_far_end_is_what_is_behind_it: the pillar\'s own pixels (99th percentile of the step from the picture without it) are {fv.get("near", -1)} levels at 110 units and {fv.get("far", -1)} at 380',
-          fv['found'] and fv['nearLeft'] >= 1 and fv['left'] >= 1 and fv['near'] > FAR_NEAR_MIN and fv['far'] < FAR_FAR_MAX, fv)
+          fv['found'] and fv['nearLeft'] >= 1 and fv['left'] >= 1 and fv['near'] > FAR_NEAR_MIN and fv['far'] < FAR_FAR_MAX and fv['near'] > FAR_RATIO * fv['far'], fv)
     sh = got['shader']
     check(f'[{cell}] the_sea_computes_its_noise_once: its fragment program has {sh and sh["floors"]} noise calls in {sh and sh["chars"]} characters',
           sh is not None and FLOORS_MIN <= sh['floors'] <= FLOORS_MAX, got)

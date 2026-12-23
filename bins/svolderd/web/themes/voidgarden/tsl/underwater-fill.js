@@ -14,16 +14,18 @@
 //                                 the bag's `amount.ice` says (a slab of pale blue with the light coming through its cracks)
 //   pieceMaterial(ctx, kind)      the material of a set piece (`arch`, `pillar`, `vent`): shaded from above, the water's
 //                                 colour and caustics on it, fading to the deep colour with the distance
-//   schoolMaterial(ctx, seed)     `{ material, turn, bass }`: the fish of the schools (`seed` 0 to 1), placed in the vertex shader from the
-//                                 instance and the clock; `turn` (radians) and `bass` (0 to 1) are uniforms the life writes
+//   shoalMaterial(ctx, cloud, place)
+//                                 `{ material, turn, bass, flash }`: the glints of the shoals (the plan's two arrays), placed in the
+//                                 vertex shader from the instance and the clock; `turn` (radians), `bass` and `flash` (0 to 1)
+//                                 are uniforms the life writes
+//   SHOALS, SHOAL_GLINTS, GLINTS  how many shoals, glints a shoal, glints in all (never more than `GLINTS_MAX`)
 //   shadowMaterial(ctx)           the manta shadow's: a soft dark shape draped on the seabed (placed by the life's matrices)
 //   VENT_HEIGHT                   the vent's chimney height
 //
 // Every function builds nodes once; nothing here runs per step.
 
-import { ABYSS_DIM, FADE, SURFACE_RISE, deepOf, waterBag, waterColour } from './underwater.js';
+import { FADE, deepOf, lifeColour, waterBag, waterColour } from './underwater.js';
 
-const TAU = Math.PI * 2;
 /** The vent's chimney height (units), the geometry's (worlds/fill/underwater.js) and the glow's reference. */
 export const VENT_HEIGHT = 11;
 
@@ -163,60 +165,81 @@ export function pieceMaterial(ctx, kind) {
 
 // ---- the life
 
-export const SCHOOLS = 6;
-export const SCHOOL_FISH = 16;
-const SCHOOL_BOX = [130, 15, 150];
+/** A glint fades out as it comes near the eye (distances in units): none can fill the view. */
+export const EYE = Object.freeze({ from: 1.5, to: 4 });
+/** The same fade as `smoothstep(EYE.from, EYE.to, d)` in the shader, for the checks. */
+export const eyeFade = (d) => {
+  const k = Math.min(1, Math.max(0, (d - EYE.from) / (EYE.to - EYE.from)));
+  return k * k * (3 - 2 * k);
+};
 
-/** The fish: `SCHOOLS` schools of `SCHOOL_FISH`, each a circle round a drifting centre in a box that wraps round the camera
- * (the bubbles' way: a place that is a function of the instance and the clock); `turn` swings every school round its centre,
- * the life moves it with the bass, so a school turns on the beat. A fish is a small leaf of triangles facing along the circle. */
-export function schoolMaterial(ctx, seed = 0) {
+export const SHOALS = 6;
+export const SHOAL_GLINTS = 40;
+/** How many glints in all: the most the sea draws (a bound, 256). */
+export const GLINTS = SHOALS * SHOAL_GLINTS;
+export const GLINTS_MAX = 256;
+/** The length along the flight the shoals wrap in (units): they sit from 0.9 of it ahead of the camera to 0.1 behind. */
+const SHOAL_BOX_Z = 220;
+
+/** The glints of the shoals: `GLINTS` camera-facing quads, each a place in a cloud (`cloud`: x, y, z, gate, the arrays the
+ * life's plan filled) round its cloud's centre (`place`: lateral offset, phase along the flight, height, spin), the centre
+ * drifting in a box that wraps along the flight (the bubbles' way: a function of the instance and the clock). `turn` swings
+ * every cloud round its centre, the bass swells it, and `flash` (0 to 1, rolled on hat events) lights the glints whose gate it
+ * passes, as the flecks do. A glint shrinks away at the wrap's ends, so none pops. Returns `{ material, turn, bass, flash }`. */
+export function shoalMaterial(ctx, cloud, place) {
   const { T, S, lib, u } = ctx;
   const {
-    float, vec3, vec4, floor, sin, cos, sign, mix, step, mod, min, abs, normalize, smoothstep, exp, uniform, instanceIndex,
-    positionGeometry, cameraPosition,
+    float, vec3, vec4, sin, cos, mod, min, cross, normalize, smoothstep, mix, exp, uniform, instanceIndex, positionGeometry,
+    cameraPosition, length,
   } = S;
   const turn = uniform(0);
   const bass = uniform(0);
-  // the seed shifts every hash (a uniform, so every seed is the one program)
-  const shift = uniform(seed * 53);
-  const id = float(instanceIndex);
-  const school = floor(id.div(SCHOOL_FISH));
-  const hs = (k) => lib.h11(school.mul(7.13).add(shift).add(k * 31.7 + 3.1));
-  const hf = (k) => lib.h11(id.mul(3.77).add(shift).add(k * 17.3 + 9.1));
-  const box = vec3(...SCHOOL_BOX);
-  const dir = mix(float(-1), float(1), step(0.5, hs(2)));
-  const ang = hs(1).mul(TAU).add(turn.mul(dir).mul(hs(3).mul(0.5).add(0.35)));
-  const radius = hs(4).mul(20).add(12);
-  const raw = vec3(hs(5).mul(box.x), hs(6).mul(box.y), hs(7).mul(box.z));
-  const off = mod(raw.sub(cameraPosition), box).sub(box.mul(0.5)).sub(vec3(0, 0, 40));
-  const centre = cameraPosition.add(off);
-  const swim = vec3(cos(ang).mul(radius), sin(ang.mul(0.7)).mul(2.6), sin(ang).mul(radius));
-  const spread = vec3(hf(1).sub(0.5).mul(7), hf(2).sub(0.5).mul(3.5), hf(3).sub(0.5).mul(7));
-  const wobble = sin(u.time.mul(hf(4).mul(0.9).add(0.7)).add(hf(5).mul(TAU))).mul(0.7);
-  const at = centre.add(swim).add(spread).add(vec3(0, wobble, 0));
-  const fwd = normalize(vec3(sin(ang).negate().mul(dir), 0, cos(ang).mul(dir)));
-  const side = vec3(fwd.z.negate(), 0, fwd.x);
-  // near the wall of the wrapping box a fish shrinks away, so it never pops
-  const wall = min(min(box.x.mul(0.5).sub(abs(off.x)), box.y.mul(0.5).sub(abs(off.y))), box.z.mul(0.5).sub(abs(off.z)));
-  const size = hf(6).mul(1.2).add(1.8).mul(smoothstep(0, 9, wall));
+  const flash = uniform(0);
+  const cloudBuffer = lib.cpuBuffer(GLINTS, 'vec4');
+  const placeBuffer = lib.cpuBuffer(GLINTS, 'vec4');
+  lib.upload(cloudBuffer, cloud);
+  lib.upload(placeBuffer, place);
+  const a = cloudBuffer.element(instanceIndex);
+  const b = placeBuffer.element(instanceIndex);
+  const t = u.time;
+  // the cloud turns about its centre; the bass swells it
+  const ang = turn.mul(b.w);
+  const swell = float(1).add(bass.mul(0.4));
+  const rx = a.x.mul(cos(ang)).sub(a.z.mul(sin(ang)));
+  const rz = a.x.mul(sin(ang)).add(a.z.mul(cos(ang)));
+  // the centre: a lateral offset from the camera (the flight line), a place along the flight that wraps about the camera
+  const along = mod(b.y.mul(SHOAL_BOX_Z).sub(cameraPosition.z), SHOAL_BOX_Z).sub(SHOAL_BOX_Z * 0.9);
+  const edge = min(along.add(SHOAL_BOX_Z * 0.9), float(SHOAL_BOX_Z * 0.1).sub(along));
+  const centre = vec3(
+    cameraPosition.x.add(b.x).add(sin(t.mul(0.07).add(b.y.mul(6.28))).mul(2.5)),
+    cameraPosition.y.add(b.z).add(sin(t.mul(0.1).add(b.y.mul(9))).mul(1.2)),
+    cameraPosition.z.add(along),
+  );
+  const at = centre.add(vec3(rx, a.y, rz).mul(swell));
+  const twinkle = sin(t.mul(a.w.mul(0.9).add(0.9)).add(a.w.mul(40))).mul(0.5).add(0.5);
+  const lit = smoothstep(a.w.mul(0.8), a.w.mul(0.8).add(0.25), flash);
+  const size = float(0.2).add(a.w.mul(0.16)).mul(float(1).add(lit.mul(1.4))).mul(smoothstep(0, 20, edge));
+  // a quad turned to face the camera
+  const to = normalize(at.sub(cameraPosition));
+  const right = normalize(cross(to, vec3(0, 1, 0)));
+  const up = cross(right, to);
   const g = positionGeometry;
-  const wag = sin(u.time.mul(8).add(hf(7).mul(TAU))).mul(g.x.negate().add(0.5)).mul(0.22);
-  const local = fwd.mul(g.x).add(vec3(0, 1, 0).mul(g.y)).add(side.mul(g.z.add(wag)));
-  const placed = at.add(local.mul(size));
-  const ceiling = cameraPosition.y.add(SURFACE_RISE - 1);
   const material = new T.MeshBasicNodeMaterial();
   material.side = T.DoubleSide;
-  material.positionNode = vec3(placed.x, min(placed.y, ceiling), placed.z);
+  material.transparent = true;
+  material.depthWrite = false;
+  material.blending = T.AdditiveBlending;
+  material.positionNode = at.add(right.mul(g.x.mul(size))).add(up.mul(g.y.mul(size)));
   const bag = waterBag(S);
-  const dim = float(1).sub(bag.amount.abyss.mul(ABYSS_DIM * 0.4));
-  const body = mix(bag.glow.node.mul(0.55), vec3(0.8, 0.92, 1).mul(0.5), hf(8).mul(0.6)).mul(g.y.mul(0.8).add(0.85));
-  // in the dark the fish are what shows: they glow, and the pulse of the bass lights them
-  const lightUp = float(1).add(bag.amount.abyss.mul(3)).add(bass.mul(0.5));
-  const dist = S.length(S.positionWorld.sub(cameraPosition));
-  const fogged = mix(deepOf(S), body.mul(lightUp), exp(dist.mul(-0.02).mul(dim)));
-  material.colorNode = vec4(lib.finish(fogged, u), 1);
-  return { material, turn, bass };
+  const dist = length(at.sub(cameraPosition));
+  const abyssLift = float(1).add(bag.amount.abyss.mul(3));
+  const fog = exp(dist.mul(-0.011));
+  const tone = mix(bag.glow.node, bag.fleck.node, lit.mul(0.7).add(a.w.mul(0.3)));
+  const power = float(0.3).add(twinkle.mul(0.3)).add(lit.mul(2.2)).add(bass.mul(0.5));
+  const disc = S.pow(float(1).sub(smoothstep(0, 1, length(g.xy).mul(2))), 2);
+  material.colorNode = vec4(lib.finish(lifeColour(S, tone.mul(power).mul(abyssLift).mul(fog)), u), 1);
+  material.opacityNode = disc.mul(smoothstep(EYE.from, EYE.to, dist));
+  return { material, turn, bass, flash };
 }
 
 /** The manta's shadow: a flat soft shape (the geometry's own, in the xz plane) draped on the seabed, dark, fading with the

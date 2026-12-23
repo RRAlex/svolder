@@ -105,14 +105,14 @@ CASES = """(async (withShots) => {
   for (const style of STYLES) {
     const g = await full(style, 'full');
     out.styles[style] = { diff: diff(await clean(style, 'full'), g[1]), amt: post.lens.state.amt };
-    if (withShots) out.styles[style].png = (await full(style, style === 'ikeda' ? 'ring' : ['kaleidoscope', 'glyphs', 'halftone', 'thermal'].includes(style) ? 'hexagon' : 'circle'))[0].toDataURL('image/png');
+    if (withShots) out.styles[style].png = (await full(style, style === 'ikeda' ? 'ring' : ['kaleidoscope', 'type', 'halftone', 'thermal'].includes(style) ? 'hexagon' : 'circle'))[0].toDataURL('image/png');
   }
   // every shape: a lens that changes the picture a lot, inside and outside the shape's distance
   for (const shape of SHAPES) {
     const anchor = ['ring', 'sphere', 'strips', 'full'].includes(shape) ? null : { x: 0.3, y: 0.3 };
     const g = await full('posterize', shape, {}, false, false, anchor);
     const s = post.lens.state;
-    const p = { cx: s.cx, cy: s.cy, r: s.r, rot: s.rot, ph: s.ph, sd: s.sd, asp: W / H };
+    const p = { cx: s.cx, cy: s.cy, r: s.r, rot: s.rot, ph: s.ph, sd: s.sd, asp: W / H, form: s.form };
     const sd = (x, y) => shapeSdf(shape, (x + 0.5) / W, 1 - (y + 0.5) / H, p);
     const m = 0.03;
     const cl = (await full('posterize', shape, {}, false, true, anchor))[1];
@@ -226,7 +226,7 @@ CASES = """(async (withShots) => {
     return P.lensReady(plan);
   };
   out.comp = {};
-  const plans = { tunnel: 23, echo: 24, mosaic: 25, glyphs: 3, halftone: 12, kaleidoscope: 4, ikeda: 0, thermal: 1, colorsplit: 30, datamosh: 31, vhs: 32, prism: 33 };
+  const plans = { tunnel: 23, echo: 24, mosaic: 25, type: 3, halftone: 12, kaleidoscope: 4, ikeda: 0, thermal: 1, colorsplit: 30, datamosh: 31, vhs: 32, prism: 33 };
   const webgpu = gpu.tier === 'webgpu';
   // on WebGL2 no lens composite is built: a forced one reports the full composite, a lens keeps the full one
   { P.forceVariant('lens'); await full('thermal', 'circle'); out.gl2 = { forced: P.variant, plans: P.lensReady([1, -1, -1]) }; P.forceVariant(null); }
@@ -308,14 +308,18 @@ AHEAD = """(async (mode, seed) => {
   // goes; the pick after it is the one named a bar ahead, and its first shown frame is the one measured. No event is given
   // (a beat's or a section's starts accents, which the lens composite leaves to the full one): the director counts a bar from
   // the time that passes (2.5 s at 120 bpm)
+  // a lens that ends on a grid bar may be followed on that bar by the next (a rest of no steps): a new pick counts as a lens
+  const keyOf = () => slots.map((x) => (x.on ? x.style + ':' + x.sd : '-')).join('|');
   let wasOn = false;
+  let wasKey = '';
   for (let k = 0; k < 120 && !out.shown; k++) {
     const m0 = made, p0 = pipes;
     const t0 = performance.now();
     layers.update(frame({ dt: 0.5 }));
     const now = on();
     out.ticks = k + 1;
-    if (now && !wasOn) {
+    const key = keyOf();
+    if (now && (!wasOn || key !== wasKey)) {
       out.lenses++;
       if (out.lenses === 2) {
         layers.draw();
@@ -328,6 +332,7 @@ AHEAD = """(async (mode, seed) => {
       }
     }
     wasOn = now;
+    wasKey = key;
     layers.draw();
     await sleep(150);
     const nx = Array.from(real.next);

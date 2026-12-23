@@ -4,8 +4,13 @@
 //! The web UI's files: embedded in the binary with their type and an ETag of their bytes, or,
 //! with `SVOLDER_WEB_ASSETS=<dir>` (a developer's switch), read from that directory on every
 //! request. Only the names listed here are ever served, whatever the request asks for.
+//!
+//! An embedded file is kept the way `build.rs` stored it: a tag byte, then the file itself (`0`)
+//! or its gzip (`1`). The router sends the gzip as it is to a client that accepts it and
+//! [`Asset::into_plain`] unpacks it for one that does not.
 
 use std::borrow::Cow;
+use std::io::Read;
 use std::path::PathBuf;
 
 use super::themes::THEMES;
@@ -13,12 +18,38 @@ use super::themes::THEMES;
 /// One file as it is served.
 #[derive(Debug, Clone)]
 pub(crate) struct Asset {
-    /// Its bytes.
+    /// Its bytes: the file itself, or its gzip when `gzipped`.
     pub(crate) bytes: Cow<'static, [u8]>,
+    /// Whether `bytes` is a gzip stream of the file.
+    pub(crate) gzipped: bool,
     /// Its `Content-Type`.
     pub(crate) mime: &'static str,
-    /// Its `ETag`, quoted: the first 8 bytes of its SHA-256, in hex.
+    /// Its `ETag`, quoted: the first 8 bytes of the SHA-256 of the bytes as stored (the gzip
+    /// when there is one). It names the file as sent unpacked; see [`Asset::etag_sent`].
     pub(crate) etag: String,
+}
+
+impl Asset {
+    /// The `ETag` of the variant sent: `etag` for the file itself, the same with `-gz` for its
+    /// gzip, so two byte representations never share a strong tag.
+    pub(crate) fn etag_sent(&self, packed: bool) -> String {
+        match packed {
+            true => format!("{}-gz\"", self.etag.trim_end_matches('"')),
+            false => self.etag.clone(),
+        }
+    }
+
+    /// The file itself, unpacked when it is stored as gzip.
+    pub(crate) fn into_plain(self) -> Cow<'static, [u8]> {
+        if !self.gzipped {
+            return self.bytes;
+        }
+        let mut plain = Vec::new();
+        flate2::read::GzDecoder::new(&self.bytes[..])
+            .read_to_end(&mut plain)
+            .expect("a stored gzip is whole");
+        Cow::Owned(plain)
+    }
 }
 
 /// Where the files come from.
@@ -31,8 +62,32 @@ pub(crate) enum Assets {
 }
 
 /// The name a request asks for, which is the file's path under `bins/svolderd/web/`, its type,
-/// and its bytes.
-pub(crate) type Entry = (&'static str, &'static str, &'static [u8]);
+/// and its bytes as `build.rs` stored them (a tag byte, then the file or its gzip).
+pub(crate) type Entry = (&'static str, &'static str, Stored);
+
+/// A file's bytes as `build.rs` stored them. Only [`web_bytes!`] builds one, so a table row
+/// cannot hold a raw `include_bytes!` whose tag byte would be served as content.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stored(&'static [u8]);
+
+impl Stored {
+    /// For [`web_bytes!`] only.
+    pub(crate) const fn of_build_output(bytes: &'static [u8]) -> Stored {
+        Stored(bytes)
+    }
+}
+
+/// The bytes `build.rs` stored for the file `$name` under `bins/svolderd/web/`.
+macro_rules! web_bytes {
+    ($name:expr) => {
+        $crate::web::assets::Stored::of_build_output(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/web/",
+            $name
+        )))
+    };
+}
+pub(crate) use web_bytes;
 
 /// A font's entry: `name` is under `fonts/`; a TrueType file is named with `ttf`.
 macro_rules! font {
@@ -46,7 +101,7 @@ macro_rules! font {
         (
             concat!("fonts/", $name),
             $mime,
-            include_bytes!(concat!("../../web/fonts/", $name)),
+            web_bytes!(concat!("fonts/", $name)),
         )
     };
 }
@@ -60,498 +115,486 @@ const FILES: &[Entry] = &[
     (
         "core/frame.css",
         "text/css; charset=utf-8",
-        include_bytes!("../../web/core/frame.css"),
+        web_bytes!("core/frame.css"),
     ),
     (
         "core/login.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/login.js"),
+        web_bytes!("core/login.js"),
     ),
     (
         "core/core.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/core.js"),
+        web_bytes!("core/core.js"),
     ),
     (
         "core/boot.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/boot.js"),
+        web_bytes!("core/boot.js"),
     ),
     (
         "core/api.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/api.js"),
+        web_bytes!("core/api.js"),
     ),
     (
         "core/toast.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/toast.js"),
+        web_bytes!("core/toast.js"),
     ),
     (
         "core/store.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/store.js"),
+        web_bytes!("core/store.js"),
     ),
     (
         "core/stream.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/stream.js"),
+        web_bytes!("core/stream.js"),
     ),
     (
         "core/actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/actions.js"),
+        web_bytes!("core/actions.js"),
     ),
     (
         "core/write.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/write.js"),
+        web_bytes!("core/write.js"),
     ),
     (
         "core/computer-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/computer-actions.js"),
+        web_bytes!("core/computer-actions.js"),
     ),
     (
         "core/scenes.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/scenes.js"),
+        web_bytes!("core/scenes.js"),
     ),
     (
         "core/scenes-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/scenes-actions.js"),
+        web_bytes!("core/scenes-actions.js"),
     ),
     (
         "core/device-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/device-actions.js"),
+        web_bytes!("core/device-actions.js"),
     ),
     (
         "core/device-config-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/device-config-actions.js"),
+        web_bytes!("core/device-config-actions.js"),
     ),
     (
         "core/autoeq-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/autoeq-actions.js"),
+        web_bytes!("core/autoeq-actions.js"),
     ),
     (
         "core/speakers-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/speakers-actions.js"),
+        web_bytes!("core/speakers-actions.js"),
     ),
     (
         "core/volume-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/volume-actions.js"),
+        web_bytes!("core/volume-actions.js"),
     ),
     (
         "core/walk-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/walk-actions.js"),
+        web_bytes!("core/walk-actions.js"),
     ),
     (
         "core/host-actions.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/host-actions.js"),
+        web_bytes!("core/host-actions.js"),
     ),
     (
         "core/navigation.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/navigation.js"),
+        web_bytes!("core/navigation.js"),
     ),
     (
         "core/prefs.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/prefs.js"),
+        web_bytes!("core/prefs.js"),
     ),
     (
         "core/scheme.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/scheme.js"),
+        web_bytes!("core/scheme.js"),
     ),
     (
         "core/lifecycle.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/lifecycle.js"),
+        web_bytes!("core/lifecycle.js"),
     ),
     (
         "core/analysis.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/analysis.js"),
+        web_bytes!("core/analysis.js"),
     ),
     (
         "core/repeat.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/repeat.js"),
+        web_bytes!("core/repeat.js"),
     ),
     (
         "core/viz-model.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/viz-model.js"),
+        web_bytes!("core/viz-model.js"),
     ),
     (
         "core/vu-model.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/vu-model.js"),
+        web_bytes!("core/vu-model.js"),
     ),
     (
         "core/title.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/title.js"),
+        web_bytes!("core/title.js"),
     ),
     (
         "core/old-readings.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/old-readings.js"),
+        web_bytes!("core/old-readings.js"),
     ),
     (
         "core/registry.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/registry.js"),
+        web_bytes!("core/registry.js"),
     ),
     (
         "core/climb.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/climb.js"),
+        web_bytes!("core/climb.js"),
     ),
     (
         "core/tone-note.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/tone-note.js"),
+        web_bytes!("core/tone-note.js"),
     ),
     (
         "core/words.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/words.js"),
+        web_bytes!("core/words.js"),
     ),
     (
         "core/clock.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/clock.js"),
+        web_bytes!("core/clock.js"),
     ),
     (
         "core/volume-ask.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/volume-ask.js"),
+        web_bytes!("core/volume-ask.js"),
     ),
     (
         "core/gestures.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/gestures.js"),
+        web_bytes!("core/gestures.js"),
     ),
     (
         "core/place.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/place.js"),
+        web_bytes!("core/place.js"),
     ),
     (
         "core/tone-curve.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/tone-curve.js"),
+        web_bytes!("core/tone-curve.js"),
     ),
     (
         "core/path-words.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/path-words.js"),
+        web_bytes!("core/path-words.js"),
     ),
     (
         "core/plot.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/plot.js"),
+        web_bytes!("core/plot.js"),
     ),
     (
         "core/tone-drag.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/tone-drag.js"),
+        web_bytes!("core/tone-drag.js"),
     ),
     (
         "core/point-drag.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/point-drag.js"),
+        web_bytes!("core/point-drag.js"),
     ),
     (
         "core/table.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/table.js"),
+        web_bytes!("core/table.js"),
     ),
     (
         "core/frame.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/frame.js"),
+        web_bytes!("core/frame.js"),
     ),
     (
         "core/menu.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/menu.js"),
+        web_bytes!("core/menu.js"),
     ),
     (
         "core/popups/frame.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/frame.js"),
+        web_bytes!("core/popups/frame.js"),
     ),
     (
         "core/popups/listed.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/listed.js"),
+        web_bytes!("core/popups/listed.js"),
     ),
     (
         "core/popups/popups.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/popups.js"),
+        web_bytes!("core/popups/popups.js"),
     ),
     (
         "core/popups/loudness/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/loudness/draw.js"),
+        web_bytes!("core/popups/loudness/draw.js"),
     ),
     (
         "core/popups/loudness/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/loudness/wire.js"),
+        web_bytes!("core/popups/loudness/wire.js"),
     ),
     (
         "core/popups/crossfeed/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/crossfeed/draw.js"),
+        web_bytes!("core/popups/crossfeed/draw.js"),
     ),
     (
         "core/popups/crossfeed/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/crossfeed/wire.js"),
+        web_bytes!("core/popups/crossfeed/wire.js"),
     ),
     (
         "core/popups/tube/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/tube/draw.js"),
+        web_bytes!("core/popups/tube/draw.js"),
     ),
     (
         "core/popups/tube/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/tube/wire.js"),
+        web_bytes!("core/popups/tube/wire.js"),
     ),
     (
         "core/popups/speakers/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/speakers/draw.js"),
+        web_bytes!("core/popups/speakers/draw.js"),
     ),
     (
         "core/popups/speakers/pictures.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/speakers/pictures.js"),
+        web_bytes!("core/popups/speakers/pictures.js"),
     ),
     (
         "core/popups/speakers/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/speakers/wire.js"),
+        web_bytes!("core/popups/speakers/wire.js"),
     ),
     (
         "core/popups/scenes/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/scenes/draw.js"),
+        web_bytes!("core/popups/scenes/draw.js"),
     ),
     (
         "core/popups/scenes/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/scenes/wire.js"),
+        web_bytes!("core/popups/scenes/wire.js"),
     ),
     (
         "core/popups/devices/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/draw.js"),
+        web_bytes!("core/popups/devices/draw.js"),
     ),
     (
         "core/popups/devices/facts.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/facts.js"),
+        web_bytes!("core/popups/devices/facts.js"),
     ),
     (
         "core/popups/devices/readings.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/readings.js"),
+        web_bytes!("core/popups/devices/readings.js"),
     ),
     (
         "core/popups/devices/settings.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/settings.js"),
+        web_bytes!("core/popups/devices/settings.js"),
     ),
     (
         "core/popups/devices/walk.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/walk.js"),
+        web_bytes!("core/popups/devices/walk.js"),
     ),
     (
         "core/popups/devices/walk-wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/walk-wire.js"),
+        web_bytes!("core/popups/devices/walk-wire.js"),
     ),
     (
         "core/popups/devices/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/devices/wire.js"),
+        web_bytes!("core/popups/devices/wire.js"),
     ),
     (
         "core/popups/eq-library/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/eq-library/draw.js"),
+        web_bytes!("core/popups/eq-library/draw.js"),
     ),
     (
         "core/popups/eq-library/saved-wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/eq-library/saved-wire.js"),
+        web_bytes!("core/popups/eq-library/saved-wire.js"),
     ),
     (
         "core/popups/eq-library/upload-wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/eq-library/upload-wire.js"),
+        web_bytes!("core/popups/eq-library/upload-wire.js"),
     ),
     (
         "core/popups/eq-library/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/eq-library/wire.js"),
+        web_bytes!("core/popups/eq-library/wire.js"),
     ),
     (
         "core/popups/help/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/help/draw.js"),
+        web_bytes!("core/popups/help/draw.js"),
     ),
     (
         "core/popups/help/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/help/wire.js"),
+        web_bytes!("core/popups/help/wire.js"),
     ),
     (
         "core/popups/controls/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/controls/draw.js"),
+        web_bytes!("core/popups/controls/draw.js"),
     ),
     (
         "core/popups/controls/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/controls/wire.js"),
+        web_bytes!("core/popups/controls/wire.js"),
     ),
     (
         "core/popups/setup/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/setup/draw.js"),
+        web_bytes!("core/popups/setup/draw.js"),
     ),
     (
         "core/popups/setup/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/setup/wire.js"),
+        web_bytes!("core/popups/setup/wire.js"),
     ),
     (
         "core/popups/sound/draw.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/sound/draw.js"),
+        web_bytes!("core/popups/sound/draw.js"),
     ),
     (
         "core/popups/sound/wire.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/popups/sound/wire.js"),
+        web_bytes!("core/popups/sound/wire.js"),
     ),
     (
         "core/menu-rows.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/menu-rows.js"),
+        web_bytes!("core/menu-rows.js"),
     ),
     (
         "core/picker.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/picker.js"),
+        web_bytes!("core/picker.js"),
     ),
     (
         "core/modal.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/modal.js"),
+        web_bytes!("core/modal.js"),
     ),
     (
         "core/router.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/router.js"),
+        web_bytes!("core/router.js"),
     ),
     (
         "core/phone.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/phone.js"),
+        web_bytes!("core/phone.js"),
     ),
     (
         "core/switch.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/switch.js"),
+        web_bytes!("core/switch.js"),
     ),
     (
         "core/contract.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/contract.js"),
+        web_bytes!("core/contract.js"),
     ),
     (
         "core/driver.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/driver.js"),
+        web_bytes!("core/driver.js"),
     ),
     (
         "core/freeze.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/freeze.js"),
+        web_bytes!("core/freeze.js"),
     ),
     (
         "core/computer.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/computer.js"),
+        web_bytes!("core/computer.js"),
     ),
     (
         "core/ask.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/ask.js"),
+        web_bytes!("core/ask.js"),
     ),
     (
         "core/html.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/html.js"),
+        web_bytes!("core/html.js"),
     ),
     (
         "core/inline-ask.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/inline-ask.js"),
+        web_bytes!("core/inline-ask.js"),
     ),
     (
         "core/list.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/list.js"),
+        web_bytes!("core/list.js"),
     ),
     (
         "core/keys.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/keys.js"),
+        web_bytes!("core/keys.js"),
     ),
     (
         "core/act.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/act.js"),
+        web_bytes!("core/act.js"),
     ),
     (
         "core/visible.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../../web/core/visible.js"),
+        web_bytes!("core/visible.js"),
     ),
-    (
-        "icon.svg",
-        "image/svg+xml",
-        include_bytes!("../../web/icon.svg"),
-    ),
-    (
-        "icon-192.png",
-        "image/png",
-        include_bytes!("../../web/icon-192.png"),
-    ),
-    (
-        "icon-512.png",
-        "image/png",
-        include_bytes!("../../web/icon-512.png"),
-    ),
+    ("icon.svg", "image/svg+xml", web_bytes!("icon.svg")),
+    ("icon-192.png", "image/png", web_bytes!("icon-192.png")),
+    ("icon-512.png", "image/png", web_bytes!("icon-512.png")),
     font!("IBMPlexSans-Light-Latin1.woff2"),
     font!("IBMPlexSans-Light-Latin2.woff2"),
     font!("IBMPlexSans-Light-Pi.woff2"),
@@ -591,27 +634,50 @@ impl Assets {
         }
     }
 
-    /// The file a request names, when it is one of the web UI's; `None` for any other name,
-    /// and for a listed file a development directory does not hold. The check-only sample popup
-    /// ([`DIR_ONLY`]) is found only in a development directory.
-    pub(crate) fn get(&self, name: &str) -> Option<Asset> {
+    /// The file a request names, as it is stored: the gzip of an embedded file that has one.
+    /// `None` for any other name, and for a listed file a development directory does not hold.
+    /// The check-only sample popup ([`DIR_ONLY`]) is found only in a development directory,
+    /// which always gives the files as they are on disk.
+    pub(crate) fn get_stored(&self, name: &str) -> Option<Asset> {
         let listed = FILES
             .iter()
             .chain(THEMES.iter().flat_map(|theme| theme.files))
             .find(|(listed, ..)| *listed == name);
-        let (mime, bytes): (&'static str, Cow<'static, [u8]>) = match (self, listed) {
-            (Assets::Embedded, Some(&(_, mime, embedded))) => (mime, Cow::Borrowed(embedded)),
+        let (mime, bytes, gzipped): (&'static str, Cow<'static, [u8]>, bool) = match (self, listed)
+        {
+            (Assets::Embedded, Some(&(_, mime, Stored([tag, rest @ ..])))) => {
+                (mime, Cow::Borrowed(rest), *tag == 1)
+            }
             (Assets::Dir(dir), Some(&(_, mime, _))) => {
-                (mime, Cow::Owned(std::fs::read(dir.join(name)).ok()?))
+                (mime, Cow::Owned(std::fs::read(dir.join(name)).ok()?), false)
             }
             (Assets::Dir(dir), None) if DIR_ONLY.contains(&name) => (
                 "text/javascript; charset=utf-8",
                 Cow::Owned(std::fs::read(dir.join(name)).ok()?),
+                false,
             ),
             _ => return None,
         };
         let etag = etag_of(&bytes);
-        Some(Asset { bytes, mime, etag })
+        Some(Asset {
+            bytes,
+            gzipped,
+            mime,
+            etag,
+        })
+    }
+
+    /// The file a request names, itself and not its gzip; otherwise as [`Assets::get_stored`].
+    #[cfg(test)]
+    pub(crate) fn get(&self, name: &str) -> Option<Asset> {
+        let stored = self.get_stored(name)?;
+        let (mime, etag) = (stored.mime, stored.etag.clone());
+        Some(Asset {
+            bytes: stored.into_plain(),
+            gzipped: false,
+            mime,
+            etag,
+        })
     }
 }
 

@@ -171,7 +171,7 @@ export const flashLayer = (ctx, { bodies = BODIES } = {}) => {
       state.level = un.level.value;
       const at = ctx.hero?.at;
       const cam = frame.camera;
-      if (at && cam) {
+      if (at && cam && !(at.size <= 0)) { // 0.46.0 3.6 hook (a centre of size 0 is no centre: it keeps its old start)
         spot.set(at.x, at.y, at.z).project(cam);
         un.centre.value.set(spot.x * 0.5 + 0.5, 0.5 - spot.y * 0.5);
         state.cx = un.centre.value.x;

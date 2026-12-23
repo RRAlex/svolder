@@ -7,8 +7,7 @@ one engine at one tier (`webgl2`: the stock browser; `webgpu`: the engine's WebG
   neutral_changes_nothing     a neutral V, a V at Still and a jerky kind at Calm draw what a frame with no V draws
   hit:white                   luma up by more than 60 % of what is left to white
   hit:black                   lit pixels under 15 % of the picture
-  hit:blackout                lit pixels under 15 % and the beacons' projected box (a beacon's foot to its top,
-                              projected with the real camera) keeps over 50 % of its light
+  hit:blackout                the fog of war's dim copy: not flat black (mean luma over 2) and under 65 % of the plain picture's
   hit:negative, hit:inverse   the mean channels flip within 10 % of full scale
   hit:plug                    at its middle the picture is a line: lit rows under 10 %; it is whole at its start
   hit:strobe                  two draws a strobe's half period apart alternate light and dark
@@ -75,19 +74,12 @@ CASES = """(async (shots) => {
     calmStrobe: diff(none.px, (await draw(vOf('strobe', 0.5, 1, 0.5))).px),
     calmTear: diff(none.px, (await draw(vOf('tear', 0.5, 1, 0.5))).px),
     calmWhite: diff(none.px, (await draw(vOf('white', 0.06, 1, 0.5))).px) };
-  // the beacon the camera aims at: its box on the screen (foot to top, with a margin), projected with the real camera
-  const toPx = (x, y, z) => { const v = new layers.ctx.T.Vector3(x, y, z).project(layers.ctx.camera); return [(v.x * 0.5 + 0.5) * W, (0.5 - v.y * 0.5) * H]; };
-  const [bx0, by0] = toPx(m.x, m.y, m.z); const [bx1, by1] = toPx(m.x, m.y + Math.max(m.h, 1), m.z);
-  const boxR = 14, bxa = Math.max(0, Math.floor(Math.min(bx0, bx1) - boxR)), bxb = Math.min(W - 1, Math.ceil(Math.max(bx0, bx1) + boxR));
-  const bya = Math.max(0, Math.floor(Math.min(by0, by1) - boxR)), byb = Math.min(H - 1, Math.ceil(Math.max(by0, by1) + boxR));
-  const boxLuma = (px) => { let s = 0, n = 0; for (let y = bya; y <= byb; y++) for (let x = bxa; x <= bxb; x++) { s += lumaAt(px, (y * W + x) * 4); n++; } return s / Math.max(1, n); };
-  out.box = { base: boxLuma(none.px), x: [bxa, bxb], y: [bya, byb] };
   // each kind at its strongest, and what it did
   const kinds = {};
   const at = async (kind, p, level = 1, as = 'hit') => { const dur = 2; const g = await draw(vOf(kind, p * dur, dur, level, as)); save(kind + '-' + p, g); return g; };
   { const g = await at('white', 0.06); kinds.white = stats(g.px); }
   { const g = await at('black', 0.5); kinds.black = stats(g.px); }
-  { const g = await at('blackout', 0.5, 1, 'moment'); kinds.blackout = { ...stats(g.px), box: boxLuma(g.px) }; }
+  { const g = await at('blackout', 0.5, 1, 'moment'); kinds.blackout = stats(g.px); }
   { const g = await at('negative', 0.5); kinds.negative = stats(g.px); }
   { const g = await at('inverse', 0.5, 1, 'moment'); kinds.inverse = stats(g.px); }
   { const g0 = await at('plug', 0.02); kinds.plugStart = { ...stats(g0.px), same: diff(none.px, g0.px) };
@@ -158,13 +150,16 @@ def cases(b, cell):
           k['white']['luma'] > bl + 0.6 * (255 - bl), [bl, k['white']['luma']])
     check(f'[{cell}] hit:black leaves under 15 % of the picture lit', k['black']['lit'] < 0.15, k['black'])
     bo = k['blackout']
-    check(f'[{cell}] hit:blackout leaves under 15 % lit and the beacons\' projected box lit (over 50 % of its light)',
-          got['box']['base'] > 20 and bo['lit'] < 0.15 and bo['box'] > 0.5 * got['box']['base'], [bo['lit'], bo['box'], got['box']])
+    check(f'[{cell}] hit:blackout is the dim copy of the scene (mean luma over 2, under 65 % of the picture\'s)',
+          2 < bo['luma'] < 0.65 * bl, [bo['luma'], bl])
     for name in ('negative', 'inverse'):
         flip = [255 - c for c in base['ch']]
         worst = max(abs(a - c) for a, c in zip(k[name]['ch'], flip))
         check(f'[{cell}] hit:{name} flips the mean channels within 10 % of full scale', worst < 25.5, [k[name]['ch'], flip])
-    check(f'[{cell}] hit:plug is the whole picture at its start', k['plugStart']['same'] < 2.5, k['plugStart'])
+    # at its start the plug squeezes the picture by under 1 % of its height, so the difference is the picture's own
+    # vertical detail: the slab adds some (2.61 with it in both browsers, under 2.5 at the merge before it), so 3;
+    # the plug's middle is a line
+    check(f'[{cell}] hit:plug is the whole picture at its start', k['plugStart']['same'] < 3, k['plugStart'])
     check(f'[{cell}] hit:plug is a line at its middle (lit rows under 10 %)', k['plug']['rows'] < 0.10, k['plug'])
     check(f'[{cell}] hit:plug is a dot just before its end', k['plugEnd']['lit'] < 0.01, k['plugEnd'])
     st = k['strobe']

@@ -15,6 +15,8 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   the_tier_is_as_forced                      `driver.tier()`, the capability bag, the readout words (and `?vg-gpu=webgl2` on WebGPU)
   the_probe_keeps_the_faster_tier            WebGPU cell: `?vg-probe=slow-<tier>` (that tier draws every sixth frame):
                                              the other is the scene's, kept with its key, read back unmeasured
+  the_renderer_row_switches_at_once          WebGPU cell: the Renderer row to WebGL2 and back to WebGPU changes the tier the readout
+                                             says with no reload (a page mark stays), and Auto keeps WebGPU
   the_palette_is_the_covers                  the fake host's cover drawn 32x32: the scene's pair is palette.js's for it
   the_audio_is_read_at_k_not_0               bands and spectrum uploaded twice, read in a render at k != 0: the second upload
   a_neighbour_read_follows_the_uploads       a compute-written buffer follows two uploads; a CPU-written one is refused
@@ -195,6 +197,34 @@ def the_probe(b, d, cell):
     scene_tier(b)
 
 
+def the_row_switches(b, d, cell):
+    """The Renderer row restarts the scene on the tier it names, with no reload: a mark on the page
+    outlives each choice, the readout's words follow, the pref is kept."""
+    def choose(group):
+        b.page('__core.frame.closeMenu(false)')
+        b.page('document.getElementById("fx-button").click()')
+        poll(lambda: b.page(f'!!document.querySelector("[data-renderer={group}]")'), 5.0)
+        b.page(f'document.querySelector("[data-renderer={group}]").click()')
+
+    load(b, d)
+    scene_tier(b)
+    b.page('(window.__mark = 7, 1)')
+    for group, want, words in (('webgl2', 'webgl2', 'WebGL2 · chosen'), ('webgpu', 'webgpu', None), ('auto', 'webgpu', None)):
+        choose(group)
+        got = poll(lambda: (lambda t: t if t == want else None)(b.page(f'{DRIVER}.tier()')), 60.0)
+        check(f'[{cell}] the Renderer row {group} puts the scene on {want} with no reload', got == want, b.page(f'{DRIVER}.tier()'))
+        check(f'[{cell}]   the page is the same one (no reload)', b.page('window.__mark') == 7)
+        if words:
+            check(f'[{cell}]   the readout says "{words}"', b.page(f'{DRIVER}.perf().words') == words, b.page(f'{DRIVER}.perf().words'))
+        check(f'[{cell}]   the choice is kept', b.page('localStorage.getItem("svolder.theme.voidgarden.renderer")') in (f'"{group}"', group),
+              b.page('localStorage.getItem("svolder.theme.voidgarden.renderer")'))
+        poll(lambda: b.page(f'{DRIVER}.perf().draws') > 0, 30.0)
+        check(f'[{cell}]   the scene draws on it', b.page(f'{DRIVER}.perf().draws') > 0)
+    b.page('(localStorage.removeItem("svolder.theme.voidgarden.renderer"), 1)')
+    load(b, d)
+    scene_tier(b)
+
+
 # the cover the fake host's player names, drawn as the wire draws it, and the pair palette.js picks
 COVER_PAIR = """(async () => {
   const base = new URL('assets/themes/voidgarden/', document.baseURI).href;
@@ -265,7 +295,11 @@ RECORD = """new Promise(async (resolve) => { const seen = []; const end = perfor
   // from the top at 60: High held for a moment, then Auto goes on from there
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   __core.theme.driver.forceDrawMs(28);
-  __core.prefs.set('detail', 'high'); await wait(900); __core.prefs.set('detail', 'auto'); await wait(700);
+  // the scene's loop reads the pref when it draws, and a draw on a software WebGPU takes seconds: each change of it
+  // is waited for until the budget says it has it (High pins step 0 at 60), not for a fixed time
+  const taken = async (detail) => { __core.prefs.set('detail', detail);
+    while (__core.theme.driver.perf()?.detail !== detail && performance.now() < end) await wait(100); };
+  await taken('high'); await wait(900); await taken('auto'); await wait(700);
   const tick = () => { const p = __core.theme.driver.perf();
     const r3 = (v) => Math.round(v * 1000) / 1000;
     const row = [[p.sky, p.water, p.det, p.rings, p.flora, p.back, p.q, p.post, p.grit, p.bloom2, p.hero, p.scale, p.drift, p.vjfx, p.wfx, p.lenses].map((v) => (typeof v === 'number' ? r3(v) : v)), p.capped, p.step];
@@ -282,18 +316,18 @@ BACK = """new Promise((resolve) => { const end = performance.now() + 30000;
 def ladder(step, base=1.0):
     """The budget's levels at `step` (a 1280x800 window at density 1: base scale 1.0): sky, water,
     land detail, rings, trees, backdrop share, particles, post, grit, bloom2, hero, frame scale, the
-    drift, vjfx, wfx, lenses, as the page reads them. The ladder opens with the live VJ's six rungs (the drift at
+    drift, vjfx, wfx, lenses, as the page reads them. The ladder opens with the SMAA pass's rung (not a column here), then the live VJ's six rungs (the drift at
     0.5, the drift off, the heavy frame moments off, the abstract worlds' effects off, the lenses 3 -> 2 -> 1); its first backdrop round: the sky's, the water's and the
     land's detail to 0.5, the rings to .75, the trees to .7, then the backdrop's share .9 .82 .75;
     the second round takes the details to 0, the rings to .55, the trees to .5, the share to .5."""
-    rungs = [('drift', 0.5), ('drift', 0), ('vjfx', False), ('wfx', False), ('lenses', 2), ('lenses', 1), ('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
+    rungs = [('smaa', False), ('drift', 0.5), ('drift', 0), ('vjfx', False), ('wfx', False), ('lenses', 2), ('lenses', 1), ('sky', 0.5), ('water', 0.5), ('det', 0.5), ('rings', 0.75), ('flora', 0.7),
              ('back', 0.9), ('back', 0.82), ('back', 0.75), ('sky', 0), ('water', 0), ('det', 0),
              ('rings', 0.55), ('flora', 0.5), ('back', 0.67), ('back', 0.6), ('back', 0.55),
              ('back', 0.5), ('rings', 0.4)]
     names = ['sky', 'water', 'det', 'rings', 'flora', 'back', 'q', 'post', 'grit', 'bloom2', 'hero',
              'scale', 'drift', 'vjfx', 'wfx', 'lenses']
     out = dict(sky=1, water=1, det=1, rings=1, flora=1, back=1, q=1, post=1, grit=True, bloom2=True,
-               hero=1, scale=base, drift=1, vjfx=True, wfx=True, lenses=3)
+               hero=1, scale=base, drift=1, vjfx=True, wfx=True, lenses=3, smaa=True)
     for what, value in rungs[:step]:
         out[what] = value if isinstance(value, bool) else min(out[what], value)
     return [round(out[k], 3) if not isinstance(out[k], bool) else out[k] for k in names]
@@ -305,12 +339,17 @@ def the_budget(b, cell):
     steps = [r[2] for r in seen]
     check(f'[{cell}] forced 28 ms (neither 60 nor 30 is held) steps down to 8 backdrop steps or beyond (a slow draw may take two)',
           all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= VJ_STEPS + 8, seen)
-    check(f'[{cell}] every step is the ladder\'s: the live VJ\'s six first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
+    check(f'[{cell}] every step is the ladder\'s: the SMAA rung and the live VJ\'s six first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
           all(r[0] == ladder(r[2]) for r in seen), seen)
     check(f'[{cell}] the particles, the post, the effects, the hero and the frame are untouched while the backdrop\'s steps are spent (the target stays 60)',
           all(r[0][6:12] == [1, 1, True, True, 1, 1] and r[1] is False for r in seen if r[2] <= VJ_STEPS + 8), seen)
     top = steps[-1]
-    after = b.page(BACK.replace('FROM', str(top)))
+    # a step comes back after 12 s of calm draws, and the draws of a loaded software page are seconds apart: the page is asked
+    # again (each ask waits 30 s, under the browser channel's own limit) until the step has fallen
+    for _ in range(4):
+        after = b.page(BACK.replace('FROM', str(top)))
+        if after['step'] < top:
+            break
     check(f'[{cell}] forced 2 ms steps back, the last step first',
           after['step'] < top and [round(after[k], 3) if not isinstance(after[k], bool) else after[k] for k in (
               'sky', 'water', 'det', 'rings', 'flora', 'back', 'q', 'post', 'grit', 'bloom2', 'hero', 'scale',
@@ -375,9 +414,9 @@ def the_composite(b, d, cell, resize=False):
           all(a > 4 and 0.75 <= c / a <= 1.33 for a, c in lit), [[round(a, 1), round(c, 1)] for a, c in lit])
 
 
-# the live VJ's rungs at the head of the ladder, and the step of the backdrop's last (share 0.5), the
+# the SMAA rung and the live VJ's rungs at the head of the ladder, and the step of the backdrop's last (share 0.5), the
 # python mirror's `ladder` rungs
-VJ_STEPS = 6
+VJ_STEPS = 7
 BACKDROP_STEPS = VJ_STEPS + 18
 
 
@@ -586,6 +625,7 @@ def one_cell(cell):
             the_tier(b, d, cell)
             if cell == 'webgpu':
                 the_probe(b, d, cell)
+                the_row_switches(b, d, cell)
             the_palette(b, cell)
             the_frame(b, cell)
             the_frame_ignores_the_live_vj(b, d, cell)

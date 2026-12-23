@@ -4,14 +4,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 # Void Garden: the feed and the live VJ
 
-What the scene reads (the features, the cues, the conductor) and the live VJ that is stepped after
-it: a layer of surprises over the pure scene, which `frame(seed, t)` and the stills never see. The
-theme's page is [web-voidgarden.md](web-voidgarden.md); this page owns the feed and the VJ, the rest
-of the theme is there.
+What the scene reads (the features, the cues, the conductor) and the live VJ stepped after it: a layer of
+surprises over the pure scene, which `frame(seed, t)` and the stills never see. The theme's page is
+[web-voidgarden.md](web-voidgarden.md); this page owns the feed and the VJ. Everything here is pure and node-tested.
 
 ## The feed, the cues and the director
-
-Everything the scene reads is pure and node-tested, and none of it touches the DOM.
 
 - **Features** (`features.js`) are ten numbers from the analysis frames: bass, mids, highs, loud,
   novelty, centroid, flatness and the left, right and width of the stereo image. Flatness is a map in
@@ -75,7 +72,7 @@ Still stops every moment, hit, warp and drift. Void Garden keeps no flash limit.
   the scene pass into `held[0]`; a shed drift keeps the half size, never the full one. The hit stage's
   strengths are the hits and the `inverse` and `blackout` moments; the flash warp is a `white` hit.
   Under a world's post hook the chain lays the plain composite over the hook's picture by the stage's `full`
-  (the strength of white, black, plug, strobe and blackout): such a hit is the last word, never tinted.
+  (the strength of white, black, plug and strobe; the fog of war is a picture of the scene and keeps the world's look): such a hit is the last word, never tinted.
   With a neutral `V` every strength is 0 and every stage's branch is skipped, as the datamosh's is.
 - **Held draws**: a draw with `holdOf(V)` true (`tsl/hits.js`) is skipped, no paint and no budget
   sample, and the guard in `scene-wire.js` draws at the latest after 4 skipped draws, or sooner when
@@ -124,15 +121,18 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
   the lens and the light, so a swap before it would be lost, its rare special spent unseen). A *section
   change* maybe brings a hit. A *groove* swaps one category at a time on a downbeat, the chance
   `swapBase + swapGain x density`, at least 4 to 8 bars apart (a break: 0.35 of it, after 8 bars). On a downbeat
-  after the next one is due, a *crazy moment* starts (any part but a break): a seeded wait of `momentGapS` (20 s)
+  after the next one is due, a *crazy moment* starts (any part but a break): a seeded wait of `momentGapS` (33 s)
   and an exponential extra of mean `momentMeanS` (12 s) over `0.5 + density`, counted from the END of the last
   moment and drawn from a stream of its own, so about one a minute at a normal density, spaced at random, fewer in
   a calm track and a few more in a loud dense one (the sim: 0.86 a minute over the fixture songs). When the last
   surprise was a moment, the next waits for a warp, hit, journey or drift to come between, at most `momentWaitS`
   (25 s), so two crazy moments in a row are the exception and never closer than `momentGapS` + `momentWaitS`.
-  Off a drop, a groove downbeat brings a world change (warp or journey) after a seeded `warpGapS` (45 s) plus an
-  exponential extra of mean `warpMeanS` (75 s) over `0.5 + density`, paid from the warps' own bucket (the sim:
-  37 warps and 30 journeys in 3 h, the base 28 and 7). **No frame holds at a world change**: on every downbeat the
+  A world change comes from the scene clock (`vj/scenes.js`), no token: a world stays 12 to 24 bars, its change STARTING by the 24th
+  (`SCENE.maxBars`, decided `retryBars` earlier, more at Calm; `SCENE.graceBars` = bars it may wait past the most while a drop is pending or a build, breakdown or drop runs: 0). It lands on
+  a drop's first downbeat or the first after a breakdown, from 12 bars (a pending drop gives it from the beat grid, its `section` event being 3.5 s
+  late), else on the 8-bar grid (`cadence.gridBars`) from bar 16. No bar counts while quiet, paused, muted, gapped or at Still; a new track
+  restarts it. Bars come from `beat % 4 === 0` events, the director's beat count when none came for 3 s. A breakdown ends a running moment, and so does a change owed on a drop's downbeat (the drop wins) or in the scene's last bar.
+  Transitions: warps (`streaks`, `portal`, `fold`, `flash`, `drift`, `dip` = a fade through black, not at a drop) and journeys, never a plain crossfade. A change is one memory pick among the warps and, when the two worlds have one, their journey (one item both ways; no `flip` at Calm, no `dissolve` at `vjfx` 0), so a journey takes its turn. **No frame holds at a world change**: on every downbeat the
   conductor chooses the world the next change goes to (the freshest of the next 4 for the part the music heads to, a
   build heading for its drop) and pushes `vj-prepare { kind, seed }`, which the scene hands to the layers (worlds
   `prepare`: built and compiled in a scratch scene while the world on show draws); a visit's pick stands until the music turns to a drop or leaves one. A journey
@@ -146,17 +146,16 @@ director's `jump(index, cover)` is its one hand on the world (see "The seams" fo
 - **The budget**: tokens cap 3, refill `0.5 + 2.5 x density` a minute (density = energy, flux and the hits'
   weight, smoothed over 6 s); a moment costs 1, a hit 0.5; a warp costs 1 from a bucket of its own (`warp`: cap 2,
   start 1.5, refill `0.1 + 0.5 x density` a minute), so a moment a minute never starves the world changes; two
-  moments are `momentGapS` (20 s, one constant, the floor of the wait) after the last one ended. One moment, one hit, one warp at a time (a `flash` warp is a `white` hit with the world change
+  moments are `momentGapS` (33 s, one constant, the floor of the wait) after the last one ended. One moment, one hit, one warp at a time (a `flash` warp is a `white` hit with the world change
   at its peak); no moment during a drift; a warp never overlaps a moment. A moment lasts 2 to 8 s (a rewind at
   most 4, whatever the tempo does) and clears on a downbeat step, a bar late at most, with a seed at its start
   (hits and warps have one too), a hit its `HIT_SPEC` length in beats at the tempo (a freeze at least 0.4 s, a plug
-  to the next downbeat), the `inverse` and `blackout` moments a bar (Calm: whole bars, x1.5 rounded; no `blackout`
-  in a world that hides the beacons, the tunnel), a drift 1 to 4 bars
+  to the next downbeat), the `inverse` and `blackout` moments a bar (Calm: whole bars, x1.5 rounded), a drift 1 to 4 bars
   resolving by `snap` (0.6) or `ease`. A drift's keyframe is the step it starts on; its world change follows
   0.1 s later. A drift used as a world change that snaps ends on a downbeat (the moments' window); one that
   eases ends at its length. `drift.k` is Calm's 0.5 alone: the rung sets the held size, never the strength.
 - **Picks**: the candidates of a category in a seeded order, kept by the level (Calm: no `JERKY`) and the budget
-  (`vjfx` 0: no `HEAVY` and no `streaks`, `portal` or `fold`, so a flash or a drift changes the world; `drift` 0:
+  (`vjfx` 0: no `HEAVY`, no `streaks`, `portal`, `fold` or `dissolve`, so a flash, a dip or a drift changes the world; `drift` 0:
   no drift); a rare special its roll allows is the pick, else the memory's. A world change takes, of the track's
   next 4 worlds, the one whose `kindsOf(seed)` (land, archetype, sky, flora, water) has the most kinds unseen in
   the hour; a new track, while its fade is out, the freshest of its first 4. `kindsOf` names what the world seed decides: the land, the archetype, the sky mood it starts in, the flora and the water; the palette is the track's pair and is left out. A forced word skips the budget's `afford`, so debugging can show a shed effect.
@@ -224,11 +223,11 @@ cost is under Costs below.
 | `tear` | bands of rows shift sideways (20 redraws a second) with a colour fringe on the shifted rows | 0.75 beat | none |
 | `freeze` | the freeze burst, below | 1 beat | none |
 | `inverse` (moment) | `negative` for a bar, eased in and out | 4 beats | x0.5 (k) |
-| `blackout` (moment) | a bar of darkness where only the brightest lights stay (peak channel over 0.72 keeps its light); back on the downbeat | 4 beats | x0.5 |
+| `blackout` (moment, the fog of war) | a bar of a dim, blurred, desaturated copy of the scene opened by the music's spots (web-voidgarden-atmospheres.md); back on the downbeat | 4 beats | x0.5 |
 
 `HIT_SPEC` holds the lengths in beats and the Calm gate (1 shown, 0 not); `hitEnvelope(kind, age, dur, level)` is the
 strength 0 to 1 (0 at the start and at `dur`, except the blackout, which holds; `V.hit.k` scales it). Still and
-reduced motion (`level` 0) draw nothing and hold nothing; Calm never shows the jerky ones (`strobe`, `tear`,
+reduced motion (`level` 0) draw nothing and hold nothing (no fog: the plain scene); Calm never shows the jerky ones (`strobe`, `tear`,
 `freeze`), and the soft kinds are halved once, by `k` (the conductor writes 0.5 there; the envelope does not halve).
 
 The freeze burst is a shake, never a hung GPU: `freezePattern(seed, beatS, out)` makes 3 to 6 holds over about
@@ -244,8 +243,9 @@ Costs: a draw plus readback at 640x400 on SwiftShader, median of 5 (machine load
 so only the order of size counts): Chromium webgl2 no hit 613 ms, tear 640, jolt 652; Chromium webgpu 640, 674, 582;
 Firefox (its timer is coarse and the draw async) 33, 31, 30 webgl2 and 40, 44, 45 webgpu. The differences sit inside
 the noise of the runs (single draws swing 440 to 1060 ms). The quiet-machine number is owed to the gate (G1). A tear
-adds three `h13` per pixel and every hit two `dFdx`; the blackout adds one texture read and, on its frames, a
-96x60 mask filled by the CPU from at most 160 beacons.
+adds three `h13` per pixel and every hit two `dFdx`; the blackout adds, inside its own `If`, one tap of its blurred copy
+and one of a 160x90 openings texture the CPU fills (the spots, rasterised); the blur is two quarter-size passes of their own that draw only while
+the fog shows (the fog of war's section: web-voidgarden-atmospheres.md). The slow-start option scales this cadence: web-voidgarden-slowstart.md.
 
 Checks: `scripts/web-checks/node/voidgarden-hits.mjs` (the pure half: envelopes, the pattern, the guard at 30, 60 and 144 a second,
 Calm and Still) and `scripts/web-checks/voidgarden_hits.py` (each kind read back from the canvas; the burst through the guard).
@@ -325,7 +325,7 @@ and `director` (bar phase) and `V.moment` / `V.warp`; scene-wire hands them in (
   lights and the beacon bases between 6 and 70 u away (`pickPivot`; with none, the point `SWING_PIVOT`, 24 u, ahead),
   looking at it; it stays 1.3 u over the land. The frame stage drains a slight share of the colour (`BULLET_DRAIN`
   0.4, eased in and out) while time is held.
-- **stutter**: `dt` 0; on each half bar (every second beat of the director's bar phase) the pose and the times jump
+- **stutter**: `dt` 0 (a step with no time shows no lightning: a flash held there kept the picture white); on each half bar (every second beat of the director's bar phase) the pose and the times jump
   back to the start of the last whole half bar (two beats, the one before the current half bar when it began).
 - **rewind**: the ring played backwards at 2 to 4 times (at most the ring's span over the moment's length, so it
   never meets the end), `t` running back and `dt` 0.

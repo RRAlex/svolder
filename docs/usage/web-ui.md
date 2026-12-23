@@ -1220,33 +1220,38 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
 - **Genre.** When the player gives the track's genre, it shows as a faint mist that drifts apart once
   a track, and the TUI's Now playing row names it after the title and artist.
 - **Lenses.** For a few bars at a time, then a rest, the picture is seen through one to three of thirty-four styles
-  (Ikeda, thermal, dither, glyphs, kaleidoscope, mirror, split, CRT, sort, slit-scan, posterize, toon,
-  halftone, fisheye, shatter, trails, liquid, melt, rain, tear, voronoi, neon, infrared, tunnel, echo, mosaic,
-  ripple, emboss, duotone, swirl, colour split, datamosh, VHS, prism) cut to one of fourteen shapes (a ring or a
-  sphere round the sphere, a circle, triangle, hexagon, band, blob, the side strips, the whole frame, a spiral, a
-  star, a diagonal, concentric rings or a letterbox). A full-frame lens lasts one bar. A
+  (Ikeda, thermal, dither, type, kaleidoscope, mirror, split, CRT, sort, slit-scan, posterize, toon,
+  halftone, fisheye, shatter, trails, liquid, melt, ascii, tear, voronoi, neon, infrared, tunnel, echo, mosaic,
+  ripple, emboss, duotone, swirl, colour split, datamosh, VHS, prism) cut to one of nineteen shapes (a ring or a
+  sphere round the sphere, a circle, triangle, hexagon, band, the side strips, the whole frame, a spiral, a
+  diagonal, concentric rings or a letterbox, and the soft forms below). A full-frame lens lasts one bar. A
   noisy, dense track calls up Ikeda often and a drop may make it the harsh black-and-white kind, half
-  see-through; a quiet track gets the soft styles. None on Calm, when muted or paused. The text lens (*glyphs*)
-  draws letters in three sizes, big where the picture is bright and small in the shadows, from code symbols and, in
-  the live view, the track's title and artist: text over the picture or a cut-out that shows the scene only inside
-  the letters; a snare slips blocks of rows sideways, a drop sweeps wide lines of text across. Colour split pulls
+  see-through; a quiet track gets the soft styles. None on Calm, when muted or paused. The two text lenses take turns and
+  never come twice running in a track: *type* sets the track's title and then its artist as large words over the dimmed
+  picture, a snare cuts to the next group of words and a drop turns the layout (it takes the whole frame, and is never
+  the accent lens); *ascii* draws the picture as a grid of small characters, heavier where it is brighter. Colour split pulls
   red, green and blue apart, datamosh holds blocks still on kicks while the rest smears, VHS wobbles and rolls
   a band, and prism makes three to six copies with rainbow edges. At most every two minutes the album cover may
-  show inside the moving lens instead of the scene, as a duotone, a halftone or tiles that shuffle on the beat
-  (it is skipped for a track with no cover).
+  show inside the moving lens instead of the scene, as a duotone, a halftone, tiles that shuffle on the beat or a
+  turning kaleidoscope, or tint the whole picture with its colours, or lie reflected in the ground and the tunnel walls
+  (it is skipped for a track with no cover). The soft lens forms are one outline that morphs from one form to
+  the next on the beat, over one to two bars, and never the same form twice running, nor on two lenses at once: the flower
+  (three to twelve petals), a blob, an ink blot that grows on the kick, a two-tipped leaf that wobbles with the bass, cracked-glass
+  shards, drifting smoke and an N-armed star. The kaleidoscope folds one to six axes, chosen at each new section and eased
+  over a beat, and it and the mirror are picked mostly where the scene has terrain or a complex background, rarely on the
+  flat colour blends of the sky and space.
 - **Atmospheres.** About two visits in three carry one, and one can roll in at a section change: a *storm* (low
   clouds, rain, lightning on loud hits), *snow* in thick pale fog, *ash* with drifting embers, a *neon rain* night
   (dark violet sky, wet ground, coloured lights smeared down the screen), *noir* (black and white keeping the
   palette's accent colour, with grain), *blacklight* (deep violet with glowing edges) and a *sandstorm* (warm
   orange, dust blown sideways, heat shimmer, short sight). Each world takes the ones that fit it, and the ground
   with none is about an eighth of the time. Calm slows the weather and Still holds it in the air.
-- **The centre.** About half the sections keep the sphere's forms; the others show one of four pieces: a ring of 64
-  spectrum bars to fly into, the live waveform as a ribbon in the air with its history trailing away, a glass
+- **The centre.** About half the sections keep the sphere's forms; the others show one of three pieces: the live waveform as a ribbon in the air with its history trailing away, a glass
   monolith with the spectrum rising inside it (sometimes a row of three to fly through) and, on worlds with land, the
   land itself rising and falling in rings by frequency band. The swap happens behind a flash on a downbeat.
 - **The worlds, filled.** Sky, space, underwater, tunnel, grid and data change their surface along the flight, with
   a short blend, and place set pieces and life of their own that react to the music. Tunnel: rings, hex, veins,
-  data, carved stone, metal vents, geode, cables, an LED spectrum wall, ice, a glass tube and a liquid tube;
+  data, carved stone, metal vents, geode, an LED spectrum wall, ice, a glass tube and a liquid tube;
   chambers, side branches, catwalks, fans and lamp gates; steam, sparks and racing lights; going in flies into a
   mouth in a hillside. Grid: hex, polar and scanline lattices; a folding canyon, a room of planes, wire pyramids,
   arches and mountains. Data: land shaded in text, a hex dump, circuit traces; a terminal room, floating windows,
@@ -1305,7 +1310,8 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
 - **The menu.** *Device controls…* opens the device's full controls (and the computer's, with the
   `Device | This computer` switch). *Motion* is Full, Calm or Still (a system that asks for reduced
   motion starts on Calm). *Audio panel* is Panel, Spread or Off. *Pin features panel* keeps the
-  panel from fading. *Detail* is Auto, High or Low. *Renderer* is Auto, WebGPU or WebGL2. Each is kept
+  panel from fading. *Detail* is Auto, High or Low. *Renderer* is Auto, WebGPU or WebGL2. *Slow start*,
+  under Motion, is off by default; on, it gives a calmer first 20 minutes of music. Each is kept
   in the browser, and where the browser keeps nothing it stands until the page is closed.
 - **Smooth 30 or 60.** The scene aims at a smooth 60 frames a second on a desktop and at an even
   30 on a phone or on a screen that cannot show 60, and gives up picture to hold it: first the far
@@ -1335,18 +1341,18 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   also turns the named layers or parts off, to find on a phone what costs the most. A word that is
   not a name is listed as unknown. More words keep one thing on for looking: `scope-ring` (also
   `scope-above`, `scope-stereo`, `scope-under`, `scope-sides`) the scope's place; `lens:<style>`,
-  `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda;
+  `shape:<shape>` (the names above) and `pure:1` a lens and its shape, `pure:1` the harsh Ikeda, `formmorph:1` the soft forms morphing on the frame's time (for a still); `bands:<form>` (`thin`, `pair`, `sweep`, `beat`, with `-turn` after it for one that turns from a column into a bar) the barcode accent's side bands held on;
   `shot:<name>` (`shot:plain` for none; `shot:race`, `shot:slalom`) and `cut:1` the camera; `river:<pattern>`; `obj:<name>` an
   object, drawn nearer than usual; `land:<type>` (`plain`, `dunes`, `terraces`, `canyon`, `ice`,
   `islands`, `wire`, `contour`, `blocks`, `glyph`, `crater`, `crystal`, `coral`, `lava`, `salt`, `city`,
-  `voxel`, `ribbon`), `ground:<form>` (`follow`, `offset`, `away`, `plains`, `open`, `lake`) and `morph:1`
-  the land; `light:sky`, `light:sun`,
+  `voxel`, `ribbon`), `ground:<form>` (`follow`, `offset`, `away`, `plains`, `open`, `lake`), `morph:1` and
+  `ripple:<seconds>` (the kick's light band held that long after a kick, 0 to 3, so a still shows it) the land; `light:sky`, `light:sun`,
   `light:fog`, `light:palette` or `light:off` the light rig; `light:laser`, `light:blackout`, `light:chase` and
   `light:sweep` the newer cues. The words added with the live VJ: `vj:off` (the VJ rests), `part:<part>` (`build`,
   `drop`, `groove`, `break`, `newtrack`), `moment:<name>` (`bullet`, `stutter`, `rewind`, `planet`, `shatter`,
   `screens`, `inverse`, `blackout`, `wire`, `drift`, `rise`), `hit:<name>` (`white`, `black`, `plug`, `negative`,
   `strobe`, `tear`, `freeze`, `blinders`, `strobe-run`, `ring-burst`, `sweep`, `camflash`, `crash`, `roll`),
-  `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`), `journey:<kind>` (`climb`,
+  `warp:<name>` (`streaks`, `portal`, `fold`, `flash`, `drift`, `dip`), `journey:<kind>` (`climb`,
   `climb-further`, `dive`, `approach`, `dissolve`, `flip`, `glyph-rise`), `world:<kind>` (`ground`, `sky`, `space`,
   `underwater`, `tunnel`, `grid`, `mirror`, `data`), `title` (the track's name in the world, once) and `memory:off`
   (nothing remembered or saved). A forced moment, hit, warp or journey fires on the next downbeat and again two
@@ -1358,11 +1364,11 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   `midnight`, `kelp`, `red`), `tunnel:<style>` (`rings`, `hex`, `veins`, `data`), `data:<style>` (`rain`, `ledger`,
   `static`), `lenses:<1 to 3>`,
   `atmo:<name>` (`storm`, `snow`, `ash`, `neonrain`, `noir`, `blacklight`, `sandstorm`) or `atmo:none` (an
-  atmosphere over every world, or none), `centre:<name>` (`sphere`, `bars`, `ribbon`, `monolith`, `landbars`),
+  atmosphere over every world, or none), `centre:<name>` (`sphere`, `ribbon`, `monolith`, `landbars`),
   `veil:<name>` (`grain`, `leaks`, `scanlines`, `dirt`, `corners`) or `veil:none`, `cover-lens:<effect>`
-  (`duotone`, `halftone`, `tiles`: the album cover in the lens), the lenses `lens:colorsplit`, `lens:datamosh`,
+  (`duotone`, `halftone`, `tiles`, `tint`, `kaleido`, `reflect`: the album cover in the lens, over the picture or in the ground), the lenses `lens:colorsplit`, `lens:datamosh`,
   `lens:vhs` and `lens:prism`, and the fill of the other worlds: `<world>:<surface>` keeps one surface on
-  (`tunnel:` `rings`, `hex`, `veins`, `data`, `carved`, `vents`, `geode`, `cables`, `led`, `ice`, `glass`, `liquid`;
+  (`tunnel:` `rings`, `hex`, `veins`, `data`, `carved`, `vents`, `geode`, `led`, `ice`, `glass`, `liquid`;
   `grid:` also `hex`, `polar`, `scanline`; `data:` also `ascii`, `hexdump`, `circuits`; `sky:` `cloudsea`,
   `cloudcanyon`, `nightsea`, `lowsun`; `space:` `veil`, `ember`, `glacier`,
   `viridian`; `underwater:` also `sand`, `rock`,

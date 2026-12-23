@@ -32,7 +32,7 @@
 import { BeatClock } from '../../core/viz-model.js';
 import { hashStr } from './rng.js';
 import { placementOf } from './scope.js';
-import { WORLD_SET, worldOf } from './worlds/index.js';
+import { worldOf } from './worlds/index.js';
 
 /** The section's loudness thresholds: a candidate is entered past `ENTER` and left past `LEAVE`
  * (the gap is the hysteresis). */
@@ -58,10 +58,6 @@ const PEAK_GAP_S = 0.4;
 export const peakGapOf = (bpm) => Math.min(PEAK_GAP_S, (0.8 * 60) / Math.max(bpm, 1));
 const MORPH_GAP_S = 3.5;
 const MORPH_FLUX = 0.55;
-
-/** How many worlds `explore('scene')` walks through before the track's own comes round again (a set of
- * worlds, `worldOf`'s). */
-export const WORLDS = WORLD_SET;
 
 /** The track change's fade out and back in, per second. */
 const FADE_OUT = 2.2;
@@ -322,8 +318,8 @@ export function createDirector() {
     worldSeed,
     worldAt,
     /**
-     * The world `index` of the track's set (taken modulo `WORLDS`, as the page's `scene` key walks
-     * them). `cover` 'fade' goes through the track change's fade (the seed is taken at black); 'warp'
+     * The world `index` (0, 1, 2... without end) of the track's set, as the page's `scene` key walks
+     * them. `cover` 'fade' goes through the track change's fade (the seed is taken at black); 'warp'
      * and 'drift' take it at once, without a fade: the seed changes now and the next step carries the
      * `reseed` event (`jump: true`; the section and the fade stay as they are). Not during a fade. `kind`
      * overrides the world kind shown (the debug word's journey).
@@ -331,7 +327,7 @@ export function createDirector() {
     jump(index, cover = 'fade', events = null, kind = null) {
       // a warp or a drift in a track change's fade would drop its seed: the fade owns the change
       if (cover !== 'fade' && state.fadeDir !== 0) return;
-      world = ((index % WORLDS) + WORLDS) % WORLDS;
+      world = index;
       state.world = world;
       const at = worldAt(world);
       const seed = at.seed;
@@ -351,8 +347,7 @@ export function createDirector() {
     },
     /**
      * An explore key of the page: `seed` a new set of worlds for the track (reseeded through the
-     * fade), `scene` the next world of the set (the track's own comes round again after
-     * `WORLDS`), `effect` one of the scene's effects at the next step. The seeds are a hash of the
+     * fade), `scene` the next world of the set (the set has no end), `effect` one of the scene's effects at the next step. The seeds are a hash of the
      * track's seed, the set and the world: no randomness, so a seed's frame is the same whichever
      * key led to it. `flash` says whether a flash may be drawn (the Motion level is Full).
      */
@@ -367,7 +362,7 @@ export function createDirector() {
         salt++;
         world = 0;
       } else {
-        world = (world + 1) % WORLDS;
+        world++;
       }
       state.world = world;
       const at = worldAt(world);

@@ -70,6 +70,20 @@ DRIVER = '__core.theme.driver'
 DEVICE = 'Gungnir 2'
 
 
+# the step count that has given up `WHAT` (and `VALUE` of it, when one is asked for), read from the budget's own ladder
+# at the page's base scale (the rungs before the backdrop's do not depend on it): `driver.hold(n)` holds n steps spent
+RUNG = """(async () => { const { ladderOf } = await import(new URL('assets/themes/voidgarden/budget.js', document.baseURI).href);
+  const at = ladderOf(1).findIndex((s) => s.what === WHAT && (VALUE === null || s.value === VALUE)); return at < 0 ? -1 : at + 1; })()"""
+
+
+def rung(b, what, value=None):
+    """The ladder step (steps spent) at which the budget has given up `what`, by the rung's name, not its index."""
+    got = b.page(RUNG.replace('WHAT', json.dumps(what)).replace('VALUE', json.dumps(value)))
+    if not isinstance(got, int) or got < 1:
+        raise RuntimeError(f'the budget ladder has no rung {what} {value}')
+    return got
+
+
 def check(name, cond, detail=''):
     global passed
     if cond:

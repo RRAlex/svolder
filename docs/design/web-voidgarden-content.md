@@ -18,7 +18,8 @@ adds to its own heading and the seams below are what the lanes build on.
 - **Group modules.** The drawing of the new kinds is split into `layers/objects/{space,fire,flyers,art,film,
   lightshow}.js`, each `{ kinds, build(ctx), update(frame, out) }` made once for a mount by `createSpace()`
   and its siblings. `build` may return a three object for the layer's group; `update` runs after the plan's step
-  and writes into the plan's tables through `plan.draw` (`put.light / puff / body / glyph`, `moment(kind)`,
+  (the light show has `step(frame, out)` there instead and `late(frame, out)` after every layer's update, which reads this
+  frame's air; its `update` runs both, for callers with no layer order) and writes into the plan's tables through `plan.draw` (`put.light / puff / body / glyph`, `moment(kind)`,
   `vis(kind)`, `react`, `t`, `cam`, `qs`, `help`). A module's `TRAITS` give the plan a kind's life, size factor,
   sky depth and whether it moves across the world. A kind is picked by the music only once it is in the
   module's `READY` list; a stub draws nothing and is never started on its own, but `obj:<name>` still forces it.
@@ -57,7 +58,7 @@ style, in a loop over the slots) draws the lens until it is ready; with a moment
 effect in force the full composite draws, as ever, and the lean composite draws the moment no lens is. Only on
 WebGPU: on WebGL2 a lens keeps the full composite and nothing is built (measured on SwiftShader, settled: -36 to -79 % frames against lean rest).
 `layers/lens.js` is the
-pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, 1-bit dither, glyphs,
+pure half and `tsl/lens.js` the shader. The first fifteen styles are the Ikeda, thermal, 1-bit dither, type,
 kaleidoscope, mirror, chromatic split, CRT, pixel sort, slit-scan, posterize, toon outlines, halftone,
 fisheye and shattered glass (the next fifteen below, then four looks, colour split, datamosh, VHS and prism, in
 web-voidgarden-effects.md); the first nine shapes are the ring (the main Ikeda form, round the sphere, which
@@ -77,18 +78,51 @@ on a drop of a noisy track; the pure black and white and the side strips never p
 amount (the first look run: only the harsh barcodes were too much), while the tinted Ikeda keeps 0.88. The toon
 style stays about half as long as the others (busy for long), per song and seed like the rest. The old barcode accent is the same field in the side strips, drawn on its own after the lens so both
 play together (it keeps its strength, its accent family and its place in the grit step), and the budget sheds a lens with the grit
-step. Void Garden has no flash limit, so nothing gates a lens. `?vg-debug=lens:<style>,
+step. The side bands (layers/bands.js, tsl/bands.js) are the field's rectangles at the picture's sides, for the barcode accent and the
+`strips` lens shape alike: four forms (a thin band, a split pair, a sweep that travels across, a beat column that steps to a new
+place and height on each beat event, none without one), a side, a height and a width drawn per appearance from its seed, and a
+morph over the band's life (wider and lower, or narrower and taller, a share of them turning from a column into a bar), widened by
+the hats' sparkle. The rectangles are shader uniforms (two for the accent, two a lens slot); `?vg-debug=bands:thin|pair|sweep|beat`
+holds the barcode on in a form (`-turn` after the form: one that turns from a column into a bar), its life looping over the accent's own 0.6 s. Void Garden has no flash limit, so nothing gates a lens. `?vg-debug=lens:<style>,
 shape:<shape>` keeps one on (`pure:1` makes the Ikeda the drop's pure black and white), for stills and look runs.
+
+### The two text styles (type, ascii)
+
+They replace the falling code (`glyphs`, `rain`) in place, so every style number stands; the words are `lens:type` and `lens:ascii`.
+They take turns: a draw that lands on the text style drawn last in a track takes the other one (`lastText` in `pickLens`,
+`pickExtraLens` and the director's plan; every style keeps its weight, so no other pick of the track moves). The type takes only
+the full frame, the one shape that holds its block (a band, a letterbox's bars and the others cut it to fragments); a use's seed
+turns its layout and scales its lines by up to 12 % either way. The letters are read as a cubic B-spline of the atlas (four taps).
+
+- **Type** (`layers/glyph-lens.js` the feed, `tsl/lens-type.js` the shader): the track's title, then its artist, as words in groups of one to
+  three (a group never mixes the two), set large on up to three lines of the marks atlas with soft edges (never under a pixel and a half),
+  in the palette's roles (the first line lit `colA`, the second `colAccent`, the third `colB`, a thin `colB` rule above) over the dimmed
+  picture. Four layouts (low left, centred, high right, stepped) turn over on a drop. The words change only on beat events: a snare cuts to
+  the next group (rows of the type slip sideways and settle), and so does every second bar start with no snare in between; a kick pops
+  the size. A still, Still motion and a frame with no VJ draw the fixed fixture title (`Midnight Run` / `The Fixtures`, layout 0), which
+  nothing moves; no live title ever enters `frame(seed, t)`. A live frame with no track draws no letters.
+- **ASCII** (`tsl/lens-ascii.js`): the picture as a grid of small atlas characters, heavier where it is brighter, from one of three ramps and
+  at a cell size of the use's seed; the grid drifts, the brightness breathes and shimmers, a kick lifts it. A cell's colour is the
+  picture's own mixed with `colA` and `colAccent` over a dark ground of the picture and `colBase`. Its ramps are ordered by a table of the
+  glyphs' ink (`INK`), pinned by the node harness.
 
 ### Styles, shapes and motion
 
 - **Fifteen more styles** (30 in all before the four looks, in `STYLES` after the shatter, so the old numbers stand): feedback trails (the
   last picture dragged toward the lens's centre), liquid warp, pixel melt (blocks dripping down their columns),
-  rain (columns of marks falling over a dimmed picture), scanline tear, voronoi glass, neon edge, infrared,
+  ascii (the scene as a grid of atlas characters), scanline tear, voronoi glass, neon edge, infrared,
   tunnel zoom, echo copies, mosaic, ripple, emboss, duotone and swirl. All sit in the composite's one slot loop; a
   style is a branch on a uniform, and every branch is in the composite's graph whether picked or not.
-- **Five more shapes** (14): a spiral (1 to 6 arms, wound and spinning either way, with its own twist, arm width and spin speed, all from the use's seed: `spiralOf`), a five-point star, diagonal bars, concentric rings and a letterbox (the
+- **Five more shapes** (14): a spiral (below), a five-point star, diagonal bars, concentric rings and a letterbox (the
   bars of the top and the bottom edge, the thin sizes of the side strips). `shapeSdf` and the shader write each twice.
+- **The spiral bends as it turns.** An arm at the distance `len` points where the centre pointed a moment before,
+  the longer ago the farther out: `angle(len, ph) = turn(ph - lag len / pitch)`, `turn` a sum of two sines
+  (`shapeSdf`, the shader twin). The centre speeds up, slows and reverses (every 5 to 7 s), and each reversal
+  travels out along the arms: an S, then the other winding, so a use of 8 bars or more shows one. The use's seed
+  (`spiralOf`) gives 1 to 6 arms, the first direction, an arm width, how closely the arms wind (at most 1.3
+  arm periods a pitch) and the turn's speed. The distance is taken over the gradient of the arm's phase and
+  its width, so an arm keeps its width and a clean edge while it bends, tapering into a solid hub at the
+  centre. The lens's own steady rotation is off for this shape.
 - **Up to three at once.** `lensCount` (pure) gives a section's most: a calm section (intro, break) one, a build one
   or two, a drop two or three (three for a dense loud track), drawn from the seed at the section's entry; slot 1 is
   the director's lens, slots 2 and 3 (`lens.slots`, two records written in place) start and stop on bars of their
@@ -117,18 +151,17 @@ never returns it (it is no `STYLES` entry), so `frame(seed, t)` and the stills n
 - **The offer.** The conductor pushes `vj-cover-lens { effect, bars }` on a downbeat when `input.cover` is true, at Full
   (never Calm, Still or reduced motion), outside a build with no moment, warp, journey or drift on, at most once
   every 120 s (`COVER_GAP_S`), by a seeded chance that rises with the music's density; the effect is the freshest of
-  duotone, halftone and tiles through the VJ's memory, held 2 to 4 bars. It draws from a stream of its own, so no
-  other pick moves.
+  the six effects through the VJ's memory (duotone, halftone, tiles, tint, kaleido, reflect: [web-voidgarden-cover.md](web-voidgarden-cover.md)),
+  held 2 to 4 bars (4 to 8 for tint and reflect). It draws from a stream of its own, so no other pick moves.
 - **The pass** (layers/cover-lens.js, tsl/cover-lens.js). `createCoverLens` (pure) takes the offer and waits up to 8 bars
-  for slot 1's lens (`ctx.lensState`) to give a shape (`lensUsable`: on, mostly faded in, not full, strips or
-  letterbox), then follows that lens's place, size and turn, counts its bars on beat events, and ends with the lens.
+  for slot 1's lens (`ctx.lensState`) to give a shape (`lensUsable`: on, mostly faded in, not full, strips or letterbox), then follows that lens's place, size and turn, counts its bars on beat events, and ends with the lens.
   A quad drawn over the post chain's finished picture (the layer wraps `ctx.render`), alpha by the shape's mask
-  (circle, hexagon, ring, triangle, star, blob, band as `shapeSdf` writes them; the other shapes take a circle). It exists
+  (circle, hexagon, ring, triangle, band as `shapeSdf` writes them, the seven forms by the lens's own outline; spiral, diagonal and concentric take a circle). It exists
   from the offer until the cover has faded out, so nothing of it is in the composite. Duotone maps the cover's light
   onto the palette's pair, halftone draws a turned grid of dots in the cover's colours sized by its light, tiles cut the
   cover in 5x5 squares that trade places along rows and columns on every beat. Screen y is down: the maths works in
   heights with y up, the cover is sampled upright.
-- **Forcing.** `?vg-debug=cover-lens:<duotone|halftone|tiles>` keeps it on (its own drifting circle when slot 1 has no
+- **Forcing.** `?vg-debug=cover-lens:<duotone|halftone|tiles|tint|kaleido|reflect>` keeps it on (its own drifting circle when slot 1 has no
   lens), on live frames only.
 
 ## Objects
@@ -226,6 +259,31 @@ worst three of every kind with the cue fan reach 669, held to 0.9 of the table).
   spots' lift, the wall's hold and ease, the laser cue and its seed, Calm and Still, the budget, no allocation in
   any helper, each escape shown red).
 
+### Land objects: crystals, chimneys and beams (0.46.0)
+
+- **Crystals** (`layers/beacons.js` pillars, shading in `tsl/crystal.js`). A pillar cluster takes one of three forms from its
+  seed, weights .45 / .30 / .25: a cluster of 3 to 7 crystals, one tall spire, or 5 to 9 floating shards (the shards only where
+  the sky is open: ground, mirror and sky worlds; elsewhere the other two share their weight). `crystalShade(ctx, opts)` shades
+  a facet: the view ray bent through the glass (a different index per colour channel) reads the sky and fog, a fresnel sky
+  reflection and the sun's glint sit on top, and a hash of the facet's normal decides which facets glint. A crystal grows as the
+  camera closes in, inside the view (`growthOf`: nothing past 110 units, whole inside 40), so it needs no clock; only its size
+  grows, its lamp and its beam stand from the far fog on. The facets glint only on hat events (`glintStep`: nothing in silence,
+  pause or mute, none at Still, half in Calm), the body swells on the kick as before. With the budget's `wfx` the body wears
+  the glass variant (both variants are kept; the one not worn is compiled ahead once, so a flip swaps materials only): the frame copy (drawn after the opaque scene) read at a screen offset bent by the facet's view-space normal
+  (`crystalBend`, `opts.seen`); without it the refraction reads the sky's colour along the bent ray. The fine bands fade where a
+  pixel cannot resolve them (`crystalDetail`), and `opts.axis` lets a crystal that is not upright run them along its own axis.
+- **Chimneys** are the masts (kind 1): a shaft of one of three silhouettes (slim, stacked, twisted) with four lamps at uneven
+  heights (`chimneyLamps`: gaps of 1 + .5 cos, never even). The lamps light from the bottom up as the bass rises and go out from
+  the top down as it falls (`climbLevel`), on the shaft and as sprites; a plume over the top stands as high as the bass. Every
+  other hit's sparks leave the top of the nearest chimney in the view cone and within 100 units (`chimneyTopOf`), else the hero's. The towers' four lamps
+  use the same uneven heights.
+- **Beams in haze.** A beacon beam is a bell of light plus a soft halo whose width opens along the beam and grows with the
+  air's thickness (`hazeOf`: the sky's fog density and mist and the composite haze's density times its level, never the frame's
+  `u.haze` status cue), at least 1.5 pixels wide, with dust drifting through it; the lightshow's lasers and
+  searchlights open their sprite chains into a cone the same way. The rig's laser cue keeps its timing (`PLAY.laser`, `FAN`).
+- Words: `crystalform:<cluster|spire|shards>` and `chimney:<slim|stacked|twisted>` (each keeps its kind of beacon on).
+  `node/voidgarden-beacons.mjs` and `voidgarden_beacons.py` prove the forms, the glints, the lamps and the halo.
+
 ### Film moods
 
 `layers/objects/film.js` draws the film group; the bike and the tower are kinds of the plan that this module draws
@@ -315,3 +373,25 @@ halved and the meteors thinned.
   fireworks not under water, by `candidatesOf` and by the conductor's object swap (`kindFitsWorld`). Proof:
   `node/voidgarden-world-kinds.mjs`.
 - Numbers and phases are proved by `node/voidgarden-space.mjs`; the browser check voidgarden_space draws every phase on both tiers.
+
+## Rock spires
+- **One instanced mesh, three forms** (`layers/flora.js`): a spire's grid is 10 rings of 8 corners (`spireShape`), and
+  the vertex shader turns each corner into a needle (a stepped, kinked horn: a ledge and a kink per ring), a leaning
+  slab (wide and thin, leaning out of its plane) or a broken column (an even stub); slabs and columns end in a
+  slanted planar cut (rings 8 and 9), a little jagged. Each corner rolls its own crag. The form and the cover are one instance value, `look = form * 4 + cover`
+  (the buffer's `snow` slot), so there is no pipeline per form.
+- **Rock in the fragment shader**: the stone's two tones by the spire's tint, strata (bands that wander with height),
+  cracks (vertical joints along the face plus bedding cracks on the strata's crests, a pixel wide, gone past 140
+  units), moss (the world's foliage colour) or frost (the ground's snow albedo) on the faces turned up (a capped
+  dusting on the steep ones), on a smooth normal bumped by the rock's grain, and haze pooling at the foot.
+- **Which world gets which** (`flora-kinds.js` `SPIRE_ARCH`, `spireOf`): needles on canyon, gorge, spire forest,
+  fjord and needle range; slabs on mesas, tablelands, badlands and highland woods; columns on the wet and coastal
+  worlds (valley, delta, archipelago, coast, twin rivers, lake district, sea cliffs). Frost on fjord, needle range
+  and ice shelves; bare rock on canyon, mesas, tablelands, badlands, dunes, lava, salt and craters; moss elsewhere,
+  and a seed's low snow line (under 14) frosts a mossy world. A column site grows a cluster of three to five pieces
+  of their own size, turn and tint (the cap `SPIRE_MAX` of 676 holds).
+- **Crystal grove** (tree kind 5, `flora:crystal`): shaded by 4.3's `tsl/crystal.js` `crystalShade`, the plain variant (the sky
+  along the bent ray, no frame copy, so an opaque mesh), tinted by a mix of the palette's two lights per tree. Glints only
+  on hat events (`glintStep`, none in silence, pause or mute, none at Still or in reduced motion).
+- Words: `spire:needles|slabs|columns` force a form and `spire:bare|moss|frost` a cover, both at once if asked.
+  Proof: `node/voidgarden-flora.mjs`, and voidgarden_flora draws each word on both tiers.

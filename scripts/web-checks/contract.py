@@ -44,8 +44,8 @@ FLEET = [('fake-amp', 'Amp', '1112131415161718'), ('fake-five', 'Five', '2122232
          ('fake-mono', 'Mono', '3132333435363738'), ('lokimax', 'Loki Max', '4142434445464748')]
 # the members of `core`, which every theme may rely on and none may find missing
 CORE = ['actions', 'analysis', 'analysisWave', 'ask', 'climb', 'clock', 'computer', 'curve', 'drag', 'driver', 'eq', 'frame',
-        'freeze', 'hold', 'keys', 'levels', 'lifecycle', 'modal', 'model', 'mounted', 'plot', 'popups', 'prefs', 'registry', 'repeat', 'router',
-        'scheme', 'stream', 'theme', 'title', 'toneNote', 'words']
+        'freeze', 'hold', 'keys', 'levels', 'lifecycle', 'modal', 'model', 'mounted', 'plot', 'popups', 'prefs', 'registry', 'remount', 'repeat',
+        'router', 'scheme', 'stream', 'theme', 'title', 'toneNote', 'words']
 # the members of the parts of `core` a theme builds on, pinned like the core's own: the drag's
 # helpers and the hand's makers, the computer's side, the actions and the computer's actions
 CORE_DRAG = ['AXIS_HOLD_PX', 'BAND_PARAM', 'LABEL_GAP_PX', 'POINT_KEYS', 'POINT_TYPES', 'Q_HALVES_PX',

@@ -10,7 +10,7 @@ schedule and the placer are in [web-voidgarden-fill.md](web-voidgarden-fill.md);
 
 ## tunnel
 
-The tunnel wears twelve surfaces, stands five set pieces along the flight and runs four lives (`worlds/fill/tunnel.js`; the
+The tunnel wears eleven surfaces, stands five set pieces along the flight and runs five lives (`worlds/fill/tunnel.js`; the
 surfaces' shaders and the vertex wobble are in `tsl/tunnel.js`, the wiring in `worlds/tunnel.js`). The visit starts on the
 schedule's first run and the kit changes the surface along the flight; `tunnel:<surface>` forces one, `piece:<name>` places one
 kind, `fill:off` returns the four plain styles (picked from the seed and the palette).
@@ -18,8 +18,7 @@ kind, `fill:off` returns the four plain styles (picked from the seed and the pal
 - **Surfaces** (`SURFACE_ORDER`): `rings`, `hex`, `veins`, `data` (the four plain styles, the same functions the style hooks use: the kit's blend
   of one surface is the plain picture to the pixel), `carved` (courses of blocks in bond, chiselled edges, runes inlaid in some that
   glow with the beat), `vents` (8 by 6 metal panels, bevels and rivets, every other panel a vent whose slats show a glow behind),
-  `geode` (voronoi facets, each a colour from the palette and the third, bright edges, glints), `cables` (pipes shaded like
-  cylinders with clamp bands, some cables carrying packets of light), `led` (an LED wall showing the spectrum: a column a 1.3 units
+  `geode` (voronoi facets, each a colour from the palette and the third, bright edges, glints), `led` (an LED wall showing the spectrum: a column a 1.3 units
   along the tube is one band, bars rise from the floor up both walls, a peak dot; the 64 spectrum bins plus the bass, mid and
   high), `ice` (frost, cracks holding a faint glow, glints), `glass` (the sky above the horizon and the land below it seen from
   inside through struts that ring the tube every 12 units), `liquid` (caustics; the walls also wobble with the bass in the vertex
@@ -35,11 +34,19 @@ kind, `fill:off` returns the four plain styles (picked from the seed and the pal
   swells it and throws six sparks from the nozzle nearest 70 units ahead; none while paused or muted), `gates` (an `extras` life, built when the effects come on; a beat sends a front down
   the flight at 460 units a second from the camera, each gate it passes flares and fades over a second; the front is a uniform of
   the gates' material, keeps running after the window and parks, and a beat is taken once the last run is past the window), `fans` (an `extras` life too; the
-  blades' angle is a uniform of the fan's material that the life advances with the level and the bass, so Still holds the fan). Pools are sized at build; a step allocates nothing. The tube's centre is on the terrain seam (`seam.axis`) for
-  the lives.
+  blades' angle is a uniform of the fan's material that the life advances with the level and the bass, so Still holds the fan), `streaks` (24 soft tapered additive comets of the accent
+  colour: each beat event launches three, which `worlds/tunnel-shape.js` runs at the camera at the flight's speed times one plus the loudness; the life only draws them, and a pause, a mute or Still ends them). Pools are sized at build; a step allocates nothing. The tube's centre and its section form
+  are on the terrain seam (`seam.axis`, `seam.shape`) for the lives: `onWall` puts a racer, a puff or a streak on the wall of the
+  section as it is (the ellipse scaled at the angle), inset 1 to 1.2 units. The `around` set pieces follow the section: their vertex stage scales each local point about the axis by the
+  reach at its angle (`reachOf`, the wall's own function; the `section` life writes the form weights), so a gate's lamps sit within
+  3.2 units inside every form's edge and never past it by more than 0.6. The wall's own shader (`tsl/tunnel.js`) adds the kick rings to
+  every surface and leans the lamps' colour to the accent with the highs. The `openings` life draws the windows (the glass surface's
+  view, `outsideOf`) and the side bore (a ray cast against a cylinder, so it has depth) as patches of their own: three instanced meshes
+  of one, each with its own material, written on the wall by `seam.wallAt` and empty (`count` 0) while shut, so the wall pays nothing
+  for them; see `web-voidgarden-flight.md`.
 - **Proofs**: `node/voidgarden-fill-tunnel.mjs` (the registered names and words, every surface and piece built with the real three.js
   and TSL, the lives' pools and clock, the real record: made ahead, a take builds nothing, a dropped prepare frees only its own,
-  a jump into and out of the tunnel) and `voidgarden_fill_tunnel.py` (neutrality of the four styles, every surface and piece differs
+  a jump into and out of the tunnel; the life on the wall of every section form; the streaks on beat events; the fork on its plan's cells; the openings' patches on the wall and empty while shut) and `voidgarden_fill_tunnel.py` (neutrality of the four styles with `tubeform:round,tubefork:off`, the highs move the wall colour, every surface and piece differs
   from the visit and from each other, the lives show, the schedule swaps, the jump, the first draw cold against prepared).
 
 ## underwater
@@ -63,18 +70,23 @@ them, and `underwater:<surface>` forces one.
   journeys' camera clearance never reads over the land's own). The placer's `arc` is one range, so an arch and a vent stand
   at the right of the flight line and a pillar at its left. `arch`: a half-ellipse of lofted stone on two legs (reef grows
   on what faces up), `pillar`: a column with a broken top, `vent`: a chimney whose cup glows with the bass. Each radius is
-  the geometry's own horizontal reach (a node case reads it back from the real geometry); the window is 240 ahead, 48
-  behind: the water is the deep colour from 200 units, so nothing further out is placed.
-- **Life.** `fish`: six schools of sixteen in one instanced draw, placed in the vertex shader (a box that wraps round the
-  camera, a circle round each school's centre); the schools' turn runs with the bass and the kick at the Motion level, so a
-  school turns on the beat and Still holds them. `manta`: three flat shadows draped on the seabed, written as instance
-  matrices each step (`floorAt`), gliding at the Motion level along the flight and wrapping unseen (beyond the water's reach).
-- **Costs.** One instanced draw per piece kind, one for the fish and one for the shadows. Every pool is sized at build; the
+  the geometry's own horizontal reach (a node case reads it back from the real geometry); the window is 260 ahead, 48
+  behind: the water is the deep colour from 260 units, so nothing further out is placed.
+- **Life.** `shoal`: six clouds of forty glints in one instanced draw (`GLINTS` 240, never over 256), camera-facing quads placed
+  in the vertex shader from a seeded plan (`shoalPlan`: each cloud 6 to 14 units off the flight line, a soft ellipsoid of points,
+  never a body). The clouds turn and swell with the bass and the kick at the Motion level (Still holds them); a hat event flashes
+  the glints whose gate it passes and the flash falls in about a third of a second. Nothing flashes while silent, paused or muted,
+  and not with `wfx` shed (`shoal:on` forces it, `shoal:off` draws none). A glint fades out within 1.5 to 4 units of the eye (`EYE`). `manta`: three flat shadows draped on the seabed, written
+  as instance matrices each step (`floorAt`), gliding at the Motion level along the flight and wrapping unseen (560 units, past the fog).
+- **Costs.** One instanced draw per piece kind, one for the glints and one for the shadows. Every pool is sized at build; the
   steps allocate nothing (a node case scans the bodies). A pair's blend holds two surfaces, never six.
 
 ## grid
 
 `worlds/fill/grid.js` (the fill), `tsl/grid.js` (the lattices and the pieces' material), the grid module's own hooks.
+
+The lattice does not cover the whole ground: the grid module weighs it by the ground mix (`layers/ground-mix.js`, `gridOf(seed).mix`), a slow noise mask that
+drifts with the scene's seconds, opens with the bass and leaves the land's own surface in the gaps; the share is mostly lattice or mostly ground by visit.
 
 - **Surfaces** (`grid:<name>`; the four plain style words force them): `square`, `diamond`, `triangle`, `nodes` (the four plain styles),
   `hex` (honeycomb), `polar` (rings and spokes round the centre piece: `ctx.hero.pos` while a piece shows, else a point

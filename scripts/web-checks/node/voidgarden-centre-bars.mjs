@@ -1,10 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for the centre kinds `bars` and `landbars` (themes/voidgarden/layers/centre/bars.js, landbars.js, and
-// the land's one vertex hook in layers/land.js), run through the REAL host (layers/centre-host.js with its own
-// FACTORIES): the ring's shape (one instanced draw of 64, the record on the flight line 23 units ahead, every record
-// field fed), the land's hook (null is today's graph: the world's vertex node goes in and comes out unchanged; set,
-// the rings are wired with it), the warm-up through the real host (a kind warmed on a stage twin, compiled once there,
+// Node harness for the centre kind `landbars` (themes/voidgarden/layers/centre/landbars.js and the land's one vertex
+// hook in layers/land.js), run through the REAL host (layers/centre-host.js with its own FACTORIES): the land's hook (null is today's
+// graph: the world's vertex node goes in and comes out unchanged; set, the rings are wired with it), the warm-up through the real host (a kind warmed on a stage twin, compiled once there,
 // the live swap compiling nothing; landbars' spare rings made only on the stage), what a dropped warm frees (its own
 // materials only, never the live instance's nor the land's rings' geometry) and that the live land's hook survives a
 // warm and drop of landbars. No GPU, no clock. Run: node voidgarden-centre-bars.mjs
@@ -14,8 +12,7 @@ const WEB = '../../../bins/svolderd/web/themes/voidgarden/';
 const load = (path) => import(`${WEB}${path}`);
 const host = await load('layers/centre-host.js');
 const { centreAt } = await load('layers/centre.js');
-const { BARS, barsPlace } = await load('layers/centre/bars.js');
-const { LANDBARS, BIN_PER_RING, ringBin } = await load('layers/centre/landbars.js');
+const { LANDBARS, BIN_PER_RING, ringBin, motionAmp } = await load('layers/centre/landbars.js');
 const { createDirector } = await load('director.js');
 const { createRig } = await load('motion.js');
 const T = await load('vendor/three.webgpu.js');
@@ -50,7 +47,7 @@ function fakeGpu(tier, compiled) {
     T, S, tier, caps,
     renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) },
     render() {},
-    compile: compiled ? (scene) => { compiled.push(scene); return Promise.resolve(); } : undefined,
+    compile: compiled ? (scene) => { if (scene?.name === 'vg-beacons-parked') return Promise.resolve(); compiled.push(scene); return Promise.resolve(); } : undefined,
   };
 }
 
@@ -86,65 +83,9 @@ const sectionOf = (seed, kind, world = 'ground') => {
   throw new Error(`no section picks ${kind}`);
 };
 
-// ---------------------------------------------------------------------------------------------------- bars
-await ok('the_real_host_has_both_kinds_and_the_ring_is_one_instanced_draw_of_64', () => {
-  assert.equal(typeof host.FACTORIES.bars, 'function');
+await ok('the_real_host_has_landbars_and_no_bars_kind', () => {
   assert.equal(typeof host.FACTORIES.landbars, 'function');
-  for (const tier of ['webgl2', 'webgpu']) {
-    const s = stack(tier, { centre: 'bars' });
-    s.step({ dt: 0 });
-    const c = s.heroLayer.centre;
-    assert.equal(c.shown, 'bars');
-    assert.equal(c.active, 'bars', 'the kind is drawn, not the sphere');
-    const kind = s.heroLayer.object.children.find((o) => o.children?.length === 1 && o.children[0].isInstancedMesh);
-    assert.ok(kind, `${tier}: the kind's object holds one instanced mesh`);
-    assert.equal(kind.children[0].count, BARS.count);
-    assert.equal(BARS.count, 64);
-    assert.equal(kind.children[0].material.positionNode.isNode, true);
-    assert.equal(s.heroLayer.object.children[0].visible, false, 'the sphere is hidden');
-    s.layers.dispose();
-  }
-});
-
-await ok('the_ring_sits_on_the_flight_line_23_units_ahead_and_the_record_is_fed_in_place', () => {
-  const s = stack('webgl2', { centre: 'bars' });
-  s.step({ dt: 0 });
-  const rec = s.layers.ctx.hero;
-  for (let i = 0; i < 30; i++) s.step({ live: true });
-  assert.equal(s.layers.ctx.hero, rec, 'one record');
-  const cam = s.rig.cam;
-  const z = (cam.anchorZ ?? cam.z) - 23;
-  assert.ok(Math.abs(rec.at.z - z) < 1e-6, `at.z ${rec.at.z} vs ${z}`);
-  assert.ok(Math.abs(rec.at.x - s.layers.ctx.terrain.flightX(z)) < 1e-6);
-  assert.equal(rec.at.size, BARS.radius);
-  assert.equal(rec.hs, BARS.radius);
-  assert.equal(rec.swarm, 0);
-  for (const f of HERO_FIELDS) assert.ok(f in rec, f);
-  for (const f of ['t', 'sdt', 'hs', 'form', 'swarm', 'kick', 'lift', 'px', 'foc']) assert.ok(Number.isFinite(rec[f]), f);
-  assert.ok(rec.sdt > 0 && rec.foc > 1 && rec.px > 0);
-  assert.deepEqual([rec.at.x, rec.at.y, rec.at.z], rec.pos);
-  // over the ground, at the usual hero height
-  const ground = s.layers.ctx.terrain.height(rec.at.x, rec.at.z);
-  assert.ok(rec.pos[1] > Math.max(ground, 0) && rec.pos[1] < Math.max(ground, 0) + 12, `y ${rec.pos[1]} over ground ${ground}`);
-  s.layers.dispose();
-});
-
-await ok('barsPlace_is_pure_and_a_tube_floats_on_its_axis', () => {
-  const terrain = { flightX: (z) => z * 0.01, height: (x, z) => 2 + Math.sin(x + z) };
-  const a = barsPlace(terrain, -100, 8, {});
-  const b = barsPlace(terrain, -100, 8, {});
-  assert.deepEqual(a, b);
-  assert.equal(a.z, -123);
-  assert.ok(a.ground >= 1 && a.ground <= 3);
-  const tube = barsPlace({ ...terrain, tube: true }, -100, 8, {});
-  assert.ok(tube.ground + BARS.foot + BARS.lift < 8, 'under the axis');
-  assert.equal(barsPlace(null, -5, 3, {}).x, 0);
-});
-
-await ok('barsPlace_stands_on_the_worlds_own_floor_where_it_has_one', () => {
-  const terrain = { flightX: () => 0, height: () => 40, floorAt: () => -3 };
-  assert.equal(barsPlace(terrain, -100, 8, {}).ground, -3, 'the seabed, not the land height');
-  assert.equal(barsPlace({ flightX: () => 0, height: () => 40 }, -100, 8, {}).ground, 40, 'no floorAt: the land');
+  assert.equal(host.FACTORIES.bars, undefined);
 });
 
 /** Wrap a real factory so the test reads the kinds it makes (`probe()`); `restore()` puts it back. */
@@ -158,31 +99,6 @@ function spy(name) {
   };
   return { made, restore: () => { host.FACTORIES[name] = real; } };
 }
-
-await ok('the_ring_turns_with_motion_holds_at_still_and_starts_from_the_seeds_turn', () => {
-  const bars = spy('bars');
-  try {
-    const run = (seed, motion) => {
-      const s = stack('webgl2', { seed, centre: 'bars' });
-      s.step({ dt: 0, motion });
-      const probe = bars.made.at(-1).kind.probe();
-      const start = probe.turn.value;
-      for (let i = 0; i < 60; i++) s.step({ live: true, motion });
-      const end = probe.turn.value;
-      s.layers.dispose();
-      return { start, end, light: levelOf(motion) };
-    };
-    const full = run(5, 'full');
-    const still = run(5, 'still');
-    assert.ok(full.end - full.start > 0.05, `turns at Full (${full.start} -> ${full.end})`);
-    assert.equal(still.light, 0, 'Still is the rig\'s light 0');
-    assert.equal(still.end, still.start, 'holds at Still');
-    assert.equal(full.start, still.start, 'the same seed starts from the same turn');
-    assert.notEqual(run(6, 'full').start, full.start, 'the seed moves it');
-  } finally {
-    bars.restore();
-  }
-});
 
 // --------------------------------------------------------------------------------------------- the land hook
 await ok('the_lands_own_and_warmed_materials_never_take_the_bars_hook_only_the_spares_do', () => {
@@ -277,7 +193,7 @@ await ok('the_waveform_table_is_written_from_the_scope_and_zero_without_one', ()
 
 // ------------------------------------------------------------------------------------------ made ahead
 await ok('a_kind_warmed_on_the_real_host_is_built_and_compiled_on_its_stage_once_and_the_swap_compiles_nothing', () => {
-  for (const kind of ['bars', 'landbars']) {
+  for (const kind of ['landbars']) {
     const compiled = [];
     const seed = 5;
     const s = stack('webgl2', { seed, centre: null, compiled });
@@ -370,9 +286,9 @@ await ok('a_dropped_warm_frees_only_its_own_materials_never_the_live_instances_n
   const lands = s.landLayer.object.children;
   const mine = new Set();
   const note = (o) => o.traverse((x) => { if (x.material) mine.add(x.material); });
-  // live: bars; warm: landbars, then dropped
-  c.swap('bars');
-  const liveBars = s.heroLayer.object.children.at(-1);
+  // live: ribbon; warm: landbars, then dropped
+  c.swap('ribbon');
+  const liveKind = s.heroLayer.object.children.at(-1);
   disposed.clear();
   c.prepare('landbars');
   note(compiled[0]);
@@ -388,31 +304,8 @@ await ok('a_dropped_warm_frees_only_its_own_materials_never_the_live_instances_n
     assert.ok(!disposed.has(m.geometry), 'the land\'s geometry is not freed');
     assert.ok(!disposed.has(m.material), 'nor its materials');
   }
-  const barsMesh = liveBars.children[0];
-  assert.ok(!disposed.has(barsMesh.material) && !disposed.has(barsMesh.geometry), 'the live bars are not freed');
-  s.layers.dispose();
-});
-
-await ok('a_dropped_bars_twin_frees_its_own_only_and_the_live_landbars_keep_their_hook', async () => {
-  const seed = 5;
-  const compiled = [];
-  const s = stack('webgl2', { seed, centre: null, compiled });
-  s.step({ dt: 0 });
-  const ctx = s.layers.ctx;
-  const c = s.heroLayer.centre;
-  c.swap('landbars');
-  const hook = ctx.land.bars;
-  assert.equal(typeof hook, 'object');
-  disposed.clear();
-  c.prepare('bars');
-  const twin = new Set();
-  compiled[0].traverse((x) => { if (x.material) twin.add(x.material); if (x.geometry) twin.add(x.geometry); });
-  assert.equal(twin.size, 2);
-  c.prepare(null);
-  for (let i = 0; i < 8; i++) await Promise.resolve();
-  for (const o of disposed) assert.ok(twin.has(o), 'only the twin\'s own');
-  for (const o of twin) assert.ok(disposed.has(o), 'the twin\'s own are freed');
-  same(ctx.land.bars, hook, 'the live hook stays');
+  const liveMesh = liveKind.children[0];
+  assert.ok(!disposed.has(liveMesh.material) && !disposed.has(liveMesh.geometry), 'the live kind is not freed');
   s.layers.dispose();
 });
 
@@ -817,27 +710,21 @@ await ok('a_twin_sharing_the_spare_set_after_a_budget_fit_shows_the_rings_curren
   s.layers.dispose();
 });
 
-await ok('bars_calm_at_calm_still_and_reduced_motion_by_the_same_rule_as_landbars', () => {
-  const bars = spy('bars');
+await ok('motion_amp_is_full_at_full_and_calm_at_calm_still_and_reduced_motion', () => {
   const lb = spy('landbars');
   try {
     const amps = {};
     for (const motion of ['full', 'calm', 'still']) {
-      const sb = stack('webgl2', { centre: 'bars' });
-      sb.step({ dt: 0, motion });
-      for (let i = 0; i < 3; i++) sb.step({ live: true, motion });
       const sl = stack('webgl2', { centre: 'landbars' });
       sl.step({ dt: 0, motion });
       for (let i = 0; i < 3; i++) sl.step({ live: true, motion });
-      amps[motion] = [bars.made.at(-1).kind.probe().amp.value, lb.made.at(-1).kind.probe().shared.uniforms.amp.value];
-      sb.layers.dispose();
+      amps[motion] = lb.made.at(-1).kind.probe().shared.uniforms.amp.value;
       sl.layers.dispose();
     }
-    assert.deepEqual(amps.full, [1, 1]);
-    assert.deepEqual(amps.calm, [0.6, 0.6]);
-    assert.deepEqual(amps.still, [0.6, 0.6]);
+    assert.deepEqual([amps.full, amps.calm, amps.still], [1, 0.6, 0.6]);
+    assert.equal(motionAmp({ calm: 0 }), 1);
+    assert.equal(motionAmp({ calm: 1 }), 0.6);
   } finally {
-    bars.restore();
     lb.restore();
   }
 });
@@ -861,14 +748,14 @@ await ok('a_fresh_build_of_the_same_seed_twice_is_the_same_for_both_kinds_and_th
       for (let i = 0; i < 12; i++) s.step({ live: true });
       const rec = JSON.stringify([s.layers.ctx.hero.pos, s.layers.ctx.hero.at.size, s.layers.ctx.hero.px]);
       const p = k.made.at(-1).kind.probe();
-      const mark = kind === 'bars' ? [p.turn.value, p.centre.value.toArray()] : [p.own.ring, [...p.place ? [p.place.x, p.place.y, p.place.z] : []]];
+      const mark = [p.own.ring, [...p.place ? [p.place.x, p.place.y, p.place.z] : []]];
       s.layers.dispose();
       return JSON.stringify([rec, mark]);
     } finally {
       k.restore();
     }
   };
-  for (const kind of ['bars', 'landbars']) {
+  for (const kind of ['landbars']) {
     const a = run(7, kind);
     assert.equal(run(7, kind), a, `${kind}: built twice, the same`);
     assert.notEqual(run(8, kind), a, `${kind}: the seed moves it`);

@@ -9,6 +9,7 @@ a cut, a hit, a moment) and the veils, a soft film over the finished picture. Th
 already picks from, so the rates stay as set in 0.43.0 and the fresh-first memory spreads them. The theme's page is
 [web-voidgarden.md](web-voidgarden.md), the VJ is in [web-voidgarden-vj.md](web-voidgarden-vj.md), the checks in
 [web-voidgarden-checks.md](web-voidgarden-checks.md).
+The album cover's six effects and the reflection are in [web-voidgarden-cover.md](web-voidgarden-cover.md).
 
 ## The names and where each body goes
 
@@ -38,7 +39,7 @@ cost and the memory are the real ones, so the rates the sim reports stay the rea
   at that point: when it passes, the freshest kind a drop may show decides. A pre-drop kind starts then and is the
   drop's hit; otherwise the drop owes a hit, picked fresh-first when it lands with no second roll. A drop with no
   pending phase before it rolls at the drop as before. `FLASH_HITS` and `CAMERA_HITS` (`tsl/hits.js`) name the hits whose bodies are not in the hits
-  stage: the stage gives them no strength and no `on`. `FRAME_KINDS` lists the stage's own whole-frame kinds (white, black, plug, strobe, blackout), none of the new ones.
+  stage: the stage gives them no strength and no `on`. `FRAME_KINDS` lists the stage's own whole-frame kinds (white, black, plug, strobe), none of the new ones.
   `NO_BODY` lists the hits with no body yet (`sweep` has one); `NO_BODY_MOMENTS` (`vj/state.js`) the moments (`rise`).
   A body removes its name from the list. `FX_RELEASE=1` makes the harness fail while either list has a name.
 - The debug words `hit:<name>`, `moment:<name>` and `shot:<name>` parse the new names with no change; `veil:<name>` and
@@ -124,8 +125,9 @@ All five are the live VJ's: a still or a frame of a seed carries no `V`, so none
 the rig shows no cut, no race charge and no blur (the conductor starts no hit or moment at level 0; Calm halves `k`).
 
 - **whip** (`motion.js`): the rig's `whip` kick (a 95 degree yaw decaying over about 0.6 s). With a live `V` at Full, a share
-  of the shot changes the music's energy asks for (`WHIP_SHARE`, decided per shot from the seed) waits for the next downbeat
-  (at most `WHIP_WAIT_S`) and turns on it: the whip always comes with a shot change on a downbeat. With a live VJ the drop's
+  of the shot changes the music's energy asks for (`WHIP_SHARE`, decided per shot from the seed) waits for the next phrase
+  boundary (a section, or a bar four on) and turns on it, if the last hard cut was four bars ago: the whip always comes with
+  a shot change on a downbeat. With a live VJ the drop's
   seeded cut is never a whip (the section change lands wherever the director's timer ends); the `cut:whip` word still cuts one.
   The kick's rate is `u.whip` (signed, 1 at its start). "Live" is a conductor that sets `V.part`, at Full, with `V.level` above 0:
   a neutral `V` (vj:off) and reduced motion fly the seeded path.
@@ -198,30 +200,27 @@ sampled mid-crossing, the blinders swap sides, the strobe run's dark, the camera
 the capture and the held picture still matches it), no light at Still, the first hit frame builds the pass and the first shown frame builds nothing, on fresh pages in both
 engines).
 
-## The text lens (`glyphs`, `tsl/lens-glyphs.js`, `layers/glyph-lens.js`)
+## The text lenses (`type`, `ascii`; `tsl/lens-type.js`, `tsl/lens-ascii.js`, `layers/glyph-lens.js`)
 
-The `glyphs` lens style is a grid of letters over the lens's shape; its body is its own file, called from the style's
-branch in `tsl/lens.js` (the lens composites build it per plan like every style).
+The two styles replaced the falling code; their words, rotation and looks are in web-voidgarden-content.md ("The two text
+styles"). Their bodies are their own files, called from the styles' branches in `tsl/lens.js` (the lens composites build them
+per plan like every style).
 
-- Three cell sizes (8 x 12 px at 800 px of height, then 2x and 4x): the picture's light at the big cell's centre picks
-  the big size, else the middle one's, else the small; letters are big where the picture is bright, small in the shadows.
-- Each cell is a character of the marks layer's atlas (`ctx.atlas`, read in a window of the cell). A row is a line of code
-  symbols (a dim cell leans to punctuation) or, in the live view, a line of the track's title and artist
-  (`glyphText`: title, a gap, artist, a gap, at most 48 cells; about a third of the rows). The letters come from live
-  input only: the layer feeds the count `n` when the frame is live (a frame of the live VJ, whether or not time passes in it; a still never carries a VJ); a still, a frame of
-  a seed, a frame with no VJ and Motion Still have `n = 0`, so a still with a title loaded equals one without.
-- Two modes, drawn from the use's seed: text over the dimmed picture, or a cut-out (dark, the picture showing inside the
-  letters).
-- A snare slips blocks of four small rows sideways (a new set of blocks each time, fading in about half a second); a drop's
-  section event turns the grid into lines up to twice as wide whose rows scroll across (alternating ways, the width
-  easing back with the sweep over a few seconds). A frame that is not live resets the slip and the scroll. Calm halves both, Still fires none.
-- Along every row a head types on: its newest letter is white with a red and blue fringe (the atlas read three times, in
-  head cells only), a trail of the palette's pair fading behind it. Letter weight follows the picture's light.
-- y convention: the pixel and the picture's uv are y down, the atlas rows run up, so a cell's own y is flipped.
-- Checks: `node/voidgarden-glyphs.mjs` (the line, the feed, the uniforms, the shader source's guarantees) and
-  `voidgarden_glyphs.py` (both modes, three sizes, a still with a title, live letters, slip, sweep, Motion Still, the
-  composite built from the pick on: the first frame the lens shows draws the full composite, and the composite's own first
-  draw once compiled builds nothing).
+- The letters are characters of the marks layer's atlas (`ctx.atlas`, read in a window of the cell), edges soft by `rampEdge`
+  (a ramp never under a pixel and a half of the field's slope). y convention: the pixel and the picture's uv are y down, the
+  atlas rows run up, so a cell's own y is flipped.
+- Live input is the feed's alone: the words, the kick and the cut come only when the frame is live (a frame of the live VJ,
+  whether or not time passes in it; a still never carries a VJ). A still, a frame of a seed, a frame with no VJ and Motion
+  Still draw the fixture title in layout 0, so a still with a title loaded equals one without. Calm halves the kick and the
+  cut, Still fires none.
+- The feed changes the words only on beat events (snare, every second bar start, a drop for the layout); silence, pause and
+  Still change nothing. A step allocates nothing.
+- Checks: `node/voidgarden-glyphs.mjs` (the feed, the layouts, the uniforms, the shader source), `node/voidgarden-lens-type.mjs`
+  (the styles' places, the rotation in the picks and in the director, a still free of the live words, the beat-only changes, the
+  ramps' ink) and `voidgarden_glyphs.py` (both styles differ from the lens off, ascii not green and moving, a still with a title,
+  live words, a cut, a turn, Motion Still, the composite built from the pick on: the first frame the lens shows draws the full
+  composite, and its first draw once compiled builds nothing).
+
 ## The next lens, made ahead (`layers/lens.js` `next`, `layers/post.js`)
 
 A lens composite is built per set of styles in force (`tsl/lens-plans.js`), and the plan of the lenses drawn is only
@@ -325,3 +324,74 @@ names at one section in three, no clock or random in the bodies.
   band is lower at a later time;
 - the swap: the draw after the section change builds no more with the veil made ahead than with none (a bare run), and
   a cold veil builds more. The first-draw times are information; the build counts are the proof.
+
+## Cadence: the glitch family, the grid, the focus (`vj/cadence.js`)
+
+The clean picture is the normal state, so the effects that read as an overlay are bursts on the music and come rarely.
+- **The glitch family** is the noisy blocks (the `mosh` accent and the `datamosh` lens), the CRT lines (the `vhs` accent, the
+  `crt` and `vhs` lenses, the `scanlines` veil), the `tear` lens and hit and the pixel `sort` (accent and lens). Snare = glitch
+  (one job per sound part). A burst (`createBurst`) rises on a snare hit of at least `TUNING.snareMin` and falls under a tenth
+  in about 0.4 s; between the hits the family is off. Nothing fires without a snare event, so silence, a pause, a mute, Calm and
+  Still show none (a still has no VJ and shows a lens whole, as it always did).
+- **Accents** (`layers/post.js`, `createAccents({ cadence })`): `mosh`, `vhs` and `sort` no longer fire on bar starts, peaks
+  and section entries (their turns in the family are passed over, the other accents keep theirs; at a section's entry the
+  family's next accent that is not a glitch one comes instead, so a drop's entry keeps its accent). They fire on a snare inside
+  a window: `createCadence` rolls one on the lenses' grid (every 8th bar counted from the section's entry, the first bar start
+  after it included), by part (`TUNING.openChance`: build 0.3, drop 0.45, none in a break or an intro), 2 to 4 bars long, a seeded
+  hash of the track and the bar. The `barcode` accent (the side strips) is spaced: after one shows for its 0.6 s the next may come
+  `TUNING.barcodeGap` times that later, a seeded draw each (about half the seconds on screen). The cadence's code is in
+  `vj/cadence.js`; `layers/post.js` holds only marked hook lines.
+- **Lenses** (`layers/lens.js`): a glitch style is picked at `TUNING.lensWeight` of its weight and, while it runs, is drawn
+  only at the burst's level (the slot stays on, so the compile plan holds). The flower (`star` shape) is `FLOWER_WEIGHT` of
+  its plain weight, the side strips `STRIPS_WEIGHT`. A lens runs on a grid of `GRID_BARS` (8) bars counted from its section's
+  entry: it starts on a grid bar, runs 8 bars (16 with a seeded 1 in 4; the toon always 8) and rests whole grid steps, which
+  may be none (the next lens then takes over on the bar the last one leaves on); in a build or a drop (a section that mostly has a lens) a pick that is no lens is tried again at
+  once (`gridTries`), an intro or a break draws once. A lens that takes over on the bar the last leaves on fades in from nothing. The VJ's lens swap waits for the next grid bar, and a one-bar full-frame lens is the exception. At most two
+  lenses at once (one main, one accent). The kaleidoscope and the mirror are `KALEIDO_WEIGHT` (1.5) of their plain weight on a detailed scene, and the lens forms are one outline ([web-voidgarden-lens-forms.md](web-voidgarden-lens-forms.md)); the toon's weight is 0.6 of its plain one. The cover
+  lens (`layers/cover-lens.js`) never takes a glitch lens for its shape, and a lens ducked under a moment or hit still holds a
+  running cover.
+- **Focus** (one main, one accent): a moment, warp or journey is the main thing, so every lens gives way to it; a hit is the
+  accent, so the extra lens and the veil give way to it; in a breakdown the veil gives way to the lens (the scene and one
+  accent). The `scanlines` veil is picked half as often (`WEIGHTS`) and comes only with the snare (its burst scaled by the Motion
+  level in Calm; with Still it is shown whole and steady, as a still shows it). A veil carries no duck into a still. A part's shape: a build
+  dims (`V.drain`) and tenses (`V.tension`), a drop releases (the drain falls away), a breakdown drops the extra lenses and
+  every glitch window and starts no crazy moment. The conductor offers the `tear` hit at `TUNING.tearChance`.
+- Checks: `node/voidgarden-cadence.mjs` (every number above, on the song fixtures: on-screen time, snare sync, shares, grid).
+
+## The film finish and the edge smoothing (`tsl/post.js`)
+Both composites carry the finish; the numbers are in `GRADE`, `FINISH` and `AA`.
+- **Tone.** The ACES-fitted curve, then a highlight roll-off (a bright colour loses saturation toward white). The post's
+  exposure is the director's mix, the music's loudness and a click's flood, times `cue`: the light rig's blackout
+  multiplier (`env.exposure`, clamped 0.02 to 3), which `cueOf` lets through only under the word `light:blackout` (the cue
+  is 1 otherwise: the sky and the lights play it, the exposure does not; a still or a clip of stills under the word shows the cue starting over every `STILL_BLACKOUT_S`, 2.5 s, since a still has no music to cue it). The sky moods carry no exposure of their own.
+- **Grade** (strength `grade`, on the encoded picture, before the lens): the shadows lean toward the palette's second
+  colour and the highlights toward a warm white, then the colour is pushed a touch past grey. It keeps each pixel's luma, so it never lights or
+  darkens a scene (the light scenes stay under `voidgarden_grade`'s ceiling). The grain weighs most in the mid-tones; the last pass adds it (the edge pass, or SMAA's output), so the grain is
+  neither smoothed nor read as edges.
+- **Depth of field** (strength `dof`): the mix's `dof` share (a break 1, an intro 0.7, a build and a drop 0, eased)
+  times how far the groove's energy is under `FINISH.dofEnergy`, and only while the budget keeps the bloom's second
+  octave. Its own half-size pass (scene blurred by each pixel's circle of confusion, which the pass carries in its alpha)
+  draws only while the strength is over `REST_EPS` (and once with the chain's first render, so it is compiled then); the
+  focus follows the hero's distance, eased. It is in the lean
+  composite too, as one branch.
+- **Edge smoothing** (`setAa(level)`): the composites always draw into one target (`aaTarget`) and the last pass writes the
+  canvas, so crossing a budget rung makes no pipeline (WebGPU keys a pipeline by its target). The edge pass finds the
+  edge's direction from second differences of the luma, searches along it both ways for where it ends (`AA.reach`: FXAA
+  3.11's quality preset 12, 5 reads out to 20.5 px, the same on both tiers) and reads the pixel again across the edge by
+  its distance from the nearer end, or the sub-pixel share if that is more; its contrast limits are 0.0312 (the
+  absolute) and 0.125 of the local maximum (a relative one), FXAA 3.11's "visible limit" and "high quality" settings
+  (its defaults are 0.0833 and 0.166), so it filters a little more than the defaults. Shed (`fxaa` rung), the pass reads the pixel
+  and its four neighbours and skips the search (a uniform is part of the contrast test), then adds the grain. On WebGPU, with the budget's `smaa` rung on, three's SMAA node
+  (`bins/svolderd/web/themes/voidgarden/vendor/SMAANode.js`: SMAA 1x as it ships, colour edge detection at threshold 0.1, 8 search steps, no diagonal or corner
+  pass, three full-size half-float targets) replaces the edge pass: its edge, weight and blend passes draw into their own
+  targets and its output plus the grain goes to the canvas. It is loaded and its four pipelines compiled ahead as soon as the
+  tier may use it (`smaaable`: a WebGPU tier, not a phone), whatever the rung says, and drawn only once both its lookup
+  textures (inlined in the file as PNGs) have decoded; until then the edge pass draws. Its targets are held at one pixel
+  while it does not draw. The ladder's first rung is `smaa` (shed first); a phone and a WebGL2 tier never have it (shed from the
+  start, the edge pass stands in), and a phone starts with the edge smoothing shed as well (its rung comes right after
+  the lenses'). The budget's `fxaa` rung (after the grit, before the hero) sheds the edge pass (`aaLevelOf`); a frame with no
+  budget draws none. `?vg-debug=aa:none|fxaa|smaa` holds the level whatever the budget says. No pass after the edge pass is
+  smoothed: the whip blur, the cover lens, the atmosphere's screen pass, the flash and the veil draw after it and stay as they
+  come (their edges are analytic ones); the depth haze and the light shafts are in the composite, before all of these (the atmosphere's own screen
+  pass draws after the edge pass).
+  The bisect names are `fxaa`, `smaa`, `grade` and `dof`.

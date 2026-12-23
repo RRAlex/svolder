@@ -17,6 +17,7 @@ import { SECONDS } from './history.js';
 import { KEYS } from './features.js';
 import { FADE, PHONE_QUERY, featureWords, rateWords } from './hud.js';
 import { PANEL } from './words.js';
+import { spanOf } from './palette.js'; // 0.46.0 2.2 hook
 
 /** The modes, in the order `A` cycles them. */
 export const MODES = Object.freeze(['panel', 'spread', 'off']);
@@ -130,7 +131,7 @@ export function wirePanel(vg) {
       compact: false,
       window: phone?.matches ? WINDOWS.phone.seconds : WINDOWS.desk.seconds,
       ticks: phone?.matches ? WINDOWS.phone.ticks : WINDOWS.desk.ticks,
-      ink: inkOf(last.palette),
+      ink: inkOf(spanOf(last.palette)), // 0.46.0 2.2 hook
     });
   }
 

@@ -3,7 +3,7 @@
 // Node harness for the Void Garden veils beyond the grain (tsl/veil.js bodies `leaks`, `scanlines`, `dirt`, `corners`;
 // the layer is layers/veil.js and is covered case by case in voidgarden-effects.mjs): every veil has a body that builds
 // into a blended pass of its own over the real three/TSL, the layer makes each one, warms it once at no strength and
-// shows it whole in a still the same twice whatever the VJ does, the pick reaches all five names at the share of one
+// shows it whole in a still the same twice (a still has no VJ), the pick reaches all five names at the share of one
 // section in three, the bodies draw nothing live (no clock, no random), and nothing of them is in the shared post files.
 // Run: node voidgarden-veils.mjs [part of a case's name]; `VG_THEME` points at another copy of the theme (the
 // base, to see a case red).
@@ -83,20 +83,20 @@ await ok('a_forced_veil_is_made_once_warmed_once_at_no_strength_and_shown_whole_
   }
 });
 
-await ok('a_still_with_each_veil_is_the_same_twice_with_the_vj_running', async () => {
-  const digest = (name, vj) => {
+await ok('a_still_with_each_veil_is_the_same_twice_with_a_snare_in_its_frames', async () => {
+  const digest = (name, events) => {
     const r = rig(name);
     r.layer.build(11, true);
-    r.layer.update({ dt: 0, director: { sections: 0 }, events: [], vj });
+    r.layer.update({ dt: 0, director: { sections: 0 }, events });
     r.layer.over();
     const out = JSON.stringify([r.log, r.layer.state]);
     r.done();
     return out;
   };
   for (const name of NEW) {
-    const a = digest(name, null);
-    assert.equal(a, digest(name, { level: 1, hit: { kind: 'strobe', age: 0.1 }, tension: 1 }), name);
-    assert.equal(a, digest(name, null), name);
+    const a = digest(name, []);
+    assert.equal(a, digest(name, [{ type: 'snare', amp: 1 }]), name);
+    assert.equal(a, digest(name, []), name);
   }
 });
 

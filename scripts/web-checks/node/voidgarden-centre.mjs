@@ -25,20 +25,23 @@ const { createRig } = await load('motion.js');
 const { hitEnvelope } = await load('tsl/hits.js');
 
 // the seam's cases run on stubs (a kind with no module); the real kinds are voidgarden-centre-bars.mjs's // 0.44.0 3.2 hook
-Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null }); // 0.44.0 3.2 hook
+Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null }); // 0.44.0 3.2 hook
 
 const {
   CENTRES, ALTERNATIVES, NO_LAND, SPHERE_SHARE, HERO_FIELDS, centreAt, pickCentre, centreWord, createCentreCue, createHeroRecord,
 } = centre;
 
 let n = 0;
+// each layer stack a case builds leaves ~15 MB of ArrayBuffers that V8 frees only once the event loop turns: a case that
+// builds many stacks yields between them, or the process holds every one of them at once (GBs for 120 stacks)
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 const WORLDS = ['ground', 'sky', 'space', 'underwater', 'tunnel', 'mirror', 'grid', 'data'];
 
 // ------------------------------------------------------------------------------------------------ the pick
-await ok('the_kinds_are_the_five_names_with_the_sphere_first', () => {
-  assert.deepEqual([...CENTRES], ['sphere', 'bars', 'ribbon', 'monolith', 'landbars']);
-  assert.deepEqual([...ALTERNATIVES], ['bars', 'ribbon', 'monolith', 'landbars']);
+await ok('the_kinds_are_the_four_names_with_the_sphere_first', () => {
+  assert.deepEqual([...CENTRES], ['sphere', 'ribbon', 'monolith', 'landbars']);
+  assert.deepEqual([...ALTERNATIVES], ['ribbon', 'monolith', 'landbars']);
   assert.deepEqual([...NO_LAND], ['sky', 'space', 'underwater', 'tunnel']);
   assert.equal(SPHERE_SHARE, 0.5);
 });
@@ -85,7 +88,7 @@ await ok('the_pick_sim_gives_the_sphere_half_of_the_sections_and_never_the_same_
     }
     const share = sphere / total;
     assert.ok(share > 0.47 && share < 0.53, `${world}: the sphere's share is ${share.toFixed(3)}`);
-    const want = NO_LAND.includes(world) ? 3 : 4;
+    const want = NO_LAND.includes(world) ? 2 : 3;
     assert.equal(seen.size, want, `${world}: ${[...seen]}`);
   }
 });
@@ -100,7 +103,7 @@ await ok('landbars_is_never_picked_on_sky_space_underwater_or_tunnel', () => {
   for (let seed = 1; seed <= 300; seed++) for (let s = 0; s < 60; s++) if (centreAt(seed, s, 'ground') === 'landbars') on++;
   assert.ok(on > 1000, `landbars is picked on the ground (${on})`);
   // a stray last of a kind the world cannot show does not get it picked either
-  for (let s = 0; s < 400; s++) assert.notEqual(pickCentre(s, s, 'sky', 'bars'), 'landbars');
+  for (let s = 0; s < 400; s++) assert.notEqual(pickCentre(s, s, 'sky', 'ribbon'), 'landbars');
 });
 
 // ------------------------------------------------------------------------------------------ the debug word
@@ -143,6 +146,13 @@ function fakeGpu(tier) {
 /** A layer stack with a rig and a director; `step(over)` advances the rig by `dt` and updates the layers. */
 function stack(tier, { seed = 5, centre: word = null, world = null } = {}) {
   const gpu = fakeGpu(tier);
+  // the beacons layer compiles its parked crystal body ahead: not a compile of the centre, so the cases do not see it
+  let compileOf = gpu.compile;
+  Object.defineProperty(gpu, 'compile', {
+    get: () => (compileOf ? (scene, camera) => (scene?.name === 'vg-beacons-parked' ? Promise.resolve() : compileOf(scene, camera)) : undefined),
+    set: (f) => { compileOf = f; },
+    configurable: true,
+  });
   const layers = createLayers(gpu, { seed, centre: word, world });
   const rig = createRig({ seed });
   const director = createDirector();
@@ -244,11 +254,11 @@ for (const tier of ['webgl2', 'webgpu']) {
 }
 
 await ok('a_kind_that_writes_only_at_pos_and_size_keeps_every_consumer_fed_with_finite_numbers', () => {
-  const real = host.FACTORIES.bars;
+  const real = host.FACTORIES.ribbon;
   const minimal = () => {
     const object = new T.Group();
     return {
-      name: 'bars', group: 'base', object,
+      name: 'ribbon', group: 'base', object,
       build() {},
       update() {},
       dispose() {},
@@ -257,14 +267,14 @@ await ok('a_kind_that_writes_only_at_pos_and_size_keeps_every_consumer_fed_with_
       },
     };
   };
-  host.FACTORIES.bars = minimal;
+  host.FACTORIES.ribbon = minimal;
   try {
-    const s = stack('webgl2', { centre: 'bars' });
+    const s = stack('webgl2', { centre: 'ribbon' });
     const reads = new Set();
     watch(s.layers.ctx, reads);
     s.step({ dt: 0 });
     for (let i = 0; i < 20; i++) s.step({ live: true });
-    assert.equal(s.heroLayer.centre.active, 'bars');
+    assert.equal(s.heroLayer.centre.active, 'ribbon');
     const rec = s.layers.ctx.hero;
     assert.deepEqual(rec.pos, [3, 4, 5]);
     // the swarm reads weight `swarm` (0 for a kind with none), so it draws none round it
@@ -272,7 +282,7 @@ await ok('a_kind_that_writes_only_at_pos_and_size_keeps_every_consumer_fed_with_
     for (const f of ['t', 'sdt', 'hs', 'form', 'swarm', 'kick', 'lift', 'px', 'foc']) assert.ok(Number.isFinite(rec[f]), f);
     assert.equal(s.layers.list.find((l) => l.name === 'particles').state().weight ?? 0, 0);
   } finally {
-    host.FACTORIES.bars = real;
+    host.FACTORIES.ribbon = real;
   }
 });
 
@@ -350,17 +360,17 @@ await ok('a_still_shows_the_sections_pick_at_once_and_a_stub_says_so_once_and_dr
 
 await ok('a_forced_word_holds_one_kind_whatever_the_section_and_the_vj_ask', () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.monolith = fake('monolith', log);
   host.FACTORIES.ribbon = fake('ribbon', log);
   try {
-    const s = stack('webgl2', { seed: 5, centre: 'bars' });
+    const s = stack('webgl2', { seed: 5, centre: 'monolith' });
     for (let sections = 0; sections < 6; sections++) {
       s.director.state.sections = sections;
       s.step({ dt: 0 });
-      assert.equal(s.heroLayer.centre.shown, 'bars');
+      assert.equal(s.heroLayer.centre.shown, 'monolith');
     }
     s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }, { type: 'vj-centre-warm', name: 'ribbon' }] });
-    assert.equal(s.heroLayer.centre.shown, 'bars');
+    assert.equal(s.heroLayer.centre.shown, 'monolith');
     assert.equal(s.heroLayer.centre.warm, null);
     assert.equal(s.heroLayer.centre.swap('ribbon'), false);
     assert.equal(log.filter((l) => l.name === 'ribbon').length, 0, 'ribbon was never made');
@@ -371,28 +381,28 @@ await ok('a_forced_word_holds_one_kind_whatever_the_section_and_the_vj_ask', () 
       assert.equal(sphere.heroLayer.centre.shown, 'sphere');
     }
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.monolith = REAL.monolith;
     host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('a_live_pick_waits_for_a_downbeat_or_the_vjs_ask_and_a_kind_is_built_when_picked_and_freed_when_left', () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   try {
     const seed = 5;
-    const sections = sectionOf(seed, 'bars');
+    const sections = sectionOf(seed, 'ribbon');
     const s = stack('webgl2', { seed });
     s.director.state.sections = sections - 1;
     s.director.state.beat = 5.5;
     s.step({ dt: 0 });
     const was = s.heroLayer.centre.shown;
-    assert.notEqual(was, 'bars');
+    assert.notEqual(was, 'ribbon');
     assert.equal(log.length, 0, 'nothing is made before it is picked');
     // the section changes mid-bar: the pick is pending
     s.director.state.sections = sections;
     for (let i = 0; i < 5; i++) { s.director.state.beat += 0.2; s.step({ live: true }); }
-    assert.equal(s.heroLayer.centre.want, 'bars');
+    assert.equal(s.heroLayer.centre.want, 'ribbon');
     assert.equal(s.heroLayer.centre.shown, was, 'not swapped mid-bar');
     // with no VJ answering the host takes it on the second bar change (the VJ's ask comes on the first)
     s.director.state.beat = 8.01;
@@ -400,8 +410,8 @@ await ok('a_live_pick_waits_for_a_downbeat_or_the_vjs_ask_and_a_kind_is_built_wh
     assert.equal(s.heroLayer.centre.shown, was, 'the first downbeat is the VJ\'s');
     s.director.state.beat = 12.01;
     s.step({ live: true });
-    assert.equal(s.heroLayer.centre.shown, 'bars');
-    assert.equal(s.heroLayer.centre.active, 'bars');
+    assert.equal(s.heroLayer.centre.shown, 'ribbon');
+    assert.equal(s.heroLayer.centre.active, 'ribbon');
     assert.equal(log.length, 1);
     assert.equal(log[0].counts.built, 1);
     s.step({ live: true });
@@ -415,8 +425,8 @@ await ok('a_live_pick_waits_for_a_downbeat_or_the_vjs_ask_and_a_kind_is_built_wh
     assert.ok(!s.heroLayer.object.children.includes(log[0].object));
     assert.equal(s.heroLayer.object.children[0].visible, true);
     // an event does the same from the frame
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
-    assert.equal(s.heroLayer.centre.shown, 'bars');
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    assert.equal(s.heroLayer.centre.shown, 'ribbon');
     assert.equal(log.length, 2, 'built again when picked again');
     assert.equal(s.heroLayer.centre.swap('cube'), false, 'an unknown name is refused');
     // a rebuild (a new world) frees the kind and starts at the sphere
@@ -425,43 +435,43 @@ await ok('a_live_pick_waits_for_a_downbeat_or_the_vjs_ask_and_a_kind_is_built_wh
     assert.equal(s.heroLayer.centre.active, 'sphere');
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dropped_one_is_freed_once', async () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   host.FACTORIES.monolith = fake('monolith', log);
-  host.FACTORIES.ribbon = null;
+  host.FACTORIES.landbars = null;
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     let release;
     let compiled = 0;
     const gate = new Promise((r) => { release = r; });
-    s.gpu.compile = (scene) => { compiled++; assert.ok(scene.children.length > 0); return gate; };
+    s.gpu.compile = (scene) => { if (scene?.name === 'vg-beacons-parked') return Promise.resolve(); compiled++; assert.ok(scene.children.length > 0); return gate; };
     s.layers.ctx.gpu = s.gpu;
     const { centre: c, object } = s.heroLayer;
     s.step({ dt: 0 });
-    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'bars' }] });
+    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'ribbon' }] });
     assert.equal(log.length, 1, 'built ahead');
     assert.equal(log[0].counts.built, 1);
     assert.equal(compiled, 1, 'compiled where it is not drawn');
     assert.ok(!object.children.includes(log[0].object), 'not in the layer yet');
     assert.ok(log[0].ctx !== s.layers.ctx, 'built on a stage, not the live context');
-    assert.deepEqual(c.warm, { name: 'bars', ready: false });
-    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'bars' }] });
+    assert.deepEqual(c.warm, { name: 'ribbon', ready: false });
+    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'ribbon' }] });
     assert.equal(log.length, 1, 'asking again builds nothing');
     // taken: the twin is the instance (nothing is built, its object goes to the layer), its stage reads the live context
     const stageScene = log[0].ctx.scene;
     assert.ok(stageScene !== s.layers.ctx.scene && stageScene.children.includes(log[0].object));
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
     assert.equal(log.length, 1, 'no second build');
     assert.ok(object.children.includes(log[0].object), 'the twin\'s object is the one shown');
     assert.ok(!stageScene.children.includes(log[0].object), 'and has left the stage scene');
     assert.ok(log[0].ctx.scene === s.layers.ctx.scene && log[0].ctx.terrain === s.layers.ctx.terrain, 'its stage hands every property back to the live context');
     assert.equal(c.warm, null);
-    assert.equal(c.active, 'bars');
+    assert.equal(c.active, 'ribbon');
     assert.equal(log[0].counts.disposed, 0, 'the twin is not disposed');
     assert.ok(log[0].counts.updated >= 1, 'it is updated as the live kind');
     assert.deepEqual([log[0].counts.material, log[0].counts.geometry, log[0].counts.texture, log[0].counts.freed], [0, 0, 0, 0]);
@@ -499,7 +509,7 @@ await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dr
     assert.deepEqual([log[2].counts.material, log[2].counts.texture, log[2].counts.freed, log[2].counts.disposed], [1, 1, 1, 1], 'freed once after the settle');
     // a warm for the kind on show, a kind with no module, or the sphere builds nothing
     c.prepare('sphere');
-    c.prepare('ribbon');
+    c.prepare('landbars');
     assert.equal(c.warm, null);
     assert.equal(log.length, 3);
     // a rebuild for another seed lets go of a warm
@@ -509,7 +519,6 @@ await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dr
     assert.equal(log[3].counts.disposed, 1);
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
     host.FACTORIES.monolith = REAL.monolith;
     host.FACTORIES.ribbon = REAL.ribbon;
   }
@@ -588,6 +597,91 @@ await ok('retiring_a_twin_disposes_it_on_its_stage_and_leaves_the_hook_of_the_li
   }
 });
 
+await ok('leaving_landbars_keeps_the_land_warm_the_own_ring_materials_are_compiled_while_the_spares_show_and_come_back_as_the_same_objects', async () => {
+  Object.assign(host.FACTORIES, REAL);
+  try {
+    const s = stack('webgl2', { seed: 5, centre: null });
+    const scenes = [];
+    let gate = null; // a promise the compile waits on (null: it settles at once)
+    s.gpu.compile = (scene) => { scenes.push(scene); return gate ?? Promise.resolve(); };
+    s.layers.ctx.gpu = s.gpu;
+    const ctx = s.layers.ctx;
+    const land = s.layers.list.find((l) => l.name === 'land');
+    s.step({ dt: 0 });
+    const c = s.heroLayer.centre;
+    if (c.shown === 'landbars') { c.swap('sphere'); s.step({ live: true }); }
+    const own = land.object.children.map((m) => m.material);
+    assert.ok(own.length > 0 && new Set(own).size === own.length, 'the land has its own ring materials');
+    let disposed = 0;
+    for (const m of own) m.addEventListener('dispose', () => disposed++);
+    scenes.length = 0;
+    c.swap('landbars');
+    assert.equal(ctx.land.bars !== null, true, 'the land wears the bars hook');
+    for (const m of land.object.children) assert.ok(!own.includes(m.material), 'a spare is on show');
+    // the own materials are compiled, each once, on meshes in a scene of their own (not the live scene)
+    const parked = scenes.filter((sc) => sc !== ctx.scene).flatMap((sc) => sc.children);
+    assert.equal(parked.length, own.length, 'one parked mesh a ring');
+    for (const m of own) assert.ok(parked.some((p) => p.material === m && p.visible), 'a compile reaches each own ring material');
+    for (const p of parked) assert.ok(!ctx.scene.children.includes(p) && p.parent !== ctx.scene, 'and none of them is drawn');
+    // the renderer makes a render object for each parked mesh, which lives until the mesh says dispose: the set is the land's, made once (a
+    // refit parks a new one and lets the old go once the new compiled; leaving keeps it, its pipelines are the swap's; a later visit parks nothing)
+    const letGo = new Set();
+    const watch = (list) => { for (const p of list) p.addEventListener('dispose', () => letGo.add(p)); };
+    watch(parked);
+    // a refit of the rings while the spares show (a new grid for each) parks the own materials again on the new geometry
+    const was = scenes.length;
+    let open = null;
+    gate = new Promise((r) => { open = r; });
+    for (const m of land.object.children) m.geometry = m.geometry.clone();
+    for (let i = 0; i < 20; i++) s.step({ live: true });
+    const again = scenes.slice(was).filter((sc) => sc !== ctx.scene).flatMap((sc) => sc.children);
+    assert.equal(again.length, own.length, 'compiled again after a refit');
+    for (const p of again) assert.ok(land.object.children.some((m) => m.geometry === p.geometry), 'on the rings\' new geometry');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(!parked.some((p) => letGo.has(p)), 'the old set is held while the new one compiles (its pipelines are the swap\'s until then)');
+    open();
+    gate = null;
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(parked.every((p) => letGo.has(p)), 'the meshes parked before the refit are let go once the new compiled');
+    watch(again);
+    // leaving: the own materials are the very objects back on the rings, none disposed, the hook let go
+    c.swap('sphere');
+    s.step({ live: true });
+    assert.equal(ctx.land.bars, null, 'the hook is let go');
+    assert.deepEqual(land.object.children.map((m) => m.material), own, 'the same material objects, in the same order');
+    assert.equal(disposed, 0, 'none disposed');
+    assert.ok(again.every((p) => !letGo.has(p)), 'leaving keeps the parked meshes (their pipelines are what the swap back finds)');
+    // the world's hooks change in place (the build after a reseed: `applyWorld` rewires the same own materials, their graph is new): the next live
+    // visit compiles it before the leave draws it, and the set parked before is let go after that compile
+    const versions = own.map((m) => m.version);
+    const before = scenes.length;
+    ctx.world.vertex = (n) => n;
+    ctx.world.colour = (n) => n;
+    ctx.land.applyWorld();
+    assert.ok(own.every((m, i) => m.version !== versions[i]), 'the own materials were rewired in place (the same objects, a new version)');
+    c.swap('landbars');
+    for (let i = 0; i < 5; i++) s.step({ live: true });
+    const fresh = scenes.slice(before).filter((sc) => sc !== ctx.scene).flatMap((sc) => sc.children);
+    for (const m of own) assert.ok(fresh.some((p) => p.material === m), 'a compile reaches each own material after the rewire');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(again.every((p) => letGo.has(p)), 'the set parked before the rewire is let go after the new compile');
+    watch(fresh);
+    c.swap('sphere');
+    s.step({ live: true });
+    assert.deepEqual(land.object.children.map((m) => m.material), own, 'the same material objects again');
+    const compiled = scenes.length;
+    c.swap('landbars');
+    for (let i = 0; i < 5; i++) s.step({ live: true });
+    assert.equal(scenes.length, compiled, 'a second visit parks and compiles nothing more (a visit leaves no render objects behind)');
+    assert.ok(fresh.every((p) => !letGo.has(p)), 'and keeps the set');
+    c.swap('sphere');
+    s.step({ live: true });
+    s.layers.dispose();
+  } finally {
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
+  }
+});
+
 await ok('a_texture_the_twin_shares_with_the_live_kind_is_not_freed_after_a_take', () => {
   const shared = new T.Texture();
   let disposed = 0;
@@ -598,25 +692,25 @@ await ok('a_texture_the_twin_shares_with_the_live_kind_is_not_freed_after_a_take
     const object = new T.Group();
     object.add(mesh);
     return {
-      name: 'bars', group: 'base', object,
+      name: 'ribbon', group: 'base', object,
       build() {},
       update() {},
       dispose() { mesh.geometry.dispose(); mesh.material.dispose(); },
       record() {},
     };
   };
-  host.FACTORIES.bars = make;
+  host.FACTORIES.ribbon = make;
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     s.step({ dt: 0 });
-    s.heroLayer.centre.prepare('bars');
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
-    assert.equal(s.heroLayer.centre.active, 'bars');
+    s.heroLayer.centre.prepare('ribbon');
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    assert.equal(s.heroLayer.centre.active, 'ribbon');
     for (let i = 0; i < 6; i++) s.step({ live: true });
     assert.equal(disposed, 0, 'a texture nothing asked to free stays');
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
@@ -629,25 +723,25 @@ await ok('two_twins_holding_one_shared_resource_free_it_once_and_leave_its_dispo
     const object = new T.Group();
     object.add(mesh);
     return {
-      name: 'bars', group: 'base', object,
+      name: 'ribbon', group: 'base', object,
       build() {},
       update() {},
       dispose() { geometry.dispose(); mesh.material.dispose(); },
       record() {},
     };
   };
-  host.FACTORIES.bars = make;
+  host.FACTORIES.ribbon = make;
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     const gates = [];
-    s.gpu.compile = () => new Promise((r) => { gates.push(r); });
+    s.gpu.compile = (scene) => (scene?.name === 'vg-beacons-parked' ? Promise.resolve() : new Promise((r) => { gates.push(r); }));
     s.layers.ctx.gpu = s.gpu;
     s.step({ dt: 0 });
     const c = s.heroLayer.centre;
-    c.prepare('bars');
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
-    assert.equal(c.active, 'bars', 'twin A taken, lingering');
-    c.prepareWorld('ground', 5, sectionOf(5, 'bars'));
+    c.prepare('ribbon');
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    assert.equal(c.active, 'ribbon', 'twin A taken, lingering');
+    c.prepareWorld('ground', 5, sectionOf(5, 'ribbon'));
     c.prepareWorld(null);
     assert.equal(gates.length, 2, 'twin B built and dropped mid-compile');
     assert.equal(freed, 0, 'held while both compile');
@@ -664,22 +758,22 @@ await ok('two_twins_holding_one_shared_resource_free_it_once_and_leave_its_dispo
     assert.equal(freed, 2, 'a later dispose still frees');
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('a_kind_warmed_for_the_vj_and_for_the_world_is_taken_once_and_the_other_twin_goes', () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     s.step({ dt: 0 });
     const c = s.heroLayer.centre;
-    c.prepare('bars');
-    c.prepareWorld('ground', 5, sectionOf(5, 'bars'));
+    c.prepare('ribbon');
+    c.prepareWorld('ground', 5, sectionOf(5, 'ribbon'));
     assert.equal(log.length, 2, 'both twins built');
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
-    assert.equal(c.active, 'bars');
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    assert.equal(c.active, 'ribbon');
     assert.equal(log.length, 2, 'no live build');
     assert.equal(log[0].counts.disposed, 0, 'the VJ\'s twin is the instance');
     assert.equal(log[1].counts.disposed, 1, 'the world\'s is retired');
@@ -687,13 +781,13 @@ await ok('a_kind_warmed_for_the_vj_and_for_the_world_is_taken_once_and_the_other
     c.swap('sphere');
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('the_vjs_warm_and_the_worlds_twin_each_keep_their_own_slot', () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   host.FACTORIES.monolith = fake('monolith', log);
   try {
     const seed = 5;
@@ -702,32 +796,32 @@ await ok('the_vjs_warm_and_the_worlds_twin_each_keep_their_own_slot', () => {
     const s = stack('webgl2', { seed, centre: null });
     s.step({ dt: 0 });
     const c = s.heroLayer.centre;
-    c.prepare('bars');
+    c.prepare('ribbon');
     c.prepareWorld('sky', seed, sections);
     assert.equal(log.length, 2, 'both built');
     assert.deepEqual(log.map((l) => l.counts.disposed), [0, 0], 'neither dropped the other');
     c.prepare(null);
     assert.deepEqual(log.map((l) => l.counts.disposed), [1, 0], 'the VJ let go of its own');
     assert.equal(c.warm && c.warm.name, 'monolith');
-    c.prepare('bars');
+    c.prepare('ribbon');
     assert.equal(log.length, 3);
     assert.equal(log[1].counts.disposed, 0, 'the VJ asking again leaves the world\'s twin');
     c.prepareWorld(null);
     assert.deepEqual(log.map((l) => l.counts.disposed), [1, 1, 0], 'the world let go of its own');
-    assert.equal(c.warm && c.warm.name, 'bars');
+    assert.equal(c.warm && c.warm.name, 'ribbon');
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
     host.FACTORIES.monolith = REAL.monolith;
   }
 });
 
 await ok('a_world_jump_takes_the_warm_the_layers_prepare_asked_for_instead_of_a_cold_build', async () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   try {
     let seed = 1;
-    while (centreAt(seed, 0, 'sky') !== 'bars' || centreAt(seed, 0, 'ground') === 'bars') seed++;
+    while (centreAt(seed, 0, 'sky') !== 'ribbon' || centreAt(seed, 0, 'ground') === 'ribbon') seed++;
     const s = stack('webgl2', { seed, centre: null });
     let compiled = 0;
     s.gpu.compile = (scene) => { if (scene.children.some((o) => log.some((l) => l.object === o))) compiled++; return Promise.resolve(); };
@@ -737,14 +831,14 @@ await ok('a_world_jump_takes_the_warm_the_layers_prepare_asked_for_instead_of_a_
     const c = s.heroLayer.centre;
     assert.equal(log.length, 0);
     s.layers.prepare('sky', seed);
-    assert.deepEqual(c.warm && c.warm.name, 'bars', 'the next world\'s pick is built ahead');
+    assert.deepEqual(c.warm && c.warm.name, 'ribbon', 'the next world\'s pick is built ahead');
     assert.equal(compiled, 1);
     await new Promise((r) => setTimeout(r, 0));
     s.layers.build(seed, 'sky');
-    assert.equal(c.warm && c.warm.name, 'bars', 'the build keeps it');
+    assert.equal(c.warm && c.warm.name, 'ribbon', 'the build keeps it');
     s.step({ dt: 0 });
-    assert.equal(c.shown, 'bars');
-    assert.equal(c.active, 'bars');
+    assert.equal(c.shown, 'ribbon');
+    assert.equal(c.active, 'ribbon');
     assert.equal(c.warm, null);
     assert.equal(compiled, 1, 'no compile on the switch');
     assert.equal(log.length, 1, 'the twin is the instance: no live build');
@@ -756,15 +850,15 @@ await ok('a_world_jump_takes_the_warm_the_layers_prepare_asked_for_instead_of_a_
     assert.equal(c.warm, null);
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('a_sphere_hidden_before_it_drew_is_compiled_once_held_until_it_draws_and_never_again', async () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   try {
-    // seed 1 picks bars at section 3 of the ground: the sphere is hidden at the first update, before it drew
+    // the seed's pick at section 3 of the ground is a kind with a module: the sphere is hidden at the first update, before it drew
     const seed = 1;
     // the scenes compiled that held the sphere's own geometry when they were compiled (a retired twin's scene is emptied)
     const compiledScenes = [];
@@ -816,7 +910,7 @@ await ok('a_sphere_hidden_before_it_drew_is_compiled_once_held_until_it_draws_an
     s.step({ dt: 0 });
     await new Promise((r) => setTimeout(r, 0));
     const c = s.heroLayer.centre;
-    assert.equal(c.shown, 'bars');
+    assert.equal(c.shown, 'ribbon');
     const scenes = sphereScenes();
     assert.equal(scenes.length, 1, 'the sphere is compiled once');
     assert.ok(scenes[0] !== s.layers.ctx.scene, 'on a stage scene, not the live one');
@@ -849,7 +943,7 @@ await ok('a_sphere_hidden_before_it_drew_is_compiled_once_held_until_it_draws_an
     assert.equal(freed, clones.length, 'freed after the live sphere has drawn');
     assert.equal(renderer.getRenderTarget(), before, 'and the target is still the renderer\'s own');
     // it has drawn: whatever takes the centre again, and the next world's pick, compile nothing for it
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
     c.prepareWorld('sky', seed, 0);
     c.prepare('sphere');
     await new Promise((r) => setTimeout(r, 0));
@@ -857,16 +951,16 @@ await ok('a_sphere_hidden_before_it_drew_is_compiled_once_held_until_it_draws_an
     assert.equal(c.sphereWarm, null);
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 await ok('a_swap_clears_the_record_of_the_last_kind_and_the_sphere_comes_back_fresh', () => {
   const minimal = () => ({
-    name: 'bars', group: 'base', object: new T.Group(), build() {}, update() {}, dispose() {},
+    name: 'ribbon', group: 'base', object: new T.Group(), build() {}, update() {}, dispose() {},
     record(out) { out.t = 1; out.hs = 2; },
   });
-  host.FACTORIES.bars = minimal;
+  host.FACTORIES.ribbon = minimal;
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     s.step({ dt: 0 });
@@ -875,7 +969,7 @@ await ok('a_swap_clears_the_record_of_the_last_kind_and_the_sphere_comes_back_fr
     const rec = s.layers.ctx.hero;
     assert.ok(rec.swarm > 0 && rec.foc > 1 && rec.sdt > 0, `the sphere feeds numbers: ${JSON.stringify(rec)}`);
     const before = s.heroLayer.probe().state;
-    s.heroLayer.centre.swap('bars');
+    s.heroLayer.centre.swap('ribbon');
     s.step({ live: true });
     assert.equal(s.layers.ctx.hero, rec, 'in place');
     assert.deepEqual([rec.swarm, rec.kick, rec.lift, rec.form, rec.px, rec.foc, rec.sdt], [0, 0, 0, 0, 1, 1, 0]);
@@ -888,14 +982,14 @@ await ok('a_swap_clears_the_record_of_the_last_kind_and_the_sphere_comes_back_fr
     centre.resetHeroRecord(rec);
     assert.deepEqual(JSON.parse(JSON.stringify(rec)), JSON.parse(JSON.stringify(empty)));
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 
 // ------------------------------------------------------------------------------------------- the VJ's cue
 await ok('the_cue_warms_the_next_kind_a_bar_ahead_swaps_on_a_downbeat_and_resyncs_on_a_world_or_seed_change', () => {
   const seed = 5;
-  const sections = sectionOf(seed, 'bars');
+  const sections = sectionOf(seed, 'ribbon');
   const prior = centreAt(seed, sections - 1, 'ground');
   const cue = createCentreCue();
   const out = cue.out;
@@ -904,19 +998,19 @@ await ok('the_cue_warms_the_next_kind_a_bar_ahead_swaps_on_a_downbeat_and_resync
   assert.equal(cue.out, out, 'one object, written in place');
   // before the section changes the cue names what the next one shows
   const next = centreAt(seed, sections, 'ground');
-  assert.equal(next, 'bars');
+  assert.equal(next, 'ribbon');
   cue.reset();
   cue.step(seed, sections - 1, 'ground', false);
   const c1 = cue.step(seed, sections - 1, 'ground', true);
   assert.equal(c1.swap, undefined);
-  assert.equal(c1.warm, 'bars', 'announced a bar ahead');
+  assert.equal(c1.warm, 'ribbon', 'announced a bar ahead');
   assert.equal(cue.step(seed, sections - 1, 'ground', true).warm, undefined, 'once');
   // the section changes mid-bar: nothing until the downbeat
   assert.equal(cue.step(seed, sections, 'ground', false).swap, undefined);
   const c2 = cue.step(seed, sections, 'ground', true);
-  assert.equal(c2.swap, 'bars');
+  assert.equal(c2.swap, 'ribbon');
   assert.equal(cue.step(seed, sections, 'ground', true).swap, undefined, 'once');
-  assert.notEqual(prior, 'bars');
+  assert.notEqual(prior, 'ribbon');
   // a world change resyncs with no swap
   cue.step(seed, sections, 'sky', true);
   assert.equal(out.swap, undefined);
@@ -925,7 +1019,7 @@ await ok('the_cue_warms_the_next_kind_a_bar_ahead_swaps_on_a_downbeat_and_resync
   cue.step(seed + 1, sections, 'sky', true);
   assert.equal(out.swap, undefined);
   // forced: silent
-  for (let s = 0; s < 30; s++) assert.deepEqual([cue.step(seed, s, 'ground', true, 'bars').swap, out.warm], [undefined, undefined]);
+  for (let s = 0; s < 30; s++) assert.deepEqual([cue.step(seed, s, 'ground', true, 'ribbon').swap, out.warm], [undefined, undefined]);
 });
 
 /** The conductor stepped at 30 a second on a hand-made director at 120 bpm whose section count rises every 16 s. */
@@ -949,10 +1043,13 @@ function play({
     vj.step(dt, {
       director: d, values, events, level, afford: { drift: 1, vjfx: true }, wallMs: i * dt * 1000, gapS: 0, jump: () => {}, cover: false, centre: word,
     });
-    for (const e of events) out.push({ at: i * dt, beat: d.beat, sections: d.sections, hit: vj.V.hit.kind, ...e });
+    for (const e of events) out.push({ at: i * dt, beat: d.beat, sections: d.sections, hit: vj.V.hit.kind, under: vj.V.warp.kind ?? vj.V.journey.kind, ...e });
   }
   return { out, d };
 }
+
+/** The white hits that are the centre cue's: a flash warp (a world change) makes its own white. */
+const centreWhites = (out) => out.filter((e) => e.type === 'vj-hit' && e.kind === 'white' && !out.some((c) => c.type === 'vj-warp' && c.kind === 'flash' && c.at === e.at));
 
 await ok('the_conductor_swaps_on_a_downbeat_under_a_white_flash_at_its_peak_after_warming_a_bar_ahead', () => {
   const { out } = play({ seed: 5, seconds: 400 });
@@ -962,11 +1059,11 @@ await ok('the_conductor_swaps_on_a_downbeat_under_a_white_flash_at_its_peak_afte
   for (const e of swaps) {
     assert.ok(CENTRES.includes(e.name));
     assert.equal(e.name, centreAt(5, e.sections, 'ground'), 'the swap is the section\'s pick');
-    assert.equal(e.hit, 'white', 'under a white flash');
+    if (!e.under) assert.equal(e.hit, 'white', 'under a white flash'); // under a world change it goes out at once, with no flash
   }
   // each flash is the conductor's: a white hit starts on a downbeat step, the swap follows within a beat
-  const flashes = out.filter((e) => e.type === 'vj-hit' && e.kind === 'white');
-  for (const e of swaps) {
+  const flashes = centreWhites(out);
+  for (const e of swaps.filter((x) => !x.under)) {
     const start = flashes.filter((f) => f.at <= e.at && e.at - f.at < 0.25).length;
     assert.ok(start >= 1, `a flash started just before the swap at ${e.at}`);
   }
@@ -991,11 +1088,11 @@ await ok('the_cue_is_quiet_at_still_in_silence_and_under_forced_words_and_cues_n
   assert.ok(still.out.filter((e) => e.type === 'vj-centre').length >= 5, 'the swaps still come, with no flash');
   const silent = play({ seed: 5, loud: 0.001 });
   assert.equal(silent.out.filter((e) => e.type === 'vj-hit').length, 0, 'no flash in silence');
-  const forced = play({ seed: 5, centreWord: 'bars' });
+  const forced = play({ seed: 5, centreWord: 'ribbon' });
   assert.equal(forced.out.filter((e) => e.type === 'vj-centre' || e.type === 'vj-centre-warm').length, 0);
-  assert.equal(forced.out.filter((e) => e.type === 'vj-hit' && e.kind === 'white').length, 0);
+  assert.equal(centreWhites(forced.out).length, 0);
   const hold = play({ seed: 5, force: { hit: 'strobe' } });
-  assert.equal(hold.out.filter((e) => e.type === 'vj-hit' && e.kind === 'white').length, 0, 'forced words get no centre flash');
+  assert.equal(centreWhites(hold.out).length, 0, 'forced words get no centre flash');
   const calm = play({ seed: 5, level: 0.5 });
   assert.ok(calm.out.filter((e) => e.type === 'vj-centre').length >= 5);
 });
@@ -1010,6 +1107,8 @@ await ok('every_swap_of_the_real_conductor_and_the_real_layers_comes_under_its_f
     Object.assign(d, {
       bpm: 120, beat: 0.01, section: 'groove', sections: 0, peak: 0, fade: 1, fadeDir: 0, world: 0, still: false, trackFade: false,
       groove: { energy: 0.6, kick: 0, snare: 0, hat: 0 }, worldSeed: (w) => seed + w * 1.3,
+      // every world is a ground, as the host's: the jump here moves nothing, so the conductor and the layers agree
+      worldAt: (w) => ({ kind: 'ground', seed: seed + w * 1.3 }),
     });
     const vj = createVj({ seed, memory: createMemory() });
     const dt = 1 / 30;
@@ -1029,11 +1128,12 @@ await ok('every_swap_of_the_real_conductor_and_the_real_layers_comes_under_its_f
         swaps++;
         const hit = vj.V.hit;
         const k = hit.kind === 'white' ? hitEnvelope('white', hit.age, hit.dur, 1) * (hit.k ?? 1) : 0;
-        strengths.push(k);
+        if (!vj.V.warp.kind && !vj.V.journey.kind) strengths.push(k); // (under a world change the swap goes out at once, with no flash of its own)
         assert.ok(events.some((e) => e.type === 'vj-centre'), `the swap at ${(i * dt).toFixed(2)} s was the VJ's ask, not the host's fallback`);
       }
     }
     assert.ok(swaps >= 4, `swaps: ${swaps}`);
+    assert.ok(strengths.length >= 3, `swaps under a flash: ${strengths.length}`);
     for (const k of strengths) assert.ok(k >= 0.5, `the flash is at ${k.toFixed(2)} on the swap frame`);
   } finally {
     console.info = info;
@@ -1044,12 +1144,12 @@ await ok('the_centre_flash_draws_from_its_own_stream_so_no_other_vj_pick_moves',
   const key = (e) => `${e.type}:${e.kind ?? e.cat ?? e.part ?? ''}:${e.item ?? ''}`;
   const picks = (o) => {
     const evs = o.out;
-    return evs.filter((e) => !e.type.startsWith('vj-centre')
+    return evs.filter((e) => e.at < 500 && !e.type.startsWith('vj-centre')
       && !(e.type === 'vj-hit' && e.kind === 'white' && evs.some((c) => c.type === 'vj-centre' && c.at >= e.at && c.at - e.at < 0.1)))
       .map((e) => `${e.at.toFixed(2)} ${key(e)}`);
   };
   const free = picks(play({ seed: 5, seconds: 540 }));
-  const held = picks(play({ seed: 5, seconds: 500, centreWord: 'bars' }));
+  const held = picks(play({ seed: 5, seconds: 500, centreWord: 'ribbon' }));
   assert.ok(free.length > 6, `picks: ${free.length}`);
   assert.deepEqual(free, held, 'the VJ\'s other events are the same with and without the swap flashes');
 });
@@ -1072,7 +1172,7 @@ function countingKinds() {
     build() { if (ctx.live !== true) live.push(name); },
     update() {}, dispose() {}, free() {}, record(out) { out.t = 0; out.hs = 1; },
   });
-  for (const name of ['bars', 'ribbon', 'monolith', 'landbars']) host.FACTORIES[name] = make(name);
+  for (const name of ['ribbon', 'monolith', 'landbars']) host.FACTORIES[name] = make(name);
   return live;
 }
 
@@ -1105,12 +1205,13 @@ function switchFrame({
   return cold;
 }
 
-await ok('a_drop_cut_prepared_in_the_build_has_the_twin_of_the_drops_pick_and_builds_nothing_cold_on_the_switch_frame', () => {
+await ok('a_drop_cut_prepared_in_the_build_has_the_twin_of_the_drops_pick_and_builds_nothing_cold_on_the_switch_frame', async () => {
   let cold = 0;
   let alternatives = 0;
   try {
     for (let seed = 1; seed <= 40; seed++) {
       for (const kind of ['ground', 'sky', 'grid']) {
+        await tick();
         const n0 = seed % 5;
         const to = seed + 100;
         if (centreAt(to, n0 + 1, kind) !== 'sphere') alternatives++;
@@ -1120,17 +1221,18 @@ await ok('a_drop_cut_prepared_in_the_build_has_the_twin_of_the_drops_pick_and_bu
       }
     }
   } finally {
-    Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
   }
   assert.ok(alternatives > 20, `the sim meets alternatives (${alternatives})`);
   assert.equal(cold, 0, 'cold centre builds on switch frames');
 });
 
-await ok('a_section_change_while_a_world_waits_makes_the_twin_again_for_the_new_pick', () => {
+await ok('a_section_change_while_a_world_waits_makes_the_twin_again_for_the_new_pick', async () => {
   let cold = 0;
   try {
     for (let seed = 1; seed <= 40; seed++) {
       for (const kind of ['ground', 'sky', 'grid']) {
+        await tick();
         const n0 = seed % 5;
         if (switchFrame({
           seed, to: seed + 100, kind, before: { sections: n0, section: 'drop' }, between: { sections: n0 + 1, section: 'break' },
@@ -1138,7 +1240,7 @@ await ok('a_section_change_while_a_world_waits_makes_the_twin_again_for_the_new_
       }
     }
   } finally {
-    Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
   }
   assert.equal(cold, 0, 'cold centre builds on switch frames');
 });
@@ -1148,8 +1250,11 @@ await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', a
   const { levelOf } = await load('layers/light-rig.js');
   const { songOf } = await import('./fixtures/vj-songs.mjs');
   const { TUNING } = await load('vj/conductor.js');
+  const { SCENE } = await load('vj/scenes.js');
   const was = { ...TUNING, warp: { ...TUNING.warp } };
   Object.assign(TUNING.warp, { cap: 99, start: 99 });
+  const sceneWas = { minBars: SCENE.minBars, maxBars: SCENE.maxBars };
+  Object.assign(SCENE, { minBars: [2, 2], maxBars: 999 }); // every drop is past its scene's least
   let drops = 0;
   let onEntry = 0;
   try {
@@ -1161,6 +1266,8 @@ await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', a
       let now = 0;
       const starts = [];
       const dropAt = [];
+      const ready = new Set();
+      let readyAt = -99; // the last step the scene was past its least
       for (const step of song.steps(30)) {
         if (first) { feed.director.state.seed = seed * 5.1; first = false; }
         now = step.t;
@@ -1171,23 +1278,32 @@ await ok('a_drops_world_change_stays_on_the_drop_with_a_world_prepared_ahead', a
           director: d, values: step.values, events: evs, level, afford: { drift: 1, vjfx: true }, wallMs: now * 1000,
           jump: (index, cover) => feed.director.jump(index, cover, null),
         });
+        if (feed.vj.scenes.ready()) readyAt = now;
         for (const e of evs) {
           if (e.type === 'vj-warp' || e.type === 'vj-journey') starts.push(now);
-          if (e.type === 'vj-part' && e.part === 'drop' && section) dropAt.push(now);
+          if (e.type === 'vj-part' && e.part === 'drop' && section) {
+            dropAt.push(now);
+            // the scene is past its least (now, or in the bars before: the world may change on the drop's downbeat, ahead of this event): this drop may change the world
+            if (feed.vj.scenes.ready() || now - readyAt <= 3.6 + 2 * 240 / song.bpm) ready.add(now);
+          }
         }
       }
       for (const t of dropAt) {
-        drops++;
-        if (starts.some((x) => x === t)) onEntry++;
-        // never a change that comes later in the drop's four bars instead
-        assert.ok(!starts.some((x) => x > t && x < t + 4 * 240 / song.bpm), `seed ${seed} ${songKind}: a change late in the drop at ${t.toFixed(1)}`);
+        if (ready.has(t)) {
+          drops++;
+          // the change starts on the drop's first downbeat from the beat grid: the director's pending phase (3.5 s, and a bar or two of loudness building before it) comes before its `section` event
+          if (starts.some((x) => x <= t && x >= t - 3.6 - 2 * 240 / song.bpm)) onEntry++;
+        }
+        // never a change that comes later in the drop's four bars instead (but the drop's first bar, a phrase boundary of the scene clock)
+        assert.ok(!starts.some((x) => x > t + 1.5 * 240 / song.bpm && x < t + 4 * 240 / song.bpm), `seed ${seed} ${songKind}: a change late in the drop at ${t.toFixed(1)}`);
       }
     }
   } finally {
     Object.assign(TUNING, was);
+    Object.assign(SCENE, sceneWas);
   }
-  assert.ok(drops >= 6, `the sim meets drops (${drops})`);
-  assert.ok(onEntry >= drops * 0.8, `${onEntry} of ${drops} drops change the world on their entry step`);
+  assert.ok(drops >= 3, `the sim meets drops past their scene's least (${drops})`);
+  assert.ok(onEntry >= drops * 0.8, `${onEntry} of ${drops} drops change the world on their downbeat`);
 });
 
 await ok('a_drop_out_of_a_break_has_the_twin_of_its_pick_made_before_the_drop_and_the_build_is_not_held', async () => {
@@ -1230,7 +1346,7 @@ await ok('a_drop_out_of_a_break_has_the_twin_of_its_pick_made_before_the_drop_an
       }
     }
   } finally {
-    Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
   }
   console.log(`drop cuts over 40 seeds x 3 worlds: ${alts} with a new twin, ${atEntry} twins built on the drop, ${held} builds held`);
   assert.ok(alts > 20, `the sim meets alternatives (${alts})`);
@@ -1272,7 +1388,7 @@ await ok('the_switch_waits_for_the_centres_twin_compile_made_at_a_section_change
     assert.equal(s.heroLayer.centre.shown, centreAt(seed + 100, n0 + 1, 'sky'));
     s.layers.dispose();
   } finally {
-    Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
   }
 });
 
@@ -1286,7 +1402,7 @@ await ok('a_prepared_take_of_every_kind_shows_the_twins_objects_and_materials_fo
       return out;
     };
     for (const via of ['vj', 'world']) {
-      for (const kind of ['bars', 'ribbon', 'monolith', 'landbars']) {
+      for (const kind of ['ribbon', 'monolith', 'landbars']) {
         const seed = 5;
         const sections = sectionOf(seed, kind);
         const s = stack('webgl2', { seed, centre: null });
@@ -1331,11 +1447,11 @@ await ok('a_prepared_take_of_every_kind_shows_the_twins_objects_and_materials_fo
       }
     }
   } finally {
-    Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+    Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
   }
 });
 
-const quiet = () => Object.assign(host.FACTORIES, { bars: null, ribbon: null, monolith: null, landbars: null });
+const quiet = () => Object.assign(host.FACTORIES, { ribbon: null, monolith: null, landbars: null });
 const { createFeed: feedOf } = await load('scene-wire.js');
 /** A real VJ state (the layers read much of it) with its own part, warp and journey set. */
 const vjOf = (part, warp = '', journey = '') => {
@@ -1346,12 +1462,13 @@ const vjOf = (part, warp = '', journey = '') => {
   return V;
 };
 
-await ok('a_world_change_in_a_director_build_the_vj_calls_a_groove_takes_the_twins_pick', () => {
+await ok('a_world_change_in_a_director_build_the_vj_calls_a_groove_takes_the_twins_pick', async () => {
   let cold = 0;
   let alternatives = 0;
   try {
     for (let seed = 1; seed <= 40; seed++) {
       for (const kind of ['ground', 'sky', 'grid']) {
+        await tick();
         const n0 = seed % 5;
         if (centreAt(seed + 100, n0, kind) !== 'sphere') alternatives++;
         const at = { sections: n0, section: 'build' };
@@ -1367,11 +1484,12 @@ await ok('a_world_change_in_a_director_build_the_vj_calls_a_groove_takes_the_twi
   assert.equal(cold, 0, 'cold centre builds on switch frames');
 });
 
-await ok('a_warp_under_way_while_the_section_flips_into_build_lands_in_the_section_on_show', () => {
+await ok('a_warp_under_way_while_the_section_flips_into_build_lands_in_the_section_on_show', async () => {
   let cold = 0;
   try {
     for (let seed = 1; seed <= 40; seed++) {
       for (const kind of ['ground', 'sky', 'grid']) {
+        await tick();
         const n0 = seed % 5;
         if (switchFrame({
           seed, to: seed + 100, kind, before: { sections: n0, section: 'break' }, between: { sections: n0 + 1, section: 'build' },
@@ -1442,7 +1560,7 @@ await ok('a_song_sim_of_the_real_director_and_vj_takes_the_twins_pick_at_every_w
 await ok('a_forced_centre_word_prepares_the_forced_kind_so_a_world_change_builds_nothing_cold', () => {
   const live = countingKinds();
   try {
-    for (const word of ['bars', 'monolith']) {
+    for (const word of ['ribbon', 'monolith']) {
       const s = stack('webgl2', { seed: 5, centre: word });
       s.step({ dt: 0 });
       s.step({ live: true });
@@ -1463,7 +1581,7 @@ await ok('a_forced_centre_word_prepares_the_forced_kind_so_a_world_change_builds
 
 await ok('a_twin_taken_before_its_compile_settled_and_left_is_disposed_once_after_the_compile', async () => {
   const log = [];
-  host.FACTORIES.bars = fake('bars', log);
+  host.FACTORIES.ribbon = fake('ribbon', log);
   try {
     const s = stack('webgl2', { seed: 5, centre: null });
     let release;
@@ -1471,9 +1589,9 @@ await ok('a_twin_taken_before_its_compile_settled_and_left_is_disposed_once_afte
     s.gpu.compile = () => gate;
     s.layers.ctx.gpu = s.gpu;
     s.step({ dt: 0 });
-    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'bars' }] });
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'bars' }] });
-    assert.equal(s.heroLayer.centre.active, 'bars');
+    s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'ribbon' }] });
+    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    assert.equal(s.heroLayer.centre.active, 'ribbon');
     s.heroLayer.centre.swap('sphere');
     for (let i = 0; i < 8; i++) s.step({ live: true });
     const c = log[0].counts;
@@ -1486,7 +1604,7 @@ await ok('a_twin_taken_before_its_compile_settled_and_left_is_disposed_once_afte
     assert.equal(c.disposed, 1);
     s.layers.dispose();
   } finally {
-    host.FACTORIES.bars = REAL.bars;
+    host.FACTORIES.ribbon = REAL.ribbon;
   }
 });
 

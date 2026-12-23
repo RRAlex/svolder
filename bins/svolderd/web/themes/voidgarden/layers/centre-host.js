@@ -44,7 +44,6 @@
 // it again.
 
 import { sphereKind } from './hero.js';
-import { barsKind } from './centre/bars.js'; // 0.44.0 3.2 hook
 import { landbarsKind } from './centre/landbars.js'; // 0.44.0 3.2 hook
 import { ribbonKind } from './centre/ribbon.js'; // 0.44.0 3.3 hook
 import { monolithKind } from './centre/monolith.js'; // 0.44.0 3.3 hook
@@ -67,7 +66,6 @@ export const landsIn = (d, vj) => {
 
 /** The kinds that have a module: `name -> (ctx) => kind`; null draws the sphere. */
 export const FACTORIES = {
-  bars: barsKind, // 0.44.0 3.2 hook
   ribbon: ribbonKind, // 0.44.0 3.3 hook
   monolith: monolithKind, // 0.44.0 3.3 hook
   landbars: landbarsKind, // 0.44.0 3.2 hook

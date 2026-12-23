@@ -46,9 +46,11 @@ function rig({ on = [], vis = 1, qs = 1, pulse = 0, loud = 0, cam = { x: 0, y: 7
   };
   return { out, lights };
 }
-const ctxOf = (cue = null, seed = 7) => {
+const ctxOf = (cue = null, seed = 7, density = null, sky = { fogD: 0.005, mist: 0.3 }) => {
   const rigOf = { cue };
-  return { land: { mirror: TERRAIN }, lightRig: cue ? () => rigOf : undefined, seed };
+  // the world's air: the composite's haze density and level, and the sky's fog and mist
+  const air = density == null ? {} : { air: { uniforms: { density: { value: density }, level: { value: 1 } } }, env: { fogD: { value: sky.fogD }, mist: { value: sky.mist } } };
+  return { land: { mirror: TERRAIN }, lightRig: cue ? () => rigOf : undefined, seed, ...air };
 };
 const BEAT = Object.freeze({ type: 'beat', beat: 1, bpm: 120 });
 const frameOf = (extra = {}) => ({ dt: 1 / 30, u: { light: 1, bass: 0 }, live: null, events: [], ...extra });
@@ -305,6 +307,34 @@ ok('lasers and searchlights read as solid beams: the spacing is at or below the 
   }
 });
 
+ok('the beams stand in haze: the sprite chain opens into a cone that grows with the haze, and each sprite gives less light for the spread', () => {
+  const thin = { density: 0, sky: { fogD: 0.001, mist: 0 } };
+  const dense = { density: 0.02, sky: { fogD: 0.005, mist: 0.3 } };
+  const draw = (k, { density, sky }, haze = 0) => {
+    const { out, lights } = rig({ on: [k] });
+    const mod = makeMod(k);
+    mod.build(ctxOf(null, 7, density, sky));
+    mod.update(frameOf({ u: { light: 1, bass: 0, haze } }), out);
+    return lights.filter((l) => l.hue !== (k === 'lasers' ? 1.6 : 1.9));
+  };
+  for (const k of ['lasers', 'searchlights']) {
+    const clear = draw(k, thin);
+    const thick = draw(k, dense);
+    // the frame's status cue (u.haze) does not thicken the air: the same sprites at either value
+    assert.deepEqual(draw(k, thin, 1).map((l) => l.size), clear.map((l) => l.size), `${k}: u.haze is not the air`);
+    assert.equal(clear.length, thick.length, 'the same sprites');
+    const per = clear.length / (k === 'lasers' ? 5 : 3);
+    const tail = (a) => a.filter((l, i) => i % per >= 0.8 * per);
+    const head = (a) => a.filter((l, i) => i % per < 0.2 * per);
+    const mean = (a, f) => a.reduce((s, x) => s + f(x), 0) / a.length;
+    assert.ok(mean(tail(thick), (l) => l.size) > mean(tail(clear), (l) => l.size) * 1.3, `${k}: thick air widens the tail`);
+    assert.ok(mean(tail(thick), (l) => l.size) > mean(head(thick), (l) => l.size) * 1.2, `${k}: a cone, wider along the beam in the haze`);
+    assert.ok(mean(tail(thick), (l) => l.lit) < mean(tail(clear), (l) => l.lit), `${k}: each sprite gives less light for the spread`);
+    // no hard line: no sprite is smaller than its spacing (the chain reads as one soft beam)
+    for (const set of [clear, thick]) for (let i = 1; i < set.length; i++) assert.ok(Number.isFinite(set[i].size) && set[i].size > 0);
+  }
+});
+
 ok('the LED wall holds at Still and eases toward the bins at the motion level', () => {
   const run = (level, seq) => {
     const { out, lights } = rig({ on: ['ledwall'] });
@@ -376,6 +406,36 @@ ok('the light show joins a drop in any world and the music may pick the new kind
     }
   }
   for (const k of ALL) assert.ok(seen.has(k), `${k} is picked`);
+});
+
+ok('the beams open by the air of this frame, in the layer order: a still after another world\'s frame equals a fresh boot', () => {
+  const sky = { fogD: 0.005, mist: 0.3 };
+  const state = (density) => {
+    const ctx = ctxOf({ kind: 'laser', amp: 1 }, 7, density, sky);
+    return { ctx, density: ctx.air.uniforms.density };
+  };
+  // the layers' order: the objects layer's update, then the air's own update (it writes this world's density), then every late step
+  const frameDraw = (mod, ctx, airNow) => {
+    const { out, lights } = rig({ on: ['searchlights'] });
+    mod.step(frameOf(), out);
+    ctx.air.uniforms.density.value = airNow;
+    mod.late(frameOf(), out);
+    return snap(lights);
+  };
+  const fresh = state(0);
+  const boot = LS.createLightshow();
+  boot.build(fresh.ctx);
+  const first = frameDraw(boot, fresh.ctx, 0.001);
+  // a page that drew another world's thick air first, then the still's world (density 0.001)
+  const used = state(0.01);
+  const mod = LS.createLightshow();
+  mod.build(used.ctx);
+  const other = frameDraw(mod, used.ctx, 0.01);
+  assert.notEqual(other, first, 'the air does change the beams (the case can fail)');
+  const mod2 = LS.createLightshow();
+  mod2.build(used.ctx);
+  assert.equal(frameDraw(mod2, used.ctx, 0.001), first, 'the beams follow this frame\'s air, not the last frame\'s');
+  assert.match(readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/layers/objects.js', import.meta.url), 'utf8'), /g\.late\?\.\(frame, plan\.draw\)/, 'the objects layer forwards its late step to its groups');
 });
 
 // the shared scan (fixtures/alloc-scan.mjs): the kinds and helpers here are top-level functions; what runs once at

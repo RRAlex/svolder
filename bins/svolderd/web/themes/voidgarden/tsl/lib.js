@@ -3,7 +3,7 @@
 // The shading functions the layers share, written in TSL: the hashes and value noise, the frost,
 // the heat haze, the sprite's falloff and its circle of
 // confusion; the palette's colours; the scene's uniform block; the audio buffers; and
-// the one way to read a buffer at another element's index. The module imports nothing: it is
+// the one way to read a buffer at another element's index. The module imports only the pure harmonyFor (palette.js): it is
 // handed the two vendored namespaces (`T` three.webgpu.js, `S` three.tsl.js) by whoever loaded them
 // (gpu.js), so evaluating it touches no GPU and the other themes load none of it.
 //
@@ -12,6 +12,8 @@
 //                          upload, audio,
 //                          neighbours, h11, h13, vn, frost, haze, spr, finish, dimSky, dimLand,
 //                          psz, coc, BANDS, SPECTRUM }
+
+import { harmonyFor } from '../palette.js';
 
 /** The bands of one side of the analysis and the spectrum's log bins. */
 export const BANDS = 240;
@@ -58,6 +60,11 @@ export function createLib(T, S, tier = 'webgpu') {
     // cue, written by the sky layer: whole hue turns, 0 at rest)
     u.baseA = new T.Color('#7fe0ff');
     u.baseB = new T.Color('#ff7a4d');
+    // the accent (the 10 %) and the very dark base (the 60 %), the same way: colAccent and colBase are these turned
+    u.colAccent = uniform(new T.Color('#ff7a4d'));
+    u.colBase = uniform(new T.Color('#0b1a1f'));
+    u.baseAccent = new T.Color('#ff7a4d');
+    u.baseBase = new T.Color('#0b1a1f');
     u.palShift = 0;
     // the eclipse's dimming, 0 to 1 (0 at rest): the sky's light goes down and the land's goes cool (`dimSky`, `dimLand`)
     u.dim = uniform(0);
@@ -68,15 +75,23 @@ export function createLib(T, S, tier = 'webgpu') {
   const hsl = { h: 0, s: 0, l: 0 };
 
   /** Move the block to the rig's numbers (`rig.u`), ease the cover's pair toward the palette's hexes by
-   * `rig.u.colRate`, and turn it by the palette cue into the two colours every layer reads. */
-  function setUniforms(u, rig, palette = null) {
+   * `rig.u.colRate`, and turn it by the palette cue into the colours every layer reads. `palette` is the five hexes of
+   * palette.js (`HEX`: lit base, secondary, accent, very dark base, split secondary; a shorter one leaves the roles it
+   * lacks on the first two); `harmony` is the section the music is in: a drop takes the split secondary for `colB`.
+   * Writes `colA` (the base's hue, lit), `colB` (the secondary), `colAccent`, `colBase`. */
+  function setUniforms(u, rig, palette = null, harmony = '') {
     for (const k of NUMBERS) if (Number.isFinite(rig[k])) u[k].value = rig[k];
     if (palette) {
-      u.baseA.lerp(target.set(palette[0]), rig.colRate ?? 1);
-      u.baseB.lerp(target.set(palette[1]), rig.colRate ?? 1);
+      const k = rig.colRate ?? 1;
+      u.baseA.lerp(target.set(palette[0]), k);
+      u.baseB.lerp(target.set(harmonyFor(harmony) === 'split' ? palette[4] ?? palette[1] : palette[1]), k);
+      u.baseAccent.lerp(target.set(palette[2] ?? palette[1]), k);
+      u.baseBase.lerp(target.set(palette[3] ?? palette[0]), k);
     }
     turnColour(u.colA.value, u.baseA, u.palShift, T.SRGBColorSpace, hsl);
     turnColour(u.colB.value, u.baseB, u.palShift, T.SRGBColorSpace, hsl);
+    turnColour(u.colAccent.value, u.baseAccent, u.palShift, T.SRGBColorSpace, hsl);
+    turnColour(u.colBase.value, u.baseBase, u.palShift, T.SRGBColorSpace, hsl);
   }
 
   /** The buffers the CPU writes: `neighbours` refuses them (see there). */

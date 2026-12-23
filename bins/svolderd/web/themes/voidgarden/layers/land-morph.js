@@ -41,9 +41,17 @@ export const ARCH_WORDS = Object.freeze([
   'twins', 'tablelands', 'lakes', 'badlands', 'cliffs', 'needles',
 ]);
 
+/** The age words of the kick's ripple: `ripple:<seconds since the kick>`, from 0 to `RIPPLE_AGE_MAX`. */
+export const RIPPLE_AGE_MAX = 3;
+const rippleAge = (word) => {
+  const m = /^ripple:(\d+(?:\.\d+)?)$/.exec(word);
+  const age = m ? Number(m[1]) : NaN;
+  return age >= 0 && age <= RIPPLE_AGE_MAX ? age : null;
+};
+
 /** Whether `word` is one of the land words of the address (`land:<type>`, `ground:<form>`, `arch:<name>`,
- * `morph:1`). */
-export const isLandWord = (word) => word === 'morph:1'
+ * `morph:1`, `ripple:<age>`). */
+export const isLandWord = (word) => word === 'morph:1' || rippleAge(word) !== null
   || (word.startsWith('land:') && LAND_WORDS.includes(word.slice(5)))
   || (word.startsWith('ground:') && FORM_WORDS.includes(word.slice(7)))
   || (word.startsWith('arch:') && ARCH_WORDS.includes(word.slice(5)));
@@ -70,6 +78,18 @@ export function askedLand(search) {
     .map((w) => w.trim().toLowerCase());
   const land = words.find((w) => w.startsWith('land:') && isLandWord(w));
   return { land: land ? land.slice(5) : null, morph: words.includes('morph:1') };
+}
+
+/** The age of the kick's ripple the address asks (`ripple:<seconds>`), or null: the land holds a band of that age
+ * in front of the camera, so a still shows it. */
+export function askedRipple(search) {
+  const words = (new URLSearchParams(search ?? '').get('vg-debug') ?? '').split(',')
+    .map((w) => w.trim().toLowerCase());
+  for (const w of words) {
+    const age = rippleAge(w);
+    if (age !== null) return age;
+  }
+  return null;
 }
 
 /** The knobs are applied rounded to 1 / MORPH_Q. */

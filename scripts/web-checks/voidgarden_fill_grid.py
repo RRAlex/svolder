@@ -64,7 +64,7 @@ SETUP = """
   const W = 640, H = 400;
   const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H; document.body.append(canvas);
   const gpu = await createGpu({ canvas }); gpu.size(W, H);
-  const layers = createLayers(gpu, { seed: 7 });
+  const layers = createLayers(gpu, { seed: 7, centre: 'sphere' }); // the sphere: a ground-bars centre holds the land's set and the pair's swap waits for it
   const atmo = layers.list.find((l) => l.name === 'atmosphere');
   atmo.force('none');
   const word = (w) => history.replaceState(null, '', '?theme=paper' + (w ? '&vg-debug=' + w : ''));

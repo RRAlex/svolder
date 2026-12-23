@@ -211,28 +211,28 @@ await ok('ladder_sheds_vj_first', async () => {
   } = await load('budget.js');
   for (const base of [1, 1.5, 0.668]) {
     const lad = ladderOf(base);
-    assert.deepEqual(lad.slice(0, 4), [
-      { what: 'drift', value: 0.5 }, { what: 'drift', value: 0 }, { what: 'vjfx', value: 0 }, { what: 'wfx', value: 0 },
-    ], `the four vj rungs (then the lenses') lead the ladder of ${base}`);
-    assert.equal(groupOf(lad[6].what), 'backdrop', 'then the backdrop');
+    assert.deepEqual(lad.slice(0, 5), [
+      { what: 'smaa', value: 0 }, { what: 'drift', value: 0.5 }, { what: 'drift', value: 0 }, { what: 'vjfx', value: 0 }, { what: 'wfx', value: 0 },
+    ], `the SMAA rung and the four vj rungs (then the lenses') lead the ladder of ${base}`);
+    assert.equal(groupOf(lad[7].what), 'backdrop', 'then the backdrop');
   }
   assert.equal(GROUPS[0], 'vj');
   assert.equal(groupOf('drift'), 'vj');
   assert.equal(groupOf('vjfx'), 'vj');
   assert.equal(groupOf('wfx'), 'vj');
-  assert.equal(BUDGET.version, 7);
+  assert.equal(BUDGET.version, 9);
   const phone = createBudget({ coarse: true });
   phone.size(390, 844, 3);
   assert.deepEqual([phone.drift, phone.vjfx, phone.wfx, phone.levels.drift], [0, false, false, 0], 'a phone starts with every vj rung shed');
   assert.equal(phone.sky, 0.5, 'and with the backdrop start it had before the vj rungs');
-  assert.equal(phone.step, 7);
+  assert.equal(phone.step, 9, 'the SMAA rung, the vj rungs, the lenses and the edge smoothing shed, one backdrop step down');
   const desk = createBudget();
   desk.size(1920, 1080, 1);
   assert.deepEqual([desk.drift, desk.vjfx, desk.wfx], [1, true, true], 'a desktop starts with all of it');
   // the ladder gives the rungs up in order and a rung given up stays given up
   const down = createBudget();
   down.size(1920, 1080, 1);
-  down.hold(6, 30);
+  down.hold(7, 30);
   assert.deepEqual([down.drift, down.vjfx, down.wfx, down.lenses, down.sky], [0, false, false, 1, 1], 'the whole vj group, nothing of the backdrop yet');
   // an older kept tier is not read
   const kept = createBudget({ start: { v: 4, key: '', step: 5, fps: 30 } });
@@ -247,8 +247,10 @@ await ok('the_lens_and_the_strips_read_the_pictures_uv', async () => {
   // stages warp it), never at `screenUV`, which is only their default
   const body = lens.slice(lens.indexOf('function apply('));
   assert.match(body, /function apply\(toned, amount, suv = screenUV, slot = null, style0 = null\)/);
-  assert.match(body, /function strips\(toned, amount, suv = screenUV\)/);
-  assert.equal(body.replace(/suv = screenUV/g, '').includes('screenUV'), false, 'no screenUV in the lens or the strips');
+  const bands = readFileSync(new URL(`${THEME}/tsl/bands.js`, import.meta.url), 'utf8');
+  assert.match(bands, /return function strips\(toned, amount, suv = S\.screenUV\)/);
+  assert.equal(body.replace(/suv = screenUV/g, '').includes('screenUV'), false, 'no screenUV in the lens');
+  assert.equal(bands.slice(bands.indexOf('return function strips')).replace(/suv = S\.screenUV/g, '').includes('screenUV'), false, 'no screenUV in the strips');
   assert.match(post, /lens\.apply\(toned, amount, vuv, slot\)/);
   assert.match(readFileSync(new URL(`${THEME}/tsl/lens-plans.js`, import.meta.url), 'utf8'), /lens\.apply\(toned, amount, vuv, slot, style\)/);
   assert.match(post, /lens\.strips\(toned, st\.barcode, vuv\)/);
@@ -299,7 +301,7 @@ await ok('names_are_frozen_and_disjoint', async () => {
   assert.deepEqual(PARTS, ['build', 'drop', 'groove', 'break', 'newtrack']);
   assert.deepEqual(MOMENTS, ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']);
   assert.deepEqual(HITS, ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']);
-  assert.deepEqual(WARPS, ['streaks', 'portal', 'fold', 'flash', 'drift']);
+  assert.deepEqual(WARPS, ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']);
   assert.deepEqual(JERKY, ['stutter', 'strobe', 'freeze', 'tear', 'shatter', 'strobe-run', 'roll']);
   assert.deepEqual(HEAVY, ['shatter', 'screens', 'planet', 'wire']);
   assert.deepEqual(RARE, { moment: ['planet', 'screens'], warp: ['portal'], hit: ['plug'], object: ['eclipsehole'] });

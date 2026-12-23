@@ -35,7 +35,7 @@ ONLY = sys.argv[sys.argv.index('--only') + 1] if '--only' in sys.argv else None
 
 MOMENTS = ['bullet', 'stutter', 'rewind', 'planet', 'shatter', 'screens', 'inverse', 'blackout', 'wire', 'drift', 'rise']  # 0.44.0 5.6 hook
 HITS = ['white', 'black', 'plug', 'negative', 'strobe', 'tear', 'freeze', 'blinders', 'strobe-run', 'ring-burst', 'sweep', 'camflash', 'crash', 'roll']  # 0.44.0 5.4 and 5.6 hooks
-WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift']
+WARPS = ['streaks', 'portal', 'fold', 'flash', 'drift', 'dip']  # 0.46.0 2.6 hook
 PARTS = ['build', 'drop', 'groove', 'break', 'newtrack']
 # the longest a session waits for all its forced words to show and clear (s)
 WAIT = 60.0
@@ -70,10 +70,13 @@ FIRST_VJ = f'(() => {{ const p = {DRIVER}.perf(); return p && p.draws >= 1 ? p.v
 def start(b, d, words, cell):
     """The scene loaded with `words`, drawing, its budget held at the top step, the recorder on."""
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
+    # the recorder is on before the first step: a forced word fires on the first downbeat, and a slow engine that
+    # waited for its tier and its draws first would join after it, at a step that already shows the word
+    poll(lambda: b.page('!!window.__vgSteps'), 30.0, 0.1)
+    b.page(REC)
     tier = poll(lambda: b.page(f'{DRIVER}.tier()'), 40.0, 0.3)
     ok = tier == cell and poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
     b.page(f'{DRIVER}.hold(0, 60)')
-    b.page(REC)
     return ok
 
 
@@ -195,7 +198,7 @@ def sessions(b, d, cell):
     missing = [h for h in HITS if h not in shown]  # a later list change cannot drop a word silently
     check(f'[{cell}] every_forced_word_fires_on_a_downbeat_and_ends: every hit of the list was forced and showed (missing {missing})', not missing, missing)
     # every warp but the portal, the title once with the first (the first also has a bullet before it)
-    for i, warp in enumerate(['streaks', 'fold', 'flash', 'drift']):
+    for i, warp in enumerate(['streaks', 'fold', 'flash', 'drift', 'dip']):
         words = f'warp:{warp}' + (',moment:bullet,title' if i == 0 else '')
         want = [('w', warp)] + ([('m', 'bullet'), ('title', '')] if i == 0 else [])
         records = session(b, d, cell, words, want)
@@ -209,7 +212,10 @@ def sessions(b, d, cell):
 
 def switch_theme(b, d, cell):
     for what, words, ready in (
-            ('a conductor-started drift', 'warp:drift', f'{VJ} && {VJ}.drift'),
+            # past its first pass: that one gives the field target its size, and three's setSize disposes the target it sizes, which
+            # would count as one more
+            ('a conductor-started drift', 'warp:drift',
+             f'{VJ} && {VJ}.drift && {DRIVER}.post().stages.drift.passes > 0'),
             ('a freeze hit', 'hit:freeze', f'{VJ} && {VJ}.hit === "freeze"')):
         # no atmosphere: noir's pass (a world hook the chain takes with the visit) rebuilds the chain, which frees the drift's
         # field target once more than this check counts

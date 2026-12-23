@@ -6,7 +6,7 @@
 //   GRID_SURFACES      `{ name: (ctx, uvw) => vec3 }`: the seven lattices the ground can show, each the ink (the colour
 //                      the lines are drawn in, brightness folded in) of one pixel of the ground. `uvw` is what the
 //                      world's colour hook hands: `{ zc, p, q, w, dist, tone, centre, cell, major, hit }` (`zc` the pixel's
-//                      world z, `p` its world (x, z), `q` the same in cells, `w` a line's half width in cells (about a
+//                      world z, `p` its world (x, z), `q` the same in cells, `w` a line's width in cells (about a
 //                      pixel at any distance), `dist` the distance to the camera, `tone` the lines' colour at that
 //                      distance, `centre` the world (x, z) the polar rings circle, `cell` a cell's edge in units, `major` the cells to a bright line,
 //                      `hit` the beat ring's strength here)
@@ -14,15 +14,26 @@
 //                      the material of a set piece: additive light, never written to depth, faded out toward the far
 //                      end of the view, a pixel off every line dropped. `shape(S, local, world) -> float` is the line coverage (0 to 1) at a point of
 //                      the piece (`local` its own position, `world` its place); `ink` is `{ near, far, glow }`
-//   gridLines(S, a, width)
-//                      a line at every whole number of `a`, `width` wide (half width, in the same units), 0 to 1
+//   gridLines(S, a, width, fw)
+//                      a line at every whole number of `a`, `width` across (in the same units), 0 to 1; `fw` the distance one pixel
+//                      spans in `a`, for an `a` whose `fwidth` jumps (an angle: see `wrapWidth` in atmo/edge.js)
 //
 // y convention: the lattices work on the ground plane (x across, z along the flight); a piece's `local` is y up.
 
+import { lineCover, wrapWidth } from './atmo/edge.js';
+
 const TAU = Math.PI * 2;
 
-/** A line at every whole number of `a`, half width `width`: 1 on the line, 0 off it. */
-export const gridLines = (S, a, width) => S.float(1).sub(S.smoothstep(0, width, S.abs(S.fract(a.add(0.5)).sub(0.5))));
+/** A line at every whole number of `a`, `width` across: 1 on the line, 0 off it. The edge is one pixel wide (`fwidth` of `a`,
+ * which is smooth where its `fract` is not; `fw` where the caller knows it, as for an angle that wraps), the line never under
+ * 1.5 pixels across (dimmer by what it lost), and where lines lie closer than two pixels they give way to their average so a
+ * far lattice shades instead of shimmering. */
+export const gridLines = (S, a, width, fw = null) => {
+  const pixel = fw ?? S.fwidth(a);
+  const d = S.abs(S.fract(a.add(0.5)).sub(0.5));
+  const mean = S.clamp(width, 0, 1);
+  return S.mix(lineCover(S, d, width.mul(0.5), pixel), mean, S.smoothstep(0.35, 0.7, pixel));
+};
 
 /** The bright line every `major` cells over `minor`, lit by the beat ring `hit`, inked in `tone`. */
 function finish(S, uvw, minor, major) {
@@ -71,7 +82,7 @@ const nodes = (ctx, uvw) => {
 /** Hexagons two cells across: the edge of the nearest hexagon of an offset pair of grids. */
 const hex = (ctx, uvw) => {
   const { S } = ctx;
-  const { vec2, float, mod, dot, abs, max, select, smoothstep } = S;
+  const { vec2, float, mod, dot, abs, max, select } = S;
   const p = uvw.q.mul(0.5);
   const r = vec2(1, 1.7320508);
   const h = r.mul(0.5);
@@ -80,7 +91,7 @@ const hex = (ctx, uvw) => {
   const gv = select(dot(a, a).lessThan(dot(b, b)), a, b);
   const g = abs(gv);
   const edge = float(0.5).sub(max(dot(g, vec2(0.5, 0.8660254)), g.x));
-  const minor = float(1).sub(smoothstep(0, uvw.w.mul(1.1), edge));
+  const minor = lineCover(S, edge, uvw.w.mul(0.55), S.fwidth(edge));
   return finish(S, uvw, minor, majorSquare(S, uvw));
 };
 
@@ -94,7 +105,7 @@ const polar = (ctx, uvw) => {
   const spokesN = 48;
   const turn = atan(d.y, d.x).div(TAU).mul(spokesN);
   const sw = uvw.w.div(rad.max(1)).mul(spokesN / TAU).min(0.3);
-  const spokes = gridLines(S, turn, sw).mul(smoothstep(2, 6, rad)).mul(0.6);
+  const spokes = gridLines(S, turn, sw, wrapWidth(S, turn, spokesN)).mul(smoothstep(2, 6, rad)).mul(0.6);
   const major = gridLines(S, rad.div(uvw.major), uvw.w.div(uvw.major));
   return finish(S, uvw, max(rings, spokes), major);
 };

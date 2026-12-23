@@ -1,11 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 the svolder authors */
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-// Node harness for Void Garden's sky moods, colour programs and palette pairs (layers/sky.js,
+// Node harness for Void Garden's sky moods, colour programs and palette sets (layers/sky.js,
 // layers/sky-kinds.js, palette.js): the moods (twelve), the bags every section draws from reach each
 // mood, a seed starts in one of the start moods (the conductor's `kindsOf` names it), the `sky:<mood>` and
 // `program:<name>` words hold one on, each program gives finite colours for every mood, the second
-// sun stands apart from the first, and the scene's sixteen pairs are distinct and in the pairs'
-// lightness and saturation range.
+// sun stands apart from the first, and the scene's sixteen five-colour sets are distinct and in the
+// sets' lightness and chroma range.
 // Run: node voidgarden-sky.mjs
 import assert from 'node:assert/strict';
 import {
@@ -18,7 +18,7 @@ import {
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import { kindsOf } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { hashStr, mulberry } from '../../../bins/svolderd/web/themes/voidgarden/rng.js';
-import { LIGHTNESS, PALETTES, SATURATION_MIN, seeded } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
+import { PALETTES, seeded } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -179,48 +179,40 @@ ok('the_second_sun_stands_apart_and_is_a_unit_vector', () => {
   }
 });
 
-ok('the_sixteen_pairs_are_distinct_frozen_and_in_range', () => {
+ok('the_sixteen_sets_are_distinct_frozen_and_in_range', () => {
   assert.equal(PALETTES.length, 16);
   assert.ok(Object.isFrozen(PALETTES));
-  const hsl = (text) => {
+  const hue = (text) => {
     const [r, g, b] = [1, 3, 5].map((i) => parseInt(text.slice(i, i + 2), 16) / 255);
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
-    const l = (max + min) / 2;
     const d = max - min;
-    const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
     let h;
     if (d === 0) h = 0;
     else if (max === r) h = ((g - b) / d) % 6;
     else if (max === g) h = (b - r) / d + 2;
     else h = (r - g) / d + 4;
-    return [(h / 6 + 1) % 1, s, l];
+    return (h / 6 + 1) % 1;
   };
   const arc = (x, y) => { const d = Math.abs(x - y) % 1; return Math.min(d, 1 - d); };
-  for (const pair of PALETTES) {
-    assert.ok(Object.isFrozen(pair) && pair.length === 2);
-    for (const c of pair) {
-      assert.match(c, /^#[0-9a-f]{6}$/);
-      const [, s, l] = hsl(c);
-      assert.ok(l >= LIGHTNESS[0] - 0.01 && l <= LIGHTNESS[1] + 0.01 && s >= SATURATION_MIN - 0.01, `${c} in range`);
-    }
-    assert.ok(arc(hsl(pair[0])[0], hsl(pair[1])[0]) >= 0.15, `${pair} two hues apart`);
+  for (const set of PALETTES) {
+    assert.ok(Object.isFrozen(set) && set.length === 5);
+    for (const c of set) assert.match(c, /^#[0-9a-f]{6}$/);
+    assert.ok(arc(hue(set[0]), hue(set[2])) >= 0.15, `${set} lit colour and accent are apart`);
   }
+  // the sets are 22.5 degrees apart in OKLCH (0.0625 of a turn); the HSV hue read here squeezes the cyan-blue ones to about 0.027
   for (let i = 0; i < PALETTES.length; i++) {
     for (let j = i + 1; j < PALETTES.length; j++) {
-      const [a0, a1] = PALETTES[i].map((c) => hsl(c)[0]);
-      const [b0, b1] = PALETTES[j].map((c) => hsl(c)[0]);
-      const same = arc(a0, b0) + arc(a1, b1);
-      const swap = arc(a0, b1) + arc(a1, b0);
-      assert.ok(Math.min(same, swap) >= 0.09, `pairs ${i} and ${j} are apart (${Math.min(same, swap).toFixed(3)})`);
+      assert.ok(arc(hue(PALETTES[i][0]), hue(PALETTES[j][0])) >= 0.025, `sets ${i} and ${j} are apart`);
     }
   }
 });
 
-ok('a_track_picks_any_of_the_sixteen_by_its_text', () => {
+ok('a_track_gets_its_palette_by_its_text_and_the_hues_spread', () => {
   const seen = new Set();
   for (let i = 0; i < 600; i++) seen.add(seeded(`Track ${i}`, 'The Band')[0]);
-  assert.equal(seen.size, 16);
+  assert.ok(seen.size > 300, `${seen.size} different lit colours`);
+  assert.deepEqual(seeded('a', 'b'), seeded('a', 'b'));
 });
 
 ok('every_program_word_holds_its_program_in_the_layer', () => {

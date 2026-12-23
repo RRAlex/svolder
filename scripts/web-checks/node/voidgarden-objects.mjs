@@ -695,6 +695,64 @@ function partsSim(plan, { seconds = 120, V = null, swaps = () => [], moonUp = fa
   return began;
 }
 
+ok('the_objects_on_screen_at_once_are_capped_at_three', () => {
+  let peak = 0;
+  let over = 0;
+  for (let s = 1; s < 41; s++) {
+    const plan = createObjectPlan();
+    plan.reset(s);
+    sim(plan, {
+      seconds: 240, script: SECTIONS,
+      onFrame: () => {
+        const n = plan.moments().length;
+        peak = Math.max(peak, n);
+        if (n > 3) over++;
+      },
+    });
+  }
+  assert.equal(OBJECTS.maxLive, 3);
+  assert.equal(over, 0, 'never more than three at once');
+  assert.equal(peak, 3, 'three do show together');
+});
+
+ok('a_swap_requested_inside_the_fade_of_a_full_sky_is_not_lost_to_the_modules_own_rolls', () => {
+  let full = 0;
+  let lost = 0;
+  const filler = ['planet', 'stars', 'blackhole', 'comet', 'aurora', 'jellyfish'];
+  for (let seed = 1; seed <= 40; seed++) {
+    const plan = createObjectPlan();
+    plan.reset(seed);
+    const V = createV();
+    const dt = 1 / 30;
+    const cam = { x: 0, y: 7, z: 0 };
+    let beat = 0;
+    let swapped = false;
+    let wasFull = false;
+    let fireSeen = false;
+    for (let t = dt; t <= 14; t += dt) {
+      const events = [];
+      if (t < 4) {
+        const k = Math.floor(t / 0.5);
+        if (t - k * 0.5 < dt && k < filler.length) events.push(swap('object', filler[k]));
+      } else if (!swapped) {
+        swapped = true;
+        wasFull = plan.moments().length === OBJECTS.maxLive && !plan.moments().includes('fire');
+        if (wasFull) full++;
+        events.push(swap('object', 'fire'));
+      } else {
+        // a beat every step from the swap on: the bar rolls and the sections run all through the fade
+        events.push({ type: 'beat', beat: beat++, bpm: 120 });
+        events.push({ type: 'section', section: ['drop', 'build', 'break'][beat % 3] });
+      }
+      plan.step({ t, dt, cam, events, director: { beat: 0 }, live: live(0.5), world: WORLD, q: 1, calm: false, moonUp: false, vj: V });
+      if (plan.moments().includes('fire')) fireSeen = true;
+    }
+    if (wasFull && !fireSeen) lost++;
+  }
+  assert.ok(full >= 20, `the sky was full at the swap in ${full} of 40 seeds`);
+  assert.equal(lost, 0, 'every swap into a full sky starts its kind');
+});
+
 ok('empty_memory_picks_are_unchanged', () => {
   const sims = [];
   for (let seed = 1; seed <= 40; seed++) {

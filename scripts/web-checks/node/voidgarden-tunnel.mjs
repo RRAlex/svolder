@@ -14,6 +14,11 @@ import { runInNewContext } from 'node:vm';
 import {
   TUBE, approachMove, bendOf, createAxis, createTunnel, pushAt, tubeFloor, tubePath, tubePhases,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel.js';
+import {
+  BEND, FORMS, FORM_MIN, RING, SHAPE, createShape, forkAt, forkCell, sectionScale, winCell,
+} from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel-shape.js';
+import { WINDOW } from '../../../bins/svolderd/web/themes/voidgarden/worlds/fill-kit.js';
+import { GRID_BARS } from '../../../bins/svolderd/web/themes/voidgarden/layers/lens.js';
 import { createModules, createWorldRuntime, journeyBetween, moduleOf } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import {
   CLEAR, FLOOR_CLEAR, FLOOR_EASE, FLOOR_RATE, FLOOR_SLOPE, JOURNEYS, MOVES, createJourney, createJourneyCam,
@@ -579,6 +584,519 @@ ok('the_tubes_roam_is_the_motion_levels_share_and_the_axis_does_not_follow_it', 
   const calm = run('calm');
   const still = run('still');
   assert.ok(still < 3 && calm > still && full > calm * 1.3, `Still sits at the axis, Calm roams less than Full (${still.toFixed(1)}, ${calm.toFixed(1)}, ${full.toFixed(1)})`);
+});
+
+
+// ---------------------------------------------------------------- the shape: forms, curve, rings, streaks, windows, forks
+
+const DT = 1 / 30;
+const stepIn = (o = {}) => ({
+  live: true, level: 1, events: null, loud: 0.5, bass: 0.6, camZ: 0, ...o,
+});
+const shapeOf = (seed = 7, form = null, win = null) => {
+  const sh = createShape();
+  sh.reset(seed);
+  sh.force(form, win);
+  return sh;
+};
+const count = (a) => a.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
+
+ok('every_section_form_bends_inside_the_ellipse_and_round_is_todays_output_exactly', () => {
+  const axis = 31;
+  for (const [fi, form] of FORMS.entries()) {
+    const sh = shapeOf(7, form);
+    for (const z of [-300, -77, 5.5]) {
+      for (let u = -Math.PI * TUBE.arc; u <= Math.PI * TUBE.arc; u += 3) {
+        for (const h of [0, 9, 40]) {
+          bendOf(out, tubePath(z, ph) + u, h, z, axis, ph, 0, sh);
+          const r = Math.hypot((out[0] - tubePath(z, ph)) / TUBE.a, (out[1] - axis) / TUBE.b);
+          assert.ok(r <= 1 + 1e-9, `${form}: outside the bounding ellipse (${r})`);
+          assert.ok(r >= FORM_MIN[fi] - (TUBE.relief + TUBE.ribDepth) / TUBE.b - 1e-9, `${form}: pulled in too far (${r})`);
+          if (form === 'round') {
+            const was = [...bendOf(out, tubePath(z, ph) + u, h, z, axis, ph)];
+            assert.deepEqual(bendOf(out, tubePath(z, ph) + u, h, z, axis, ph, 0, sh), was, 'round with a shape is the bare bend, bit for bit');
+          }
+        }
+      }
+    }
+  }
+  // the forms differ: the square's diagonal reaches the ellipse, its flat sits inside it
+  const sq = shapeOf(7, 'square');
+  assert.ok(sectionScale(sq.w, 0) < 0.85 && sectionScale(sq.w, Math.PI / 4) > 0.99);
+  // the section closes at the roof for every form (both ends of the circumference meet)
+  for (const form of FORMS) {
+    const sh = shapeOf(7, form);
+    bendOf(out, tubePath(-300, ph) + Math.PI * TUBE.arc, 0, -300, 0, ph, 0, sh);
+    const a = [...out];
+    bendOf(out, tubePath(-300, ph) - Math.PI * TUBE.arc, 0, -300, 0, ph, 0, sh);
+    assert.ok(Math.hypot(out[0] - a[0], out[1] - a[1]) < 1e-9, `${form}: the roof closes`);
+  }
+});
+
+ok('the_flight_floor_clears_the_cameras_roam_in_every_form_and_the_round_floor_is_unchanged', () => {
+  const axis = 12;
+  const z = 3;
+  for (const form of FORMS) {
+    const sh = shapeOf(7, form);
+    // the roam's core: an ellipse of 44 % of the half width by 50 % of the half height round the axis (motion.js ROAM_X, ROAM_Y)
+    for (let k = 0; k < 64; k++) {
+      const th = (k / 64) * Math.PI * 2;
+      for (const r of [0.6, 1]) {
+        const x = tubePath(z, ph) + r * TUBE.a * 0.44 * Math.cos(th);
+        const y = axis + r * TUBE.b * 0.5 * Math.sin(th);
+        assert.ok(tubeFloor(x, z, axis, ph, 0, sh) < y, `${form}: the floor is under the camera's roam (${th.toFixed(2)})`);
+        // and the camera is inside the real wall (flat ground, no rib: the least reach)
+        const phi = Math.atan2(x - tubePath(z, ph), -(y - axis));
+        const edge = Math.hypot(TUBE.a * sectionScale(sh.w, phi) * Math.sin(phi), TUBE.b * sectionScale(sh.w, phi) * Math.cos(phi));
+        assert.ok(Math.hypot(x - tubePath(z, ph), y - axis) < edge - TUBE.ribDepth - 0.5, `${form}: inside the wall`);
+      }
+    }
+  }
+  // the flight's height reference is the round tube's in every form: the form shapes the wall only (a floor that rose with the
+  // form lifted the camera, the axis followed it and the climb never ended)
+  for (const form of FORMS) {
+    const sh = shapeOf(7, form);
+    for (let x = -40; x <= 40; x += 2.5) assert.equal(tubeFloor(x, z, axis, ph, 0, sh), tubeFloor(x, z, axis, ph), `${form}: the round floor`);
+  }
+  const round = shapeOf(7, 'round');
+  for (let x = -40; x <= 40; x += 2.5) assert.equal(tubeFloor(x, z, axis, ph, 0, round), tubeFloor(x, z, axis, ph), 'round: the same floor');
+});
+
+/** The camera's distance from the axis over the shaped wall's at its angle (land height and rib in): < 1 inside. */
+const shapedShare = (land, o, read, phs, sh) => {
+  const { axisY, axisX } = read;
+  const p = tubePath(o.z, phs, sh.bend) + axisX;
+  const ang = Math.atan2(o.x - p, -(o.y - axisY));
+  let best = null;
+  for (let k = -200; k <= 200; k++) {
+    const phi = (k / 200) * Math.PI;
+    const x = p + phi * TUBE.arc;
+    bendOf(wallBuf, x, land.height(x, o.z), o.z, axisY, phs, axisX, sh);
+    const d = Math.abs(Math.atan2(wallBuf[0] - p, -(wallBuf[1] - axisY)) - ang);
+    if (best === null || d < best.d) best = { d, r: Math.hypot(wallBuf[0] - p, wallBuf[1] - axisY) };
+  }
+  return Math.hypot(o.x - p, o.y - axisY) / best.r;
+};
+
+ok('the_flight_does_not_climb_in_any_section_form_and_stays_off_the_shaped_wall', () => {
+  const climbOf = {};
+  for (const form of FORMS) {
+    let worst = 0;
+    let climb = 0;
+    for (const seed of [7, 3, 55.5]) {
+      for (const section of ['drop', 'break']) {
+        const { t, ctx, rt } = tubeRun(seed);
+        const sh = ctx.terrain.shape;
+        sh.force(form, null);
+        const rig = createRig({ seed });
+        let first = 0;
+        for (let i = 0; i < 1800; i++) {
+          step(rig, ctx.terrain, i, section);
+          rt.update({ cam: rig.cam, dt: 1 / 30, u: { light: 1, loud: 0.45, bass: 0.5 }, budget: {}, events: [], cues: {} });
+          if (i === 60) first = rig.cam.y;
+          if (i > 30 && i % 6 === 0) worst = Math.max(worst, shapedShare(t, rig.cam, rt.module.read(), tubePhases(seed), sh));
+        }
+        climb = Math.max(climb, rig.cam.y - first);
+      }
+    }
+    climbOf[form] = climb;
+    assert.ok(worst < 0.8, `${form}: the camera's share of the shaped wall stays under 0.8 (${worst.toFixed(3)})`);
+  }
+  for (const form of FORMS) assert.ok(climbOf[form] <= climbOf.round + 1, `${form}: climbs ${climbOf[form].toFixed(1)} units over 58 s against the round tube's ${climbOf.round.toFixed(1)}`);
+  console.log(`   (climb over 58 s: ${FORMS.map((f) => `${f} ${climbOf[f].toFixed(1)}`).join(', ')})`);
+});
+
+ok('a_morph_is_continuous_and_forms_change_only_on_phrase_boundaries_with_a_hold_on_empty_events', () => {
+  let changes = 0;
+  const probe = [0, 0, 0];
+  for (let seed = 1; seed <= 24; seed++) {
+    const sh = shapeOf(seed);
+    const formOnly = { w: sh.w, bendAt: () => 0, ripple: () => 0 };
+    const prev = [0, 0];
+    const was = [1, 0, 0, 0];
+    let lastPhrase = -1e9;
+    let t = 0;
+    let beat = 0;
+    for (let i = 0; i < 30 * 150; i++) {
+      t = i * DT;
+      const events = [];
+      if (i === 0) {
+        events.push({ type: 'section', section: 'drop' }); // the grid counts from a section's entry, which is a boundary itself
+        lastPhrase = 0;
+      }
+      if (i % 15 === 0) {
+        events.push({ type: 'beat', beat, bpm: 120 });
+        if (beat % 4 === 0 && beat > 0 && (beat / 4) % GRID_BARS === 0) lastPhrase = t;
+        beat++;
+      }
+      sh.step(DT, stepIn({ events, camZ: -i * 3 }));
+      bendOf(probe, 5, 0, -50, 0, ph, 0, formOnly); // the wall at one depth: the form's morph alone (the bend is a function of depth)
+      if (i > 0) {
+        assert.ok(Math.hypot(probe[0] - prev[0], probe[1] - prev[1]) < 0.4, `seed ${seed} step ${i}: a jump of the wall`);
+        const moved = sh.w.some((v, k) => v !== was[k]);
+        if (moved) {
+          changes++;
+          // a morph runs at most two bars (2 s each at 120 bpm) from its phrase boundary
+          assert.ok(t - lastPhrase <= 4 + 2 * DT, `seed ${seed}: the form moved ${(t - lastPhrase).toFixed(2)} s after a boundary`);
+        }
+      }
+      prev[0] = probe[0];
+      prev[1] = probe[1];
+      for (let k = 0; k < 4; k++) was[k] = sh.w[k];
+      assert.ok(Math.abs(sh.w[0] + sh.w[1] + sh.w[2] + sh.w[3] - 1) < 1e-9, 'the weights sum to one');
+    }
+  }
+  assert.ok(changes > 100, `forms did change (${changes} steps)`);
+  // a section event is a boundary too
+  const sec = shapeOf(3);
+  let seen = false;
+  for (let i = 0; i < 400 && !seen; i++) {
+    sec.step(DT, stepIn({ events: i % 60 === 0 ? [{ type: 'section', section: 'drop' }] : null }));
+    seen = sec.form !== 0;
+  }
+  assert.ok(seen, 'a section boundary changes the form');
+  // the empty-events fixture holds its form, bend and openings
+  const hold = shapeOf(7);
+  for (let i = 0; i < 6000; i++) hold.step(DT, stepIn({ events: [], camZ: -i }));
+  assert.deepEqual([...hold.w], [1, 0, 0, 0]);
+  assert.equal(hold.bend, 0);
+  assert.equal(hold.form, 0);
+  assert.equal(count(hold.openK.slice(0, 2)), 0);
+  // a forced form is held through every boundary
+  const forced = shapeOf(7, 'hex');
+  for (let i = 0; i < 30 * 200; i++) forced.step(DT, stepIn({ events: i % 15 === 0 ? [{ type: 'beat', beat: i / 15, bpm: 120 }] : null }));
+  assert.deepEqual([...forced.w], [0, 0, 1, 0]);
+});
+
+ok('the_bend_and_the_forks_never_leave_the_land_rings_reach', () => {
+  const sh = shapeOf(7);
+  for (const bend of [0, 0.3, 0.7, 1]) {
+    let top = 0;
+    let span = 0;
+    for (let z = 0; z > -2000; z -= 5) {
+      const x = tubePath(z, ph, bend);
+      top = Math.max(top, Math.abs(x));
+      for (let k = 0; k <= 330; k += 30) span = Math.max(span, Math.abs(x - tubePath(z - k, ph, bend)));
+    }
+    assert.ok(top <= TUBE.wave1 + TUBE.wave2 + 1e-9, `bend ${bend}: the line stays within the two waves' reach (${top})`);
+    // the ring's circumference (arc * 2 pi) plus the line's drift over the 330 units the wall shows stays inside the ring's 72 each side
+    assert.ok(span + Math.PI * TUBE.arc <= 72 + 1e-9, `bend ${bend}: the line's drift ${span.toFixed(1)} keeps the circumference in reach`);
+  }
+  assert.equal(tubePath(-123, ph, 0), TUBE.wave1 * Math.sin(-123 * ((Math.PI * 2) / TUBE.len1) + ph.p1) + TUBE.wave2 * Math.sin(-123 * ((Math.PI * 2) / TUBE.len2) + ph.p2));
+  assert.equal(BEND.amp + (TUBE.wave1 + TUBE.wave2) * (1 - BEND.shrink), TUBE.wave1 + TUBE.wave2, 'the bend takes the share the two waves give up');
+  // the forks: a plan cell each, on a side wall, 2.25 to 6.75 phrases (4 bars of 64 units) apart, the same for the same seed
+  const a = {};
+  const b = {};
+  let prevZ = null;
+  for (let c = -40; c < 0; c++) {
+    forkCell(7, c, a);
+    forkCell(7, c, b);
+    assert.deepEqual(a, b, 'pure');
+    assert.ok(Math.abs(a.ang) >= 1.05 && Math.abs(a.ang) <= 1.4 && a.half > 0, 'on a side wall');
+    if (prevZ !== null) assert.ok(a.z - prevZ >= 0.5 * SHAPE.forkCell - 1 && a.z - prevZ <= 1.5 * SHAPE.forkCell + 1, `spacing ${a.z - prevZ}`);
+    prevZ = a.z;
+  }
+});
+
+ok('a_turn_of_the_bend_never_moves_the_line_inside_the_fill_window', () => {
+  let turns = 0;
+  let farMoved = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    const phs = tubePhases(seed);
+    const sh = shapeOf(seed);
+    // the line the placed pieces stand on: each depth's value when it first came into the window ahead, held while it is in it
+    const placed = new Map();
+    let camZ = 0;
+    let beat = 0;
+    for (let i = 0; i < 30 * 240; i++) {
+      camZ -= 22 * DT;
+      const events = i === 0 ? [{ type: 'section', section: 'drop' }] : [];
+      if (i % 15 === 0) {
+        events.push({ type: 'beat', beat, bpm: 120 });
+        beat++;
+      }
+      const before = sh.rampN;
+      const far = tubePath(camZ - BEND.lead - BEND.ramp, phs, sh.bendAt(camZ - BEND.lead - BEND.ramp));
+      sh.step(DT, stepIn({ events, camZ }));
+      if (sh.rampN > before) {
+        turns++;
+        // the turn step itself: the line over the whole window is what it was
+        for (let key = Math.ceil((camZ - WINDOW.ahead) / 4); key <= Math.floor((camZ + WINDOW.behind) / 4); key++) {
+          const z = key * 4;
+          const was = placed.get(key);
+          if (was !== undefined) assert.equal(tubePath(z, phs, sh.bendAt(z)), was, `seed ${seed}: the turn moved the line at ${z.toFixed(0)}`);
+        }
+        if (tubePath(camZ - BEND.lead - BEND.ramp, phs, sh.bendAt(camZ - BEND.lead - BEND.ramp)) !== far) farMoved++;
+      }
+      for (let key = Math.ceil((camZ - WINDOW.ahead) / 4); key <= Math.floor((camZ + WINDOW.behind) / 4); key++) {
+        const z = key * 4;
+        const x = tubePath(z, phs, sh.bendAt(z));
+        if (!placed.has(key)) placed.set(key, x);
+        else assert.equal(x, placed.get(key), `seed ${seed} step ${i}: the line at ${z.toFixed(0)} moved while in the window`);
+      }
+      for (const key of placed.keys()) if (key * 4 > camZ + WINDOW.behind + 40) placed.delete(key);
+    }
+    assert.ok(sh.bend0 + sh.rampD[0] + sh.rampD[1] >= 0 && sh.bend0 + sh.rampD[0] + sh.rampD[1] <= 1 + 1e-9, 'the bend stays 0 to 1');
+  }
+  assert.ok(turns >= 8, `turns happened (${turns})`);
+  assert.equal(farMoved, turns, 'every turn changes the line beyond the window');
+});
+
+ok('a_kick_ring_a_wall_ripple_and_the_streaks_fire_only_on_events_and_never_while_silent_paused_or_muted', () => {
+  const kick = () => [{ type: 'kick', amp: 0.9 }];
+  const beat = (n) => [{ type: 'beat', beat: n, bpm: 120 }];
+  // no events: nothing
+  const quiet = shapeOf(7);
+  for (let i = 0; i < 900; i++) quiet.step(DT, stepIn({ camZ: -i * 3 }));
+  assert.equal(count(quiet.ringE), 0);
+  assert.equal(count(quiet.streakOn), 0);
+  assert.equal(quiet.ripple(0), 0);
+  // a kick: a ring, a ripple under it, then it ends on its own in its life
+  const sh = shapeOf(7);
+  sh.step(DT, stepIn({ events: kick(), camZ: -50 }));
+  assert.equal(count(sh.ringE), 1);
+  const at = sh.ringZ.find((_, i) => sh.ringE[i] > 0);
+  assert.ok(sh.ripple(at) > 0.2 && sh.ripple(at + 200) < 1e-6, 'the ripple lies under the ring');
+  bendOf(out, tubePath(at, ph) + 4, 0, at, 0, ph, 0, sh);
+  const rippled = out[1];
+  bendOf(out, tubePath(at, ph) + 4, 0, at, 0, ph, 0, shapeOf(7));
+  assert.notEqual(rippled, out[1], 'the wall moves under the ring');
+  for (let i = 0; i < Math.ceil((RING.life + 0.1) / DT); i++) sh.step(DT, stepIn({ camZ: -50 }));
+  assert.equal(count(sh.ringE), 0, 'the ring ended');
+  // a hail of kicks and beats: at most three rings and 24 streaks alive
+  const hail = shapeOf(7);
+  let mostR = 0;
+  let mostS = 0;
+  for (let i = 0; i < 600; i++) {
+    hail.step(DT, stepIn({ events: [...kick(), ...beat(i)], camZ: -i }));
+    mostR = Math.max(mostR, count(hail.ringE));
+    mostS = Math.max(mostS, count(hail.streakOn));
+  }
+  assert.equal(mostR, RING.max);
+  assert.ok(mostS > 0 && mostS <= SHAPE.streaks, `streaks ${mostS}`);
+  // a loud passage, then a pause, a mute, or the events emptied: they end
+  for (const cut of [{ live: false }, { events: [] }, { events: null }]) {
+    const s2 = shapeOf(7);
+    for (let i = 0; i < 90; i++) s2.step(DT, stepIn({ events: [...kick(), ...beat(i)], camZ: -i * 3 }));
+    assert.ok(count(s2.ringE) > 0 && count(s2.streakOn) > 0, 'a burst is on');
+    for (let i = 0; i < 15; i++) s2.step(DT, stepIn({ ...cut, camZ: -270 - i * 3 }));
+    if (cut.live === false) assert.equal(count(s2.ringE) + count(s2.streakOn), 0, 'a pause or a mute ends them within half a second');
+    for (let i = 15; i < 30 * 5; i++) s2.step(DT, stepIn({ ...cut, camZ: -270 - i * 3 }));
+    assert.equal(count(s2.ringE), 0, `${JSON.stringify(cut)}: the rings ended`);
+    assert.equal(count(s2.streakOn), 0, `${JSON.stringify(cut)}: the streaks ended`);
+  }
+  // silent, paused or muted from the start: events launch nothing
+  const mute = shapeOf(7);
+  for (let i = 0; i < 120; i++) mute.step(DT, stepIn({ live: false, events: [...kick(), ...beat(i)] }));
+  assert.equal(count(mute.ringE) + count(mute.streakOn), 0);
+  // Still and reduced motion (level 0) launch none and take down what is on; Calm (0.5) launches half
+  const still = shapeOf(7);
+  still.step(DT, stepIn({ events: kick() }));
+  assert.equal(count(still.ringE), 1);
+  still.step(DT, stepIn({ level: 0 }));
+  assert.equal(count(still.ringE), 0, 'Still takes the ring down');
+  const launches = (level) => {
+    const s3 = shapeOf(7);
+    let n = 0;
+    for (let i = 0; i < 20; i++) {
+      s3.step(DT, stepIn({ level, events: kick() }));
+      n += count(s3.ringE) > 0 && s3.ringE.some((e) => e > 0.97 * s3.ringE.reduce((m, v) => Math.max(m, v), 0)) ? 1 : 0;
+      for (let k = 0; k < 40; k++) s3.step(DT, stepIn({ level }));
+    }
+    return n;
+  };
+  assert.equal(launches(1), 20);
+  assert.equal(launches(0.5), 10);
+  assert.equal(launches(0), 0);
+  // the streaks run at the flight's speed times one plus the loudness
+  const fast = shapeOf(7);
+  for (let i = 0; i < 60; i++) fast.step(DT, stepIn({ camZ: -i * 100 * DT })); // 100 units a second
+  fast.step(DT, stepIn({ events: beat(0), loud: 1, camZ: -60 * 100 * DT }));
+  const v = fast.streakV.find((x, i) => fast.streakOn[i]);
+  assert.ok(v > 100 * 2 * 0.8 && v < 100 * 2 * 1.2, `streak speed ${v}`);
+});
+
+ok('the_phrase_grid_counts_bars_from_the_sections_entry_as_the_lenses_do_and_waits_for_a_section', () => {
+  const run = (sectionAt, beats) => {
+    const sh = shapeOf(7);
+    const at = [];
+    let b = 0;
+    for (let i = 0; i < beats * 15 + 1; i++) {
+      const events = [];
+      if (i === sectionAt) events.push({ type: 'section', section: 'drop' });
+      if (i % 15 === 0) events.push({ type: 'beat', beat: b++, bpm: 120 });
+      const was = sh.phrases;
+      sh.step(DT, stepIn({ events, camZ: -i }));
+      if (sh.phrases > was) at.push(b - 1);
+    }
+    return at;
+  };
+  // no section ever (a track that stays in intro): the GRID_BARSth bar start is the entry (beat 4 * (GRID_BARS - 1)), the grid follows it
+  const e0 = 4 * (GRID_BARS - 1);
+  assert.deepEqual(run(-1, 100), [e0, e0 + 4 + 4 * GRID_BARS, e0 + 4 + 8 * GRID_BARS], 'no section: the 8th bar start is the entry');
+  assert.deepEqual(run(-1, 4 * (GRID_BARS - 1) - 1), [], 'fewer bar starts than the grid: nothing yet');
+  // the entry is a boundary; the grid's bar 0 is the first bar start after it (beat 0 here), then every GRID_BARS bars
+  assert.deepEqual(run(0, 100), [0, 4 * GRID_BARS, 8 * GRID_BARS, 12 * GRID_BARS], 'boundaries on the lenses\' grid');
+  // a later section restarts the grid (here at beat 10: the bar start at beat 12 is bar 0)
+  assert.deepEqual(run(150, 100), [10, 12 + 4 * GRID_BARS, 12 + 8 * GRID_BARS], 'the new entry restarts the count');
+});
+
+ok('windows_open_only_on_phrase_boundaries_stay_their_bars_and_the_words_force_them', () => {
+  // forced on: always two windows ahead of the camera; off: none, even on a visit that has windows
+  const on = shapeOf(7, null, 'on');
+  on.step(DT, stepIn({ camZ: -3000 }));
+  assert.equal(on.openK[0] + on.openK[1], 2);
+  const cell = {};
+  for (const s of [0, 1]) {
+    winCell(7, s, cell);
+    assert.equal(on.openZ[s], -3000 - SHAPE.winAt[0] - (SHAPE.winAt[1] - SHAPE.winAt[0]) * s, `window ${s}: ahead of the camera`);
+    assert.equal(on.openAng[s], cell.ang, `window ${s}: its seeded angle`);
+  }
+  // the camera passes them: a pair ahead again
+  for (let i = 1; i <= 400; i++) on.step(DT, stepIn({ camZ: -3000 - i * 1.5 }));
+  assert.ok(on.openK[0] === 1 && on.openZ[0] <= -3000 - 400 * 1.5 + 60 && on.openZ[0] >= -3000 - 400 * 1.5 - SHAPE.winAt[0] - 1e-9, 'a new pair once passed');
+  let seedWith = -1;
+  for (let seed = 1; seed < 60 && seedWith < 0; seed++) if (shapeOf(seed).hasWindows) seedWith = seed;
+  assert.ok(seedWith > 0, 'a third of visits have windows');
+  let have = 0;
+  for (let seed = 1; seed <= 60; seed++) have += shapeOf(seed).hasWindows ? 1 : 0;
+  assert.ok(have >= 8 && have <= 32, `${have} of 60 visits have windows`);
+  const run = (win, level = 1, bars = 160) => {
+    const sh = shapeOf(seedWith, null, win);
+    const opened = [];
+    let beat = 0;
+    let wasOpen = false;
+    let most = 0;
+    for (let i = 0; i < bars * 60; i++) {
+      const events = [];
+      if (i === 0) events.push({ type: 'section', section: 'drop' }); // the grid counts from a section's entry
+      if (i % 15 === 0) events.push({ type: 'beat', beat: beat++, bpm: 120 });
+      sh.step(DT, stepIn({ events, level, camZ: -i * 2 }));
+      const open = sh.openK[0] > 0 || sh.openK[1] > 0;
+      if (open && !wasOpen) opened.push(i * DT);
+      wasOpen = open;
+      most = Math.max(most, count(sh.openK.slice(0, 2)));
+    }
+    return { opened, most };
+  };
+  assert.equal(run('off').opened.length, 0);
+  assert.equal(run(null, 0).opened.length, 0, 'Still: none');
+  const sched = run(null);
+  assert.ok(sched.opened.length >= 1 && sched.most <= SHAPE.windows, `opened ${sched.opened.length} times`);
+  // each opens within a step of a phrase boundary (beat 32 k at 120 bpm: 16 s apart)
+  for (const t of sched.opened) assert.ok(Math.abs(t / (GRID_BARS * 2) - Math.round(t / (GRID_BARS * 2))) < 0.04, `opened at ${t.toFixed(2)} s`);
+});
+
+ok('the_fork_opens_only_on_its_plan_cells_and_is_seeded_content_a_still_shows', () => {
+  const cell = {};
+  const got = {};
+  let showing = 0;
+  for (const level of [1, 0]) {
+    for (let z = -6000; z < 200; z += 11) {
+      const sh = shapeOf(7);
+      sh.step(DT, stepIn({ level, camZ: z }));
+      forkAt(7, z, got);
+      assert.equal(sh.openK[2], got.on ? 1 : 0, `z ${z}: the fork's slot follows the plan`);
+      if (got.on) {
+        showing++;
+        let hit = false;
+        for (let c = Math.floor(z / SHAPE.forkCell) - 3; c <= Math.floor(z / SHAPE.forkCell) + 3; c++) if (forkCell(7, c, cell).z === sh.openZ[2]) hit = true;
+        assert.ok(hit, `z ${z}: the fork is a plan cell's`);
+        assert.ok(sh.openZ[2] <= z + 60 && sh.openZ[2] >= z - SHAPE.forkReach, 'ahead, within reach');
+      }
+    }
+  }
+  assert.ok(showing > 300, `the fork shows (${showing})`);
+});
+
+ok('the_fork_word_holds_a_fork_ahead_or_none_and_the_plan_is_untouched_without_it', () => {
+  // `tubefork:on`: a fork SHAPE.forkPin units ahead of the camera at any depth, a new one once the camera has passed it
+  for (const z of [-40, -777, -3123.5]) {
+    const sh = createShape();
+    sh.reset(7);
+    sh.force(null, null, 'on');
+    sh.step(DT, stepIn({ camZ: z }));
+    assert.equal(sh.openK[2], 1);
+    assert.equal(sh.openZ[2], z - SHAPE.forkPin, `z ${z}: forkPin ahead`);
+    assert.ok(Math.abs(sh.openAng[2]) >= 1.05, 'on a side wall');
+    for (let i = 1; i <= 400; i++) sh.step(DT, stepIn({ camZ: z - i * 1.5 }));
+    assert.ok(sh.openK[2] === 1 && sh.openZ[2] <= z - 400 * 1.5 + 60 + 1e-9 && sh.openZ[2] >= z - 400 * 1.5 - SHAPE.forkPin - 1e-9, 'still one in view after the camera passed the first');
+  }
+  // `tubefork:off`: none, wherever the plan has one
+  const got = {};
+  let planned = 0;
+  for (let z = -6000; z < 200; z += 11) {
+    const off = createShape();
+    off.reset(7);
+    off.force(null, null, 'off');
+    off.step(DT, stepIn({ camZ: z }));
+    assert.equal(off.openK[2], 0, `z ${z}: no fork`);
+    if (forkAt(7, z, got).on) planned++;
+  }
+  assert.ok(planned > 100, 'the plan has forks in view over the run');
+  // without the word the plan decides, as before (the next case's pins)
+  const plain = shapeOf(7);
+  plain.step(DT, stepIn({ camZ: -3000 }));
+  assert.equal(plain.openK[2], forkAt(7, -3000, got).on ? 1 : 0);
+});
+
+ok('the_shape_is_pure_deterministic_and_allocates_nothing_per_step', () => {
+  const dir = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
+  const src = readFileSync(new URL('worlds/tunnel-shape.js', dir), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.ok(!/Math\.random|Date\.now|performance\.now|new Date/.test(src), 'the shape is pure');
+  // `step` and what it calls: no literal object or array, `new`, closure
+  for (const head of ['step(dt, inp)', 'function launchRing', 'function launchStreaks', 'function onPhrase', 'function advance', 'function setWeights']) {
+    const at = src.indexOf(head);
+    assert.ok(at >= 0, head);
+    let depth = 0;
+    let body = '';
+    for (let i = src.indexOf('{', at); i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      if (src[i] === '}' && --depth === 0) { body = src.slice(at, i + 1); break; }
+    }
+    assert.ok(!/(\bnew\b|=>|[=(,]\s*\[|[=(:,]\s*\{)/.test(body.replace(/^[^{]*\{/, '')), `${head} allocates`);
+  }
+  const run = () => {
+    const sh = shapeOf(9);
+    let beat = 0;
+    for (let i = 0; i < 4000; i++) {
+      const events = [];
+      if (i % 15 === 0) events.push({ type: 'beat', beat: beat++, bpm: 124 }, { type: 'kick', amp: 0.7 });
+      sh.step(DT, stepIn({ events, camZ: -i * 2.5 }));
+    }
+    return JSON.stringify([...sh.w, sh.bend, ...sh.ringE, ...sh.ringZ, ...sh.streakZ, ...sh.openK, ...sh.openZ]);
+  };
+  assert.equal(run(), run());
+  const sh = shapeOf(7);
+  const ev = [{ type: 'beat', beat: 0, bpm: 120 }, { type: 'kick', amp: 0.8 }];
+  const inp = stepIn({ events: ev });
+  const gc = () => { v8.setFlagsFromString('--expose-gc'); runInNewContext('gc')(); };
+  gc();
+  const before = process.memoryUsage().heapUsed;
+  for (let i = 0; i < 200000; i++) {
+    ev[0].beat = i;
+    inp.camZ = -i;
+    sh.step(DT, inp);
+    sh.ripple(-i);
+  }
+  gc();
+  assert.ok(process.memoryUsage().heapUsed - before < 1e6, 'no per-step garbage');
+});
+
+ok('the_world_steps_its_shape_from_the_frames_events_and_puts_it_on_the_seam', () => {
+  const rt = tubeRun(7);
+  const seam = rt.ctx.terrain;
+  assert.ok(seam.shape, 'the shape is on the seam');
+  const frame = {
+    cam: { x: 0, y: 8, z: -100 }, dt: DT, u: { light: 1, loud: 0.6, bass: 0.7 }, budget: {}, events: [{ type: 'kick', amp: 1 }, { type: 'beat', beat: 1, bpm: 120 }], cues: {},
+  };
+  rt.rt.update(frame);
+  assert.ok(count(seam.shape.ringE) === 1 && count(seam.shape.streakOn) > 0, 'a kick and a beat launch a ring and streaks');
+  rt.rt.update({ ...frame, events: [], cues: { pause: true } });
+  for (let i = 0; i < 40; i++) rt.rt.update({ ...frame, events: [], cues: { pause: true } });
+  assert.equal(count(seam.shape.ringE) + count(seam.shape.streakOn), 0, 'a pause ends them');
+  rt.rt.select('ground');
+  assert.ok(!seam.shape, 'the seam lets go of the shape');
 });
 
 console.log(`voidgarden-tunnel: ${n} ok`);

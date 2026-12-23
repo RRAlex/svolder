@@ -6,7 +6,7 @@
 // softens and shows no jerky kind, Still stops everything, the plug ends on the downbeat, and a neutral
 // V holds nothing; at Calm `V.hit.k` alone halves a soft kind; a blackout holds past its length; every
 // release of a freeze burst (also a draw the guard forced) gets its jolt at 30, 60, 75 and 144 a second;
-// the blackout's mask is the beacons' region. Run: node voidgarden-hits.mjs
+// the fog of war's seat in the stage (its reveals: voidgarden-fogwar.mjs). Run: node voidgarden-hits.mjs
 import assert from 'node:assert/strict';
 
 const THEME = '../../../bins/svolderd/web/themes/voidgarden';
@@ -19,8 +19,8 @@ const hits = await load('tsl/hits.js');
 const state = await load('vj/state.js');
 const { createHoldGuard } = await load('scene-wire.js');
 const {
-  HIT_SPEC, HIT_STRENGTHS, FLASH_HITS, CAMERA_HITS, FRAME_KINDS, FREEZE, PATTERN_SIZE, MASK_W, MASK_H, hitEnvelope, freezePattern, holdAt, jolted, joltOf,
-  holdOf, plugBox, beaconMask, createHitStage,
+  HIT_SPEC, HIT_STRENGTHS, FLASH_HITS, CAMERA_HITS, FRAME_KINDS, FREEZE, PATTERN_SIZE, hitEnvelope, freezePattern, holdAt, jolted, joltOf,
+  holdOf, plugBox, createHitStage,
 } = hits;
 const fakeParts = () => ({ S: { uniform: (value) => ({ value }) } });
 const KINDS = Object.keys(HIT_SPEC);
@@ -265,39 +265,6 @@ await ok('a_forced_draw_inside_a_hold_is_a_release', async () => {
   assert.equal(joltOf(pattern, pattern[2], pattern[2] + 0.001), -1, 'no window in play, no jolt');
 });
 
-await ok('the_blackout_mask_is_the_beacons_region', async () => {
-  const cam = { x: 0, y: 6, z: 0, lookX: 0, lookY: 6, lookZ: -50, fov: 55, aspect: 1.6 };
-  const out = new Uint8Array(MASK_W * MASK_H);
-  assert.equal(beaconMask([], cam, out, MASK_W, MASK_H).some((v) => v > 0), false, 'no beacons, no region');
-  const at = (members) => beaconMask(members, cam, out, MASK_W, MASK_H);
-  const m = at([{ x: 0, y: 4, z: -30, h: 6 }]);
-  const row = (y) => m[y * MASK_W + MASK_W / 2];
-  assert.ok(row(MASK_H / 2) > 200, 'the beacon ahead is at the screen centre');
-  assert.equal(m[0], 0, 'a corner is not');
-  assert.equal(m[MASK_W - 1 + (MASK_H - 1) * MASK_W], 0);
-  const lit = m.reduce((n, v) => n + (v > 0 ? 1 : 0), 0);
-  assert.ok(lit > 4 && lit < MASK_W * MASK_H * 0.1, `a small region (${lit})`);
-  // to the right of the camera it lights the right half only
-  const right = at([{ x: 12, y: 4, z: -30, h: 3 }]);
-  let left = 0;
-  let rightHalf = 0;
-  for (let y = 0; y < MASK_H; y++) {
-    for (let x = 0; x < MASK_W; x++) (x < MASK_W / 2 ? (left += right[y * MASK_W + x]) : (rightHalf += right[y * MASK_W + x]));
-  }
-  assert.ok(left === 0 && rightHalf > 0, 'a beacon to the right is lit on the right');
-  assert.equal(at([{ x: 0, y: 4, z: 30, h: 6 }]).some((v) => v > 0), false, 'behind the camera: left out');
-  assert.equal(at([{ x: 0, y: 4, z: -900, h: 6 }]).some((v) => v > 0), false, 'beyond the far limit: left out');
-  // the stage fills it for the blackout moment from the beacons it is given and the frame's camera
-  const stage = createHitStage(fakeParts());
-  const V = state.createV();
-  V.moment.kind = 'blackout';
-  V.moment.age = 1;
-  V.moment.dur = 4;
-  V.moment.k = 1;
-  stage.update(V, { cam }, { members: [{ x: 0, y: 4, z: -30, h: 6 }] });
-  assert.ok(stage.mask.data[(MASK_H / 2) * MASK_W + MASK_W / 2] > 200, 'the stage mask holds the region');
-});
-
 await ok('the_jolt_is_the_release_draw', async () => {
   const pattern = freezePattern(5, 0.5, new Float64Array(PATTERN_SIZE));
   const end = pattern[2];
@@ -327,7 +294,7 @@ await ok('a_neutral_v_holds_and_draws_nothing', async () => {
 });
 
 await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () => {
-  // the stage's `full`: the strength of the kinds that set the frame's colour (white, black, plug, strobe, blackout)
+  // the stage's `full`: the strength of the kinds that set the frame's colour (white, black, plug, strobe)
   const stage = createHitStage(fakeParts());
   const V = state.createV();
   assert.equal(stage.uniforms.full?.value, 0, 'at rest');
@@ -349,7 +316,7 @@ await ok('a_full_frame_hit_is_the_last_word_over_a_worlds_post_hook', async () =
   V.moment.age = 1;
   V.moment.k = 1;
   stage.update(V, {}, null);
-  assert.equal(stage.uniforms.full.value, 1, 'a blackout');
+  assert.equal(stage.uniforms.full.value, 0, 'the fog of war is a picture of the scene: the world keeps its look (the underwater look stays under it)');
   // the chain's output under a world's hook: the hook is handed `full` and its answer is the output
   const { worldOutput } = await load('tsl/post.js');
   const pass = { op: 'composite' };

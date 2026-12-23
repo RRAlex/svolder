@@ -55,7 +55,6 @@ export function createNoir() {
       if (env) {
         for (let i = 0; i < LIGHTS.length; i++) grey(env[LIGHTS[i]].value, k, 0.08 * k);
         env.ambC.value.multiplyScalar(1 - 0.35 * k);
-        env.exposure.value *= 1 - 0.08 * k;
       }
       if (u) grey(u.colB.value, k, 0);
       atmo.k = k;

@@ -925,10 +925,10 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
   const canStart = (kind) => !moment[kind].on && alive() < OBJECTS.maxLive
     && state.now - lastStart[kind] >= GAP && !skyHas(kind);
 
-  /** Start one object of the seed's categories, by the section's wish and a seeded roll. */
+  /** Start one object of the seed's categories, by the section's wish and a seeded roll. The VJ's swap
+   * waiting for a slot (`pending`) is not overtaken: no own pick while it waits. */
   function startOne() {
-    if (state.forced) return;
-    pending = null;
+    if (state.forced || pending !== null) return;
     let total = 0;
     const { kinds: cand, weights: wts } = candidatesOf({
       pool: state.pool, section: state.section, worldKind, ready, can: canStart, // 0.43.0 3.3 hook
@@ -959,8 +959,8 @@ export function createObjectPlan({ takes = TAKEN, ready = READY } = {}) { // 0.4
   }
 
   /** The VJ's swap: the kind it names starts at once. When the sky is full the oldest object's life is
-   * cut to its fade-out and the kind starts when that slot frees (`pending`, dropped at the module's
-   * next own pick); a kind already showing or the moon over the sky's own moon is left alone. */
+   * cut to its fade-out and the kind starts when that slot frees (`pending`, which the module's own picks
+   * wait for); a kind already showing or the moon over the sky's own moon is left alone. */
   function swapIn(kind) {
     if (state.forced || !NAMES.includes(kind) || moment[kind].on || skyHas(kind)) return;
     if (NEW_KINDS.has(kind) && !ready.includes(kind)) return; // 0.43.0 3.3 hook

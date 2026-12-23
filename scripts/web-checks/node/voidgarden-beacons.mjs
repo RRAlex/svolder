@@ -11,10 +11,11 @@ import { readFileSync } from 'node:fs';
 import {
   BEACON, BITS, BEAM, LEGACY_BEAM, STROBE, cellsAt, packInts, packStatic, placeBeacons,
   worldKinds, kindsFor, pillarBeam, obeliskBeam, laserDir, arcApex, spotDir, strobeOn,
-  strobeLit, strobeLive, STROBE_LIVE_S, worldOf, needsPlace,
+  strobeLit, strobeLive, STROBE_LIVE_S, worldOf, needsPlace, CRYSTAL, GROW, GLINT, HALO, CLIMB, crystalFormOf, growthOf, glintStep,
+  chimneyLamps, chimneyTheta, climbLevel, chimneyTopOf, SPARK_VIEW, hazeOf, haloHalf, skyOpen,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacons.js';
 import {
-  ALL_KINDS, NEW_KINDS, KIND_NAMES, kindOfName, KIND_WORDS, BEACON_KINDS, beaconKindOf,
+  ALL_KINDS, NEW_KINDS, KIND_NAMES, kindOfName, KIND_WORDS, BEACON_KINDS, beaconKindOf, CRYSTAL_FORMS, CHIMNEY_FORMS, airReading,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/beacon-kinds.js';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 
@@ -47,18 +48,19 @@ ok('clusters stand by the flight line where the river is off it (the river\'s wa
   assert.ok(walls.length > 0 && walls.every((m) => Math.abs(m.x - 220) < 20), 'the river walls line the river');
 });
 
-ok('instance data of the old kinds is unchanged: placement and packed arrays match the base digest', () => {
+ok('instance data of the kinds the crystal and chimney work leaves alone (stones, obelisks, lighthouse, runway) is unchanged: placement and packed arrays match the base digest', () => {
   const h = createHash('sha256');
   for (const kinds of [[3, 5, 0, 2], [1, 4, 2, 3], [0, 1, 2, 3, 4, 5]]) {
     for (const seed of [1, 7, 23, 99]) {
-      const ms = placeBeacons({ seed, cells: cellsAt(-300), terrain: hills, kinds });
+      // the pillars (0) and masts (1) are new; the other kinds' members are the base's, bar the crystal form field
+      const ms = placeBeacons({ seed, cells: cellsAt(-300), terrain: hills, kinds }).filter((m) => m.kind !== 0 && m.kind !== 1).map(({ cf, ...m }) => m);
       h.update(JSON.stringify(ms));
       const p = packStatic(ms, 4);
       h.update(Buffer.from(p.a.buffer));
       h.update(Buffer.from(p.b.buffer));
     }
   }
-  assert.equal(h.digest('hex'), 'e79ef60946fab61db97f7db8968c5b27fd884fdc51759ef7f08ae87ca1d27ca2');
+  assert.equal(h.digest('hex'), '82444147a04fb95f2762ec46e78b29241680c5f1a6561c58f75b96f70892be13');
 });
 
 ok('a new kind packs its id in the low 3 bits plus the high bit; no old field moves; an empty slot is 7', () => {
@@ -384,7 +386,7 @@ function stillOf(layers, seed, t = 20) {
 const onShow = (layers, seed, cam) => {
   const kinds = beaconsOf(layers).state.kinds;
   return JSON.stringify(placeBeacons({
-    seed, cells: cellsAt(cam.z), terrain: layers.ctx.terrain, kinds, near: { z: -BEACON.near, kind: kinds[0] },
+    seed, cells: cellsAt(cam.z), terrain: layers.ctx.terrain, kinds, near: { z: -BEACON.near, kind: kinds[0] }, open: skyOpen(layers.ctx.world?.kind),
   }));
 };
 
@@ -407,6 +409,86 @@ ok('a still places the beacons on the world on show whatever was built before it
     }
     layers.dispose();
   }
+});
+
+ok('the beams\' air is this frame\'s, not the last one\'s: a repeat of a still reads the same air as the first (the air\'s layer updates after the beacons\')', () => {
+  const layers = createLayers(standIn(), { seed: 7 });
+  const bl = beaconsOf(layers);
+  const air = () => layers.ctx.air.uniforms.density.value * layers.ctx.air.uniforms.level.value;
+  const read = [];
+  for (let i = 0; i < 3; i++) {
+    stillOf(layers, 7);
+    read.push([bl.state.air, air()]);
+  }
+  assert.ok(read[0][1] > 0.001, `the air stands at the still (${read[0][1]})`);
+  for (const [seen, now] of read) assert.equal(seen, now, `the beams read the air this update left (${seen} vs ${now})`);
+  assert.deepEqual(read[0], read[2], 'the first draw and a repeat read the same air');
+  layers.dispose();
+});
+
+ok('the crystals bend the frame copy where the budget allows (wfx), the sky\'s colour where it does not: the body wears the glass variant (drawn after the opaque scene) or the plain one, and the swap frees what it let go', () => {
+  const layers = createLayers(standIn(), { seed: 5 });
+  const bl = beaconsOf(layers);
+  const bodies = bl.object.children.find((c) => c.isInstancedMesh && c.material.isMeshBasicNodeMaterial && c.count !== undefined);
+  assert.ok(bodies, 'the body mesh');
+  const glass = bodies.material;
+  assert.equal(glass.transparent, true, 'the glass variant is drawn after the opaque scene, so its frame copy holds what stands behind');
+  assert.equal(glass.forceSinglePass, true, 'in one pass: a double-sided transparent material would make a second pipeline at its first draw');
+  stillOf(layers, 5);
+  const upd = (wfx) => layers.update({ t: 20, dt: 0, cam: { x: 0, y: 5, z: 0, lookX: 0, lookY: 5, lookZ: -40, fov: 55, roll: 0, aspect: 1.6, dist: 1 }, u: { colRate: 1 }, budget: { q: 1, wfx }, palette: null, seed: 5, events: [], director: createDirector().state, section: 'build', cues: {} });
+  upd(false);
+  const plain = bodies.material;
+  assert.notEqual(plain, glass, 'no wfx: the plain variant');
+  assert.equal(plain.transparent, false);
+  upd(true);
+  assert.notEqual(bodies.material, plain, 'wfx back: the glass variant again');
+  assert.ok(bodies.material === glass, 'the glass variant is the one kept, not made again (a new material compiles at its first draw)');
+  assert.equal(bodies.material.transparent, true);
+  upd(false);
+  assert.ok(bodies.material === plain, 'and the plain one too');
+  layers.dispose();
+});
+
+ok('the variant not worn is compiled ahead once, as a visible parked body with no instances: a wfx flip makes no material and no compile', () => {
+  const compiles = [];
+  const gpu = { ...standIn(), compile: (scene, camera) => { compiles.push({ scene, camera }); return Promise.resolve(); } };
+  const layers = createLayers(gpu, { seed: 5 });
+  const bl = beaconsOf(layers);
+  const bodies = bl.object.children.find((c) => c.isInstancedMesh && c.material.isMeshBasicNodeMaterial && c.count !== undefined);
+  const glass = bodies.material;
+  stillOf(layers, 5);
+  const upd = (wfx) => layers.update({ t: 20, dt: 0, cam: { x: 0, y: 5, z: 0, lookX: 0, lookY: 5, lookZ: -40, fov: 55, roll: 0, aspect: 1.6, dist: 1 }, u: { colRate: 1 }, budget: { q: 1, wfx }, palette: null, seed: 5, events: [], director: createDirector().state, section: 'build', cues: {} });
+  upd(true);
+  assert.equal(compiles.length, 1, 'one compile ahead');
+  const parked = compiles[0].scene.children;
+  assert.equal(parked.length, 1);
+  assert.equal(compiles[0].scene.name, 'vg-beacons-parked');
+  assert.ok(parked[0].isInstancedMesh && parked[0].count === 0, 'no instances');
+  assert.equal(parked[0].visible, true, 'visible (a hidden object is not compiled)');
+  assert.notEqual(parked[0].material, glass, 'the variant not worn');
+  const plain = parked[0].material;
+  upd(false);
+  upd(true);
+  upd(false);
+  upd(true);
+  assert.equal(compiles.length, 1, 'the flips compile nothing more');
+  assert.ok(bodies.material === glass, 'the flips keep the glass variant');
+  assert.notEqual(bodies.material, plain);
+  layers.dispose();
+});
+
+const C = await import(`${VG}tsl/crystal.js`);
+ok('the crystal module: crystalShade(ctx, opts) keeps its signature (4.4 builds on it); the bend is made in view space; the fine bands fade by what a pixel resolves', () => {
+  assert.equal(C.crystalShade.length, 2, 'two parameters: ctx and opts');
+  const text = readFileSync(new URL(`${VG}tsl/crystal.js`, import.meta.url), 'utf8');
+  assert.ok(/cameraViewMatrix/.test(text) && /export function crystalBend/.test(text), 'the bend turns the normal into view space');
+  assert.ok(/dFdx/.test(text) && /export function crystalDetail/.test(text), 'the bands fade by their screen rate');
+  assert.ok(!/vec3\(0\.7, 0\.8, 0\.9\)/.test(text), 'no fixed colour in the glass cast');
+  // the node graphs build: with and without the frame copy, a tilted axis
+  const ctx = { S, lib: { h13: (v) => v.x }, shading: { skyBase: (v) => v, env: { sunDir: S.vec3(0, 1, 0), sunC: S.vec3(1, 1, 1), sunI: S.float(1) } } };
+  const base = { pos: S.vec3(1, 2, 3), normal: S.vec3(0, 1, 0), view: S.vec3(0, 0, -1), tint: S.vec3(1, 0.5, 0.2) };
+  assert.ok(C.crystalShade(ctx, base));
+  assert.ok(C.crystalShade(ctx, { ...base, seen: () => S.vec3(0.5), axis: S.vec3(0, 0.8, 0.6), detail: S.float(0.5) }));
 });
 
 ok('the live scene places the beacons on the new world\'s line, and a new track that keeps the set\'s world 0 follows it (a new track out of the grid)', () => {
@@ -469,7 +551,7 @@ ok('the beacons stand on the ground as a dissolve into the grid and a glyph rise
         for (let i = 0; i < have.length; i++) {
           const sideways = Math.hypot(have[i].x - before[i].x, have[i].z - before[i].z);
           assert.ok(sideways < 1, `${kind} k ${k}: member ${i} moved ${sideways} sideways`);
-          assert.ok(Math.abs(have[i].y - before[i].y) < 1, `${kind} k ${k}: member ${i} jumped ${have[i].y - before[i].y} high`);
+          assert.ok(Math.abs(have[i].y - before[i].y) < 1, `${kind} k ${k}: member ${i} (kind ${have[i].kind} cf ${have[i].cf} j ${have[i].j}) jumped ${have[i].y - before[i].y} high`);
         }
       }
       before = have.map((m) => ({ x: m.x, z: m.z, y: m.y }));
@@ -499,6 +581,215 @@ ok('a still after a live world of another kind (the page\'s real order) places t
     assert.equal(stillOf(layers, 5).members, want, `a still after a live ${kind} equals a fresh one`);
     layers.dispose();
   }
+});
+
+// ------------------------------------------------------------------ the crystals and the chimneys (0.46.0 4.3)
+const placed = (seed, kind, extra = {}) => placeBeacons({
+  seed, cells: cellsAt(-300), terrain: hills, kinds: [kind], near: { z: -300, kind }, ...extra,
+});
+
+ok('the pillars take one of three crystal forms (cluster 3 to 7, one spire, shards 5 to 9) and the masts one of three silhouettes, over 200 seeds, the same seed the same pick', () => {
+  assert.deepEqual([...CRYSTAL_FORMS], ['cluster', 'spire', 'shards']);
+  assert.deepEqual([...CHIMNEY_FORMS], ['slim', 'stacked', 'twisted']);
+  const forms = [0, 0, 0];
+  const sil = [0, 0, 0];
+  let clusters = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    const a = placed(seed, 0);
+    assert.deepEqual(a, placed(seed, 0), `seed ${seed}: the same seed places the same crystals`);
+    const byCell = new Map();
+    for (const m of a) byCell.set(`${m.cx}|${m.cz}`, [...(byCell.get(`${m.cx}|${m.cz}`) ?? []), m]);
+    for (const group of byCell.values()) {
+      const { cf } = group[0];
+      assert.ok(group.every((m) => m.cf === cf && m.kind === 0), 'one form a cluster');
+      forms[cf]++;
+      clusters++;
+      if (cf === 0) assert.ok(group.length >= CRYSTAL.cluster[0] && group.length <= CRYSTAL.cluster[1], `cluster of ${group.length}`);
+      if (cf === 1) assert.equal(group.length, 1);
+      if (cf === 2) assert.ok(group.length >= CRYSTAL.shards[0] && group.length <= CRYSTAL.shards[1], `shards ${group.length}`);
+      assert.ok(group.every((m) => m.shape >> 2 === cf), 'the form rides in the shape field');
+      assert.ok(group.every((m) => Number.isFinite(m.h) && m.h > 0.9 && m.w > 0.25), 'a crystal has its own size and height');
+    }
+    for (const m of placed(seed, 1)) sil[m.shape]++;
+  }
+  assert.ok(forms.every((c) => c > 0) && sil.every((c) => c > 0), `all six appear: ${forms} / ${sil}`);
+  // the weights hold within a few points over the 200 seeds' clusters
+  for (let f = 0; f < 3; f++) assert.ok(Math.abs(forms[f] / clusters - CRYSTAL.weights[f]) < 0.08, `form ${f}: ${forms[f] / clusters}`);
+});
+
+ok('the shards need open sky: no shards where it is closed, the weights split over the other two; the words force a form or a silhouette', () => {
+  assert.deepEqual(['ground', 'mirror', 'sky'].map(skyOpen), [true, true, true]);
+  assert.deepEqual(['grid', 'data', 'tunnel', 'underwater', 'space'].map(skyOpen), [false, false, false, false, false]);
+  assert.equal(skyOpen(null), true);
+  let closedShards = 0;
+  let closedClusters = 0;
+  for (let seed = 1; seed <= 200; seed++) {
+    for (const m of placed(seed, 0, { open: false })) {
+      if (m.cf === 2) closedShards++;
+      if (m.cf === 0 && m.j === 0) closedClusters++;
+    }
+  }
+  assert.equal(closedShards, 0);
+  assert.ok(closedClusters > 0);
+  for (let f = 0; f < 3; f++) {
+    for (const m of placed(5, 0, { crystalform: CRYSTAL_FORMS[f] })) assert.equal(m.cf, f);
+  }
+  for (let f = 0; f < 3; f++) for (const m of placed(5, 1, { chimney: CHIMNEY_FORMS[f] })) assert.equal(m.shape, f);
+  assert.equal(crystalFormOf(0.99, true), 2);
+  assert.equal(crystalFormOf(0.99, false), 1);
+});
+
+ok('the crystals grow as the camera closes in: nothing beyond the far distance, whole inside the near one, never shrinking as it nears', () => {
+  assert.equal(growthOf(GROW.far + 1), 0);
+  assert.equal(growthOf(GROW.near), 1);
+  assert.equal(growthOf(0), 1);
+  let last = -1;
+  for (let d = GROW.far + 20; d >= 0; d -= 5) {
+    const g = growthOf(d, 0.4);
+    assert.ok(g >= last - 1e-12 && g >= 0 && g <= 1, `growth at ${d}`);
+    last = g;
+  }
+  // a member's own stagger starts it earlier or later
+  assert.ok(growthOf(GROW.far + 10, 1) > growthOf(GROW.far + 10, 0));
+  // the band is in view: a crystal is whole by 40 units and grows no earlier than 130 (a 5-unit crystal at 230 is 15-25 px)
+  assert.ok(GROW.near <= 40 && GROW.far + GROW.spread <= 130 && growthOf(135) === 0, 'the growth shows');
+});
+
+ok('the beam and the lamp of a pillar stand off the growth: the far beams stay (the fog fades them), only the crystal\'s size grows', () => {
+  const text = readFileSync(new URL(`${VG}layers/beacons.js`, import.meta.url), 'utf8');
+  assert.ok(!/pc\.grow/.test(text), 'the lamp and the beam never read pc.grow');
+  assert.ok(/const size = swell\.mul\(2\.1\)\.mul\(r\.w\)\.mul\(grow\)/.test(text), 'the crystal\'s size grows');
+});
+
+ok('the facets glint on hat events only: none in silence, on a kick or a beat alone, at Still, and they decay', () => {
+  assert.equal(glintStep(0, 0.033, [], 1), 0, 'silence');
+  assert.equal(glintStep(0, 0.033, [{ type: 'kick' }, { type: 'beat' }, { type: 'snare' }, { type: 'peak' }], 1), 0, 'other hits');
+  assert.equal(glintStep(0, 0.033, [{ type: 'hat' }], 0), 0, 'Still');
+  assert.equal(glintStep(0.7, 0.033, [{ type: 'hat' }], 0), 0, 'Still drops what is lit');
+  assert.equal(glintStep(0, 0.033, [{ type: 'hat' }], 1), 1);
+  assert.equal(glintStep(0, 0.033, [{ type: 'hat' }], 0.5), 0.5, 'Calm lights half as much');
+  let g = 1;
+  for (let i = 0; i < 90; i++) g = glintStep(g, 1 / 30, [], 1);
+  assert.ok(g < 0.001, `decays to ${g}`);
+  assert.ok(glintStep(1, 1 / 30, [], 1) < 1 && Math.abs(glintStep(1, 1 / 30, [], 1) - Math.exp(-GLINT.rate / 30)) < 1e-12);
+});
+
+ok('the layer\'s glint envelope is raised by a hat event alone, stays 0 with no events, and the crystal words keep the pillars on', () => {
+  const layers = createLayers(standIn(), { seed: 5 });
+  const bl = beaconsOf(layers);
+  const rig = createRig({ seed: 5 });
+  const director = createDirector();
+  director.state.seed = 5;
+  layers.build(5);
+  const run = (events, light = 1) => {
+    layers.update({
+      t: 3, dt: 1 / 30, cam: rig.cam, u: { ...rig.u, light }, budget: { q: 1, wfx: true }, palette: null, seed: 5,
+      events, director: director.state, section: director.state.section, cues: {},
+    });
+    return bl.state.glint;
+  };
+  assert.equal(run([]), 0);
+  assert.equal(run([{ type: 'kick' }, { type: 'beat' }]), 0);
+  assert.equal(run([{ type: 'hat' }], 0), 0, 'Still');
+  assert.equal(run([{ type: 'hat' }]), 1);
+  assert.ok(run([]) < 1 && run([]) > 0);
+  layers.dispose();
+});
+
+ok('no two chimneys have evenly spaced lamps: the gaps differ by at least 30 % of their mean, in every mast and tower of 200 seeds; the last lamp is at the top', () => {
+  let worst = Infinity;
+  const check = (theta) => {
+    const f = chimneyLamps(theta);
+    assert.equal(f[3], 1);
+    for (let k = 1; k < 4; k++) assert.ok(f[k] > f[k - 1] && f[0] > 0.05, `ordered ${f}`);
+    const gaps = [f[0], f[1] - f[0], f[2] - f[1], f[3] - f[2]];
+    const spread = (Math.max(...gaps) - Math.min(...gaps)) / (gaps.reduce((a, b) => a + b) / 4);
+    worst = Math.min(worst, spread);
+    assert.ok(spread >= 0.3, `spread ${spread} at theta ${theta}`);
+  };
+  for (let seed = 1; seed <= 200; seed++) {
+    for (const kind of [1, 8]) for (const m of placed(seed, kind)) check(chimneyTheta(m.ph, m.j, kind === 8 ? 1 : 0));
+  }
+  for (let t = 0; t < 40; t++) check(t * 0.37);
+  assert.ok(worst >= 0.3, `worst ${worst}`);
+});
+
+ok('the chimneys\' light climbs with the bass and falls without it: each lamp lights later than the one below, monotone in the bass', () => {
+  for (let k = 0; k < 4; k++) {
+    assert.equal(climbLevel(0, k), 0, `lamp ${k} dark in silence`);
+    assert.equal(climbLevel(1, k), 1, `lamp ${k} lit at full bass`);
+    let last = -1;
+    for (let b = 0; b <= 1.0001; b += 0.02) {
+      const l = climbLevel(b, k);
+      assert.ok(l >= last - 1e-12, 'louder is never darker');
+      last = l;
+    }
+  }
+  for (let b = 0; b <= 1; b += 0.02) for (let k = 1; k < 4; k++) assert.ok(climbLevel(b, k) <= climbLevel(b, k - 1) + 1e-12, 'the lower lamp is lit first');
+  // the count of lit lamps (above half) rises 0 to 4 with the bass
+  const lit = (b) => [0, 1, 2, 3].filter((k) => climbLevel(b, k) > 0.5).length;
+  assert.deepEqual([0, 0.2, 0.4, 0.6, 0.8].map(lit), [0, 1, 2, 3, 4]);
+  assert.ok(CLIMB.first + CLIMB.step * 3 + CLIMB.width <= 1);
+});
+
+ok('the chimney bursts leave the top of the nearest mast in the view cone within 100 units, and nothing when none does (the hero takes the burst)', () => {
+  const cam = { x: 0, y: 5, z: 0, lookX: 0, lookY: 5, lookZ: -40, fov: 55 };
+  const mast = (x, z, h = 8) => ({ kind: 1, x, y: 3, z, h });
+  assert.equal(chimneyTopOf([], cam), null);
+  assert.equal(chimneyTopOf([{ kind: 0, x: 0, y: 0, z: -50, h: 0 }], cam), null, 'pillars are not chimneys');
+  assert.equal(chimneyTopOf([mast(0, 60)], cam), null, 'behind');
+  assert.equal(chimneyTopOf([mast(0, -5)], cam), null, 'too near');
+  assert.equal(chimneyTopOf([mast(0, -400)], cam), null, 'too far');
+  assert.equal(chimneyTopOf([mast(0, -SPARK_VIEW.reach - 5)], cam), null, 'past the reach of the sparks');
+  assert.deepEqual({ ...chimneyTopOf([mast(0, -97)], cam) }, { x: 0, y: 11, z: -97 }, 'inside the reach');
+  // a mast ahead in the half plane but off to the side is not in view: 22 degrees is inside 0.8 x 27.5, 40 is not
+  const side = (deg, d = 60) => mast(d * Math.sin(deg * Math.PI / 180), -d * Math.cos(deg * Math.PI / 180));
+  assert.ok(chimneyTopOf([side(20)], cam), 'inside the cone');
+  assert.equal(chimneyTopOf([side(40)], cam), null, 'ahead of the camera but outside the view cone');
+  assert.equal(chimneyTopOf([side(-40)], cam), null, 'either side');
+  assert.deepEqual({ ...chimneyTopOf([mast(3, -90), mast(2, -50, 9)], cam) }, { x: 2, y: 12, z: -50 });
+  // a wider lens takes a wider cone
+  assert.ok(chimneyTopOf([side(40)], { ...cam, fov: 110 }), 'a wide lens sees it');
+});
+
+ok('a beam stands in haze: the halo grows with the air\'s thickness and opens along the beam, with no hard edge (a smooth bell)', () => {
+  assert.ok(hazeOf({ fogD: 0.005, air: 0, mist: 0.3 }) < hazeOf({ fogD: 0.02, air: 0.01, mist: 0.8 }));
+  assert.ok(hazeOf({ air: 0.003 }) < hazeOf({ air: 0.012 }), 'the post haze\'s density thickens it');
+  assert.equal(hazeOf({ fogD: 0, air: 0, mist: 0 }), 0.25);
+  assert.equal(hazeOf({ fogD: 1, air: 9, mist: 9 }), 1.5);
+  assert.equal(hazeOf({ fogD: 0.005, haze: 1, mist: 0.3 }), hazeOf({ fogD: 0.005, mist: 0.3 }), 'the frame\'s status cue (u.haze) is not the air');
+  const ctx = { air: { uniforms: { density: { value: 0.01 }, level: { value: 0.5 } } }, env: { fogD: { value: 0.02 }, mist: { value: 0.6 } } };
+  assert.deepEqual({ ...airReading(ctx) }, { fogD: 0.02, air: 0.005, mist: 0.6 });
+  assert.equal(airReading({ air: { uniforms: { density: { value: 0.01 }, level: { value: 0 } } } }).air, 0, 'haze off, no air');
+  const hz = 1;
+  assert.ok(haloHalf(hz, 1) > haloHalf(hz, 0) * 3, 'a cone');
+  assert.ok(haloHalf(2, 0.5) > haloHalf(1, 0.5), 'thicker air, wider halo');
+  // the profile across: exp(-2 x^2) of the half width, a bell that has fallen below 1/1000 by 2 half widths
+  assert.ok(Math.exp(-2 * 4) < 1e-3 && HALO.share > 0 && HALO.share < 0.5);
+  let last = 1;
+  for (let x = 0; x <= 2; x += 0.1) {
+    const v = Math.exp(-2 * x * x);
+    assert.ok(v <= last, 'falls smoothly');
+    last = v;
+  }
+});
+
+ok('the beams\' material carries the haze term and the lasers\' sprites open into a cone (the source reads the haze, draws no hard quad)', () => {
+  const root = new URL(`${VG}layers/`, import.meta.url);
+  const text = readFileSync(new URL('beacons.js', root), 'utf8');
+  assert.ok(/bu\.air/.test(text) && /env\.fogD/.test(text) && /env\.mist/.test(text) && /HALO/.test(text), 'the beam material is fed by the air');
+  assert.ok(!/u\.haze/.test(text), 'not by the frame\'s status cue');
+  const light = readFileSync(new URL('objects/lightshow.js', root), 'utf8');
+  assert.ok(/st\.haze/.test(light) && /haze \* \(0\.5/.test(light));
+  assert.ok(!/u\?*\.haze/.test(light), 'the lasers\' haze is the air\'s too');
+});
+
+ok('the debug words: crystalform:<form> and chimney:<silhouette> parse (the lists only), an unknown one is an unknown word', () => {
+  for (const f of CRYSTAL_FORMS) assert.equal(debugOf(`?vg-debug=world:ground,crystalform:${f}`).crystalform, f);
+  for (const f of CHIMNEY_FORMS) assert.equal(debugOf(`?vg-debug=chimney:${f}`).chimney, f);
+  assert.equal(debugOf('?vg-debug=crystalform:ball').crystalform, null);
+  assert.deepEqual(debugOf('?vg-debug=crystalform:ball,chimney:tall').unknown, ['crystalform:ball', 'chimney:tall']);
+  assert.deepEqual(debugOf('?vg-debug=crystalform:spire').unknown, []);
 });
 
 console.log(`${n} cases`);

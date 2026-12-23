@@ -120,7 +120,9 @@ await ok('datamosh_reads_the_kept_picture_while_the_chain_keeps_it_else_one_tap_
   const prevTaps = (fast.slice(fast.indexOf('function datamosh')).match(/prevAt\(|prevLit\(|at\(prevTex/g) || []).length;
   assert.ok(prevTaps >= 3 && prevTaps <= 4, `the history read is ${prevTaps} taps of the half-size copy`);
   // the held block and the change are measured on the same pictures: the change scene against scene, the held block lit like the chain's own
-  assert.match(sh, /at\(sceneTex, suv\)[\s\S]*at\(prevTex, suv\)/);
+  // (both at this pixel, moved by the cover's glass kaleidoscope while it shows)
+  assert.match(sh, /const from = suv\.add\(glassShift\)/);
+  assert.match(sh, /at\(sceneTex, from\)[\s\S]*at\(prevTex, from\)/);
   assert.match(sh, /bloomTex[\s\S]*st\.bloom/);
 });
 

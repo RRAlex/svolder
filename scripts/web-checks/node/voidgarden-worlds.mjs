@@ -13,13 +13,15 @@
 // module for each mount with its context, `wfx` read once a visit, a forced journey chained. Run: node voidgarden-worlds.mjs [part of a case's name]
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createDirector, WORLDS } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
+import { createDirector } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import {
   JOURNEY_KINDS, MODULES, WORLD_KINDS, createWorldRuntime, journeyBetween, kindWeights, moduleOf, worldOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/worlds/index.js';
 import { JOURNEYS, createJourney, journeyPose } from '../../../bins/svolderd/web/themes/voidgarden/vj/journey.js';
 import { createVj } from '../../../bins/svolderd/web/themes/voidgarden/vj/conductor.js';
 import { createMemory } from '../../../bins/svolderd/web/themes/voidgarden/vj/memory.js';
+import { TUNING as SURPRISE } from '../../../bins/svolderd/web/themes/voidgarden/vj/surprise.js';
+import { WARPS } from '../../../bins/svolderd/web/themes/voidgarden/vj/state.js';
 import { FLORA } from '../../../bins/svolderd/web/themes/voidgarden/layers/flora-kinds.js';
 import { WATER, waterIndexOf } from '../../../bins/svolderd/web/themes/voidgarden/layers/water-kinds.js';
 import { createRig } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
@@ -29,7 +31,7 @@ import * as WORLDS_API from '../../../bins/svolderd/web/themes/voidgarden/worlds
 import { createTerrain, landLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/land.js';
 import { createBuildHold, createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { afterCompiles, createGpu, inLine } from '../../../bins/svolderd/web/themes/voidgarden/gpu.js';
-import { createPost } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
+import { AA as AA_LEVELS, createPost } from '../../../bins/svolderd/web/themes/voidgarden/tsl/post.js';
 import { createTunnel } from '../../../bins/svolderd/web/themes/voidgarden/worlds/tunnel.js';
 import { songOf } from './fixtures/vj-songs.mjs';
 import { debugOf } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
@@ -50,7 +52,6 @@ const ABSTRACT = WORLD_KINDS.filter((k) => k !== 'ground');
 ok('the_world_kinds_are_the_eight_in_order', () => {
   assert.deepEqual(WORLD_KINDS, ['ground', 'sky', 'space', 'underwater', 'tunnel', 'grid', 'mirror', 'data']);
   assert.ok(Object.isFrozen(WORLD_KINDS));
-  assert.equal(WORLDS, 6, 'a set is still six worlds');
 });
 
 ok('world_of_is_pure_and_the_director_walks_it', () => {
@@ -59,10 +60,9 @@ ok('world_of_is_pure_and_the_director_walks_it', () => {
       assert.deepEqual(worldOf(seed, i), worldOf(seed, i), 'same input, same world');
       assert.ok(WORLD_KINDS.includes(worldOf(seed, i).kind));
     }
-    assert.deepEqual(worldOf(seed, 3), worldOf(seed, 3 + WORLDS), 'the set comes round');
     const d = createDirector();
     d.state.seed = seed;
-    for (let w = 0; w < WORLDS; w++) {
+    for (let w = 0; w < 14; w++) {
       assert.equal(d.worldSeed(w), worldOf(seed, w).seed, 'the seed is the explore hash, as before');
       assert.deepEqual(d.state.worldAt(w), worldOf(seed, w));
     }
@@ -72,11 +72,42 @@ ok('world_of_is_pure_and_the_director_walks_it', () => {
   assert.notEqual(worldOf(12.34, 2, 1).seed, worldOf(12.34, 2, 0).seed, 'a new set has its own seeds');
 });
 
+/** Worlds 0 to 5 of two track seeds, the first set and a new one: what the stills and the pins of a set show. */
+const FIRST_SIX = [
+  [12.34, 0, 'ground 12.34, ground 42.16, underwater 70.73, mirror 94.54, ground 23.11, sky 46.92'],
+  [12.34, 1, 'ground 49.44, ground 25.63, tunnel 1.82, sky 78.01, ground 54.2, ground 30.39'],
+  [55.5, 0, 'ground 55.5, underwater 12.53, ground 83.96, ground 60.15, tunnel 31.58, sky 7.77'],
+  [55.5, 1, 'ground 25.89, ground 49.7, underwater 73.51, mirror 97.32, ground 21.13, ground 44.94'],
+];
+
+ok('the_worlds_of_a_track_never_loop_and_the_first_six_stay', () => {
+  for (const [seed, salt, want] of FIRST_SIX) {
+    const got = Array.from({ length: 6 }, (_, i) => worldOf(seed, i, salt)).map((w) => `${w.kind} ${w.seed}`).join(', ');
+    assert.equal(got, want, `${seed} salt ${salt}`);
+  }
+  const forced = new Set();
+  let ground = 0;
+  let total = 0;
+  for (let s = 0; s < 60; s++) {
+    const seed = s * 1.37 + 0.5;
+    const worlds = Array.from({ length: 66 }, (_, i) => worldOf(seed, i));
+    assert.ok(new Set(worlds.map((w) => w.seed)).size >= 60, `${seed}: every index has its own world`);
+    for (let i = 6; i < worlds.length; i++) {
+      total++;
+      if (worlds[i].kind === 'ground') ground++;
+      if (i % 6 === 0) forced.add(worlds[i].kind);
+    }
+  }
+  assert.ok(forced.size > 4, `only world 0 is the ground by rule (every sixth: ${[...forced]})`);
+  const share = ground / total;
+  assert.ok(share > 0.50 && share < 0.56, `past the first six about one world in two is ground (${share.toFixed(3)})`);
+});
+
 ok('about_seven_in_twelve_worlds_are_ground_over_200_seeds', () => {
   const count = Object.fromEntries(WORLD_KINDS.map((k) => [k, 0]));
   let total = 0;
   for (let s = 0; s < 200; s++) {
-    for (let i = 0; i < WORLDS; i++) {
+    for (let i = 0; i < 6; i++) {
       count[worldOf(s * 0.37 + 1, i).kind]++;
       total++;
     }
@@ -297,6 +328,22 @@ ok('the_director_keeps_the_kind_of_the_world_it_shows', () => {
 // ---- the conductor's world change ------------------------------------------------------------------
 
 const ALL = Object.freeze({ drift: 1, vjfx: true });
+// these cases time a drop's change against a world that has run `SCENE_S`: the moment gap of 20 s keeps a crazy moment from
+// holding the change up there (the default gap of 33 s puts a moment into these synth runs)
+/** `ok` for the cases that time a drop's change against a world that has run `SCENE_S`: the moment gap of 20 s keeps a crazy
+ * moment from holding the change up there. */
+const okGap = (name, fn) => ok(name, () => {
+  const was = SURPRISE.momentGapS;
+  SURPRISE.momentGapS = 20;
+  try { fn(); } finally { SURPRISE.momentGapS = was; }
+});
+
+/** A memory in which every warp was shown not long ago: the two worlds' journey, not shown yet, is the pick. */
+const journeyTurn = () => {
+  const memory = createMemory();
+  for (const warp of WARPS) memory.see('warp', warp, 0);
+  return memory;
+};
 
 /** A conductor over a director state by hand: the world kinds of the next worlds are `kinds[i]` (world i), the
  * current one `kinds[0]`; `memory` is the VJ's own. */
@@ -334,17 +381,20 @@ function synth({
 }
 
 const types = (out, type) => out.filter((e) => e.type === type);
+/** Seconds after which a drop may change a world that has not changed yet: past its least (12 to 16 bars, 24 to 32 s at the
+ * synth's 2 beats a second) and short of the most (19 bars, 38 s). */
+const SCENE_S = 34;
 
 /** Run a drop's entry on `s` and let the world change finish. */
 function drop(s) {
-  s.run(10);
+  s.run(SCENE_S);
   s.d.section = 'drop';
   s.run(14);
 }
 
-ok('a_world_change_with_a_journey_runs_it_and_changes_at_its_middle', () => {
-  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05 });
-  s.run(10);
+okGap('a_world_change_with_a_journey_runs_it_and_changes_at_its_middle', () => {
+  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, memory: journeyTurn() });
+  s.run(SCENE_S);
   s.d.section = 'drop';
   s.run(0.1);
   const j = types(s.out, 'vj-journey');
@@ -370,9 +420,9 @@ ok('a_world_change_with_a_journey_runs_it_and_changes_at_its_middle', () => {
   assert.equal(s.jumps.length, 1);
 });
 
-ok('a_world_change_without_a_journey_is_a_warp_as_today', () => {
+okGap('a_world_change_without_a_journey_is_a_warp_as_today', () => {
   const s = synth({ kinds: ['sky', 'tunnel', 'sky', 'sky', 'sky'], energy: 0.9 });
-  s.run(10);
+  s.run(SCENE_S);
   s.d.section = 'drop';
   s.run(0.1);
   assert.equal(types(s.out, 'vj-warp').length, 1, 'sky to tunnel has no journey: a warp');
@@ -381,13 +431,13 @@ ok('a_world_change_without_a_journey_is_a_warp_as_today', () => {
   assert.equal(s.jumps.length, 1);
   assert.ok(['warp', 'drift'].includes(s.jumps[0].cover));
   const g = synth({ kinds: ['ground', 'ground', 'ground', 'ground', 'ground'] });
-  g.run(10);
+  g.run(SCENE_S);
   g.d.section = 'drop';
   g.run(3);
   assert.equal(types(g.out, 'vj-warp').length, 1, 'ground to ground: a warp');
 });
 
-ok('the_kind_is_picked_by_the_music_among_the_next_worlds', () => {
+okGap('the_kind_is_picked_by_the_music_among_the_next_worlds', () => {
   // two candidates the memory counts as equally fresh: the weights of the part and the energy decide
   const kinds = ['ground', 'tunnel', 'sky', 'ground', 'ground'];
   const dense = synth({ kinds, energy: 0.95 });
@@ -398,7 +448,7 @@ ok('the_kind_is_picked_by_the_music_among_the_next_worlds', () => {
   assert.equal(calm.d.worldKind, 'sky', 'a lighter drop goes to the sky');
 });
 
-ok('the_kinds_are_fresh_first', () => {
+okGap('the_kinds_are_fresh_first', () => {
   const kinds = ['ground', 'sky', 'underwater', 'ground', 'ground'];
   // the memory has shown the sky and the ground lately: the underwater (not shown) comes
   const memory = createMemory();
@@ -415,15 +465,15 @@ ok('the_kinds_are_fresh_first', () => {
   assert.equal(t.d.worldKind, 'sky');
 });
 
-ok('still_and_calm_keep_their_rules_for_a_journey', () => {
+okGap('still_and_calm_keep_their_rules_for_a_journey', () => {
   const still = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, level: 0 });
-  still.run(10);
+  still.run(SCENE_S);
   still.d.section = 'drop';
   still.run(14);
   assert.equal(types(still.out, 'vj-journey').length, 0, 'Still: no journey');
   assert.equal(still.jumps.length, 0);
-  const calm = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, level: 0.5 });
-  calm.run(10);
+  const calm = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, level: 0.5, memory: journeyTurn() });
+  calm.run(SCENE_S);
   calm.d.section = 'drop';
   calm.run(0.1);
   assert.equal(types(calm.out, 'vj-journey').length, 1, 'Calm: a journey is a calm move');
@@ -431,9 +481,9 @@ ok('still_and_calm_keep_their_rules_for_a_journey', () => {
   assert.equal(calm.vj.V.journey.kind, 'climb', 'Calm stretches it');
 });
 
-ok('a_gap_performs_the_owed_world_change_and_ends_the_journey', () => {
-  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05 });
-  s.run(10);
+okGap('a_gap_performs_the_owed_world_change_and_ends_the_journey', () => {
+  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, memory: journeyTurn() });
+  s.run(SCENE_S);
   s.d.section = 'drop';
   s.run(0.5);
   assert.equal(s.vj.V.journey.kind, 'climb');
@@ -445,7 +495,7 @@ ok('a_gap_performs_the_owed_world_change_and_ends_the_journey', () => {
   assert.equal(s.vj.V.journey.kind, null);
 });
 
-ok('the_journey_word_forces_a_journey_on_a_downbeat', () => {
+okGap('the_journey_word_forces_a_journey_on_a_downbeat', () => {
   const kinds = ['ground', 'ground', 'ground', 'ground', 'ground'];
   const vj = createVj({ seed: 5, force: { journey: 'dive' } });
   const d = {
@@ -796,8 +846,8 @@ ok('wfx_is_read_once_a_visit_and_never_gates_the_body', () => {
 
 ok('a_world_change_is_made_with_wfx_shed_on_a_phone', () => {
   const shed = { drift: 1, vjfx: true, wfx: false };
-  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, afford: shed });
-  s.run(10);
+  const s = synth({ kinds: ['ground', 'sky', 'ground', 'ground', 'ground'], energy: 0.05, afford: shed, memory: journeyTurn() });
+  s.run(SCENE_S);
   s.d.section = 'drop';
   s.run(JOURNEYS.climb.dur * 1.3);
   assert.equal(types(s.out, 'vj-journey').length, 1, 'the journey runs with the worlds\' effects shed');
@@ -843,7 +893,7 @@ ok('the_world_and_journey_words', () => {
 });
 
 ok('the_abstract_worlds_have_a_rung_on_the_ladder', () => {
-  assert.equal(BUDGET.version, 7);
+  assert.equal(BUDGET.version, 9);
   const lad = ladderOf(1);
   const at = lad.findIndex((s) => s.what === 'wfx');
   assert.ok(at >= 0 && lad[at].value === 0, 'a wfx rung');
@@ -1266,7 +1316,8 @@ ok('the_post_chain_takes_the_pipelines_warmed_for_its_hook_and_frees_the_others'
     T, S: stand(), lib: stand(), u: stand(), scene: stand(), camera: stand(), renderer,
   });
   const [full, lean] = made;
-  assert.equal(made.length, 2, 'a pipeline for each composite');
+  assert.equal(made.length, 3, 'a pipeline for each composite, and the edge pass\'s');
+  made.length = 2; // the edge pass's pipeline takes no world hook
   const H = (node) => node;
   chain.warmWorld(H);
   assert.equal(made.length, 4, 'a spare for each composite');
@@ -1485,6 +1536,15 @@ await okLater('gpu_and_post_dispose_free_nothing_a_compile_in_flight_reads_until
   await held;
   await settle();
   assert.ok(log.includes('scenePass') && log.includes('depth') && mine.every((n) => log.includes(n)), `and frees them once it settled (${log})`);
+
+  // SMAA asked where it cannot start (a backend that is not WebGPU): the pass drawn is the edge pass, and a still waits for nothing
+  for (const webgpu of [false, true]) {
+    const r2 = { ...renderer, backend: { isWebGPUBackend: webgpu } };
+    const c2 = createPost({ T, S, lib: stand(), u: stand(), scene: stand(), camera: stand(), renderer: r2 });
+    c2.setAa(AA_LEVELS.smaa, true);
+    assert.equal(c2.smaa.pass, webgpu ? 'pending' : 'fxaa', `aa:smaa on ${webgpu ? 'WebGPU, not ready yet' : 'a backend with no SMAA'}`);
+    c2.dispose();
+  }
 });
 
 await okLater('the_river_sheet_of_the_next_seed_is_warmed_with_the_prepare_taken_by_the_build_and_freed_when_dropped', async () => {
@@ -1572,6 +1632,7 @@ await okLater('each_render_of_the_chain_draws_the_world_pass_once_even_two_in_on
     const { pipelines } = chain;
     pipelines.full.render = () => { frame.renderId++; frame.updateBeforeNode(full); };
     pipelines.lean.render = () => { frame.renderId++; frame.updateBeforeNode(lean); };
+    pipelines.edge.render = () => {}; // the edge pass reads the composites' target: no world pass of its own
     chain.render();
     const once = draws.filter((p) => p === full).length;
     assert.equal(once, 1, 'a render of the chain draws the world pass');

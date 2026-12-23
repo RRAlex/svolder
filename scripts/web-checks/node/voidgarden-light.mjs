@@ -10,7 +10,7 @@
 // Run: node voidgarden-light.mjs
 import assert from 'node:assert/strict';
 import {
-  ACTIONS, GAP_BARS, createLightRig, gapOf, levelOf, litSpec, sunOf,
+  ACTIONS, GAP_BARS, STILL_BLACKOUT_S, createLightRig, gapOf, levelOf, litSpec, sunOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/light-rig.js';
 import * as T from '../../../bins/svolderd/web/themes/voidgarden/vendor/three.core.js';
 import { createLib, turnColour } from '../../../bins/svolderd/web/themes/voidgarden/tsl/lib.js';
@@ -611,6 +611,22 @@ ok('spotlight_sweep_the_sun_swings_wide_and_back_and_sunOf_reads_it', () => {
   assert.ok(Math.abs(sunOf(0.2, 0.3, { az: 0.1, el: 0 }, [0, 0])[0] - 0.3) < 1e-9, 'a light with no sweep field');
 });
 
+ok('the_laser_cues_gap_table_and_timing_are_the_bases_whatever_the_fan_looks_like', () => {
+  // the gap table and the cue's length belong to the rig; the fan's look (lightshow.js) draws within them
+  assert.deepEqual({ ...GAP_BARS }, { drop: 2, build: 8, intro: 16, break: 0 });
+  const got = [];
+  for (const section of ['drop', 'build', 'intro', 'break']) for (const seed of [1, 7, 23]) for (const index of [0, 1, 5]) for (const loud of [0.2, 0.8]) got.push(gapOf({ seed, index, section, loud }));
+  assert.equal(got.join(','), '2,1,3,2,2,2,3,2,3,2,1,1,1,1,1,1,4,3,6,5,11,9,8,6,11,9,11,9,4,3,5,4,4,3,15,12,12,10,22,17,16,12,22,17,22,17,9,7,10,8,8,6,30,24,'
+    + new Array(18).fill('Infinity').join(','));
+  const trace = [];
+  run(6, 'drop', 8, { force: 'laser', sampler: (t, r) => trace.push([t, r.cue.kind]) });
+  const first = trace.findIndex((x) => x[1] === 'laser');
+  let last = first;
+  while (trace[last + 1] && trace[last + 1][1] === 'laser') last++;
+  const length = trace[last][0] - trace[first][0];
+  assert.ok(length > 3.0 && length < 3.4, `the laser cue plays 3.2 s (${length.toFixed(2)})`);
+});
+
 ok('laser_fan_sets_the_shared_cue_while_it_runs_and_the_sun_fans_to_and_fro', () => {
   const trace = [];
   const { rig } = run(6, 'drop', 8, { force: 'laser', sampler: (t, r) => trace.push([r.cue.kind, r.cue.amp, r.L.sweep]) });
@@ -728,6 +744,35 @@ ok('the_sweep_never_pushes_the_sun_past_the_limit_of_the_moods_side', () => {
       run(6, 'drop', 6, { rig, sampler: (t, r) => { worst = Math.max(worst, Math.abs(sunOf(0, 0.3, r.L, out)[0])); } });
       assert.ok(worst <= 1.4 + 1e-9, `${force} ${side}: ${worst}`);
     }
+  }
+});
+
+ok('a_still_under_the_blackout_word_shows_the_cue_starting_over_every_2_5_s_and_no_other_word_or_none_changes_a_still', () => {
+  // a still has no beats to cue the blackout: `hold(t)` puts the held cue where its repeating schedule has it (dark by 0.1 s, the pop
+  // after the 0.5 s hold), several times in an 8 s clip; a rig with another word, or none, is not touched
+  const expAt = (t) => {
+    const rig = createLightRig({ seed: 7, force: 'blackout' });
+    rig.hold(t);
+    rig.step(0, { section: 'build', events: null });
+    return rig.L.exp;
+  };
+  let dips = 0;
+  let pops = 0;
+  let was = 1;
+  for (let i = 0; i < 8 * 24; i++) {
+    const e = expAt(20 + i / 24);
+    if (e < 0.2 && was >= 0.2) dips++;
+    if (e > 1.4 && was <= 1.4) pops++;
+    was = e;
+  }
+  assert.ok(dips >= 3 && pops >= 3, `${dips} dips and ${pops} pops in an 8 s clip`);
+  assert.ok(Math.abs(expAt(0.3) - 0.08) < 1e-9, `dark ${expAt(0.3)} at 0.3 s`);
+  assert.equal(expAt(STILL_BLACKOUT_S * 3 + 0.3), expAt(0.3), 'the schedule repeats');
+  for (const force of [null, 'sky', 'laser']) {
+    const rig = createLightRig({ seed: 7, force });
+    rig.hold(0.3);
+    rig.step(0, { section: 'build', events: null });
+    assert.equal(rig.L.exp, 1, `${force}: a still is as before`);
   }
 });
 

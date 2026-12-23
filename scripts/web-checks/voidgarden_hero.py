@@ -7,7 +7,8 @@ morph trigger of the director changes the hero's readback, the particle counts f
 and the cap, the swarm's neighbour pass on WebGPU gives a known flock step's accelerations (a CPU
 reference) and is absent on WebGL2 with no error. A cell is one engine at one tier (as
 voidgarden_gpu.py). Pixel checks are statistics of a small readback, never golden images and never
-a frame rate.
+a frame rate. The layers are made with `centre: 'sphere'` (the debug word's pin): the host's pick for a
+seed is any of the centre kinds, and the readbacks here (`state()`, the life's stages) are the sphere's.
   every_material_compiles_and_draws       gpu.compile of the scene, the layers draw, no console error or warning
   the_bisect_switches_remove_the_pixels   hero and particles off: the region's statistics change
   the_scope_draws                         each of the scope's five placements draws its own picture from the recorded window; the flat line with none
@@ -62,7 +63,7 @@ SETUP = """(async () => {
   document.body.append(canvas);
   const gpu = await createGpu({ canvas, forceWebGL: FORCE });
   gpu.size(320, 200);
-  const layers = createLayers(gpu, { seed: 5 });
+  const layers = createLayers(gpu, { seed: 5, centre: 'sphere' });
   let rig = createRig({ seed: 5 });
   const target = gpu.target(160, 100);
   const loud = { bass: 0.5, mid: 0.4, high: 0.3, loud: 0.5, l: 0.4, r: 0.4, width: 0.5, flux: 0.2, cent: 0.45, flat: 0.2 };

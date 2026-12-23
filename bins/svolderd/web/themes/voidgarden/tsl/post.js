@@ -4,15 +4,20 @@
 // blur levels (the second is the halation), an anamorphic streak, and one composite with the
 // chromatic split, barrel, heat haze, VHS bleed, datamosh, pixel sort, the 1-bit grade, the
 // lens (a style inside a shape, tsl/lens.js; the barcode strips are its Ikeda style at the sides),
-// film grain and the anti-banding dither. Each effect has its own strength
-// uniform, so the budget and the bisect switches drop one at a time.
+// the film grade (a highlight roll-off, a split tone, a touch of saturation), film grain weighted to the
+// mid-tones, a shallow depth of field on calm passages (its own half-size pass, drawn only while it is in
+// force) and the anti-banding dither. Each effect has its own strength
+// uniform, so the budget and the bisect switches drop one at a time. The picture is then drawn to a target
+// and one more pass writes it to the canvas (`setAa`): an edge-directed pass in the manner of FXAA, the same on both
+// tiers, that adds the grain after its smoothing (grain is no edge to smooth). The composites always draw into that
+// pass's target, so the edge smoothing in force or shed changes no pipeline; shed, the pass skips its search and keeps the pixel (the grain still follows).
 //
 // The pure half (no GPU, imported by the node checks): which effects there are, which ones the
 // budget turns off first, the director's mix of a section, and the strengths a frame asks of each
 // effect. The GPU half, `createPost`, is handed the vendored namespaces by the post layer.
 //
 //   EFFECTS, GRIT, BLOOM2       the effect names; the grit ones; the bloom's second octave's
-//   mixOf(section)              the director's mix of a section: `{ bg, exposure, lift }`
+//   mixOf(section)              the director's mix of a section: `{ bg, exposure, lift, dof }`
 //   eventsOf(ctx, frame, state)  the frame's events, a peak carrying whether it flashes
 //   createSurge()               the beacons' surge on a peak that flashes
 //   grooveOf(frame)             the groove a frame carries (the director's), or the one its numbers
@@ -21,7 +26,8 @@
 //   createMix()                 `step(dt, section)` -> the mix, eased by time constants
 //   levelsOf(input)             the strength of each effect for a frame (see there)
 //   createPost(parts)           `{ pipeline, strengths, update(), render(), setBloom2(on),
-//                               setHistory(on), setBack(share), setPost(share), setWorld(hook), variant,
+//                               setHistory(on), setBack(share), setPost(share), setDof(on, focus), setAa(level),
+//                               setWorld(hook), variant,
 //                               forceVariant(name), prepareLens(styles), lensReady(styles), dispose() }`
 //   createRestLatch(renders)    `step(resting)` -> whether the lean composite is drawn (see below)
 //   REST_EPS, REST_RENDERS      a strength that is no effect; the renders at rest before the lean one
@@ -59,13 +65,16 @@
 import { createDriftStage } from './drift.js';
 import { createHitStage } from './hits.js';
 import { createLens, createLensUniforms, LENS_SLOTS } from './lens.js';
+import { writeBands } from './bands.js'; // 0.46.0 3.4 hook
 import { createMomentStage } from './moments.js';
 import { afterCompiles, inLine } from '../gpu.js'; // 0.44.0 1.4 hook
 import { IDENTITY } from '../worlds/index.js'; // 0.43.0 2.1 hook
 import { createLensPlans, lensPlanDraw } from './lens-plans.js'; // 0.44.0 1.2 hook
 import { createV } from '../vj/state.js';
 import { coverOf } from '../vj/journey.js'; // 0.43.0 2.1 hook
+import { createDissolve } from './cover.js';
 import { holeRemap } from './blackhole.js'; // 0.43.0 3.6 hook
+import { createAir } from './shafts.js'; // 0.46.0 2.5 hook
 
 /** The `V` of a frame that carries none: neutral. */
 const NEUTRAL_V = createV();
@@ -73,7 +82,7 @@ const NEUTRAL_V = createV();
 /** The post effects, each with a strength uniform of its own. */
 export const EFFECTS = Object.freeze([
   'bloom', 'halation', 'anamorphic', 'chroma', 'grain', 'vhs', 'mosh', 'sort', 'barcode', 'dither',
-  'barrel', 'haze', 'lens',
+  'barrel', 'haze', 'lens', 'grade', 'dof',
 ]);
 
 /** What the budget turns off first (its `grit` step), and the bloom's second octave (its next). */
@@ -81,13 +90,35 @@ export const GRIT = Object.freeze(['vhs', 'mosh', 'sort', 'barcode', 'lens']);
 export const BLOOM2 = Object.freeze(['halation']);
 
 /** The director's mix by section: the beacons' gain (the gain a section lets the lights run at),
- * the exposure and the bloom's lift. */
+ * the exposure, the bloom's lift and the share of the depth of field a section allows (calm passages only). */
 const MIX = Object.freeze({
-  intro: { bg: 0.55, exposure: 0.92, lift: 0 },
-  build: { bg: 0.8, exposure: 1, lift: 0.04 },
-  drop: { bg: 1, exposure: 1.1, lift: 0.1 },
-  break: { bg: 0.6, exposure: 0.9, lift: 0 },
+  intro: { bg: 0.55, exposure: 0.92, lift: 0, dof: 0.7 },
+  build: { bg: 0.8, exposure: 1, lift: 0.04, dof: 0 },
+  drop: { bg: 1, exposure: 1.1, lift: 0.1, dof: 0 },
+  break: { bg: 0.6, exposure: 0.9, lift: 0, dof: 1 },
 });
+
+/** The film grade and the depth of field: the depth of field's strongest blur (px at 800 px of height) and
+ * the groove energy at which it is gone (a calm passage is under it: a break, an intro). */
+export const FINISH = Object.freeze({ dofPx: 3, dofEnergy: 0.55 });
+
+/** The AA levels (none, the edge pass, SMAA) and the distances (px along the edge) the edge pass's search reads at: FXAA
+ * 3.11's quality preset 12, the same on both tiers. SMAA is three's SMAANode as it ships (SMAA 1x, colour edges): the
+ * edge threshold and the search steps are its own, 0.1 and 8. */
+export const AA = Object.freeze({
+  off: 0, fxaa: 1, smaa: 2, reach: Object.freeze([1, 2.5, 4.5, 8.5, 20.5]), smaaThreshold: 0.1, smaaSteps: 8,
+});
+
+/** The AA level a frame asks for: the budget's `fxaa` level (a frame with no budget draws none) and `smaa` level (the
+ * pass in place of the edge pass), and the bisect's `fxaa` and `smaa` switches. */
+export function aaLevelOf(budget, off = null) {
+  if (!budget || budget.fxaa !== true || off?.has?.('fxaa')) return AA.off;
+  return budget.smaa === true && !off?.has?.('smaa') ? AA.smaa : AA.fxaa;
+}
+
+/** The light rig's blackout cue as the post's exposure takes it: `value` (the rig's multiplier) only while the debug word
+ * `light:blackout` (`asked`) holds the cue on, else 1 (the cue shows in the sky and the lights, not in the exposure). */
+export const cueOf = (value, asked = null) => (asked === 'blackout' ? value : 1);
 
 /** The lens when the frame hands none in: at rest (layers/lens.js `createLens().state` has the rest). */
 const IDLE_LENS = Object.freeze({
@@ -194,11 +225,11 @@ export function createMix() {
  * `ca`: the accents' levels), `signal` (`vhs`, `block`, `sort`: the weak link's and the link drop's
  * slow levels), `budget` (`grit`, `bloom2`), `calm` (a level below Full) and `off` (the bisect set
  * of effect names) and `lens` (the lens director's state: its `amt` is the lens's strength, the rest the
- * shader's). Returns `{ strengths, exposure, lens }`. Every strength is 0 for an effect that is
+ * shader's) and `cue` (a multiplier on the exposure: 1 at rest; `cueOf`). Returns `{ strengths, exposure, lens }`. Every strength is 0 for an effect that is
  * off, and the accents' are 0 in Calm.
  */
 export function levelsOf({
-  u, groove, mix, accents, signal, budget, calm = false, off = new Set(), lens = IDLE_LENS, lenses = null, lensRung = null,
+  u, groove, mix, accents, signal, budget, calm = false, off = new Set(), lens = IDLE_LENS, lenses = null, lensRung = null, cue = 1,
 }) {
   const g = mix.bg * (0.45 + 0.75 * groove.energy);
   const loud = u.loud ?? 0.35;
@@ -222,11 +253,15 @@ export function levelsOf({
     barrel: 0.07 * g * bass * quiet,
     haze: clamp(u.haze ?? 0),
     lens: clamp(lens.amt) * accent,
+    grade: 1,
+    // a calm passage (the mix's share per section, eased) with the music quiet, while the budget keeps the bloom's second octave
+    dof: budget.bloom2 ? mix.dof * clamp(1 - groove.energy / FINISH.dofEnergy) : 0,
   };
   for (const name of GRIT) if (!budget.grit) strengths[name] = 0;
   for (const name of off) if (name in strengths) strengths[name] = 0;
   const exposure = mix.exposure * (0.9 + 0.25 * loud) * (1 + FLOOD_EXPOSURE * flood)
-    * (1 + (0.05 * (groove.down ?? 0) + 0.04 * groove.kick) * groove.energy * quiet);
+    * (1 + (0.05 * (groove.down ?? 0) + 0.04 * groove.kick) * groove.energy * quiet)
+    * clamp(cue, 0.02, 3);
   return { strengths, exposure, lens, lenses: slotsOf(lenses, budget, accent, off, lensRung) };
 }
 
@@ -298,11 +333,21 @@ export const PRIME_LAYER = 2;
 
 /** The chain's output under a world's post hook: the hook's picture of the composite `pass`. The hook is
  * handed `full` (the hits stage's strength of the kinds that set the frame's colour) so a black, white, plug,
- * strobe or blackout is the last word on the frame: a world that colours the picture (the underwater haze) scales
+ * or strobe is the last word on the frame: a world that colours the picture (the underwater haze) scales
  * its own colouring by `1 - full`, a world that moves it (the mirror) ignores it. */
 export function worldOutput(S, hook, pass, full) {
   return hook(pass, full);
 }
+
+/** The film grade, all of it luma-preserving (it never lights or darkens a picture): the shadows lean toward the
+ * palette's second colour and the highlights toward a warm white (shares of the tint), and the colour is pushed a
+ * touch past grey. The grain's weight at black and in the mid-tones, and the depth of field's taps and its focus
+ * range (the least and the most relative distance from the focus at which it blurs). */
+const GRADE = Object.freeze({
+  shadow: 0.1, light: 0.35, warm: [1.05, 1, 0.92], sat: 1.07, grainBase: 0.5, grainMid: 1, dofTaps: 10, dofRange: [0.25, 1.5],
+});
+/** The focus distance when nothing is in focus, world units. */
+export const FOCUS_DEFAULT = 28;
 
 /** The scene's bright pass threshold (linear), the blur's spread and the anamorphic taps. */
 const THRESHOLD = 0.9;
@@ -318,11 +363,13 @@ export function createPost({
   T, S, lib, u, scene, camera, renderer, atlas = null, // 0.44.0 5.2 hook
 }) {
   const {
-    vec2, vec3, vec4, float, uniform, mix, clamp: sclamp, max, abs, floor, fract, step, smoothstep,
+    vec2, vec3, vec4, float, uniform, mix, clamp: sclamp, max, min, abs, floor, fract, step, smoothstep,
     sin, dot, mod, select, If, Loop, uv, screenUV, screenCoordinate,
   } = S;
   const strengths = Object.fromEntries(EFFECTS.map((name) => [name, uniform(0)]));
   const exposure = uniform(1);
+  const dofFocus = uniform(FOCUS_DEFAULT);
+  const edgeOn = uniform(1); // 1: the edge pass searches and smooths; 0: it keeps the pixel (the grain follows either way)
   const px = uniform(1);
   const barSeed = uniform(0);
   const lensU = createLensUniforms(T, S, atlas); // 0.44.0 5.2 hook
@@ -421,6 +468,24 @@ export function createPost({
   const a2 = shared(blur(a1, dirX(t2, STREAK[1])), 0.25);
   const an = shared(blur(a2, dirX(t2, STREAK[2])), 0.25);
   const second = [copy, b2h, b2];
+  // the depth of field: the scene blurred by each pixel's circle of confusion (its depth against the focus), at half size, with
+  // the circle in the alpha; drawn only while the depth of field is in force
+  const depthTex = scenePass.getTextureNode('depth');
+  const air = createAir({ T, S, depthTex, near: camera.near, far: camera.far }); // 0.46.0 2.5 hook (the depth haze and the shafts' light, in the composite)
+  const dof = shared(S.Fn(() => {
+    const p = uv();
+    const { near, far } = camera;
+    const z = float(near * far).div(float(far).sub(at(depthTex, p).x.mul(far - near)));
+    const coc = smoothstep(GRADE.dofRange[0], GRADE.dofRange[1], abs(dofFocus.div(z).sub(1)));
+    const r = vec2(px.mul(FINISH.dofPx).div(res.x), px.mul(FINISH.dofPx).div(res.y)).mul(coc);
+    const sum = at(sceneTex, p).rgb.toVar();
+    for (let i = 0; i < GRADE.dofTaps; i++) {
+      const a = i * 2.39996323;
+      const k = Math.sqrt((i + 0.5) / GRADE.dofTaps);
+      sum.addAssign(at(sceneTex, p.add(r.mul(vec2(Math.cos(a) * k, Math.sin(a) * k)))).rgb);
+    }
+    return vec4(sum.div(GRADE.dofTaps + 1), coc);
+  })(), 0.5);
   // Each pass runs once per render of the chain. three runs a RENDER-kind node once per render id,
   // and every pass is itself a render (a new id), so left alone each pass would run again inside the
   // ones after it. A pass is let through once until `render()` clears the set: one draw of the chain
@@ -440,7 +505,8 @@ export function createPost({
     };
     return node;
   };
-  for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an]) once(node);
+  for (const node of [scenePass, bright, b1h, b1, ...second, a1, a2, an, dof]) once(node);
+  dof.autoUpdate = false;
   // A world pass (a composite drawn into a target for the world's post hook) is drawn once per render of the chain
   // too, not once per three's frame: a still drawn in the task of a live frame draws its own.
   const worldRtt = (node) => once(rtt(node, 1));
@@ -493,6 +559,7 @@ export function createPost({
   const stageParts = {
     T, S, lib, u, renderer, held, uniforms: { prevViewProj, viewProjInv, res, px, exposure }, // 0.43.0 1.5 hook
     sceneTex, depthTex: scenePass.getTextureNode('depth'), camera, // 0.43.0 1.3 hook
+    pass: { shared, once }, // 0.46.0 3.5 hook (the fog's blur passes)
   };
   const drift = createDriftStage(stageParts);
   const hits = createHitStage(stageParts);
@@ -503,8 +570,31 @@ export function createPost({
   const aces = (x) => S.clamp(
     x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0, 1,
   );
-  const tone = (c) => aces(c.mul(exposure));
+  // the scene's tone: the ACES-fitted curve, then a highlight roll-off (bright colour loses its saturation toward white)
+  const tone = (c, ex = exposure) => {
+    const t = aces(c.mul(ex));
+    const l = lum(t);
+    return mix(t, vec3(l), smoothstep(0.55, 1, l).mul(0.35));
+  };
+  // the grade of the display-referred picture (luma kept as it was)
+  const gradeOf = (c) => {
+    const l = lum(c);
+    const tint = S.clamp(u.colB.div(max(lum(u.colB), 0.05)), 0, 2.5);
+    const shadow = float(1).sub(smoothstep(0, 0.5, l)).mul(GRADE.shadow);
+    const light = smoothstep(0.5, 1, l).mul(GRADE.light);
+    const g = c.mul(mix(vec3(1), tint, shadow)).mul(mix(vec3(1), vec3(...GRADE.warm), light));
+    const kept = g.mul(l.div(max(lum(g), 1e-4)));
+    return max(mix(vec3(l), kept, GRADE.sat), 0);
+  };
   const encode = (c) => S.pow(c, vec3(0.4545));
+  // a scene colour as the composite shows it (tone with the roll-off, encode, the S-curve, the grade), at the exposure `ex`:
+  // the frame a moment holds is shown through this, so a held frame looks like the picture it was taken from
+  const display = (c, ex) => {
+    const e = encode(tone(c, ex));
+    const curved = mix(e, e.mul(e).mul(float(3).sub(e.mul(2))), 0.3);
+    return mix(curved, gradeOf(curved), strengths.grade);
+  };
+  stageParts.display = display;
   const bay2 = (p) => mod(p.x.mul(2).add(p.y.mul(3)), 4);
   const bayer4 = (p0) => {
     const p = mod(floor(p0), 4);
@@ -517,6 +607,13 @@ export function createPost({
 
   const drawPlan = lensPlanDraw({ S, lens, st, lensU }); // 0.44.0 1.2 hook
   // the composite, full or `lean` (only what a picture at rest draws: see the header)
+  // the grain at a pixel of the display-referred picture `c`: strongest in the mid-tones, least in deep shadow and in the whites
+  const grainOf = (c, frag) => {
+    const gl = sclamp(lum(c), 0, 1);
+    const weight = gl.mul(float(1).sub(gl)).mul(4 * GRADE.grainMid).add(GRADE.grainBase);
+    return lib.h13(vec3(frag, fract(u.gt).mul(61))).sub(0.5)
+      .mul(mix(float(0.026), float(0.018), u.grain)).mul(u.flat.mul(0.8).add(0.6)).mul(st.grain).mul(weight);
+  };
   const compositeOf = (lean, plan = null) => S.Fn(() => { // 0.44.0 1.2 hook
     const asp = vec2(res.x.div(res.y), 1);
     const cc0 = screenUV.sub(0.5).mul(asp);
@@ -603,6 +700,12 @@ export function createPost({
         });
       });
     }
+    // the depth of field's blur of the scene, by the circle of confusion each pixel carries
+    If(st.dof.greaterThan(0), () => {
+      const blurred = at(dof, uvw);
+      c.assign(mix(c, blurred.rgb, blurred.a.mul(st.dof)));
+    });
+    c.assign(air.apply(c, uvw)); // 0.46.0 2.5 hook (the air: the haze by the scene's depth, and the shafts' light, in linear before bloom and tone)
     // the light: bloom, halation tinted toward warm, the anamorphic streak in the palette's light
     const anaC = mix(u.colA, vec3(1, 1, 1), 0.55);
     c.addAssign(at(b1, uvw).rgb.mul(st.bloom));
@@ -615,6 +718,7 @@ export function createPost({
     // encoded values, one 8-bit step being what they are sized in
     const toned = encode(tone(c)).toVar();
     toned.assign(mix(toned, toned.mul(toned).mul(float(3).sub(toned.mul(2))), 0.3));
+    toned.assign(mix(toned, gradeOf(toned), st.grade));
     // the colour drained toward grey (the build's tension: long spells, one mix, so the lean one has it too)
     If(drain.greaterThan(0), () => {
       toned.assign(mix(toned, vec3(lum(toned)), drain));
@@ -679,13 +783,93 @@ export function createPost({
     If(cover.greaterThan(0), () => {
       toned.assign(mix(toned, coverC, cover));
     });
-    const grain = lib.h13(vec3(frag, fract(gt).mul(61))).sub(0.5)
-      .mul(mix(float(0.026), float(0.018), u.grain)).mul(u.flat.mul(0.8).add(0.6)).mul(st.grain);
+    // the anti-banding dither (the grain is the edge pass's, after the smoothing)
     const dq = frag.add(fract(gt.mul(7.31)).mul(vec2(47, 17)));
     const band8 = fract(fract(dot(dq, vec2(0.06711056, 0.00583715))).mul(52.9829189))
       .add(fract(fract(dot(dq.yx.add(5), vec2(0.06711056, 0.00583715))).mul(52.9829189)))
       .sub(1).mul(1.3 / 255);
-    return vec4(sclamp(toned.add(grain).add(band8), 0, 1), 1);
+    return vec4(sclamp(toned.add(band8), 0, 1), 1);
+  });
+
+  // the edge pass: the chain draws into `aaTarget` and `aaPipeline` writes it to the canvas, with the grain on it. With
+  // `aaLevel` over 0 it smooths: for each pixel whose neighbourhood has contrast: the direction of the edge from second differences of the
+  // luma, a search along it on both sides for where the edge ends (at the distances of `AA.reach`), and the pixel
+  // read again, moved across the edge by how far it sits from the nearer end (or by the sub-pixel share, if larger)
+  const aaTarget = new T.RenderTarget(1, 1, { depthBuffer: false });
+  const aaTex = S.texture(aaTarget.texture);
+  const edgeNode = S.Fn(() => {
+    const p = screenUV;
+    const tx = vec2(1, 1).div(res);
+    const at8 = (x, y) => at(aaTex, p.add(vec2(x, y).mul(tx))).rgb;
+    const luma = (x, y) => lum(at8(x, y));
+    const rgbM = at(aaTex, p).rgb;
+    const lM = lum(rgbM);
+    const out = rgbM.toVar();
+    const lN = luma(0, -1);
+    const lS = luma(0, 1);
+    const lW = luma(-1, 0);
+    const lE = luma(1, 0);
+    const hi = max(lM, max(max(lN, lS), max(lW, lE)));
+    const lo = min(lM, min(min(lN, lS), min(lW, lE)));
+    const range = hi.sub(lo);
+    // the contrast limits are FXAA 3.11's "visible limit" (0.0312, absolute) and "high quality" (0.125 of the local maximum);
+    // `edgeOn` is part of the same test (a branch of its own around the search would nest it one level deeper)
+    If(range.greaterThanEqual(max(0.0312, hi.mul(0.125))).and(edgeOn.greaterThan(0.5)), () => {
+      const lNW = luma(-1, -1);
+      const lNE = luma(1, -1);
+      const lSW = luma(-1, 1);
+      const lSE = luma(1, 1);
+      const around = lN.add(lS).add(lW).add(lE).mul(2).add(lNW).add(lNE).add(lSW).add(lSE).div(12);
+      const sub = smoothstep(0, 1, sclamp(abs(around.sub(lM)).div(range), 0, 1));
+      const subShare = sub.mul(sub).mul(0.75);
+      // second differences across each axis: a horizontal edge has them along y
+      const horz = abs(lNW.sub(lW.mul(2)).add(lSW)).add(abs(lN.sub(lM.mul(2)).add(lS)).mul(2)).add(abs(lNE.sub(lE.mul(2)).add(lSE)));
+      const vert = abs(lNW.sub(lN.mul(2)).add(lNE)).add(abs(lW.sub(lM.mul(2)).add(lE)).mul(2)).add(abs(lSW.sub(lS.mul(2)).add(lSE)));
+      const isH = horz.greaterThanEqual(vert);
+      const L1 = select(isH, lN, lW);
+      const L2 = select(isH, lS, lE);
+      const g1 = abs(L1.sub(lM));
+      const g2 = abs(L2.sub(lM));
+      const towardFirst = g1.greaterThanEqual(g2);
+      const grad = max(g1, g2).mul(0.25);
+      const avg = select(towardFirst, L1, L2).add(lM).mul(0.5);
+      const dir = select(towardFirst, float(-1), float(1));
+      const perp = select(isH, vec2(0, dir), vec2(dir, 0)).mul(tx);
+      const along = select(isH, vec2(1, 0), vec2(0, 1)).mul(tx);
+      const base = p.add(perp.mul(0.5));
+      const distP = float(0).toVar();
+      const distN = float(0).toVar();
+      const doneP = float(0).toVar();
+      const doneN = float(0).toVar();
+      const endP = float(0).toVar();
+      const endN = float(0).toVar();
+      for (const reach of AA.reach) {
+        If(doneP.lessThan(0.5), () => {
+          endP.assign(lum(at(aaTex, base.add(along.mul(reach))).rgb).sub(avg));
+          distP.assign(reach);
+          If(abs(endP).greaterThanEqual(grad), () => { doneP.assign(1); });
+        });
+        If(doneN.lessThan(0.5), () => {
+          endN.assign(lum(at(aaTex, base.sub(along.mul(reach))).rgb).sub(avg));
+          distN.assign(reach);
+          If(abs(endN).greaterThanEqual(grad), () => { doneN.assign(1); });
+        });
+      }
+      const nearIsN = distN.lessThan(distP);
+      const end = select(nearIsN, endN, endP);
+      const toEnd = min(distP, distN).div(distP.add(distN));
+      const centreLow = select(lM.sub(avg).lessThan(0), float(1), float(0));
+      const endLow = select(end.lessThan(0), float(1), float(0));
+      const along1 = select(centreLow.notEqual(endLow), float(0.5).sub(toEnd), float(0));
+      out.assign(at(aaTex, p.add(perp.mul(max(along1, subShare)))).rgb);
+    });
+    return vec4(sclamp(out.add(grainOf(out, screenCoordinate.xy)), 0, 1), 1);
+  });
+
+  // the SMAA pass's output: its blend, with the grain on it, as the edge pass writes the canvas
+  const smaaOut = (tex) => S.Fn(() => {
+    const out = at(tex, screenUV).rgb;
+    return vec4(sclamp(out.add(grainOf(out, screenCoordinate.xy)), 0, 1), 1);
   });
 
   const compositeNode = compositeOf(false)();
@@ -695,6 +879,9 @@ export function createPost({
   // the chain encodes its own output (see the tone), so the pipelines add no transform
   pipeline.outputColorTransform = false;
   leanPipeline.outputColorTransform = false;
+  const aaPipeline = new T.RenderPipeline(renderer, edgeNode());
+  aaPipeline.outputColorTransform = false;
+  let aaLevel = AA.off;
   // what the lean composite leaves out, read each render: a strength over REST_EPS of any of them is an
   // effect in force (the stages' strengths are uniforms of their own)
   const watched = [
@@ -728,6 +915,9 @@ export function createPost({
     return true; // 0.44.0 1.2 hook
   }; // 0.44.0 1.2 hook
   let compiled = false;
+  let dofWarm = false;
+  let warmDof = false;
+  let dofOn = false;
   let warmBoth = false; // 0.44.0 1.3 hook
   let forcedVariant = null;
   let variant = 'lean';
@@ -770,17 +960,65 @@ export function createPost({
     if (wanted && !wanted()) return null;
     let done = null;
     const own = Object.getOwnPropertyDescriptor(renderer, 'render');
-    renderer.render = (target, camera) => { done = renderer.compileAsync(target, camera); };
-    // the composites draw to the canvas; a compile before this one may have left its own target on the renderer
-    renderer.setRenderTarget(null);
+    // a compile keys its depth from the renderer, a draw from its target: the compile takes the target's
+    renderer.render = (target, camera) => {
+      const depth = renderer.depth;
+      const to = renderer.getRenderTarget();
+      if (to) renderer.depth = to.depthBuffer;
+      try {
+        // a draw that renders several things (SMAA's edge, weight and blend passes) compiles each: all of them are waited for
+        const one = renderer.compileAsync(target, camera);
+        done = done ? Promise.all([done, one]) : one; // 0.46.0 G3 hook
+      } finally {
+        renderer.depth = depth;
+      }
+    };
+    // the composites draw into the edge pass's target; a compile before this one may have left its own target on the renderer
+    const was = renderer.getRenderTarget();
+    renderer.setRenderTarget(aaTarget);
     try {
       draw();
     } finally {
+      renderer.setRenderTarget(was);
       if (own) Object.defineProperty(renderer, 'render', own);
       else delete renderer.render;
     }
     return done;
   });
+  air.compile = (draw, wanted = null) => compileNow(draw, wanted); // 0.46.0 2.5 hook (the shafts' pass compiled as its own draw builds it)
+  // The SMAA pass (WebGPU only; three's SMAANode, vendor/SMAANode.js): loaded when the tier may use it, its four pipelines
+  // (the edge, weight and blend passes into their own targets, then the output to the canvas) compiled ahead, drawn in place
+  // of the edge pass only while the level asks for it and both of its lookup textures have decoded.
+  const smaa = {
+    started: false, node: null, pipeline: null, compiled: false, drawn: false,
+  };
+  let disposed = false;
+  const smaaReady = () => smaa.compiled && smaa.node._areaTexture.version > 0 && smaa.node._searchTexture.version > 0;
+  const startSmaa = () => {
+    if (smaa.started || renderer.backend?.isWebGPUBackend !== true) return;
+    smaa.started = true;
+    import('../vendor/SMAANode.js').then(({ default: SMAANode }) => {
+      if (disposed) return;
+      const node = once(new SMAANode(S.texture(aaTarget.texture)));
+      smaa.node = node;
+      smaa.pipeline = new T.RenderPipeline(renderer, smaaOut(node.getTextureNode())());
+      smaa.pipeline.outputColorTransform = false;
+      const quad = new T.QuadMesh();
+      const live = () => !disposed;
+      // the output first (building it sets the three passes' materials up), then each pass into the target it draws to
+      let chain = Promise.resolve(compileNow(() => { renderer.setRenderTarget(null); smaa.pipeline.render(); }, live));
+      for (const [material, target] of [
+        [node._materialEdges, node._renderTargetEdges], [node._materialWeights, node._renderTargetWeights],
+        [node._materialBlend, node._renderTargetBlend],
+      ]) {
+        chain = chain.then(() => compileNow(() => { renderer.setRenderTarget(target); quad.material = material; quad.render(renderer); }, live));
+      }
+      return chain.then(() => { smaa.compiled = true; }, () => { smaa.compiled = true; });
+    }, () => {});
+  };
+  // the dissolve journey's pass over the finished picture (tsl/cover.js): made, and its materials compiled, when the journey
+  // starts; freed when it ends
+  let dissolve = null;
   const size = new T.Vector2();
   let history = true;
   // the lenses the last update gave a strength (slot 1 and the extra slots)
@@ -801,6 +1039,7 @@ export function createPost({
     const ph = Math.ceil(h / 2);
     if (prev.width !== pw || prev.height !== ph) prev.setSize(pw, ph);
     for (const stage of stages) stage.resize(w, h);
+    if (aaTarget.width !== w || aaTarget.height !== h) aaTarget.setSize(w, h);
   }
 
   return {
@@ -819,11 +1058,13 @@ export function createPost({
     },
     strengths,
     uniforms: {
-      exposure, barSeed, px, res, lens: lensU, hole, drain, prevViewProj, viewProjInv,
+      exposure, barSeed, px, res, lens: lensU, hole, drain, prevViewProj, viewProjInv, dofFocus,
     },
     held,
     /** The bloom's first level as a texture (the overlay passes read it; null before it exists). */ // 0.44.0 5.1 hook
     get bloomTexture() { return b1.renderTarget?.texture ?? null; }, // 0.44.0 5.1 hook
+    air, // 0.46.0 2.5 hook (the layers/shafts.js writes its uniforms and draws its pass)
+    get depthTexture() { return scenePass.renderTarget.depthTexture ?? null; }, // 0.46.0 2.5 hook (the air pass reads the scene's depth)
     get prevTexture() { return prev.texture; }, // 0.44.0 5.6 hook (the blur pass reads the scene pass's copy)
     get historyOn() { return history; }, // 0.44.0 5.6 hook
     camera, // 0.43.0 1.3 hook (the checks move it)
@@ -833,8 +1074,10 @@ export function createPost({
     /** The composite the last render drew: 'lean' (at rest), 'lens' (a lens composite) or 'full'. */
     get variant() { return variant; },
     /** For the measure: the two composites' pipelines (`render()` of one after a chain render draws that
-     * composite alone: the passes it reads ran in the chain's render). */
-    get pipelines() { return { full: pipeline, lean: leanPipeline }; },
+     * composite alone: the passes it reads ran in the chain's render) and the edge pass's. */
+    get pipelines() { return { full: pipeline, lean: leanPipeline, edge: aaPipeline }; },
+    /** The target the composites draw into (a composite drawn alone is drawn into it, as the chain does). */
+    get aaTarget() { return aaTarget; },
     /** For the checks: the bloom's shared passes. */
     get bloom() { return [bright, b1h, b1, copy, b2h, b2, a1, a2, an]; },
     /** For the checks and the measure: 'lean' or 'full' drawn whatever the latch says (null: the latch). */
@@ -883,17 +1126,17 @@ export function createPost({
       for (let i = 1; i < LENS_SLOTS; i++) if (A.amt.array[i] > 0) drawnLenses++;
       exposure.value = levels.exposure;
       barSeed.value = seed;
+      if (levels.bands) writeBands(lensU.bands, levels.bands); // 0.46.0 3.4 hook
     },
     /** The VJ's state for the next render: the stages' strengths, the drain. `V` is the feed's (null
-     * or neutral: everything at rest); `frame` is the layers' frame; `world` is `{ members }`, the
-     * beacons placed (the blackout keeps their region lit). */
-    setVj(V, frame, world) {
+     * or neutral: everything at rest); `frame` is the layers' frame. */
+    setVj(V, frame) {
       const v = V ?? NEUTRAL_V;
       drain.value = v.drain;
       coverOf(v.journey, coverNow, 'post'); // 0.43.0 2.1 hook; 0.43.0 L2.3 hook (an own cover draws in layers/journey-cover.js)
       cover.value = coverNow.strength;
       if (coverNow.strength > 0) coverC.value.set(coverNow.r, coverNow.g, coverNow.b);
-      for (const stage of stages) stage.update(v, frame, world);
+      for (const stage of stages) stage.update(v, frame);
     },
     /** The world's post hook (worlds/index.js `ctx.world.post`: `(texture) => node`): with a function other than
      * the identity (or none: `null`) each composite (full and lean) is drawn into a target of its own and the hook's
@@ -963,6 +1206,30 @@ export function createPost({
     },
     /** Free the pipeline made ahead and not taken. */
     releaseWorld() { releaseAhead(); lensPlans.release(); }, // 0.44.0 1.4 hook, 0.44.0 1.2 hook
+    /** What the dissolve journey draws this frame (`{ s, take, t, angle, phase }`, tsl/cover.js), or null: none runs. */
+    setDissolve(next) {
+      if (!next) {
+        if (dissolve) {
+          const gone = dissolve;
+          dissolve = null;
+          afterCompiles(renderer, () => gone.dispose());
+        }
+        return;
+      }
+      if (!dissolve) {
+        const made = createDissolve(T, S);
+        dissolve = made;
+        const live = () => dissolve === made;
+        let chain = Promise.resolve();
+        for (const step of made.warmSteps(renderer, aaTarget)) chain = chain.then(() => compileNow(step, live));
+        // the pass draws from the compiles' end on: a draw of a pipeline still compiling is skipped, which leaves its target
+        // unwritten (a black frame). Until then the plain picture shows, where the lines are barely out yet
+        const ready = () => { made.ready = true; };
+        chain.then(ready, ready);
+      }
+      Object.assign(dissolve.state, next);
+      dissolve.state.on = true;
+    },
     /** The drift level of the budget (1, 0.5, 0): the size the held targets take. At 0 (the drift is
      * shed) the targets keep the last non-zero share, 0.5 if there was none, never a bigger one. */
     setDrift(level) {
@@ -1003,6 +1270,7 @@ export function createPost({
       // three keeps an object's render objects per render depth, so a hook taken or let go would draw the scene in other
       // render objects and build again the nodes of a mesh whose key moved meanwhile (the flora's, by its count)
       scenePass.updateBefore(sceneFrame); // 0.44.0 H6 hook
+      if (air.draw) { air.draw(); renderer.setRenderTarget(null); } // 0.46.0 2.5 hook (the shafts' pass: into its own target, after the scene's depth exists)
       const lean = latch.step(resting());
       variant = forcedVariant ?? (lean ? 'lean' : 'full');
       let drawing = variant === 'lean' ? leanPipeline : pipeline; // 0.44.0 1.2 hook
@@ -1022,10 +1290,31 @@ export function createPost({
         // drawn over it), so neither swap hitches; the same after a world hook change
         compiled = true;
         warmBoth = false;
+        // the depth of field's pass is drawn with the first render (so compiled with the rest), whether or not it is in force
+        warmDof = !dofWarm;
+        dofWarm = true;
+        if (warmDof) dof.autoUpdate = true;
+        hits.warm(true); // 0.46.0 3.5 hook (the fog's blur passes compile with the rest)
+        renderer.setRenderTarget(aaTarget);
         // 0.44.0 1.2 hook: a lens composite drawing leaves both the lean and the full composite to compile
         if (variant === 'lens') { leanPipeline.render(); pipeline.render(); } else (variant === 'lean' ? pipeline : leanPipeline).render(); // 0.44.0 1.2 hook
+        renderer.setRenderTarget(null);
       }
+      // the chain into the edge pass's target, and the SMAA pass or the edge pass to the canvas
+      if (dissolve?.ready) dissolve.before(renderer); // the picture of the last draw, held at its switch
+      renderer.setRenderTarget(aaTarget);
       drawing.render(); // 0.44.0 1.2 hook
+      renderer.setRenderTarget(null);
+      if (dissolve?.ready) dissolve.draw(renderer, aaTarget);
+      const useSmaa = aaLevel === AA.smaa && smaaReady();
+      if (useSmaa) smaa.pipeline.render();
+      else aaPipeline.render();
+      // the SMAA targets are held at full size only while it draws
+      if (smaa.drawn && !useSmaa) smaa.node.setSize(1, 1);
+      smaa.drawn = useSmaa;
+      if (warmDof) dof.autoUpdate = dofOn;
+      hits.warm(false); // 0.46.0 3.5 hook
+      warmDof = false;
       drawn = true;
       if (history) {
         renderer.setRenderTarget(prev);
@@ -1054,6 +1343,28 @@ export function createPost({
       prime.visible = split;
       scenePass.setLayers(split ? frontLayers : allLayers);
     },
+    /** The depth of field: its pass draws only while `on`, focused `focus` world units from the camera. */
+    setDof(on, focus = FOCUS_DEFAULT) {
+      dofOn = on;
+      dof.autoUpdate = on;
+      dofFocus.value = focus;
+    },
+    /** The edge smoothing's level (`AA`: 0 none, 1 the edge pass, 2 SMAA while it can draw, else the edge pass); `canSmaa`: the
+     * tier may use the SMAA pass, so it is loaded and compiled now even when the level is under it. */
+    setAa(level, canSmaa = false) {
+      aaLevel = level;
+      edgeOn.value = level > AA.off ? 1 : 0;
+      if (canSmaa || level === AA.smaa) startSmaa();
+    },
+    get aaLevel() { return aaLevel; },
+    /** The SMAA pass: `{ started, compiled, ready, drawn, pass }` (drawn: the last render's output was its; `pass`: what the level
+     * asks for now, `pending` while SMAA is asked, started and not ready, so the edge pass draws; `fxaa` where SMAA cannot start: that is the
+     * pass drawn, and a still waits for nothing). */
+    get smaa() {
+      const ready = smaa.node ? smaaReady() : false;
+      const pass = aaLevel === AA.smaa ? (ready ? 'smaa' : smaa.started ? 'pending' : 'fxaa') : aaLevel === AA.fxaa ? 'fxaa' : 'none';
+      return { started: smaa.started, compiled: smaa.compiled, ready, drawn: smaa.drawn, pass };
+    },
     /** The bloom's second octave: its passes stop drawing when it is off. */
     setBloom2(on) {
       for (const node of second) node.autoUpdate = on;
@@ -1061,6 +1372,7 @@ export function createPost({
     dispose() {
       releaseAhead(); // 0.44.0 1.4 hook
       freePasses(worldPass, leanWorldPass);
+      this.setDissolve(null);
       pipeline.dispose?.();
       leanPipeline.dispose?.();
       lensPlans.dispose(); // 0.44.0 1.2 hook
@@ -1069,9 +1381,16 @@ export function createPost({
       heldMaterial.dispose();
       prev.dispose();
       copyMaterial.dispose();
-      for (const node of [bright, b1h, b1, ...second, a1, a2, an]) node.dispose?.();
-      // the scene pass's target and the backdrop's wait for a compile that may be reading their depth textures
+      for (const node of [bright, b1h, b1, ...second, a1, a2, an, dof]) node.dispose?.();
+      disposed = true;
+      aaPipeline.dispose?.();
+      // the targets a compile in flight draws into (the edge pass's, the SMAA passes', the shafts') and the scene pass's and the
+      // backdrop's wait for the compiles queued: WebGPU makes a compile's pipelines after it began, from the formats of these targets
       afterCompiles(renderer, () => {
+        smaa.pipeline?.dispose?.();
+        smaa.node?.dispose?.();
+        aaTarget.dispose();
+        air.target.dispose(); // 0.46.0 2.5 hook
         scenePass.dispose?.();
         backTarget.depthTexture.dispose();
         backTarget.dispose();

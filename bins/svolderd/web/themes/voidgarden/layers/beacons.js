@@ -23,6 +23,12 @@
 //   worldOf(frame), needsPlace   the world a frame shows; whether the clusters are placed anew
 //   pillarBeam, obeliskBeam      where a beam's base and top stand over its source, from the music
 //   laserDir, spotDir, arcApex   the fan, the sky light's direction and the arc's apex height
+//   crystalFormOf(roll, open)    the crystal form a cluster of pillars takes (cluster, spire, shards)
+//   growthOf(distance, h)        a crystal's growth (0 to 1) as the camera closes in on it
+//   glintStep(prev, dt, events, level)  the facets' glint envelope: raised by the hat events only
+//   chimneyLamps(theta)          the heights of a chimney's four lamps (shares of its height, uneven)
+//   climbLevel(bass, k)          how lit the chimney's lamp `k` is at the bass level `bass`
+//   chimneyTopOf(members, cam)   the top of the nearest chimney ahead of the camera, or null
 //   strobeOn(beat, j, slot)      whether a tower's lamp is lit on the 16th grid
 //   strobeLit(beat, j, slot, am) its level: the strobe in full, a steady mean in calm
 //   unfold(beat, calm)           the stone rings' lean, continuous across the 8-bar flips
@@ -34,7 +40,12 @@
 
 import { hashStr, mulberry } from '../rng.js';
 import { ASKED } from '../debug.js';
-import { ALL_KINDS, kindOfName } from './beacon-kinds.js';
+import { afterCompiles } from '../gpu.js';
+import {
+  ALL_KINDS, kindOfName, CRYSTAL_FORMS, CHIMNEY_FORMS, hazeOf, airReading, AIR_K,
+} from './beacon-kinds.js';
+import { crystalShade, crystalBend, crystalDetail } from '../tsl/crystal.js';
+import { lineLight, pixelSize, streakLine } from '../tsl/atmo/edge.js';
 import { shading } from './sky.js';
 import {
   createMix, createSurge, eventsOf, grooveOf,
@@ -63,9 +74,9 @@ const FLAT = Object.freeze({ height: () => 0, riverX: () => 0 });
 const NONE = Object.freeze([]);
 
 /** The body shapes a kind cycles through, one step each 4-bar phrase from the member's start (0
- * crystal, 1 monolith, 2 ring, 3 lantern, 4 obelisk, 5 octahedron). */
+ * crystal, 1 monolith, 2 ring, 3 lantern, 4 obelisk, 5 octahedron; the masts' own 6 slim, 7 stacked, 8 twisted shaft). */
 export const SHAPE_LISTS = Object.freeze({
-  0: [0, 5], 1: [5], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2],
+  0: [0, 5], 1: [6, 7, 8], 2: [3], 3: [0, 1, 4, 2, 3, 5], 4: [0], 5: [1, 4, 0, 2],
 });
 const KINDS = ALL_KINDS;
 
@@ -270,6 +281,112 @@ export function cellsAt(z) {
   return out;
 }
 
+
+/** The crystals: the weights of the forms (cluster, spire, shards; the shards only where the sky is open, else the other two
+ * share the weight), the crystals a cluster and a field of shards hold, and the sky's open worlds. */
+export const CRYSTAL = Object.freeze({
+  weights: Object.freeze([0.45, 0.3, 0.25]),
+  cluster: Object.freeze([3, 7]),
+  shards: Object.freeze([5, 9]),
+  open: Object.freeze(['ground', 'mirror', 'sky']),
+});
+
+/** Whether the sky is open in a world of kind `kind` (null, a world not named: yes). */
+export const skyOpen = (kind) => kind == null || CRYSTAL.open.includes(kind);
+
+/** The crystal form (an index of `CRYSTAL_FORMS`) a roll `roll` (0 to 1) picks; the shards need `open` sky. */
+export function crystalFormOf(roll, open = true) {
+  const w = CRYSTAL.weights;
+  const total = open ? w[0] + w[1] + w[2] : w[0] + w[1];
+  const x = roll * total;
+  return x < w[0] ? 0 : x < w[0] + w[1] ? 1 : 2;
+}
+
+/** A crystal grows as the camera closes in, inside the view: from nothing at `GROW.far` units away to its whole size at
+ * `GROW.near` (a member's own stagger `h`, 0 to 1, shifts it by up to `GROW.spread` units), eased out. Only the crystal's size
+ * grows: its lamp and its beam stand from the far fog on, as before. */
+export const GROW = Object.freeze({ far: 110, near: 40, spread: 20 });
+export function growthOf(distance, h = 0) {
+  const t = clamp((GROW.far + h * GROW.spread - distance) / (GROW.far - GROW.near));
+  return 1 - (1 - t) * (1 - t) * (1 - t);
+}
+
+/** The facets' glints: the envelope `prev` decays at `GLINT.rate` a second, and each hat event of `events` raises it to
+ * `level` (0 at Still and in reduced motion: nothing glints). Nothing else raises it, so none rise in silence, pause or mute. */
+export const GLINT = Object.freeze({ rate: 7 });
+export function glintStep(prev, dt, events, level = 1) {
+  if (!(level > 0)) return 0;
+  let g = prev * Math.exp(-Math.max(0, dt) * GLINT.rate);
+  for (let i = 0; i < events.length; i++) if (events[i].type === 'hat') g = Math.max(g, level);
+  return g;
+}
+
+/** The beams' haze: the light a beam throws into the air about it grows with the air (the sky's fog and mist and the composite's
+ * haze, `hazeOf`: 0.2 in clear air to 1.5 in thick haze), and its halo's half width at a share `t` of the beam's length is
+ * `HALO.base + HALO.grow * t` units times that (a cone that opens along the beam). */
+export const HALO = Object.freeze({ base: 0.2, grow: 0.9, share: 0.22 });
+export { hazeOf };
+export const haloHalf = (hz, t) => (HALO.base + HALO.grow * t) * hz;
+
+/** A chimney's four lamps as shares of its height, the last at the top: the gaps between them are 1 + .5 cos(theta + k pi / 2)
+ * of a quarter, so they never come out even (the widest gap is at least twice the narrowest), and `theta` is the chimney's own. */
+export function chimneyLamps(theta) {
+  const out = [0, 0, 0, 1];
+  let at = 0;
+  for (let k = 0; k < 3; k++) {
+    at += (1 + 0.5 * Math.cos(theta + (k * Math.PI) / 2)) / 4;
+    out[k] = at;
+  }
+  return out;
+}
+
+/** The phase of a chimney's lamp pattern: the cluster's `ph` and the member's index `j` (`tower` shifts it for the towers). */
+export const chimneyTheta = (ph, j, tower = 0) => ph * 1.7 + j * 2.4 + tower * 1.3;
+
+/** How lit a chimney's lamp `k` (0 the lowest) is at the bass level `bass` (0 to 1): the lamps come on from the bottom up as
+ * the bass rises, each over a fifth of its range, and go out from the top down as it falls. */
+export const CLIMB = Object.freeze({ first: 0.1, step: 0.2, width: 0.1 });
+export function climbLevel(bass, k) {
+  const at = CLIMB.first + CLIMB.step * k;
+  const t = clamp((bass - (at - CLIMB.width)) / (2 * CLIMB.width));
+  return t * t * (3 - 2 * t);
+}
+
+/** How far a chimney's sparks are seen, units, and the share of the half field of view (the vertical one) a chimney's top must
+ * lie inside, from the look direction. */
+export const SPARK_VIEW = Object.freeze({ reach: 100, cone: 0.8 });
+
+/** The top of the nearest chimney (a mast) whose top is in the view cone of the camera `cam` (`x`, `y`, `z`, `lookX`, `lookY`,
+ * `lookZ`, `fov` in degrees; within `SPARK_VIEW.cone` of the half field of view of the look direction) between 14 and
+ * `SPARK_VIEW.reach` units away, written into `out` (`{ x, y, z }`), or null. */
+export function chimneyTopOf(members, cam, out = { x: 0, y: 0, z: 0 }) {
+  const fx = cam.lookX - cam.x;
+  const fy = (cam.lookY ?? cam.y) - cam.y;
+  const fz = cam.lookZ - cam.z;
+  const fl = Math.hypot(fx, fy, fz);
+  if (!(fl > 1e-6)) return null;
+  const cosCone = Math.cos(((cam.fov ?? 55) * Math.PI / 360) * SPARK_VIEW.cone);
+  let best = null;
+  let bd = SPARK_VIEW.reach * SPARK_VIEW.reach;
+  for (const m of members) {
+    if (m.kind !== 1) continue;
+    const dx = m.x - cam.x;
+    const dy = m.y + m.h - cam.y;
+    const dz = m.z - cam.z;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < 14 * 14 || d2 > bd) continue;
+    const d3 = Math.sqrt(d2 + dy * dy);
+    if ((dx * fx + dy * fy + dz * fz) / (d3 * fl) < cosCone) continue;
+    bd = d2;
+    best = m;
+  }
+  if (!best) return null;
+  out.x = best.x;
+  out.y = best.y + best.h;
+  out.z = best.z;
+  return out;
+}
+
 /** How a cluster's light is made: the palette, an RGB cycle, or spectral. */
 const lightMode = (r) => (r < 0.55 ? 0 : r < 0.8 ? 1 : 2);
 
@@ -278,10 +395,13 @@ const lightMode = (r) => (r < 0.55 ? 0 : r < 0.8 ? 1 : 2);
  * `{ kind, j, n, x, y, z, h, w, ph, rot, cx, cy, cz, lm, wet, shape }`. A cell holds one cluster
  * (or none); the same seed and cell give the same cluster. At most `BEACON.members` members.
  * `kinds` (default the world's four, `worldKinds(seed)`) are the kinds a cell draws from; `near`
- * (`{ z, kind }`) makes the cell of depth `z` hold a cluster of `kind` at `z` always.
+ * (`{ z, kind }`) makes the cell of depth `z` hold a cluster of `kind` at `z` always. A pillar cluster takes a crystal form
+ * (`cf`, an index of `CRYSTAL_FORMS`; `crystalform` forces one, `open` is whether the sky is open for the shards) and its
+ * members' `w` is the crystal's size and `h` its height ratio; a mast cluster takes a silhouette (its `shape`, an index of
+ * `CHIMNEY_FORMS`; `chimney` forces one).
  */
 export function placeBeacons({
-  seed, cells, terrain = FLAT, kinds = worldKinds(seed), near = null,
+  seed, cells, terrain = FLAT, kinds = worldKinds(seed), near = null, open = true, crystalform = null, chimney = null,
 }) {
   const out = [];
   const ground = (x, z) => Math.max(terrain.height(x, z), 0);
@@ -329,10 +449,29 @@ export function placeBeacons({
       }
     }
     const members = [];
+    let cf = 0;
     if (kind === 0) {
-      for (let j = 0; j < 3; j++) {
-        const s = snap(ax + (r() - 0.5) * 30, zc + (r() - 0.5) * 30, 5, r);
-        members.push({ x: s.x, z: s.z, h: 0, w: 0 });
+      cf = crystalform !== null ? CRYSTAL_FORMS.indexOf(crystalform) : crystalFormOf(r(), open);
+      if (cf === 0) {
+        const n = CRYSTAL.cluster[0] + Math.floor(r() * (CRYSTAL.cluster[1] - CRYSTAL.cluster[0] + 1));
+        const lead = snap(ax, zc, 2, r);
+        for (let j = 0; j < n; j++) {
+          const a = r() * TAU;
+          const rr = 1.5 + r() * 2.8;
+          const at = j === 0 ? lead : snap(lead.x + Math.cos(a) * rr, lead.z + Math.sin(a) * rr, 1.5, r);
+          members.push(j === 0
+            ? { x: lead.x, z: lead.z, h: 1.7 + r() * 0.5, w: 1.2 }
+            : { x: at.x, z: at.z, h: 1 + r() * 1.1, w: 0.4 + r() * 0.45 });
+        }
+      } else if (cf === 1) {
+        const s = snap(ax, zc, 2, r);
+        members.push({ x: s.x, z: s.z, h: 3.1 + r() * 1.3, w: 1.3 });
+      } else {
+        const lead = snap(ax, zc, 2, r);
+        for (let j = 0, n = CRYSTAL.shards[0] + Math.floor(r() * (CRYSTAL.shards[1] - CRYSTAL.shards[0] + 1)); j < n; j++) {
+          const at = snap(lead.x + (r() - 0.5) * 20, lead.z + (r() - 0.5) * 20, 3, r);
+          members.push({ x: at.x, z: at.z, h: 1.3 + r() * 0.7, w: 0.3 + r() * 0.35 });
+        }
       }
     } else if (kind === 1) {
       for (let j = 0, n = 2 + Math.floor(r() * 2); j < n; j++) {
@@ -385,7 +524,9 @@ export function placeBeacons({
     if (out.length + members.length > BEACON.members) continue;
     const lm = lightMode(r());
     const ph = r() * TAU;
-    const shape = Math.floor(r() * (SHAPE_LISTS[kind] ?? [0]).length);
+    let shape = Math.floor(r() * (SHAPE_LISTS[kind] ?? [0]).length);
+    if (kind === 0) shape += 4 * cf;
+    if (kind === 1 && chimney !== null) shape = CHIMNEY_FORMS.indexOf(chimney);
     let sx = 0;
     let sz = 0;
     for (const m of members) {
@@ -414,6 +555,7 @@ export function placeBeacons({
         lm,
         wet: Math.abs(m.x - terrain.riverX(m.z)) < 18 ? 1 : 0,
         shape,
+        cf,
       });
     });
   }
@@ -467,7 +609,7 @@ export const beaconsLayer = (ctx) => {
     T, S, lib, u, caps, gpu,
   } = ctx;
   const {
-    float, vec2, vec3, vec4, uniform, mix, select, If, floor, fract, sin, cos, exp, pow, max, min,
+    float, vec2, vec3, vec4, uniform, mix, select, If, Fn, floor, fract, sin, cos, exp, pow, max, min,
     abs, length, reflect,
     smoothstep, normalize, cross, dot, mod, instanceIndex, positionGeometry,
   } = S;
@@ -491,6 +633,7 @@ export const beaconsLayer = (ctx) => {
   const bu = {
     kk: U(), sn: U(), ht: U(), dn: U(), E: U(0.3), bt: U(), bp: U(), kn: U(), sqn: U(), sus: U(),
     bg: U(0.55), am: U(1), lv: U(), drop: U(), F: U(), sK: U(), sN: U(), sH: U(), sD: U(), sU: U(),
+    bs: U(), gl: U(), cx: U(), cz: U(), air: U(),
   };
   const spec = ctx.audio;
 
@@ -580,6 +723,49 @@ export const beaconsLayer = (ctx) => {
     };
   };
 
+  /** A hash of a member's index and its cluster's phase, 0 to 1 (the member's own seed in the passes). */
+  const hashOf = (j, ph) => fract(sin(j.mul(12.9898).add(ph.mul(78.233))).mul(43758.5453));
+  /** `growthOf` as nodes: the member `r` at `hj` (its stagger), 0 to 1 as the camera closes in. */
+  const growNode = (r, hj) => {
+    const away = length(vec2(r.x.sub(bu.cx), r.z.sub(bu.cz)));
+    const t = S.clamp(float(GROW.far).add(hj.mul(GROW.spread)).sub(away).div(GROW.far - GROW.near), 0, 1);
+    const q = float(1).sub(t);
+    return float(1).sub(q.mul(q).mul(q));
+  };
+  /** The pillars' crystal of a member `r`: its form (0 cluster, 1 spire, 2 shards), its size (swelling on the kick, scaled
+   * by the member's own size and grown as the camera closes in), the lift of a floating shard (bobbing with the energy), the
+   * lean and the top the lamp and the beam stand on. */
+  const pillarOf = (r) => {
+    const cf = floor(r.shape.div(4));
+    const shard = cf.greaterThan(1.5);
+    const hj = hashOf(r.j, r.ph);
+    const grow = growNode(r, hj);
+    const swell = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1);
+    const size = swell.mul(2.1).mul(r.w).mul(grow);
+    const bob = sin(u.time.mul(0.6).add(hj.mul(TAU))).mul(0.5).add(0.5)
+      .mul(bu.E.mul(1.4).add(0.5)).mul(bu.am);
+    const lift = select(shard, hj.mul(6).add(3).add(bob), float(0));
+    const lean = hj.sub(0.5).mul(0.7);
+    const spin = sin(u.time.mul(0.3).add(hj.mul(5))).mul(0.25).mul(bu.am);
+    const tilt = select(shard, lean.mul(1.6).add(spin), select(r.j.greaterThan(0.5), lean, float(0)));
+    return {
+      cf, shard, size, lift, tilt, top: r.y.add(lift).add(size.mul(r.h)),
+      mid: r.y.add(lift).add(size.mul(r.h).mul(0.5)),
+    };
+  };
+  /** A chimney's four lamps as shares of its height (`chimneyLamps` as nodes), from the phase `theta`. */
+  const lampsAt = (theta, k) => {
+    let at = float(0);
+    for (let i = 0; i <= k && i < 3; i++) at = at.add(cos(theta.add(i * Math.PI / 2)).mul(0.5).add(1).div(4));
+    return k >= 3 ? float(1) : at;
+  };
+  /** `climbLevel` as nodes: how lit lamp `k` is at the bass level `bs`. */
+  const climbNode = (k) => {
+    const at = CLIMB.first + CLIMB.step * k;
+    const t = S.clamp(bu.bs.sub(at - CLIMB.width).div(2 * CLIMB.width), 0, 1);
+    return t.mul(t).mul(float(3).sub(t.mul(2)));
+  };
+
   /** The nodes of a body slot, as variables set by the kind's block: `P` the place and size, `Q`
    * the turn, the height ratio, the tilt and the unfold, `C` the light, `Sx` the two shapes
    * (a * 8 + b), the morph between them, the twist and the spectral slice. */
@@ -619,23 +805,31 @@ export const beaconsLayer = (ctx) => {
       P.assign(vec4(r.x, r.y.add(lift), r.z, size));
       Q.assign(vec4(rot, hR, tilt, unfoldBy));
       C.assign(vec4(lit.rgb, glow));
-      Sx.assign(vec4(sh.a.mul(8).add(sh.b), sh.m, twist, lit.spec));
+      Sx.assign(vec4(sh.a.mul(16).add(sh.b), sh.m, twist, lit.spec));
     };
     const first = r.slot.lessThan(0.5);
-    // pillars: crystals that spin and swell on their kick
+    // pillars: crystals (a cluster, a spire or floating shards) that grow in as the camera closes, swell on their kick and
+    // turn; only the shards' form morphs between a crystal and an octahedron
     If(r.kind.equal(0).and(first), () => {
-      const s0 = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1).mul(2.1);
-      put(s0, 0, float(1.5), float(0), r.gateK.mul(bu.am).mul(0.8), r.gateK.mul(bu.am).mul(0.25),
+      const pc = pillarOf(r);
+      const form = {
+        a: select(pc.shard, shape.a, float(0)), b: select(pc.shard, shape.b, float(0)),
+        m: select(pc.shard, shape.m, float(0)),
+      };
+      put(pc.size, pc.lift, r.h, pc.tilt, select(pc.shard, r.gateK.mul(bu.am).mul(0.4), float(0)),
+        r.gateK.mul(bu.am).mul(0.25),
         r.rot0.add(bu.am.mul(u.time.mul(0.25).add(bu.sK.mul(7).mul(gate)))),
-        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }), r.k0.mul(1.3).add(0.3));
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }), r.k0.mul(1.3).add(0.3), form);
     });
-    // masts: a spinning octahedron on the hat chaser
+    // masts (the chimneys): a shaft of one of three silhouettes (slim, stacked, twisted), its four lamps lit from the bottom up
+    // as the bass rises; the lamp phase rides in the glow slot
     If(r.kind.equal(1).and(first), () => {
-      const s1 = bu.ht.mul(bu.am).mul(0.35).add(1).mul(1.1);
-      put(s1, r.h.add(0.2), float(1), float(0.3), float(0), float(0),
-        r.rot0.add(bu.am.mul(u.time.mul(0.6).add(bu.sH.mul(9)))),
+      const idx = mod(r.shape, 3);
+      const id = idx.add(6);
+      put(r.h.mul(0.125), float(0), float(8), float(0), select(idx.equal(2), float(0.5), float(0)), float(0),
+        r.rot0,
         light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3), alt: 1 }),
-        bu.ht.mul(2.2).mul(r.g).add(bu.F).mul(1.5).add(0.4), fixed(5));
+        r.ph.mul(1.7).add(r.j.mul(2.4)), { a: id, b: id, m: float(0) });
     });
     // the lighthouse: a tower with a lantern that flashes on the downbeat
     If(r.kind.equal(2).and(first), () => {
@@ -688,16 +882,28 @@ export const beaconsLayer = (ctx) => {
       C.assign(vec4(lit.rgb.mul(inten), lit.spec));
     };
     const s0 = r.slot.lessThan(0.5);
+    // pillars: a lamp on the top of every crystal (a floating shard cluster has one, on its lead)
     If(r.kind.equal(0).and(s0), () => {
-      const s = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1).mul(2.1);
-      lamp(r.y.add(s.mul(1.5)), r.gateK.mul(bu.am).mul(3).add(2.6), r.k0.mul(3.5).add(0.6),
-        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }));
+      const pc = pillarOf(r);
+      If(pc.shard.not().or(r.j.lessThan(0.5)), () => {
+        lamp(select(pc.shard, pc.mid, pc.top), r.gateK.mul(bu.am).mul(1.6).add(1.3),
+          r.k0.mul(3.5).add(0.6), light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }));
+      });
     });
+    // masts: four lamps up the shaft at uneven heights, each on its own level of the bass; the hats' chaser still runs through them
     If(r.kind.equal(1), () => {
-      const on = select(mod(floor(bu.bt.mul(4)).add(r.j), 4).equal(r.slot), bu.ht, float(0));
+      const theta = r.ph.mul(1.7).add(r.j.mul(2.4));
       const top = r.slot.equal(3);
-      lamp(r.y.add(r.h.mul(r.slot.add(1)).div(4)), on.mul(bu.am).add(1.6),
-        on.mul(2.8).mul(r.g).add(bu.F).mul(2).add(0.25),
+      const chase = select(mod(floor(bu.bt.mul(4)).add(r.j), 4).equal(r.slot), bu.ht, float(0));
+      let lvl = climbNode(0);
+      let at = lampsAt(theta, 0);
+      for (let k = 1; k < 4; k++) {
+        lvl = select(r.slot.greaterThan(k - 0.5), climbNode(k), lvl);
+        at = select(r.slot.greaterThan(k - 0.5), lampsAt(theta, k), at);
+      }
+      const lit = lvl.mul(chase.mul(bu.am).mul(0.9).add(1));
+      lamp(r.y.add(r.h.mul(at)), lit.mul(1.4).add(0.5),
+        lit.mul(2.8).add(0.12).mul(r.g).add(bu.F.mul(lvl)).mul(2),
         light({
           lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: select(top, kc(3), kc(1)),
           alt: select(top, float(1), float(0)),
@@ -733,7 +939,12 @@ export const beaconsLayer = (ctx) => {
       const lit = select(bu.am.lessThan(1).or(bu.lv.lessThan(0.5)), float(STROBE.duty),
         select(f.lessThan(STROBE.duty), float(1), float(0)));
       const amp = bu.am.mul(0.75).add(0.25);
-      lamp(r.y.add(r.h.mul(r.slot.add(1)).div(4)), lit.mul(amp).mul(2.4).add(1.1),
+      const at = lampsAt(r.ph.mul(1.7).add(r.j.mul(2.4)).add(1.3), 0);
+      let hAt = at;
+      for (let k = 1; k < 4; k++) {
+        hAt = select(r.slot.greaterThan(k - 0.5), lampsAt(r.ph.mul(1.7).add(r.j.mul(2.4)).add(1.3), k), hAt);
+      }
+      lamp(r.y.add(r.h.mul(hAt)), lit.mul(amp).mul(2.4).add(1.1),
         lit.mul(amp).mul(3.2).add(0.2).mul(r.g).add(bu.F.mul(1.5)),
         light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(4), alt: r.slot }));
     });
@@ -784,23 +995,27 @@ export const beaconsLayer = (ctx) => {
     const unit = (x) => S.clamp(x, 0, 1);
     /** A heading as a unit direction: `aimNode(yaw, el)` (the nodes of `aim`). */
     const aimNode = (yaw, el) => vec3(cos(yaw).mul(cos(el)), sin(el), sin(yaw).mul(cos(el)));
-    // pillars: the beam's base rises off the crystal and its top climbs with the music (`pillarBeam`)
+    // pillars: the beam's base rises off the crystal and its top climbs with the music (`pillarBeam`); the shards carry none
     If(r.kind.equal(0).and(first), () => {
-      const s = bu.F.mul(0.3).add(bu.am.mul(r.gateK).mul(0.55)).add(1).mul(2.1);
-      const top = r.y.add(s.mul(1.5));
-      const on = r.gateK.mul(bu.am);
-      const wob = sin(u.time.mul(0.4).add(r.ph)).mul(0.5).add(0.5);
-      const d = unit(bu.E.mul(0.5).add(on.mul(0.5)).add(bu.F.mul(0.3)).add(0.1))
-        .mul(wob.mul(0.2).add(0.8));
-      const y0 = top.add(d.mul(d).mul(BEAM.pillar.lift));
-      beam(r.x, y0, r.z, on.mul(0.9).add(0.6), r.x,
-        y0.add(d.mul(BEAM.pillar.max - BEAM.pillar.min).add(BEAM.pillar.min)), r.z,
-        on.mul(3).add(1.8).add(d.mul(3)),
-        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }), r.k0.mul(2.6));
+      const pc = pillarOf(r);
+      If(pc.shard.not(), () => {
+        const top = pc.top;
+        const on = r.gateK.mul(bu.am);
+        const wob = sin(u.time.mul(0.4).add(r.ph)).mul(0.5).add(0.5);
+        const d = unit(bu.E.mul(0.5).add(on.mul(0.5)).add(bu.F.mul(0.3)).add(0.1))
+          .mul(wob.mul(0.2).add(0.8));
+        const y0 = top.add(d.mul(d).mul(BEAM.pillar.lift));
+        beam(r.x, y0, r.z, on.mul(0.9).add(0.6), r.x,
+          y0.add(d.mul(BEAM.pillar.max - BEAM.pillar.min).add(BEAM.pillar.min)), r.z,
+          on.mul(3).add(1.8).add(d.mul(3)),
+          light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(0) }), r.k0.mul(2.6));
+      });
     });
+    // masts: a plume of light over the top that stands as high as the bass climbs
     If(r.kind.equal(1).and(first), () => {
-      beam(r.x, r.y, r.z, float(0.12), r.x, r.y.add(r.h), r.z, float(0.08),
-        { rgb: vec3(0.9, 0.95, 1), spec: float(-1) }, bu.bg.mul(0.15).add(0.3));
+      const top = r.y.add(r.h);
+      beam(r.x, top, r.z, float(0.16), r.x, top.add(bu.bs.mul(26).add(3)), r.z, float(0.7).add(bu.bs.mul(0.9)),
+        light({ lm: r.lm, j: r.j, n: r.n, ph: r.ph, pal: kc(3), alt: 1 }), bu.bs.mul(0.9).add(0.12).mul(r.g));
     });
     If(r.kind.equal(2), () => {
       const top = r.y.add(r.h).add(0.5);
@@ -921,108 +1136,192 @@ export const beaconsLayer = (ctx) => {
   // stone ring, a lantern, an obelisk or an octahedron, two of them blended while a phrase changes
   // the shape; flat facets lit by the sun and the sky, fogged. A body the camera is about to pass
   // shrinks and dims and is gone inside 7 units, so it never walls off the view.
-  const bodyMaterial = new T.MeshBasicNodeMaterial();
-  {
-    const sh = shading(ctx);
-    const i = instanceIndex;
-    const P = bodyP.element(i);
-    const Q = bodyQ.element(i);
-    const Cc = bodyC.element(i);
-    const Sx = bodyS.element(i);
-    const rows = positionGeometry.x;
-    const along = positionGeometry.y.div(BODY.sides);
-    const ngon = (a, n) => {
-      const step = TAU / n;
-      return float(Math.cos(step / 2)).div(cos(mod(a, step).sub(step / 2)));
-    };
-    const table = (j, list) => {
-      let node = float(list[list.length - 1]);
-      for (let k = list.length - 2; k >= 0; k--) {
-        node = select(j.lessThan(k + 0.5), float(list[k]), node);
-      }
+  // the frame copy the glass crystals bend (where the budget's `wfx` allows it): made once a frame, and only while a crystal can
+  // be on show; the copy's textures are freed when the body goes plain and with the layer
+  let copies = [];
+  let copying = true;
+  /** The viewport node of one glass body, made once with its material: the graph samples it at the bent uv (`.sample`), and each
+   * sample node copies the frame once a frame (not at all while no crystal shows) and lists the copy textures it takes. */
+  const makeSeen = () => {
+    const base = S.viewportTexture();
+    copies.push(base.defaultFramebuffer);
+    const hook = (node) => {
+      const copyBefore = node.updateBefore.bind(node);
+      let copied = false;
+      node.updateBefore = (frame) => {
+        if (!copying && copied) return;
+        copied = true;
+        copyBefore(frame);
+      };
+      const original = node.getTextureForReference.bind(node);
+      node.getTextureForReference = (reference = null) => {
+        const t = original(reference);
+        if (!copies.includes(t)) copies.push(t);
+        return t;
+      };
       return node;
     };
-    const lerp = (a, b, t) => float(a).add(float(b - a).mul(t));
-    /** The shape `k`'s point at row `j` and along `u`. */
-    const bsh = (k, j, uu) => {
-      const a = uu.mul(TAU);
-      const v = j.div(9);
-      const prof = select(v.lessThan(0.15), lerp(0.25, 0.95, v.div(0.15)),
-        select(v.lessThan(0.7), lerp(0.95, 0.8, v.sub(0.15).div(0.55)),
-          lerp(0.8, 0, v.sub(0.7).div(0.3))));
-      const r0 = prof.mul(0.32).mul(ngon(a, 6));
-      const y1 = min(j.div(8), 1);
-      const r1 = select(j.greaterThan(8.5), float(0),
-        lerp(1, 0.66, y1).mul(0.3).mul(ngon(a.add(Math.PI / 4), 4)));
-      const y3 = table(j, [0, 0.08, 0.1, 0.3, 0.55, 0.6, 0.64, 0.76, 0.9, 1]);
-      const r3 = table(j, [0.22, 0.22, 0.42, 0.5, 0.5, 0.32, 0.46, 0.2, 0.05, 0]).mul(0.5)
-        .mul(ngon(a, 6));
-      const y4 = select(j.greaterThan(8.5), float(1), j.div(8).mul(0.86));
-      const r4 = select(j.greaterThan(8.5), float(0),
-        lerp(0.2, 0.13, y4.div(0.86)).mul(ngon(a.add(Math.PI / 4), 4)));
-      const y5 = v.add(0.35);
-      const r5 = float(1).sub(abs(v.mul(2).sub(1))).mul(0.42).mul(ngon(a, 4));
-      const rad = select(k.lessThan(0.5), r0, select(k.lessThan(1.5), r1,
-        select(k.lessThan(3.5), r3, select(k.lessThan(4.5), r4, r5))));
-      const yy = select(k.lessThan(0.5), v, select(k.lessThan(1.5), y1,
-        select(k.lessThan(3.5), y3, select(k.lessThan(4.5), y4, y5))));
-      const ph = v.mul(TAU);
-      const q = ngon(ph.add(Math.PI / 4), 4).mul(0.075);
-      const r2 = cos(ph).mul(q).add(0.42);
-      const torus = vec3(cos(a).mul(r2), sin(a).mul(r2).add(0.56), sin(ph).mul(q));
-      return select(k.greaterThan(1.5).and(k.lessThan(2.5)), torus,
-        vec3(cos(a).mul(rad), yy, sin(a).mul(rad)));
-    };
-    const turn = (a, x, y) => vec2(
-      cos(a).mul(x).add(sin(a).mul(y)), cos(a).mul(y).sub(sin(a).mul(x)),
-    );
-    const sa = floor(Sx.x.div(8));
-    const sb = Sx.x.sub(sa.mul(8));
-    const m = Sx.y;
-    const sm = sin(m.mul(Math.PI));
-    const blend = m.mul(m).mul(float(3).sub(m.mul(2)));
-    const base = mix(bsh(sa, rows, along), bsh(sb, rows, along), blend);
-    const unfold = max(sm, Q.w);
-    const wide = unfold.mul(0.75).add(1);
-    const tall = base.y.mul(float(1).sub(unfold.mul(0.32))).mul(Q.y);
-    const spun = turn(Sx.z.mul(tall).add(Q.x).add(sm.mul(Math.PI / 2)), base.x.mul(wide),
-      base.z.mul(wide));
-    const tilted = turn(Q.z, spun.x, tall);
-    const away = length(vec2(P.x.sub(S.cameraPosition.x), P.z.sub(S.cameraPosition.z)));
-    const near = sh.sst(7, 26, away);
-    const size = P.w.mul(near.mul(0.65).add(0.35));
-    const world = vec3(P.x, P.y, P.z).add(vec3(tilted.x, tilted.y, spun.y).sub(vec3(0, 0.12, 0))
-      .mul(size));
-    bodyMaterial.positionNode = select(P.w.greaterThan(0).and(away.greaterThanEqual(7)), world,
-      vec3(0, -1000, 0));
-    // the fragment
-    const vW = S.varying(world);
-    const vC = S.varying(Cc.rgb.mul(loudness(Sx.w)));
-    const vG = S.varying(Cc.w.mul(near.mul(0.7).add(0.3)));
-    const vV = S.varying(rows.div(9));
-    const vS = S.varying(select(m.lessThan(0.5), sa, sb));
-    const V = vW.sub(S.cameraPosition);
-    const dist = length(V);
-    const vd = V.div(dist);
-    const flat = normalize(cross(S.dFdx(vW), S.dFdy(vW)));
-    const n = select(dot(flat, vd).greaterThan(0), flat.negate(), flat);
-    const dif = max(dot(n, sh.env.sunDir), 0);
-    const fr = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 2);
-    const alb = vec3(0.045, 0.05, 0.06).mul(sh.env.albT);
-    let col = alb.mul(sh.env.sunC.mul(sh.env.sunI).mul(dif).mul(1.4)
-      .add(sh.env.ambC.mul(n.y.mul(0.5).add(0.35)))
-      .add(sh.env.zenC.mul(0.9).add(sh.env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
-    const band = select(abs(vS.sub(3)).lessThan(0.5),
-      sh.sst(0.1, 0.2, vV).mul(sh.sst(0.62, 0.5, vV)), float(0));
-    const grid = select(abs(vS.sub(1)).lessThan(0.5).or(abs(vS.sub(4)).lessThan(0.5)),
-      float(1).sub(sh.sst(0, 0.05, abs(fract(vV.mul(6).add(0.5)).sub(0.5)))), float(0));
-    const glint = pow(max(dot(reflect(vd, n), sh.env.sunDir), 0), 20).mul(0.5);
-    col = col.add(vC.mul(vG).mul(fr.mul(fr).mul(1.6).add(0.03).add(vV.mul(vV).mul(0.1))
-      .add(band.mul(1.4)).add(grid.mul(0.9)).add(glint)));
-    col = sh.fog(col, V, dist, vW.y);
-    bodyMaterial.colorNode = vec4(finish(col), 1);
-    bodyMaterial.side = T.DoubleSide;
-  }
+    const cloneOf = base.clone.bind(base);
+    base.clone = () => hook(cloneOf());
+    return base;
+  };
+  const makeBody = (glass) => {
+    const bodyMaterial = new T.MeshBasicNodeMaterial();
+    const seen = glass ? makeSeen() : null;
+    {
+      const sh = shading(ctx);
+      const i = instanceIndex;
+      const P = bodyP.element(i);
+      const Q = bodyQ.element(i);
+      const Cc = bodyC.element(i);
+      const Sx = bodyS.element(i);
+      const rows = positionGeometry.x;
+      const along = positionGeometry.y.div(BODY.sides);
+      const ngon = (a, n) => {
+        const step = TAU / n;
+        return float(Math.cos(step / 2)).div(cos(mod(a, step).sub(step / 2)));
+      };
+      const table = (j, list) => {
+        let node = float(list[list.length - 1]);
+        for (let k = list.length - 2; k >= 0; k--) {
+          node = select(j.lessThan(k + 0.5), float(list[k]), node);
+        }
+        return node;
+      };
+      const lerp = (a, b, t) => float(a).add(float(b - a).mul(t));
+      /** The shape `k`'s point at row `j` and along `u`. */
+      const bsh = (k, j, uu) => {
+        const a = uu.mul(TAU);
+        const v = j.div(9);
+        const prof = select(v.lessThan(0.15), lerp(0.25, 0.95, v.div(0.15)),
+          select(v.lessThan(0.7), lerp(0.95, 0.8, v.sub(0.15).div(0.55)),
+            lerp(0.8, 0, v.sub(0.7).div(0.3))));
+        const r0 = prof.mul(0.32).mul(ngon(a, 6));
+        const y1 = min(j.div(8), 1);
+        const r1 = select(j.greaterThan(8.5), float(0),
+          lerp(1, 0.66, y1).mul(0.3).mul(ngon(a.add(Math.PI / 4), 4)));
+        const y3 = table(j, [0, 0.08, 0.1, 0.3, 0.55, 0.6, 0.64, 0.76, 0.9, 1]);
+        const r3 = table(j, [0.22, 0.22, 0.42, 0.5, 0.5, 0.32, 0.46, 0.2, 0.05, 0]).mul(0.5)
+          .mul(ngon(a, 6));
+        const y4 = select(j.greaterThan(8.5), float(1), j.div(8).mul(0.86));
+        const r4 = select(j.greaterThan(8.5), float(0),
+          lerp(0.2, 0.13, y4.div(0.86)).mul(ngon(a.add(Math.PI / 4), 4)));
+        const y5 = v.add(0.35);
+        const r5 = float(1).sub(abs(v.mul(2).sub(1))).mul(0.42).mul(ngon(a, 4));
+        // the chimneys' shafts: 6 a slim tapering octagon with a flared lip, 7 three square tiers with ledges, 8 a tapering
+        // triangular prism (the pass twists it)
+        const lipV = sh.sst(0.78, 0.9, v);
+        const r6 = select(j.greaterThan(8.5), float(0),
+          lerp(0.27, 0.1, v).mul(lipV.mul(0.45).add(1)).mul(ngon(a, 8)));
+        const y7 = table(j, [0, 0.3, 0.3, 0.62, 0.62, 0.92, 0.92, 1, 1, 1]);
+        const r7 = table(j, [0.46, 0.46, 0.36, 0.36, 0.27, 0.27, 0.19, 0.19, 0.23, 0])
+          .mul(ngon(a.add(Math.PI / 4), 4));
+        const r8 = select(j.greaterThan(8.5), float(0), lerp(0.34, 0.13, v).mul(ngon(a, 3)));
+        const rad = select(k.lessThan(5.5), select(k.lessThan(0.5), r0, select(k.lessThan(1.5), r1,
+          select(k.lessThan(3.5), r3, select(k.lessThan(4.5), r4, r5)))),
+        select(k.lessThan(6.5), r6, select(k.lessThan(7.5), r7, r8)));
+        const yy = select(k.lessThan(5.5), select(k.lessThan(0.5), v, select(k.lessThan(1.5), y1,
+          select(k.lessThan(3.5), y3, select(k.lessThan(4.5), y4, y5)))),
+        select(k.lessThan(6.5), v, select(k.lessThan(7.5), y7, v)));
+        const ph = v.mul(TAU);
+        const q = ngon(ph.add(Math.PI / 4), 4).mul(0.075);
+        const r2 = cos(ph).mul(q).add(0.42);
+        const torus = vec3(cos(a).mul(r2), sin(a).mul(r2).add(0.56), sin(ph).mul(q));
+        return select(k.greaterThan(1.5).and(k.lessThan(2.5)), torus,
+          vec3(cos(a).mul(rad), yy, sin(a).mul(rad)));
+      };
+      const turn = (a, x, y) => vec2(
+        cos(a).mul(x).add(sin(a).mul(y)), cos(a).mul(y).sub(sin(a).mul(x)),
+      );
+      const sa = floor(Sx.x.div(16));
+      const sb = Sx.x.sub(sa.mul(16));
+      const m = Sx.y;
+      const sm = sin(m.mul(Math.PI));
+      const blend = m.mul(m).mul(float(3).sub(m.mul(2)));
+      const base = mix(bsh(sa, rows, along), bsh(sb, rows, along), blend);
+      const unfold = max(sm, Q.w);
+      const wide = unfold.mul(0.75).add(1);
+      const tall = base.y.mul(float(1).sub(unfold.mul(0.32))).mul(Q.y);
+      const spun = turn(Sx.z.mul(tall).add(Q.x).add(sm.mul(Math.PI / 2)), base.x.mul(wide),
+        base.z.mul(wide));
+      const tilted = turn(Q.z, spun.x, tall);
+      const away = length(vec2(P.x.sub(S.cameraPosition.x), P.z.sub(S.cameraPosition.z)));
+      const near = sh.sst(7, 26, away);
+      const size = P.w.mul(near.mul(0.65).add(0.35));
+      const world = vec3(P.x, P.y, P.z).add(vec3(tilted.x, tilted.y, spun.y).sub(vec3(0, 0.12, 0))
+        .mul(size));
+      bodyMaterial.positionNode = select(P.w.greaterThan(0).and(away.greaterThanEqual(7)), world,
+        vec3(0, -1000, 0));
+      // the fragment
+      const vW = S.varying(world);
+      const vC = S.varying(Cc.rgb.mul(loudness(Sx.w)));
+      const vG = S.varying(Cc.w.mul(near.mul(0.7).add(0.3)));
+      const vV = S.varying(rows.div(9));
+      const vS = S.varying(select(m.lessThan(0.5), sa, sb));
+      const vY = S.varying(base.y);
+      const vNear = S.varying(near.mul(0.7).add(0.3));
+      const vSd = S.varying(P.x.mul(0.37).add(P.z.mul(0.21)));
+      const vTh = S.varying(Cc.w);
+      bodyMaterial.colorNode = Fn(() => {
+        // the kinds are told apart per instance: the crystal's and the chimney's shading run only for their own fragments
+        const isChim = abs(vS.sub(7)).lessThan(1.5).toVar();
+        const isCrys = abs(vS).lessThan(0.5).or(abs(vS.sub(5)).lessThan(0.5)).toVar();
+        const V = vW.sub(S.cameraPosition);
+        const dist = length(V);
+        const vd = V.div(dist);
+        const flat = normalize(cross(S.dFdx(vW), S.dFdy(vW)));
+        const facing = select(dot(flat, vd).greaterThan(0), flat.negate(), flat);
+        // what needs screen derivatives is made here, outside the branches: the crystal's banding and the chimney's relief fade
+        // away where a pixel cannot resolve them, and the frame copy is read here
+        const detail = crystalDetail(ctx, vW);
+        const reliefPh = vW.y.mul(23).add(vW.x.mul(5));
+        const reliefK = float(1).sub(smoothstep(0.6, 1.6, abs(S.dFdx(reliefPh)).add(abs(S.dFdy(reliefPh)))));
+        // a chimney's surface carries a fine relief (courses and streaks) in its normal
+        const relief = vec3(sin(reliefPh), 0, cos(vW.y.mul(19).add(vW.z.mul(7)))).mul(reliefK.mul(0.09));
+        const n = normalize(facing.add(select(isChim, relief, vec3(0))));
+        const dif = max(dot(n, sh.env.sunDir), 0);
+        const fr = pow(float(1).sub(max(dot(n, vd.negate()), 0)), 2);
+        const alb = vec3(0.045, 0.05, 0.06).mul(sh.env.albT);
+        let col = alb.mul(sh.env.sunC.mul(sh.env.sunI).mul(dif).mul(1.4)
+          .add(sh.env.ambC.mul(n.y.mul(0.5).add(0.35)))
+          .add(sh.env.zenC.mul(0.9).add(sh.env.horC.mul(0.5)).mul(n.y.mul(0.6).add(0.4))));
+        const band = select(abs(vS.sub(3)).lessThan(0.5),
+          sh.sst(0.1, 0.2, vV).mul(sh.sst(0.62, 0.5, vV)), float(0));
+        const grid = select(abs(vS.sub(1)).lessThan(0.5).or(abs(vS.sub(4)).lessThan(0.5)),
+          float(1).sub(sh.sst(0, 0.05, abs(fract(vV.mul(6).add(0.5)).sub(0.5)))), float(0));
+        const glint = pow(max(dot(reflect(vd, n), sh.env.sunDir), 0), 20).mul(0.5);
+        // the chimney's four lamp rings, each as lit as the bass has climbed to it
+        const rings = float(0).toVar();
+        If(isChim, () => {
+          for (let k = 0; k < 4; k++) {
+            const off = vY.sub(lampsAt(vTh, k)).div(0.035);
+            rings.addAssign(exp(off.mul(off).negate()).mul(climbNode(k)));
+          }
+        });
+        const gEff = select(isChim, vNear, vG);
+        col = col.add(vC.mul(gEff).mul(fr.mul(fr).mul(1.6).add(0.03).add(vV.mul(vV).mul(0.1))
+          .add(band.mul(1.4)).add(grid.mul(0.9)).add(glint).add(rings.mul(3.2))));
+        // the crystals (the pillars' and the obelisks' crystal and octahedron bodies) are shaded as crystal: the picture behind
+        // them bent through them when the frame copy is worn, else the sky's colour along the bent ray
+        const seenAt = glass ? seen.sample(S.screenUV.add(crystalBend(ctx, facing))).rgb.div(max(u.fade, 0.05)) : null;
+        const shaded = col.toVar();
+        If(isCrys, () => {
+          shaded.assign(col.mul(0.25).add(crystalShade(ctx, {
+            pos: vW, normal: facing, view: vd, tint: vC, glow: vG, glint: bu.gl, seed: vSd, sh, detail,
+            seen: seenAt ? () => seenAt : undefined,
+          })));
+        });
+        col = shaded;
+        col = sh.fog(col, V, dist, vW.y);
+        return vec4(finish(col), 1);
+      })();
+      bodyMaterial.side = T.DoubleSide;
+      // with the frame copy the crystal is drawn after the opaque scene, so the copy holds what stands behind it
+      bodyMaterial.transparent = glass;
+      bodyMaterial.forceSinglePass = glass; // one draw (one pipeline), not a back-face pass and a front-face pass
+    }
+    return bodyMaterial;
+  };
   const bodyGeometry = (() => {
     const g = new T.BufferGeometry();
     const at = [];
@@ -1039,7 +1338,32 @@ export const beaconsLayer = (ctx) => {
     g.setIndex(index);
     return g;
   })();
-  const bodies = identity(new T.InstancedMesh(bodyGeometry, bodyMaterial, M * 2), M * 2);
+  // the body wears the glass variant (the frame copy bent through the crystals) or the plain one: both are kept, and the one not
+  // worn is compiled ahead (a parked body in a scene of its own, `count` 0, still visible: a hidden object is not compiled), so a
+  // flip of the budget's `wfx` swaps materials only and makes no pipeline at its draw
+  const variants = { glass: makeBody(true), plain: makeBody(false) };
+  let wears = ctx.atmo?.wfx !== false ? 'glass' : 'plain';
+  const bodies = identity(new T.InstancedMesh(bodyGeometry, variants[wears], M * 2), M * 2);
+  let parked = null;
+  /** Compile the variant not worn, once: its first draw at a flip then finds the pipeline made. */
+  function warmAbsent(camera) {
+    if (parked || !camera || typeof gpu?.compile !== 'function') return;
+    const mesh = new T.InstancedMesh(bodyGeometry, variants[wears === 'glass' ? 'plain' : 'glass'], 1);
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = bodies.renderOrder;
+    const scene = new T.Scene();
+    scene.name = 'vg-beacons-parked';
+    scene.add(mesh);
+    parked = { scene, mesh, done: Promise.resolve(gpu.compile(scene, camera)).catch(() => {}) };
+  }
+  function wear(fx) {
+    const name = fx ? 'glass' : 'plain';
+    if (wears === name) return;
+    bodies.material = variants[name];
+    if (!fx) for (const t of copies) t.dispose();
+    wears = name;
+  }
 
   // the beams: a quad stretched from one end to the other, turned toward the camera around its axis
   const beamMaterial = new T.MeshBasicNodeMaterial();
@@ -1052,11 +1376,26 @@ export const beaconsLayer = (ctx) => {
     const axis = e.xyz.sub(s.xyz);
     const along = s.xyz.add(axis.mul(t));
     const side = normalize(cross(axis, S.cameraPosition.sub(along)));
-    const width = mix(s.w, e.w, t);
-    beamMaterial.positionNode = along.add(side.mul(positionGeometry.x.mul(width)));
-    const across = float(1).sub(abs(S.uv().x.mul(2).sub(1)));
-    const fade = across.mul(across).mul(smoothstep(0, 0.08, S.uv().y))
+    // a beam is a bell across (the light of the old across-squared profile: a sum of a third of its width) at least 1.5 pixels
+    // wide at half its peak at its distance, dimmer by what that took, so a far thin beam is a soft line that does not crawl;
+    // its start rises over the first 8 % and its end falls off over the last 10 % of its length
+    const px = pixelSize(S, S.cameraViewMatrix.mul(vec4(along, 1)).z.negate());
+    const core = mix(s.w, e.w, t).div(3);
+    const line = streakLine(S, core, px, true);
+    // the haze the beam stands in lights the air about it: a soft cone that opens along the beam, as bright as the air is thick
+    const shd = shading(ctx);
+    const hz = S.clamp(shd.env.fogD.mul(70).add(0.25).add(bu.air.mul(AIR_K)).add(shd.env.mist.mul(0.7)), 0.2, 1.5);
+    const hh = max(float(HALO.base).add(t.mul(HALO.grow)).mul(hz), px.mul(1.5));
+    const quad = max(line.quad, hh.mul(4));
+    const shape = S.varying(vec3(core, quad, px), 'beamShape');
+    beamMaterial.positionNode = along.add(side.mul(positionGeometry.x.mul(quad)));
+    const across = S.uv().x.sub(0.5).mul(quad).div(hh);
+    const halo = exp(across.mul(across).mul(-2)).mul(HALO.share).mul(hz);
+    // dust drifting through the beam
+    const dust = sin(t.mul(55).add(u.time.mul(2.3)).add(s.x.mul(3))).mul(0.12).add(0.88);
+    const ends = smoothstep(0, 0.08, S.uv().y).mul(float(1).sub(smoothstep(0.9, 1, S.uv().y)))
       .mul(float(1).sub(S.uv().y.mul(0.6)));
+    const fade = lineLight(S, shape, S.uv().x, true).add(halo).mul(dust).mul(ends);
     beamMaterial.colorNode = vec4(finish(c.rgb.mul(loudness(c.w))).mul(fade).mul(0.5), 1);
     beamMaterial.transparent = true;
     beamMaterial.depthWrite = false;
@@ -1253,17 +1592,24 @@ export const beaconsLayer = (ctx) => {
   // the lights and streaks blend over the river (drawn at order 1, writing no depth): they come
   // after it, or the water paints over them
   for (const o of [beams, lamps, reflections, eruptions, sparks]) o.renderOrder = 2;
+  // the glass body is drawn after the river (its frame copy holds the water too) and before the lights
+  bodies.renderOrder = 1.5;
 
   // ------------------------------------------------------------------ the layer
   const mix6 = createMix();
   const surge = createSurge();
   const strobe = { since: STROBE_LIVE_S };
+  const mastAt = { x: 0, y: 0, z: 0, size: 1.6 };
   const seenPeak = { peak: 0 };
+  const airNow = { fogD: 0, air: 0, mist: 0 };
   const state = {
     seed: null, first: null, terrain: null, spawnAt: -1e9, erupts: 0, eruptsAt: 0, sparksAt: 0, sparkSeq: 0,
-    members: [], eruptions: 0, spinWas: 0, kinds: null, forced: null, world: 0,
+    members: [], air: 0, eruptions: 0, spinWas: 0, kinds: null, forced: null, world: 0, glint: 0,
   };
-  ctx.beacons = state; // 0.43.0 1.4 hook (read by layers/post.js for the blackout)
+  ctx.beacons = state; // 0.43.0 1.4 hook (the world warp's subjects read its members, scene-wire.js)
+
+  /** The kind the debug words keep: `force`'s, `beacon:<kind>`, or the kind a `crystalform:` / `chimney:` word needs. */
+  const askedKind = () => state.forced ?? ASKED?.beacon ?? (ASKED?.crystalform ? 'pillars' : ASKED?.chimney ? 'masts' : null);
 
   /** Place the clusters of the window the camera is in and send them to the passes. */
   function place(seed, z, world = state.world) {
@@ -1271,7 +1617,7 @@ export const beaconsLayer = (ctx) => {
     const cells = cellsAt(z);
     // the world's four kinds: a function of the seed and the world's index (0 at a seed's start
     // and in a still), so a seed's frame never depends on what the page built before it
-    state.kinds = kindsFor(state.forced ?? ASKED?.beacon ?? null, seed, world);
+    state.kinds = kindsFor(askedKind(), seed, world);
     state.world = world;
     state.seed = seed;
     state.first = cells[0];
@@ -1280,6 +1626,9 @@ export const beaconsLayer = (ctx) => {
     state.members = placeBeacons({
       seed, cells, terrain, kinds: state.kinds,
       near: { z: -BEACON.near, kind: state.kinds[0] },
+      open: skyOpen(ctx.world?.kind),
+      crystalform: ASKED?.crystalform ?? null,
+      chimney: ASKED?.chimney ?? null,
     });
     for (const [set, slots] of [[st.body, 2], [st.lamp, 4], [st.beam, 2]]) {
       const packed = packStatic(state.members, slots);
@@ -1322,10 +1671,12 @@ export const beaconsLayer = (ctx) => {
       strobe.since = STROBE_LIVE_S;
       seenPeak.peak = 0;
       Object.assign(state, { spawnAt: -1e9, eruptsAt: 0, sparksAt: 0, pendingSpawn: false });
+      state.sparkSeq = 0; // 0.46.0 1.1 hook
+      state.glint = 0;
       state.clear = true;
       state.seed = seed;
       state.world = 0;
-      state.kinds = kindsFor(state.forced ?? ASKED?.beacon ?? null, seed, 0);
+      state.kinds = kindsFor(askedKind(), seed, 0);
       // no window placed: `needsPlace` is true at the next update
       state.first = null;
       state.members = NONE;
@@ -1381,6 +1732,14 @@ export const beaconsLayer = (ctx) => {
       bu.sqn.value = groove.sn;
       bu.sus.value = clamp(rig.mid ?? 0.3);
       bu.bg.value = mixed.bg;
+      bu.bs.value = clamp(rig.bass ?? 0);
+      bu.cx.value = cam.x;
+      bu.cz.value = cam.z;
+      if (frame.budget) wear(frame.budget.wfx !== false);
+      warmAbsent(frame.camera ?? ctx.camera);
+      copying = state.members.some((m) => m.kind === 0 || m.kind === 3);
+      state.glint = glintStep(state.glint, dt, events, clamp(rig.light ?? 1));
+      bu.gl.value = state.glint;
       bu.am.value = calm ? 0.2 : 1;
       bu.drop.value = groove.section === 'drop' ? 1 : 0;
       bu.F.value = surge.step(dt, events, calm);
@@ -1424,7 +1783,10 @@ export const beaconsLayer = (ctx) => {
         }
       }
       if (burst > 0) {
-        const at = hero ?? {
+        // every other burst leaves the top of the nearest chimney ahead (up and out), when one stands in view
+        const top = (rig.light ?? 1) > 0 && state.sparkSeq % 2 === 0 ? chimneyTopOf(state.members, cam, mastAt) : null;
+        if (top) hi = 1;
+        const at = top ?? hero ?? {
           x: cam.x + (cam.lookX - cam.x) * 0.4, y: cam.y + 1, z: cam.z + (cam.lookZ - cam.z) * 0.4,
           size: 2,
         };
@@ -1444,11 +1806,25 @@ export const beaconsLayer = (ctx) => {
       if (dt > 0) passes.push(eruptStep, sparkStep);
       gpu.renderer.compute(passes);
     },
+    /** After every layer's update (the air's layer comes later in the order and sets its level in its own update): the beams'
+     * haze reads the air as this frame left it, never the last frame's, so a still of a seed is the same each time. */
+    late() { // 0.46.0 4.3 hook
+      state.air = airReading(ctx, airNow).air;
+      bu.air.value = state.air;
+    },
     dispose() {
-      for (const mesh of [bodies, beams]) {
-        mesh.geometry.dispose();
-        mesh.material.dispose();
-      }
+      beams.geometry.dispose();
+      beams.material.dispose();
+      // a compile of the parked body may still read its material: let the variants go after it
+      const free = () => {
+        bodies.geometry.dispose();
+        variants.glass.dispose();
+        variants.plain.dispose();
+        for (const t of copies) t.dispose();
+        copies = [];
+      };
+      if (gpu?.renderer && parked) afterCompiles(gpu.renderer, free);
+      else free();
       for (const sprite of [lamps, reflections, eruptions, sparks]) sprite.material.dispose();
     },
   };
