@@ -173,7 +173,8 @@ export function createPending({ store, fetch }) {
   function forget(key) {
     const hold = held.get(key);
     held.delete(key);
-    if (hold?.at && key.startsWith('point:')) {
+    // a point that is gone is not followed: its slot may be a new point's
+    if (hold?.at && !hold.gone && key.startsWith('point:')) {
       tracks.set(key, { at: hold.at, expires: Date.now() + TRACK_MS });
     }
   }
@@ -222,7 +223,7 @@ export function createPending({ store, fetch }) {
       // the point is gone from the list (another front end removed it): whoever follows it is told
       if (hold.at && !now && host?.computer?.eq && !hold.gone) {
         hold.gone = true;
-        notify('gone', { n: hold.at });
+        notify('gone', { n: hold.at, key });
         continue;
       }
       if (hold.at && now && now !== hold.at) {
@@ -490,7 +491,7 @@ export function createComputer({ store, storage, pending }) {
      * (1-based): an edit that ended moved a point in the table's frequency order, and a theme
      * holding a point's number follows it. `'picked'` carries `n`: the point in hand the core put
      * there (or took out of hand, `null`) after a remove. `'gone'` carries `n`: a point held at
-     * that place was removed. The host events themselves come through `model.on('host')`. Returns
+     * that place was removed (its `key` is the hold's). The host events themselves come through `model.on('host')`. Returns
      * the way to stop. */
     on(fn) {
       listeners.add(fn);
@@ -670,7 +671,13 @@ export function createComputer({ store, storage, pending }) {
       const listed = (eq.points?.length ? eq.points : [FLAT_POINT]).map((point, i) => ({
         type: point.type, f: point.f, g: point.g, q: point.q, ...pending.get(`point:${pointId(point, i)}`)?.value,
       }));
-      const points = listed.map((point, i) => ({ n: i + 1, ...point }));
+      // `ref` names the point a row is drawn for, where the daemon gives it a slot: the slot, and
+      // the preset load it was read in
+      const loaded = Number.isInteger(eq.loads) ? `@${eq.loads}` : '';
+      const points = listed.map((point, i) => {
+        const slot = eq.points?.[i]?.slot;
+        return { n: i + 1, ...(slot === undefined ? {} : { ref: `${slot}${loaded}` }), ...point };
+      });
       const { on, preset, verified } = computer.eqOf(page);
       const max = maxPoints(eq);
       return {

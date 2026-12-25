@@ -25,6 +25,18 @@ pub fn volume(profile: &Profile) -> Option<&Control> {
         .filter(|control| is_volume(control))
 }
 
+/// Whether two profiles read and write the output volume alike: neither has one, or both have it
+/// on the same function, over the same raw range, worth the same values.
+pub fn same_volume(a: &Profile, b: &Profile) -> bool {
+    match (volume(a), volume(b)) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            (&a.id, a.range, &a.convert) == (&b.id, b.range, &b.convert) && a.unit == b.unit
+        }
+        _ => false,
+    }
+}
+
 /// The key of the recall action.
 pub const RECALL_KEY: &str = "recall";
 

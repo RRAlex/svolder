@@ -63,3 +63,45 @@ async fn an_ordered_glide_then_a_step_that_waited_never_write_over_the_knob() {
     assert!(matches!(step, Ok(Outcome::Done(_))), "{step:?}");
     assert_eq!(volume_steps(&stand), [111, 95, 96]);
 }
+
+/// A press of `by` steps that came to `raw`, asked behind a write the actor has not answered; the
+/// device is as `meanwhile` leaves it when that write is.
+async fn waiting_press(raw: i64, by: i64, meanwhile: impl FnOnce(&Stand)) -> (Glided, Stand) {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 60)]);
+    stand
+        .times_out
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    stand.gate.forget_permits(1000);
+    let stuck = writer.submit(Origin::Socket, set("volume", "60"), Mode::Ordered);
+    let pressed = writer.press(Origin::Web, "volume".into(), raw, by, Mode::Latest);
+    writer.view().await;
+    meanwhile(&stand);
+    stand.gate.add_permits(1000);
+    let _ = stuck.await;
+    (pressed.await.expect("an answer"), stand)
+}
+
+/// A press that waited while the knob was turned goes no further than itself from there.
+#[tokio::test(start_paused = true)]
+async fn a_press_that_waited_goes_from_where_the_knob_was_turned() {
+    for (raw, by, landed) in [(62, 2, 32), (59, -1, 29), (10, -50, 10)] {
+        let (_, stand) = waiting_press(raw, by, |stand| turn(stand, 30)).await;
+        assert_eq!(volume_steps(&stand), [60, landed], "{raw}");
+    }
+}
+
+/// A press whose link was lost while it waited has no level left to go from: a lowering goes as the
+/// step it is, for the actor to refuse or to take from what the device says, and a raise as none.
+#[tokio::test(start_paused = true)]
+async fn a_press_that_waited_over_a_lost_link_writes_no_level_worked_out_before_it() {
+    for (raw, by) in [(62, 2), (58, -2)] {
+        let (_, stand) = waiting_press(raw, by, relink).await;
+        assert_eq!(log(&stand), ["set volume 60", "set volume down"], "{raw}");
+    }
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 60)]);
+    relink(&stand);
+    let pressed = writer.press(Origin::Web, "volume".into(), 61, 1, Mode::Latest);
+    let pressed = pressed.await.expect("an answer");
+    assert!(matches!(pressed, Glided::Refused(_)), "{pressed:?}");
+    assert!(log(&stand).is_empty(), "{:?}", log(&stand));
+}

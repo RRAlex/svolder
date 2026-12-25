@@ -1045,6 +1045,29 @@ async fn a_chain_from_before_the_stage_is_rebuilt_once_and_the_view_says_so() {
 }
 
 #[tokio::test]
+async fn a_stage_taken_out_at_a_later_try_is_not_said_to_be_in_the_chain_yet() {
+    let (mut control, chain, params) = both_on().await;
+    // The output changes while the chain takes neither a line nor an apply.
+    params.takes(false);
+    chain.refuse(Some(EqFailure {
+        what: "no default output".into(),
+        next: "Try again".into(),
+    }));
+    params.set_output(Some(sink("b")));
+    looks(&mut control, 1).await;
+    let xf = control.view().crossfeed.unwrap();
+    let note = xf.note.unwrap_or_default();
+    assert!(!xf.on && note.contains("trying again"), "{note}");
+    params.takes(true);
+    chain.refuse(None);
+    looks(&mut control, 3).await;
+    assert!(control.owed.is_none(), "the stage is out");
+    let note = control.view().crossfeed.unwrap().note.unwrap_or_default();
+    assert!(note.contains("the output changed"), "{note}");
+    assert!(!note.contains("trying again"), "{note}");
+}
+
+#[tokio::test]
 async fn crossfeed_is_refused_in_words_where_the_chain_cannot_take_it() {
     // A chain from an older svolder.
     let dir = Dir::new();

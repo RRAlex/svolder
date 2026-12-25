@@ -6,20 +6,23 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value as Json, json};
 use svolder_ipc::config::{WebConfig, WebGuest};
-use svolder_ipc::{Config, DeviceInfo, Request, Response};
+use svolder_ipc::{Config, DeviceInfo, HostView, Request, Response};
 use svolder_profiles::tone::preset::Preset;
 use svolder_profiles::{Profile, roles};
 use svolder_proto::{Message, Value};
+use tower::ServiceExt;
 
 use super::page::PageModel;
 use super::*;
 use crate::device::Feed;
-use crate::fleet::{Fleet, Unavailable};
+use crate::fleet::{Fleet, HostWatch, Unavailable};
 use crate::recall::Recalled;
 use crate::test_support::profile_named;
 use crate::web::Viewer;
 use crate::web::api::{Loaded, embed};
-use crate::web::test_support::{Code, call, fake_daemon, fake_daemon_playing, get, open, web};
+use crate::web::test_support::{
+    Code, call, events_until, fake_daemon, fake_daemon_playing, get, open, web,
+};
 use crate::web::test_support::{web_over, web_with};
 use crate::web::view::test_support::{OPEN, info, read, shot, tone_on};
 use crate::web::view::{self, Access, screen};
@@ -81,10 +84,12 @@ async fn page_of(
     .await
 }
 
-/// A fleet that lists `devices` and reads `config`, and reaches no device.
+/// A fleet that lists `devices`, reads `config` and serves the computer as `host` holds it, and
+/// reaches no device.
 pub(super) struct Listed {
     pub(super) devices: Vec<DeviceInfo>,
     pub(super) config: Config,
+    pub(super) host: tokio::sync::watch::Sender<HostView>,
 }
 
 #[async_trait]
@@ -125,6 +130,14 @@ impl Fleet for Listed {
 
     fn config(&self) -> Result<Arc<Config>, String> {
         Ok(Arc::new(self.config.clone()))
+    }
+
+    fn host_view(&self) -> HostView {
+        self.host.borrow().clone()
+    }
+
+    fn host_watch(&self, _route: bool) -> Option<HostWatch> {
+        Some(HostWatch::following(self.host.subscribe()))
     }
 }
 
@@ -192,6 +205,133 @@ async fn a_guests_model_is_read_only_and_names_no_unit() {
         ..shot(&lost, &p, &readings)
     };
     assert_eq!(json_of(&device_model(&screen(&s)).card)["try_now"], true);
+}
+
+/// The computer with a failed EQ chain whose every sentence names a file of the user's.
+fn failed_computer(volume: u16) -> HostView {
+    use svolder_host::eq::{CrossfeedView, EqView, LoudnessView, SpeakersView, TubeView};
+    let said = || Some(format!("{PLANTED}: Permission denied"));
+    HostView {
+        available: true,
+        volume: Some(svolder_ipc::host::HostVolume {
+            pct: volume,
+            muted: false,
+            sink: "Speakers".into(),
+        }),
+        eq: Some(EqView {
+            note: said(),
+            unavailable: said().map(|why| format!("computer controls unavailable: {why}")),
+            tube: TubeView {
+                note: said(),
+                ..TubeView::default()
+            },
+            crossfeed: Some(CrossfeedView {
+                note: said(),
+                unavailable: said(),
+                ..CrossfeedView::default()
+            }),
+            speakers: Some(SpeakersView {
+                note: said(),
+                unavailable: said(),
+                ..SpeakersView::default()
+            }),
+            loudness: Some(LoudnessView {
+                note: said(),
+                unavailable: said(),
+                ..LoudnessView::default()
+            }),
+            ..EqView::default()
+        }),
+        ..HostView::default()
+    }
+}
+
+/// The file [`failed_computer`] names.
+const PLANTED: &str = "/home/somebody/.config/svolder/host-eq.conf";
+
+/// Why the computer's EQ or a stage of it failed can name a file of the user's: a guest is told
+/// that the controls cannot be used and not why, and that there is a note and not what it says, on
+/// the page, over the API and on the stream; a signed-in viewer reads every sentence.
+#[tokio::test]
+async fn a_guest_is_shown_no_path_of_the_computers() {
+    let guests = WebConfig {
+        enabled: true,
+        guest: WebGuest::Read,
+        ..WebConfig::default()
+    };
+    for (config, guest) in [(open(), false), (guests, true)] {
+        let (host, _) = tokio::sync::watch::channel(failed_computer(20));
+        let turn = host.clone();
+        let fleet = Listed {
+            devices: Vec::new(),
+            config: Config::default(),
+            host,
+        };
+        let web = web_with(
+            config,
+            Arc::new(fleet),
+            guest.then_some("a-test-token-0123456789abcdefghijklmn"),
+        );
+        let api = call(&web, get("/api/v1/host")).await.body;
+        let page = call(&web, get("/")).await.body;
+        let body = crate::web::router::router(web.clone())
+            .oneshot(get("/api/v1/events?needs=host"))
+            .await
+            .unwrap()
+            .into_body();
+        let seen = events_until(body, |seen| {
+            if seen.iter().any(|(name, _)| name == "model") {
+                turn.send_if_modified(|view| {
+                    let louder = failed_computer(21);
+                    let moved = *view != louder;
+                    *view = louder;
+                    moved
+                });
+            }
+            seen.iter().any(|(name, _)| name == "host")
+        })
+        .await;
+        let sent = |name: &str| {
+            seen.iter()
+                .find(|(n, _)| n == name)
+                .unwrap_or_else(|| panic!("no {name}: {seen:?}"))
+                .1
+                .clone()
+        };
+        for (what, text) in [
+            ("the page", page),
+            ("the API", api.clone()),
+            ("the model event", sent("model")),
+            ("the host event", sent("host")),
+        ] {
+            assert_eq!(
+                text.contains(PLANTED),
+                !guest,
+                "{what}, guest {guest}: {text}"
+            );
+        }
+        let computer = serde_json::from_str::<Json>(&api).unwrap()["computer"].clone();
+        assert_eq!(computer["volume"]["pct"], 20, "{computer}");
+        if guest {
+            let eq = &computer["eq"];
+            for stage in ["crossfeed", "speakers", "loudness"] {
+                assert!(eq[stage]["unavailable"].is_string(), "{stage}");
+            }
+            for (note, whose) in [
+                (&eq["note"], "the computer EQ has"),
+                (&eq["crossfeed"]["note"], "crossfeed has"),
+                (&eq["speakers"]["note"], "the virtual speakers have"),
+                (&eq["loudness"]["note"], "loudness has"),
+                (&eq["tube"]["note"], "the tube has"),
+            ] {
+                assert_eq!(*note, format!("{whose} a note; sign in to read it"));
+            }
+            assert_eq!(
+                computer["unavailable"],
+                "computer controls unavailable: sign in to see why"
+            );
+        }
+    }
 }
 
 /// A device echoes a passphrase change with a status on function 250 that carries the new code
@@ -449,6 +589,7 @@ async fn the_fleet_lists_every_device_with_its_link_and_the_hops() {
     let fleet = Listed {
         devices: vec![dac, amp],
         config,
+        host: Default::default(),
     };
     let web = web(open(), Arc::new(fleet));
     let reply = call(&web, get("/api/v1/fleet")).await;

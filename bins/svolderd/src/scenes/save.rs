@@ -13,7 +13,7 @@ use svolder_profiles::scene::{self, DevicePart};
 use svolder_profiles::tone::preset::Preset;
 
 use super::view::raw_of;
-use super::words;
+use super::{Turn, words};
 use crate::device::DeviceHandle;
 use crate::handler::{ConfigEdit, ConfigWriteError, Daemon};
 
@@ -22,11 +22,14 @@ pub(super) fn refuse(words: impl Into<String>, reason: Reason) -> Response {
     Response::error(CODE_USAGE, words).with_reason(reason)
 }
 
-/// Save the settings as they are now under `name`; with `force`, over the scene of that name.
+/// Save the settings under `name` as the recalls asked before it leave them; with `force`, over the
+/// scene of that name. `turn`, its place in the line ([`Scenes::take_turn`](super::Scenes::take_turn)),
+/// is held until every part of them is read or in line to be, so no later recall is in them.
 ///
-/// Refused `busy`, in words, while a connected device's settings are unread or its writer runs or
-/// holds a recall or a setting. A device that is not connected is not in the scene.
-pub(crate) async fn save(daemon: &Daemon, name: String, force: bool) -> Response {
+/// Refused `busy`, in words, when an earlier recall does not end or a later one comes before it
+/// does, and while a connected device's settings are unread or its writer runs or holds a recall or
+/// a setting. A device that is not connected is not in the scene.
+pub(crate) async fn save(daemon: &Daemon, name: String, force: bool, turn: Turn) -> Response {
     let held = match daemon.config_for_write("scenes").await {
         Ok(held) => held,
         Err(why) => return why.answer(),
@@ -39,13 +42,27 @@ pub(crate) async fn save(daemon: &Daemon, name: String, force: bool) -> Response
         })
         .answer();
     }
+    let turn = match daemon.scenes().after_recalls(turn).await {
+        Ok(turn) => turn,
+        Err(why) => return refuse(why, Reason::Busy),
+    };
     let devices = match capture_devices(daemon, &held).await {
         Ok(parts) => parts,
         Err(refused) => return *refused,
     };
-    let computer = match daemon.host().scene_eq() {
-        Some(_) => daemon.host().scene_part().await.ok(),
-        None => None,
+    // The computer's part takes its place in the controller's line before the next recall can take
+    // one, and the wait for it keeps no recall waiting.
+    let mut computer = std::pin::pin!(async {
+        match daemon.host().scene_eq() {
+            Some(_) => daemon.host().scene_part().await.ok(),
+            None => None,
+        }
+    });
+    let first = futures::poll!(computer.as_mut());
+    drop(turn);
+    let computer = match first {
+        std::task::Poll::Ready(part) => part,
+        std::task::Poll::Pending => computer.await,
     };
     if computer.is_none() && devices.is_empty() {
         return refuse(words::NOTHING_TO_SAVE, Reason::NothingToSave);

@@ -370,6 +370,26 @@ await ok('one_module_to_a_slot_and_on_a_narrow_screen_one_at_a_time', () => {
   assert.ok(wide.alpha('host') > 0.9 && wide.alpha('dac') > 0.9, 'two slots show together');
 });
 
+await ok('a_second_moment_never_blinks_a_module_that_is_on', () => {
+  const has = ['host', 'dac'];
+  const event = (section) => ({ events: [{ type: 'section', section }], has });
+  const m = new Moments();
+  m.step(0.1, { has });
+  m.step(6, { has });
+  m.step(0.1, event('build'));
+  assert.equal(m.alpha('host'), 0, 'a module that is out comes in from nothing');
+  m.step(0.1, { has });
+  const half = m.alpha('host');
+  assert.ok(half > 0 && half < 1);
+  m.step(0, event('break'));
+  assert.ok(Math.abs(m.alpha('host') - half) < 1e-9, 'coming in, it goes on from where it is');
+  m.step(1, { has });
+  m.step(0.1, event('drop'));
+  assert.equal(m.alpha('host'), 1, 'whole, it stays whole');
+  m.step(3.5, { has });
+  assert.ok(m.alpha('host') > 0.5, 'and its time starts again');
+});
+
 await ok('the_path_changing_the_sound_and_a_new_rate_are_moments', () => {
   const m = new Moments();
   m.step(0.1, { has: ['host'], changed: false, rate: '96' });

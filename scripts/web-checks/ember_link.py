@@ -12,6 +12,7 @@ phone.
   every_state_shows_its_word                        connected, not connected, connecting: each state's word
   the_dot_follows_the_device_shown                  two devices: after a switch the dot is beside the new name
   a_dot_stays_with_a_long_name                      a long device name keeps its dot on the name's own row
+  the_switcher_follows_the_fleet          a device added, renamed and removed: the header's links follow
   the_muted_volume_reads_minus_infinity             muted the knob reads `−∞ dB`, unmuted the device's step again
 Usage: python3 ember_link.py chromium|firefox"""
 import sys
@@ -135,6 +136,23 @@ try:
     b.goto(f'{d.url}?theme=ember&effects=off', settle=1.0)
     b.page(BOOT)
     time.sleep(0.5)
+    # the header's device links follow the fleet, as the stream sends it
+    names = "[...document.querySelectorAll('.devs a.dev b')].map((e) => e.textContent)"
+    keep = b.page("(() => { window.__fleet = structuredClone(__core.model.page().fleet); return 1; })()")
+    send = lambda change: b.page("(() => { const f = structuredClone(window.__fleet); %s;"
+                                 " __core.model.emit('fleet', f); return 1; })()" % change)
+    before = b.page(names)
+    send("f.devices.push({ ...f.devices[1], url: 'Third', name: 'Third' })")
+    added = b.page(names)
+    send("f.devices[1] = { ...f.devices[1], url: 'Renamed', name: 'Renamed' }")
+    renamed = b.page(names)
+    send("f.devices.length = 1")
+    alone = b.page("[document.querySelectorAll('.devs a.dev').length, document.querySelectorAll('.devs .dev.one').length]")
+    send("null")
+    check('the_switcher_follows_the_fleet: a device added, renamed and removed shows in the header without a reload',
+          keep and added == before + ['Third'] and renamed == [before[0], 'Renamed'] and alone == [0, 1]
+          and b.page(names) == before and b.page("!!document.getElementById('part-link')"),
+          [before, added, renamed, alone])
     # every state's word, and the dot's colour against the connected one
     colours = {}
     for state, word in STATES:
@@ -173,6 +191,16 @@ try:
     d.post('Gungnir 2', 'controls/mute', {'value': False})
     back = poll(lambda: b.page(big) == step, 6.0)
     check('  unmuted, it reads the device\'s step again', bool(back), [step, b.page(big)])
+    # the shown device removed, one left: the list comes first, the other's model after, as the
+    # stream does (closed here, so no real list takes the fake one's place)
+    b.page("(() => { __core.stream.close(); const p = structuredClone(__core.model.raw());"
+           " const other = p.fleet.devices.find((d) => d.url === 'Amp');"
+           " __core.model.emit('fleet', { ...p.fleet, devices: [other] });"
+           " p.shown = 'Amp'; p.fleet.devices = [other]; p.device = { ...p.device, name: other.name };"
+           " __core.model.replace(p); return 1; })()")
+    swapped = poll(lambda: (lambda g: g if g and g['name'] == 'Amp' and g['sameRow'] else None)(b.page(PLACE)), 5.0)
+    check('the_switcher_follows_the_fleet: the shown device removed, the link dot is in the row of the one left',
+          bool(swapped), [b.page(PLACE), b.page("document.querySelector('.devs').innerHTML")])
     errs = b.errors if browser == 'chromium' else b.collect_errors()
     check('  no page error with two devices', [e for e in errs if 'favicon' not in e] == [], errs[:3])
 finally:

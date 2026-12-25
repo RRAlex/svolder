@@ -102,8 +102,8 @@ use devices::{
 #[cfg(test)]
 use events::execute;
 use events::{
-    dispatch, fetched, found, heard, match_host_feed, next_status, refresh_note, send, send_held,
-    take_fetched, wait_over, waiting,
+    dispatch, fetched, found, heard, match_host_feed, next_status, reads_another, refresh_note,
+    send, send_held, take_fetched, wait_over, waiting,
 };
 pub(in crate::tui) use host::HostLink;
 #[cfg(test)]
@@ -147,6 +147,8 @@ const DAEMON_SLOW_POLL: Duration = Duration::from_secs(2);
 const RECONNECTED: &str = "reconnected to the daemon";
 /// What is said once there is no device left to read from at all.
 const LINK_LOST: &str = "link lost; press q and reopen";
+/// What a step that would go from a reading kept from before the link is answered with.
+const NOT_REPORTED: &str = "the device has not reported this since it reconnected";
 /// What a refresh the backend would not answer is reported as.
 const NO_SNAPSHOT: &str = "could not read the device again";
 /// What a terminal with no more input to give is reported as.
@@ -441,6 +443,7 @@ where
     match_host_feed(&mut watching).await;
     watching.host.follow(&mut watching.app);
     watching.host.wake(&watching.app);
+    watching.app.settle_screen();
     let connect_now = connect_shown(&watching.app);
     if connect_now && !turns.connect_was_shown {
         connect::read(seams.opener, &mut watching, &look.token_site);
@@ -783,7 +786,9 @@ where
                 Err(end) => return Err(end),
             };
         }
-        answered = recv_reconnect(&mut watching.reconnect), if watching.reconnect.is_some() => {
+        answered = recv_reconnect(&mut watching.reconnect, watching.app.modal_open()),
+            if watching.reconnect.is_some() =>
+        {
             watching = match boxed(on_daemon_back(answered, seams, watching, look, turns)).await {
                 Ok(next) => next,
                 Err(end) => return Err(end),
@@ -1070,6 +1075,13 @@ where
             if let Some(backend) = watching.backend.as_mut() {
                 let now = Instant::now();
                 watching.feed_open = heard(update, backend, &mut watching.app, now).await;
+            }
+            // Before anything is sent, since the screen's steps are on the other device's scale:
+            // a box that is open closes with it.
+            if reads_another(&watching) {
+                // The session's own line about it is on this very terminal, over the frame.
+                repaint(seams.terminal);
+                return switch_or_end(seams, watching, look, &mut turns.hits).await;
             }
             // The view's sets changed under the open set list: it reads the catalogue again.
             if let Some(call) = watching.app.owed_sets_call() {

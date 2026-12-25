@@ -3,7 +3,7 @@
 
 import {equal, fixture, ok, run, test} from './harness.js';
 import {
-    Backoff, BACKOFF_SECONDS, clickFailure, clickArgv, cliArgv, ControlQueue, dbArg, eqSwitchArgs, eqSwitchSettled, muteArgs,
+    Backoff, BACKOFF_SECONDS, clickFailure, clickArgv, cliArgv, ControlQueue, dbArg, eqSwitchArgs, eqSwitchSettled, muteArgs, MuteWish,
     PANEL_ARGS, ScrollAccumulator, scrollArgs, stepArgs, streamFailure, volumeSetArgs,
 } from '../svolder-indicator@rralex.github.io/process.js';
 
@@ -39,6 +39,30 @@ test('mute and the computer EQ switch toggle from the state shown', () => {
     equal(muteArgs(actions, true), ['set', 'mute', 'off']);
     equal(eqSwitchArgs(actions, true), ['host', 'eq', 'off']);
     equal(eqSwitchArgs(actions, false), ['host', 'eq', 'on']);
+});
+
+test('a quick second click undoes the first while the stream shows the old state', () => {
+    const wish = new MuteWish();
+    equal(wish.click(false), true);
+    wish.seen(false);
+    equal(wish.click(false), false);
+    equal(wish.click(false), true);
+});
+
+test('a state the stream has shown since the click is what the next click starts from', () => {
+    const wish = new MuteWish();
+    equal(wish.click(false), true);
+    wish.seen(true);
+    // unmuted elsewhere
+    wish.seen(false);
+    equal(wish.click(false), true);
+    wish.seen(true);
+    equal(wish.click(true), false);
+    wish.seen(false);
+    wish.seen(true);
+    equal(wish.click(true), false);
+    wish.forget();
+    equal(wish.click(false), true);
 });
 
 test('the computer EQ switch runs the arguments the line gives, else the EQ on or off', () => {

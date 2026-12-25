@@ -32,6 +32,7 @@ mod words;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use svolder_ipc::socket::protocol::ScenesView;
 use svolder_profiles::tone::preset::same_name;
@@ -44,6 +45,31 @@ pub(crate) use recall::recall;
 pub(crate) use save::save;
 pub(crate) use upkeep::{delete, rename};
 
+/// A place in the line of recalls and saves: a recall holds it until its writes are in the
+/// writers' lines, a save until the parts it reads are read or in line to be.
+pub(crate) type Turn = tokio::sync::OwnedMutexGuard<()>;
+
+/// How long a save waits for the recalls before it to be carried out.
+const RECALLS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The recalls that had their turn.
+#[derive(Default)]
+struct Recalls {
+    /// How many there were since the daemon started.
+    begun: u64,
+    /// How many of them are still being carried out.
+    running: usize,
+}
+
+/// A recall that is being carried out, until it is dropped.
+struct Running<'a>(&'a watch::Sender<Recalls>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|recalls| recalls.running -= 1);
+    }
+}
+
 /// The scenes service the daemon holds.
 pub(crate) struct Scenes {
     /// The view every reader follows.
@@ -53,8 +79,11 @@ pub(crate) struct Scenes {
     /// Held while the memory changes and its file is written, so two changes land in order.
     keep: tokio::sync::Mutex<()>,
     /// Held by a recall from its arrival until its writes are in the writers' lines, so recalls
-    /// reach the devices in the order they arrived, whatever each waits for before.
-    turn: tokio::sync::Mutex<()>,
+    /// reach the devices in the order they arrived, whatever each waits for before; and by a save
+    /// as it reads the settings, so it holds what was asked before it and nothing later.
+    turn: Arc<tokio::sync::Mutex<()>>,
+    /// The recalls that had their turn, which a save waits for.
+    recalls: watch::Sender<Recalls>,
     /// Woken when the config or the device set changed.
     poke: Arc<Notify>,
     /// Whether the task that follows the daemon runs.
@@ -73,7 +102,8 @@ impl Scenes {
             })
             .0,
             memory: Mutex::new(memory::Memory::default()),
-            turn: tokio::sync::Mutex::new(()),
+            turn: Arc::default(),
+            recalls: watch::Sender::default(),
             keep: tokio::sync::Mutex::new(()),
             poke: Arc::new(Notify::new()),
             following: AtomicBool::new(false),
@@ -103,9 +133,43 @@ impl Scenes {
         locked(&self.memory).recalled.clone()
     }
 
-    /// A recall's place in the line: granted in the order it is asked for.
-    pub(crate) async fn take_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.turn.lock().await
+    /// The place of a recall or a save in the line: granted in the order it is asked for.
+    pub(crate) async fn take_turn(&self) -> Turn {
+        Arc::clone(&self.turn).lock_owned().await
+    }
+
+    /// Note that a recall, whose turn it is, is being carried out until the returned value goes.
+    fn running(&self) -> Running<'_> {
+        self.recalls.send_modify(|recalls| {
+            recalls.begun += 1;
+            recalls.running += 1;
+        });
+        Running(&self.recalls)
+    }
+
+    /// The turn of a save, `turn`, once the recalls before it have been carried out, or why it is
+    /// not to be had. The line moves on while it waits: a recall never waits for a device that a
+    /// save waits for, and one that comes meanwhile is a refusal, since the settings are then no
+    /// longer those the save was asked for.
+    async fn after_recalls(&self, turn: Turn) -> Result<Turn, &'static str> {
+        let mut recalls = self.recalls.subscribe();
+        let begun = {
+            let now = recalls.borrow();
+            if now.running == 0 {
+                return Ok(turn);
+            }
+            now.begun
+        };
+        drop(turn);
+        let ended = recalls.wait_for(|now| now.running == 0 || now.begun != begun);
+        if tokio::time::timeout(RECALLS_WITHIN, ended).await.is_err() {
+            return Err(words::STILL_RECALLING);
+        }
+        let turn = self.take_turn().await;
+        match self.recalls.borrow().begun == begun {
+            true => Ok(turn),
+            false => Err(words::RECALLED_MEANWHILE),
+        }
     }
 
     /// Note `name` as the scene last recalled (`None` forgets it), in the process at once; the
@@ -262,4 +326,4 @@ async fn follow(daemon: std::sync::Weak<Daemon>, poke: Arc<Notify>) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

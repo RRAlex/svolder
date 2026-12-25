@@ -49,14 +49,17 @@ impl App {
     /// that write no value to the device.
     fn written_row(&self, intent: &Intent) -> Option<FunctionId> {
         match intent {
-            Intent::Set { key, .. } => self.profile.control_by_key(key).map(|control| control.id),
+            Intent::Set { key, .. } | Intent::SetFrom { key, .. } => {
+                self.profile.control_by_key(key).map(|control| control.id)
+            }
             Intent::Raw { id, .. } => id.parse().ok(),
             Intent::EqSet { band, param, .. } => {
                 let eq = self.profile.eq.as_ref()?;
                 eq.band_id(band.checked_sub(1)?, param.parse().ok()?)
             }
             Intent::EqMode(_) => self.profile.eq.as_ref().map(EqSpec::mode_id),
-            Intent::Recalled(_)
+            Intent::Unreported
+            | Intent::Recalled(_)
             | Intent::Identify(_)
             | Intent::Refresh
             | Intent::SwitchDevice(_)

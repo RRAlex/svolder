@@ -117,7 +117,7 @@ pub(super) fn named(app: &mut App, name: &str, pending: Pending) -> Vec<Intent> 
 /// focused, its fit worked out now rather than when the row is first drawn, and the import said
 /// in a toast. The preset is written, not loaded.
 pub(super) fn save(app: &mut App, name: &str, imported: Imported, skipped: usize) -> Vec<Intent> {
-    let Some(eq) = app.profile.eq.clone() else {
+    let Some(eq) = app.preset_spec() else {
         return Vec::new();
     };
     let said = crate::commands::device::saved_line(

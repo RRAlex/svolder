@@ -127,10 +127,12 @@ voidgarden-vj-sim: ## Void Garden's VJ: print a simulated evening's timeline
 ##@ Long checks (not part of check)
 #: Closes a pty on `svolder add` at a daemon walk's name step (a hangup, as a closed terminal
 #: window is) against a fake daemon in temp homes, and fails unless the client leaves as a
-#: cancelled walk (130 or SIGHUP's own death) and never by SIGABRT. Needs python3 only.
-tui-hangup-check: deps-build ## A closed terminal during a daemon walk: no abort
+#: cancelled walk (130 or SIGHUP's own death) and never by SIGABRT. Then closes the window of a
+#: shell that runs `svolder tui`, `svolder setup` and the demo, which must leave with 0 and nothing
+#: behind. Needs python3 and bash only.
+tui-hangup-check: deps-build ## A closed terminal: no abort, a clean end
 	@$(CARGO) build -p svolder -p svolderd
-	@python3 scripts/tui-hangup-check.py 3
+	@python3 scripts/tui-hangup-check.py 6
 
 #: Starts the real `svolder tui --demo` (fake device, its own daemon, no host audio, no network) in
 #: a pseudo-terminal under temporary homes and drives it through the vt100 screen parser: start-up
@@ -271,7 +273,7 @@ tmp-base-test: ## Self-test of the /tmp/svolder base helper
 CHECK_TESTS := $(if $(shell command -v dbus-daemon 2>/dev/null),check-tests-private,test check-no-bluez)
 
 #: Format check, lints, safety tripwire, docs check, licence check, SPDX header check, network check, systemd unit check, workflow
-#: check, web mutation snippets, theme CSS check, rate-check parser self-test, build-deps self-test, sim-app preflight self-test,
+#: check, web mutation snippets and the web gate's own self-tests, theme CSS check, rate-check parser self-test, build-deps self-test, sim-app preflight self-test,
 #: tests (once, on a private bus with no BlueZ when dbus-daemon is installed; otherwise on the
 #: system bus, then on a private one), the /tmp/svolder base helper and its leak check, and this
 #: help's own check, and the VU needle's golden file against the engine.
@@ -684,9 +686,10 @@ vu-golden-check: ## Fail if the VU golden file is not what the engine gives
 	@$(CARGO) run -q -p svolder-host --example vu_golden | cmp -s - $(VU_GOLDEN) || { echo "vu-golden-check: $(VU_GOLDEN) is out of date: make vu-golden"; exit 1; }
 	@echo "vu-golden-check: the golden file matches the engine"
 #: Runs the release-notes extraction on a temp repo, then the build image key's self-test.
-release-notes-test: ## Self-tests of the release notes and the build image key
+release-notes-test: ## Self-test release notes, image key, source tarball
 	@bash packaging/release-notes.sh --self-test >/dev/null || bash packaging/release-notes.sh --self-test
 	@bash packaging/build-image.sh --self-test >/dev/null || bash packaging/build-image.sh --self-test
+	@bash packaging/source-test.sh >/dev/null || bash packaging/source-test.sh
 
 ##@ Pictures and generated docs
 .PHONY: vendor-three
@@ -831,8 +834,8 @@ voidgarden-vj-record: deps-build ## Void Garden's VJ check: print the still stat
 	@SMOKE_WEB=$(WEB) python3 scripts/web-checks/voidgarden_vj.py firefox --record
 
 ##@ Check
-#: Needs python3 only.
-web-snippets: ## Fail on a moved mutant snippet or an unlisted node harness
+#: Needs python3, bash, git and flock; no browser.
+web-snippets: ## Fail on moved snippets, unlisted or red self-tests
 	@python3 scripts/web-checks/snippets.py
 	@python3 -I scripts/web-checks/node-list.py --self-test
 	@python3 -I scripts/web-checks/node-list.py
@@ -840,6 +843,10 @@ web-snippets: ## Fail on a moved mutant snippet or an unlisted node harness
 	@python3 -I scripts/web-checks/common.py --self-test
 	@python3 -I scripts/web-affected.py --self-test
 	@bash scripts/gate-fails.sh --self-test
+	@for t in gate_refusal gate_cache gate_wait; do \
+		out=$$(bash scripts/web-checks/$$t.sh 2>&1) || { echo "$$out" >&2; exit 1; }; \
+		echo "$$t: ok"; \
+	done
 
 ##@ Long checks (not part of check)
 #: The node harnesses and the browser checks, headless; a failure is re-run alone. Never takes a
@@ -890,7 +897,8 @@ web-touched: ## Which web checks a change touches
 web-checks-affected: deps-build ## The web checks that name what a change touched, both engines
 	@python3 -I scripts/web-affected.py $(if $(LIST),--list) $(if $(TIMING),--timing) $(if $(TO),$(or $(BASE),main) $(TO),$(BASE))
 
-#: The checks still red at the end of a web gate log, each with its FAIL lines; exit 1 when any is.
+#: The checks still red at the end of a web gate log, each with its FAIL lines; exit 1 when any is,
+#: 2 when the log has no closing line (the gate did not finish).
 #: LOG=<file>   the gate's log (the output of make web-checks)
 gate-fails: ## Every check still red in a web gate log
 	@test -n "$(LOG)" || { echo "gate-fails: set LOG=<file>" >&2; exit 1; }
@@ -900,8 +908,8 @@ gate-fails: ## Every check still red in a web gate log
 e2e: deps-build ## End to end over BlueZ
 	@bash scripts/e2e.sh
 
-#: The slow checks of scripts/gate/checks.conf (test, preamp-lab, tui-harness, host-e2e, web-checks),
-#: each skipped when a stamp says it passed on the same git tree hashes of the paths it depends on, the
+#: The slow checks of scripts/gate/checks.conf (test, preamp-lab, tube-release, tui-harness, host-e2e,
+#: gnome-extension, which needs gjs, and web-checks), each skipped when a stamp says it passed on the same git tree hashes of the paths it depends on, the
 #: same rustc and the same parameters; ends with a table of result and seconds. A dirty tree under a
 #: check's paths, a git failure, a tree that changed mid-run, a failure, or a make variable, T, CARGO
 #: or SVOLDER_* setting that changes what runs never reuse or stamp. Stamps live in target/gate-stamps.

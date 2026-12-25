@@ -153,11 +153,12 @@ fn reads(app: &App, id: FunctionId) -> Option<i64> {
 }
 
 /// The raw step `id` is on its way to, for a plan: the step a write asked for last while the
-/// device has not answered it, and otherwise what the list sees it read.
+/// device has not answered it, and otherwise what the list sees it read, but for a reading kept
+/// from before the link, which no plan is made from.
 fn planned(app: &App, id: FunctionId) -> Option<i64> {
     match app.readings.pending.get(&id) {
         Some(pending) => Some(i64::from(pending.step)),
-        None => reads(app, id),
+        None => reads(app, id).and_then(|_| app.current_raw(id)),
     }
 }
 

@@ -98,6 +98,51 @@ fn a_track_is_its_title_and_its_artists_joined() {
     assert!(read.genre.is_empty());
 }
 
+/// Texts of any length a real track has are kept whole, and ones made to be huge are cut, however
+/// they are spread over the fields and the lists, so that what a front end is sent stays small.
+#[test]
+fn a_players_texts_are_kept_whole_up_to_a_limit() {
+    let art = |bytes: usize| format!("file:///{}", "a".repeat(bytes - 8));
+    let long = "é".repeat(2000);
+    let kept = track_of(&metadata(vec![
+        ("xesam:title", Box::new(long.clone())),
+        ("xesam:album", Box::new(long.clone())),
+        ("xesam:artist", Box::new(vec!["An artist".to_string(); 100])),
+        ("xesam:genre", Box::new(vec!["Rock".to_string(); 100])),
+        ("mpris:artUrl", Box::new(art(ART_URL_MAX))),
+    ]));
+    assert_eq!((&kept.title, &kept.album), (&long, &long));
+    assert_eq!(kept.artist, vec!["An artist"; 100].join(", "));
+    assert_eq!(kept.genre.len(), 100);
+    assert_eq!(kept.art_url, Some(art(ART_URL_MAX)));
+
+    let huge = "é".repeat(2_000_000);
+    let cut = track_of(&metadata(vec![
+        ("xesam:title", Box::new(huge.clone())),
+        ("xesam:album", Box::new(huge.clone())),
+        ("xesam:artist", Box::new(vec![huge.clone(); 3])),
+        ("xesam:genre", Box::new(vec!["Rock".to_string(); 1_000_000])),
+        ("mpris:trackid", Box::new(huge.clone())),
+        ("mpris:artUrl", Box::new(art(ART_URL_MAX + 1))),
+    ]));
+    assert_eq!(cut.title, "é".repeat(TEXT_MAX));
+    let long = |text: &str| text.chars().count() > TEXT_MAX;
+    assert!(
+        !long(&cut.album) && !long(&cut.artist),
+        "{}",
+        cut.artist.len()
+    );
+    assert!(!long(&cut.genre.concat()), "{} genres", cut.genre.len());
+    assert!(!long(cut.track_id.as_deref().unwrap()));
+    assert_eq!(cut.art_url, None);
+
+    let nothing = track_of(&metadata(vec![(
+        "xesam:genre",
+        Box::new(vec![String::new(); 1_000_000]),
+    )]));
+    assert!(nothing.genre.len() <= TEXT_MAX);
+}
+
 #[test]
 fn track_reads_album_art_length_and_id() {
     let track = metadata(vec![
@@ -220,6 +265,18 @@ fn without_one_named_the_runtime_directory_s_socket_is_used_when_it_is_there() {
 #[test]
 fn with_neither_there_is_no_session_bus() {
     assert_eq!(session_address(None, None), None);
+}
+
+/// A blank runtime directory names none: the socket is not looked for where the process runs.
+#[test]
+fn a_blank_runtime_directory_names_no_socket() {
+    for blank in ["", "  "] {
+        assert_eq!(bus_socket(Some(OsStr::new(blank))), None, "{blank:?}");
+    }
+    assert_eq!(
+        bus_socket(Some(OsStr::new("/run/user/1000"))),
+        Some(PathBuf::from("/run/user/1000/bus"))
+    );
 }
 
 #[test]

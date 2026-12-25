@@ -33,11 +33,13 @@ use svolder_profiles::tone::preset::{self, BothSides, same_name};
 use svolder_proto::Message;
 use tokio::time::Instant;
 
+use super::Turn;
 use super::save::{refuse, usable};
 use super::view::raw_of;
 use super::words::{self, custom_cased};
 use crate::device::DeviceHandle;
 use crate::handler::{ACTOR_DEADLINE, Daemon, actor_gone, actor_silent};
+use crate::host::{EqNow, Still};
 use crate::writer::{Origin, Outcome, Planned, Recalling};
 
 /// One part of a recall, planned.
@@ -62,28 +64,35 @@ struct Work {
     plan: DevicePlan,
 }
 
-/// Recall the scene `name`. Answers with the scene's name as the config spells it and how each
-/// part fared: the computer's first, then the devices in the scene's order.
+/// Recall the scene `name`, holding `turn`, its place in the line
+/// ([`Scenes::take_turn`](super::Scenes::take_turn)), until its writes are in the writers' lines.
+/// Answers with the scene's name as the config spells it and how each part fared: the computer's
+/// first, then the devices in the scene's order.
 ///
 /// A scene that would play one preset on a device and on the computer at once is answered with
 /// the question ([`Response::Ask`]) and changes nothing until it is asked again with `confirm`,
 /// which recalls the scene as it was saved.
+///
+/// With `still`, a scene that has a part for the computer is recalled only while it holds of the
+/// computer's EQ; when it does not, nothing is changed and the EQ is given as it was found. It is
+/// asked once more when the computer's part has its turn; one that does not hold by then is left as
+/// it is, in words.
 pub(crate) async fn recall(
     daemon: &Daemon,
     origin: Origin,
     name: String,
     confirm: bool,
-) -> Response {
+    turn: Turn,
+    still: Option<Still>,
+) -> Result<Response, Box<EqNow>> {
     if daemon.is_stopping() {
-        return refuse("the daemon is stopping", Reason::Stopping);
+        return Ok(refuse("the daemon is stopping", Reason::Stopping));
     }
-    // The recall's place in the line is taken on arrival, before the question's wait for a fit.
     let scenes = daemon.scenes();
-    let turn = scenes.take_turn().await;
     let config = daemon.config_snapshot();
     let Some(scene) = config.scene(&name).cloned() else {
         let words = format!("no scene named {:?}", name.trim());
-        return refuse(words, Reason::Missing);
+        return Ok(refuse(words, Reason::Missing));
     };
     let devices = daemon.devices();
     let mut slots = Vec::new();
@@ -99,18 +108,24 @@ pub(crate) async fn recall(
         && let Some((preset, held)) =
             both_sides(&config, scene.computer.as_ref(), &view, &devices, &slots).await
     {
-        return Response::Ask {
+        return Ok(Response::Ask {
             message: words::plays_twice(&scene.name, &preset, &held),
             name: preset,
             devices: held,
-        };
+        });
     }
+    if let (Some(_), Some(still)) = (&scene.computer, &still) {
+        daemon.host().holds_now(still)?;
+    }
+    let running = scenes.running();
     // The memory is set before anything is awaited and the asks are all made in the first poll of
     // the parts, while this recall still holds its turn, so they come in the order the recalls
     // arrived; only the file's write follows them.
     scenes.set_recalled(Some(scene.name.clone()));
     let mut parts = std::pin::pin!(futures::future::join_all(
-        slots.into_iter().map(|slot| run(daemon, origin, slot))
+        slots
+            .into_iter()
+            .map(|slot| run(daemon, origin, slot, still.as_ref()))
     ));
     let first = futures::poll!(parts.as_mut());
     drop(turn);
@@ -123,11 +138,12 @@ pub(crate) async fn recall(
         },
         scenes.flush()
     );
+    drop(running);
     scenes.changed(daemon);
-    Response::Scene {
+    Ok(Response::Scene {
         name: scene.name,
         outcome,
-    }
+    })
 }
 
 /// The slot for a device's part: its plan when the device is connected, else the part left as it
@@ -262,10 +278,10 @@ async fn keeps(
 }
 
 /// Carry one part out and say how it fared.
-async fn run(daemon: &Daemon, origin: Origin, slot: Slot) -> PartOutcome {
+async fn run(daemon: &Daemon, origin: Origin, slot: Slot, still: Option<&Still>) -> PartOutcome {
     match slot {
         Slot::Left(outcome) => outcome,
-        Slot::Computer(part) => computer(daemon, *part).await,
+        Slot::Computer(part) => computer(daemon, *part, still).await,
         Slot::Device(work) => device(origin, *work).await,
     }
 }
@@ -287,14 +303,14 @@ fn refused_status(changed: bool) -> PartStatus {
 /// The computer's part, as one change. A refusal before anything changed leaves the part as it
 /// is; one that came after the controller began to change things and could not put it all back is
 /// a part that failed. The notes quote the part's name as `Custom` where it is `custom`.
-async fn computer(daemon: &Daemon, part: ComputerPart) -> PartOutcome {
+async fn computer(daemon: &Daemon, part: ComputerPart, still: Option<&Still>) -> PartOutcome {
     let who = "computer".to_string();
     let named_custom = same_name(&part.name, preset::CUSTOM);
     let cased = |text: &str| match named_custom {
         true => custom_cased(text),
         false => text.to_string(),
     };
-    match daemon.host().scene_recall(part).await {
+    match daemon.host().scene_recall(part, still).await {
         Ok(recalled) => {
             let notes: Vec<String> = recalled.notes.iter().map(|n| cased(n)).collect();
             let status = match recalled.notes.iter().all(|note| is_information(note)) {

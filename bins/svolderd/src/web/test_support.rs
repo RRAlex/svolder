@@ -197,8 +197,84 @@ pub(crate) async fn fake_daemon_fleet(devices: &[(&str, &str, &str)]) -> FakeDae
     fleet_daemon(devices, "", crate::host::HostMode::Off, None).await
 }
 
+/// [`fake_daemon`] with the fake device's own transport, for a test that turns its knob, drops its
+/// link or has it answer late.
+pub(crate) async fn fake_daemon_and_device(
+    profile: &str,
+    name: &str,
+) -> (FakeDaemon, Arc<svolder_ble::FakeTransport>) {
+    let devices = [(profile, name, "0102030405060708")];
+    let registry = Arc::new(svolder_profiles::Registry::builtin().unwrap());
+    let transport = Arc::new(fake_device(&registry, &devices[0]));
+    let shared = Arc::clone(&transport) as Arc<dyn svolder_ble::Transport>;
+    let mode = crate::host::HostMode::Off;
+    let daemon = daemon_on(shared, registry, &devices, "", mode, None).await;
+    (daemon, transport)
+}
+
+/// Drop the link of `dac`'s device and wait until it is back, `turned` having changed the device
+/// meanwhile: its readings are then all kept from before the link, since it says nothing for 400 ms
+/// after it came up.
+pub(crate) async fn relinked(
+    dac: &FakeDaemon,
+    transport: &svolder_ble::FakeTransport,
+    turned: impl FnOnce(&mut svolder_fake::FakeDevice),
+) {
+    transport.speak_late(Duration::from_millis(400));
+    turned(&mut transport.device().lock().unwrap());
+    transport.sever();
+    let info = dac.fleet.resolve(None).expect("one device");
+    let mut feed = dac.fleet.watch(&info).expect("a device").feed;
+    for up in [false, true] {
+        let changed = feed.wait_for(|feed| feed.connected == up);
+        tokio::time::timeout(Duration::from_secs(60), changed)
+            .await
+            .expect("the link changes in time")
+            .expect("the actor runs");
+    }
+    assert!(!feed.borrow().kept.is_empty());
+}
+
+/// The fake device `(profile, name, unit id)` on the air, its code `1234`.
+fn fake_device(
+    registry: &svolder_profiles::Registry,
+    (profile, _, udid): &(&str, &str, &str),
+) -> svolder_ble::FakeTransport {
+    svolder_ble::FakeTransport::from_profile(
+        registry.get(profile).expect("a built-in"),
+        udid.parse().unwrap(),
+        3,
+        svolder_proto::Passphrase::from_text("1234").unwrap(),
+    )
+}
+
 /// The fake daemon over `devices`, with the lines of `extra` appended to its `config.toml`.
 async fn fleet_daemon(
+    devices: &[(&str, &str, &str)],
+    extra: &str,
+    mode: crate::host::HostMode,
+    autoeq: Option<svolder_autoeq::Client>,
+) -> FakeDaemon {
+    let registry = Arc::new(svolder_profiles::Registry::builtin().unwrap());
+    let transport: Arc<dyn svolder_ble::Transport> = match devices {
+        [only] => Arc::new(fake_device(&registry, only)),
+        [first, more @ ..] => {
+            let more: Vec<String> = more.iter().map(|(p, _, u)| format!("{p}@{u}")).collect();
+            let first = fake_device(&registry, first);
+            Arc::new(
+                svolder_ble::FakeFleet::from_more(&registry, first, &more.join(","), false)
+                    .expect("a fleet"),
+            )
+        }
+        [] => panic!("a fake daemon needs a device"),
+    };
+    daemon_on(transport, registry, devices, extra, mode, autoeq).await
+}
+
+/// [`fleet_daemon`] over a given transport, once every device is connected.
+async fn daemon_on(
+    transport: Arc<dyn svolder_ble::Transport>,
+    registry: Arc<svolder_profiles::Registry>,
     devices: &[(&str, &str, &str)],
     extra: &str,
     mode: crate::host::HostMode,
@@ -219,27 +295,6 @@ async fn fleet_daemon(
     }
     text.push_str(extra);
     std::fs::write(&config, text).unwrap();
-    let registry = Arc::new(svolder_profiles::Registry::builtin().unwrap());
-    let member = |(profile, _, udid): &(&str, &str, &str)| {
-        let built = registry.get(profile).expect("a built-in").clone();
-        svolder_ble::FakeTransport::from_profile(
-            &built,
-            udid.parse().unwrap(),
-            3,
-            svolder_proto::Passphrase::from_text("1234").unwrap(),
-        )
-    };
-    let transport: Arc<dyn svolder_ble::Transport> = match devices {
-        [only] => Arc::new(member(only)),
-        [first, more @ ..] => {
-            let more: Vec<String> = more.iter().map(|(p, _, u)| format!("{p}@{u}")).collect();
-            Arc::new(
-                svolder_ble::FakeFleet::from_more(&registry, member(first), &more.join(","), false)
-                    .expect("a fleet"),
-            )
-        }
-        [] => panic!("a fake daemon needs a device"),
-    };
     let mut daemon = crate::handler::Daemon::new(
         transport,
         registry,

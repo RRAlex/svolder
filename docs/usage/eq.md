@@ -277,11 +277,12 @@ where there is no device to mark them against, and `on` `null` wherever no daemo
 
 Recall a preset onto the device: the writes that bring the tone control to the preset's mode,
 loudness and every band, skipping whatever already matches, in an order that keeps a boost from
-sounding where it is not meant to: gains coming down first, then frequency and Q, then gains going
-up, with the mode last for an EQ preset and first otherwise, a Loudness preset's strength just
-before it. Names are matched without regard to case. Recalling an imported preset first prints its
-fit line, `svolder: fit 0.9 dB RMS · worst 2.4 dB at 8.0 kHz`, then writes the fitted bands as any
-preset's, with no clamp.
+sounding where it is not meant to: gains coming down first, then frequency and Q (each time the
+change that leaves the lowest peak, so a boost waits for a neighbour that has yet to move), then
+gains going up, with the mode last for an EQ preset and first otherwise, a Loudness preset's
+strength just before it. Names are matched without regard to case. Recalling an imported preset
+first prints its fit line, `svolder: fit 0.9 dB RMS · worst 2.4 dB at 8.0 kHz`, then writes the
+fitted bands as any preset's, with no clamp.
 
 A preset that is on the computer (`host eq apply`) is asked about first:
 `NAME is on the computer. Move it to the DAC? [y/N]`; a yes removes the computer EQ and loads the
@@ -548,9 +549,10 @@ and a cached copy exists, the copy is used and standard error says `using the in
 say `AutoEq is off for the fake device; set SVOLDER_AUTOEQ_URL to turn it on` instead.
 
 The daemon's transfers have a 10 s connect timeout, a 60 s limit for the index (8 MiB at most) and
-20 s for a file (64 KiB at most), follow at most 5 redirects, send `User-Agent: svolder/<version>`,
-honour the proxy environment, refuse a redirect from https to http, and verify TLS against the
-operating system's certificate store. Text from the index only ever becomes percent-encoded
+20 s for a file (64 KiB at most), follow at most 5 redirects (to the same scheme, host and port or
+to AutoEq's own repository, nowhere else), send `User-Agent: svolder/<version>`, honour the proxy
+environment, refuse a redirect from https to http, and verify TLS against the operating system's
+certificate store. Text from the index only ever becomes percent-encoded
 components of a URL, never a local path. `SVOLDER_AUTOEQ_URL` replaces the base address
 (`https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/`), for a mirror.
 
@@ -1009,12 +1011,15 @@ level at once, as before.
 A chain that dies (killed, crashed) is noticed at once: the daemon starts it again with crossfeed
 off and the note "the computer EQ chain stopped and was started again". The EQ turns off, with the
 note "computer EQ turned off: the chain stopped (...)", only when the restarted chain dies quickly
-(within 10 s) a second time; a restart that fails is tried again after 1, 2, 4 and 8 s. A PipeWire
-restart never turns it off, a chain that ran for crossfeed alone is removed rather than restarted,
-and a pass-through that dies is not restarted. A daemon that starts over a chain it did not start
-sends it the saved state when it plays other values. The view never says live while no chain runs.
-Turning the EQ off while crossfeed plays, or on while it is flat, changes nothing but the sound; no
-chain is rebuilt.
+(within 10 s) a second time; a restart that fails, at whatever step, is tried again after 1, 2, 4
+and 8 s, then every 8 s, with the EQ on and a note that says so, until a try takes, systemd brings
+the chain back itself or you turn the EQ off. In a container the apply of the daemon's start is
+tried again the same way when it fails (PipeWire is not up yet, or has no output). A PipeWire
+restart never turns it off. A chain that ran for crossfeed, the speakers or the tube alone is not
+restarted, whether it died or a rebuild took it down: they turn off with it. A pass-through that
+dies is not restarted. A daemon that starts over a chain it did not start sends it the saved state when it plays
+other values. The view never says live while no chain runs. Turning the EQ off while crossfeed
+plays, or on while it is flat, changes nothing but the sound; no chain is rebuilt.
 
 A crossfeed adds sound, so its loudest point is looked at: the preamp is the EQ's less the
 crossfeed's worst gain at any frequency and any usual rate (44.1 to 768 kHz), rounded up to 0.1 dB,
@@ -1040,7 +1045,7 @@ remember turning on:
 - the output's rate goes above 384 kHz (reason `output-changed`);
 - the filter chain restarts;
 - the daemon stops gracefully;
-- a TUI with no daemon quits;
+- a TUI with no daemon quits, or is ended by `kill` or by closing its terminal;
 - a reload that changes `[host]` halts the computer's side and stops its chain; crossfeed goes
   off with the same note as a stop (`svolder stopped`), though the daemon keeps running.
 

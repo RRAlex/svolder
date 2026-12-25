@@ -5,6 +5,7 @@
 //! and through a daemon on a socket where it does not.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use svolder_ipc::checks;
@@ -332,6 +333,37 @@ async fn waiting_for_the_old_daemon_gives_up_at_its_bound() {
     assert!(wait_for_the_old_daemon_to_exit(&none, Duration::from_millis(100)).await);
 }
 
+/// What a daemon would not take as its lock holds no restart up: a pipe, which would wait for its
+/// other end, and a link, wherever it leads, are no lock of the old daemon's.
+#[test]
+fn a_pipe_or_a_link_in_the_place_of_the_lock_file_holds_no_restart_up() {
+    let dir = short_dir("daemon-lock-pipe");
+    let pipe = dir.0.join("pipe.sock");
+    let name = std::ffi::CString::new(format!("{}.lock", pipe.display())).unwrap();
+    // SAFETY: `name` is a C string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let link = dir.0.join("link.sock");
+    let other = dir.0.join("other.sock");
+    let holder = hold_the_lock(&other, Duration::from_secs(4));
+    std::os::unix::fs::symlink(dir.0.join("other.sock.lock"), dir.0.join("link.sock.lock"))
+        .unwrap();
+    for socket in [pipe, link] {
+        let (said, answer) = std::sync::mpsc::channel();
+        let asked = socket.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let bound = Duration::from_millis(200);
+            let _ = said.send(runtime.block_on(the_old_daemon_exits_within(&asked, bound)));
+        });
+        let exited = answer.recv_timeout(Duration::from_secs(3));
+        assert_eq!(exited, Ok(true), "{}", socket.display());
+    }
+    holder.join().unwrap();
+}
+
 /// A stop of a spawned daemon whose lock stays held fails, with the failure naming the wait.
 #[tokio::test]
 async fn stop_spawned_fails_with_one_error_when_the_lock_stays_held() {
@@ -389,4 +421,48 @@ fn the_restart_wait_covers_the_daemons_whole_stop() {
     let unit = include_str!("../../../../../../systemd/svolderd.service");
     assert!(unit.contains("\nTimeoutStopSec=60\n"));
     assert!(LOCK_WAIT < Duration::from_secs(60));
+    // systemd ends the unit at its own limit, so a verb waiting on the job outlasts that.
+    assert!(crate::commands::daemon::JOB_BOUND > Duration::from_secs(60));
+}
+
+/// A stop job can take longer than a `systemctl` is otherwise given to answer: `stop` and
+/// `restart` wait for it, and report success when it succeeds.
+#[tokio::test]
+async fn stop_and_restart_wait_for_a_slow_job() {
+    let dir = short_dir("daemon-slow-job");
+    let socket = dir.0.join("svolder.sock");
+    let listening = installed_units(&socket.display().to_string());
+    let stopping = Tools::new(&listening);
+    stopping.slow("stop", 6);
+    let restarting = Tools::new(&listening);
+    restarting.slow("restart", 6);
+    let (ctl, other) = (restarting.ctl(), socket.clone());
+    let none = NoDaemon(dir.0.clone());
+
+    let restarted = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(restart_on(&ctl, &none, &other, false))
+    });
+    stop_on(&stopping.ctl(), &socket)
+        .await
+        .expect("the stop is waited for");
+    restarted
+        .join()
+        .expect("the restart ran")
+        .expect("the restart is waited for");
+}
+
+/// docs/usage/daemon.md gives the wait a restart without systemd makes.
+#[test]
+fn the_daemon_page_names_the_restarts_wait() {
+    let page = include_str!("../../../../../../docs/usage/daemon.md");
+    let said = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wait = format!(
+        "up to {} seconds, the daemon's whole stop",
+        LOCK_WAIT.as_secs()
+    );
+    assert!(said.contains(&wait), "daemon.md does not say {wait:?}");
 }

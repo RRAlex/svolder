@@ -204,3 +204,20 @@ fn host_loudness_takes_json_before_or_after_its_verb() {
         Cli::try_parse_from(["svolder", "host", "loudness", "reference", "now"]).expect("parses");
     assert!(cli.command.is_some());
 }
+
+/// `doctor --json` prints one array, and its help and docs/usage/cli.md say so.
+#[test]
+fn the_doctor_json_help_names_one_array() {
+    let help = <Cli as clap::CommandFactory>::command()
+        .find_subcommand("doctor")
+        .and_then(|doctor| {
+            doctor
+                .get_arguments()
+                .find(|arg| arg.get_id() == "json")
+                .and_then(|arg| arg.get_help().map(ToString::to_string))
+        })
+        .expect("doctor has --json");
+    assert_eq!(help, "Print the checks as one JSON array instead of text");
+    let page = include_str!("../../../../docs/usage/cli.md");
+    assert!(page.contains(&help), "cli.md gives the same words");
+}

@@ -113,9 +113,10 @@ impl Config {
     ///
     /// The name or device is written without the blanks round it, and an id another hop
     /// already carries, compared as [`Config::hop`] compares, is refused, so the file never
-    /// grows two hops a selector cannot tell apart.
+    /// grows two hops a selector cannot tell apart. A `note` or an `after` with a control character
+    /// in it is refused.
     pub fn add_hop(path: &Path, hop: &Hop) -> Result<(), ConfigError> {
-        let hop = &written(hop)?;
+        let hop = &written(hop, None)?;
         edit_file(path, |doc| {
             if let Some((_, clash)) = hop_named(doc, hop.id()) {
                 return Err(hop_taken(&clash));
@@ -138,7 +139,7 @@ impl Config {
     /// block to the id it has, or to another spelling of it, is no collision.
     #[cfg(test)]
     pub fn update_hop(path: &Path, id: &str, hop: &Hop) -> Result<(), ConfigError> {
-        let hop = &written(hop)?;
+        let hop = &written(hop, None)?;
         edit_file(path, |doc| {
             let at = hop_at(doc, id)?;
             if let Some((clash_at, clash)) = hop_named(doc, hop.id())
@@ -167,7 +168,7 @@ impl Config {
         edit_file(path, |doc| {
             let held = Config::parse(&doc.to_string())?;
             let old = held.hop(id).ok_or_else(|| missing("hop", id))?;
-            let hop = written(&change(old)?)?;
+            let hop = written(&change(old)?, Some(old))?;
             let at = hop_at(doc, id)?;
             if let Some((clash_at, clash)) = hop_named(doc, hop.id())
                 && clash_at != at
@@ -315,17 +316,34 @@ fn written_name(text: &str) -> Result<String, ConfigError> {
         .map_err(|why| ConfigError::Parse(name_refusal(why)))
 }
 
-/// `text` as a hop writer puts an optional line in the file: without the blanks round it, and
-/// `None` for blanks alone, which says nothing at all.
-fn written_line(text: &Option<String>) -> Option<String> {
-    text.as_deref()
+/// `text` as a hop writer puts the optional line `key` in the file: without the blanks round it,
+/// and `None` for blanks alone, which says nothing at all.
+///
+/// A control character is refused, as in a name: the line is printed on terminals. One in `held`,
+/// the line the file has now, is kept, so that a hop written by hand can still be edited.
+fn written_line(
+    key: &str,
+    text: &Option<String>,
+    held: Option<&str>,
+) -> Result<Option<String>, ConfigError> {
+    let Some(line) = text
+        .as_deref()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    if line.chars().any(char::is_control) && Some(line) != held {
+        return Err(ConfigError::Parse(format!(
+            "a hop's {key} cannot hold a control character, such as a newline or a tab"
+        )));
+    }
+    Ok(Some(line.to_string()))
 }
 
-/// `hop` as a writer puts it in the file, or the error saying why it cannot be written.
-fn written(hop: &Hop) -> Result<Hop, ConfigError> {
+/// `hop` as a writer puts it in the file over `held` (none for a new hop), or the error saying why
+/// it cannot be written.
+fn written(hop: &Hop, held: Option<&Hop>) -> Result<Hop, ConfigError> {
     let what = match &hop.what {
         HopWhat::Declared { kind, name } => HopWhat::Declared {
             kind: *kind,
@@ -337,8 +355,8 @@ fn written(hop: &Hop) -> Result<Hop, ConfigError> {
     };
     Ok(Hop {
         what,
-        note: written_line(&hop.note),
-        after: written_line(&hop.after),
+        note: written_line("note", &hop.note, held.and_then(|h| h.note.as_deref()))?,
+        after: written_line("after", &hop.after, held.and_then(|h| h.after.as_deref()))?,
     })
 }
 

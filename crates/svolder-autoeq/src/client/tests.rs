@@ -241,6 +241,123 @@ fn a_misbehaving_server_never_hangs_or_floods() {
     assert_eq!(files.len(), 1, "no temporary file is left");
 }
 
+/// A redirect is followed on the base's own host, however it is written, and nowhere else: the
+/// server cannot make the daemon ask another service of the machine or its network for something.
+#[test]
+fn a_redirect_is_followed_on_the_bases_own_host_only() {
+    let dir = dir();
+    let entry = parse_index(INDEX).remove(0);
+
+    let inside = Server::start(|_| Reply::Ok(PEQ.as_bytes().to_vec()));
+    let target = inside.url.clone();
+    let hostile = Server::start(move |_| Reply::Redirect(format!("{target}some/action")));
+    let client = Client::new(hostile.url.clone(), dir.cache(), short());
+    let error = client.download(&entry).unwrap_err();
+    let place = format!(
+        "another address ({})",
+        inside.url.trim_end_matches("/results/")
+    );
+    assert!(error.to_string().contains(&place), "{error}");
+    assert!(client.index(Refresh::Now).is_err());
+    assert_eq!(inside.hits(), 0, "the other server was asked");
+
+    let host = inside.url.trim_start_matches("http://").to_string();
+    let user = Server::start(move |_| Reply::Redirect(format!("http://127.0.0.1@{host}x")));
+    let client = Client::new(user.url.clone(), dir.cache(), short());
+    assert!(client.download(&entry).is_err());
+    let host = inside.url.trim_start_matches("http:").to_string();
+    let slashes = Server::start(move |_| Reply::Redirect(host.clone()));
+    let client = Client::new(slashes.url.clone(), dir.cache(), short());
+    assert!(client.download(&entry).is_err());
+    assert_eq!(inside.hits(), 0, "the other server was asked");
+
+    for to in ["/moved/file.txt", "/moved/a/../file.txt"] {
+        let moved = Server::start(move |path| match path.starts_with("/moved/") {
+            true => Reply::Ok(PEQ.as_bytes().to_vec()),
+            false => Reply::Redirect(to.to_string()),
+        });
+        let client = Client::new(moved.url.clone(), dir.cache(), short());
+        assert_eq!(client.download(&entry).unwrap(), PEQ, "{to}");
+    }
+    let beside = Server::start(|path| match path.ends_with("/other.txt") {
+        true => Reply::Ok(PEQ.as_bytes().to_vec()),
+        false => Reply::Redirect("other.txt".to_string()),
+    });
+    let client = Client::new(beside.url.clone(), dir.cache(), short());
+    assert_eq!(client.download(&entry).unwrap(), PEQ);
+}
+
+/// An address in the query of a path on the same host does not make the path a whole address.
+#[test]
+fn a_redirect_to_a_path_with_an_address_in_its_query_stays_on_the_host() {
+    let from = "https://mirror.example/a/b.txt";
+    for (location, to) in [
+        (
+            "/moved?from=https://example.org/x",
+            "https://mirror.example/moved?from=https://example.org/x",
+        ),
+        (
+            "c.txt?from=https://example.org/x",
+            "https://mirror.example/a/c.txt?from=https://example.org/x",
+        ),
+        (
+            "//other.example/x?from=https://example.org/x",
+            "https://other.example/x?from=https://example.org/x",
+        ),
+        ("HTTPS://other.example/x", "https://other.example/x"),
+    ] {
+        let next = redirected(from, location).expect("an address");
+        assert_eq!(next, to.parse::<Uri>().unwrap(), "{location}");
+    }
+
+    let dir = dir();
+    let entry = parse_index(INDEX).remove(0);
+    let moved = Server::start(|path| match path.starts_with("/moved") {
+        true => Reply::Ok(PEQ.as_bytes().to_vec()),
+        false => Reply::Redirect("/moved?from=https://example.org/x".to_string()),
+    });
+    let client = Client::new(moved.url.clone(), dir.cache(), short());
+    assert_eq!(client.download(&entry).unwrap(), PEQ);
+}
+
+/// A refused redirect is told with its scheme and port, which may be all that sets it apart from
+/// the base.
+#[test]
+fn a_refused_redirect_is_told_with_its_scheme_and_port() {
+    let dir = dir();
+    let entry = parse_index(INDEX).remove(0);
+    let server = Server::start(|_| Reply::Redirect("https://user:word@127.0.0.1/x".into()));
+    let client = Client::new(server.url.clone(), dir.cache(), short());
+    let error = client.download(&entry).unwrap_err().to_string();
+    let told = "redirected to another address (https://127.0.0.1:443)";
+    assert!(error.ends_with(told), "{error}");
+}
+
+/// The base's own host is told by scheme, name and port, whatever the case and with the scheme's
+/// own port said or not; AutoEq's own repository is one a mirror may send to.
+#[test]
+fn a_redirect_may_go_to_the_base_and_to_autoeqs_own_host() {
+    let dir = dir();
+    let mirror = Client::new("https://mirror.example/a/".into(), dir.cache(), short());
+    for yes in [
+        "https://mirror.example/b",
+        "https://MIRROR.example:443/b",
+        "https://raw.githubusercontent.com/x",
+    ] {
+        assert!(mirror.may_go_to(&yes.parse().unwrap()), "{yes}");
+    }
+    for no in [
+        "http://mirror.example/b",
+        "https://mirror.example:8443/b",
+        "https://mirror.example.net/b",
+        "https://192.168.1.1/",
+        "http://127.0.0.1/",
+        "/b",
+    ] {
+        assert!(!mirror.may_go_to(&no.parse().unwrap()), "{no}");
+    }
+}
+
 #[test]
 fn a_binary_body_is_not_text() {
     let server = Server::start(|_| Reply::Ok(vec![0xff, 0xfe, 0x00]));

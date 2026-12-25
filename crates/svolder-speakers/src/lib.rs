@@ -35,6 +35,6 @@ pub use convert::{Converted, MAX_SOURCE_BYTES, Recipe, convert, convert_wav_pair
 pub use error::ConvertError;
 #[cfg(feature = "net")]
 pub use fetch::{Cancel, Client, FetchError, Limits, OFF_WORDS};
-pub use import::{ImportError, OWN_LICENCE, Saved, import, import_pair};
+pub use import::{ImportError, OWN_LICENCE, Saved, import, import_pair, own_id};
 pub use sha::sha256_hex;
-pub use store::{Health, MAX_SETS, SetMeta, SetStatus, Store, StoreError, valid_id};
+pub use store::{Health, MAX_SETS, SILENT_DB, SetMeta, SetStatus, Store, StoreError, valid_id};

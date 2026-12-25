@@ -173,6 +173,53 @@ export function createStream({
     waiting = false;
   }
 
+  /** The fleet's list, from the stream or read while it is down: the devices that left are
+   * forgotten, and a page whose shown device left moves to another. */
+  function takeFleet(data) {
+    store.emit('fleet', data);
+    const before = union('follow');
+    listed = new Set((data.devices ?? []).map((entry) => entry.url));
+    for (const url of before) if (!union('follow').includes(url)) store.forget(url);
+    const shown = store.shown();
+    const dropped = Boolean(shown) && !listed.has(shown);
+    // The open stream carries the devices that left in its address, and lacks one that came
+    // back: it is opened again with the fleet's own, once; a dropped shown device opens it anew
+    // when the page moves off it.
+    if (!dropped) reopenIfChanged();
+    if (dropped) {
+      // a device renamed from a page that stays on show moves to its new address
+      const moved = renamed.get(shown);
+      renamed.clear();
+      const first = listed.has(moved) ? moved : data.devices?.[0]?.url;
+      lastDrop = first && first !== moved ? { from: shown, to: first } : null;
+      if (first) show?.(first);
+      else {
+        store.replace({
+          ...store.page(true), shown: null, device: null, card: NO_DEVICES, strip: null,
+        });
+      }
+    } else if (!shown && data.devices?.length > 0) {
+      // the page showed the no-device card and a device has come: it takes up the first one
+      show?.(data.devices[0].url);
+    } else {
+      moveRenamed();
+    }
+  }
+
+  /** The stream may have failed because the page's device is not known any more (renamed or
+   * removed while no stream was open): the daemon refuses its address for good, so the fleet is
+   * read and, when a device the page asks for is not in it, taken as the stream's would be. */
+  async function checkFleet() {
+    const asked = [store.shown(), ...union('follow')].filter(Boolean);
+    if (asked.length === 0) return;
+    const answer = await fetch('api/v1/fleet', { credentials: 'same-origin' });
+    if (answer.status !== 200) return;
+    const fleet = await answer.json();
+    if (closed || !Array.isArray(fleet?.devices)) return;
+    const known = new Set(fleet.devices.map((entry) => entry.url));
+    if (asked.some((url) => !known.has(url))) takeFleet(fleet);
+  }
+
   /** Open the stream on the device shown now. A page that was waiting (`keepWait`) waits on, for
    * the new stream's first reading; otherwise the wait ends. */
   function open(keepWait = false) {
@@ -231,6 +278,7 @@ export function createStream({
         // A rotated token leaves a guest-readable server: a page that was signed in is now a
         // guest's, and is loaded again as one.
         else if (!session.signed_in && !wasGuest) reload();
+        else await checkFleet();
       } catch {
         // The daemon is away: the stream is tried again in two seconds.
       }
@@ -253,36 +301,7 @@ export function createStream({
         heard(data);
       });
     }
-    on('fleet', (data) => {
-      store.emit('fleet', data);
-      const before = union('follow');
-      listed = new Set((data.devices ?? []).map((entry) => entry.url));
-      for (const url of before) if (!union('follow').includes(url)) store.forget(url);
-      const shown = store.shown();
-      const dropped = Boolean(shown) && !listed.has(shown);
-      // The open stream carries the devices that left in its address, and lacks one that came
-      // back: it is opened again with the fleet's own, once; a dropped shown device opens it anew
-      // when the page moves off it.
-      if (!dropped) reopenIfChanged();
-      if (dropped) {
-        // a device renamed from a page that stays on show moves to its new address
-        const moved = renamed.get(shown);
-        renamed.clear();
-        const first = listed.has(moved) ? moved : data.devices?.[0]?.url;
-        lastDrop = first && first !== moved ? { from: shown, to: first } : null;
-        if (first) show?.(first);
-        else {
-          store.replace({
-            ...store.page(true), shown: null, device: null, card: NO_DEVICES, strip: null,
-          });
-        }
-      } else if (!shown && data.devices?.length > 0) {
-        // the page showed the no-device card and a device has come: it takes up the first one
-        show?.(data.devices[0].url);
-      } else {
-        moveRenamed();
-      }
-    });
+    on('fleet', takeFleet);
     on('host', (data) => store.emit('host', data));
     on('scenes', (data) => store.emit('scenes', data));
     on('walk', (data) => store.emit('walk', data));

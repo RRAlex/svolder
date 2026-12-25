@@ -399,3 +399,51 @@ fn edit_hop_reads_the_file_and_refuses_what_it_should() {
     assert!(refused.is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
+
+/// A note or an `after` with a control character in it is not written, since every front end
+/// shows it; one the file already holds is read, kept by an edit of something else, and can be
+/// changed or taken away.
+#[test]
+fn a_hop_line_with_a_control_character_is_not_written() {
+    let dir = temp_dir("config-hop-control");
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        "[[hop]]\nname = \"Amp\"\nkind = \"amp\"\nnote = \"old\\u001b[2J\"\n",
+    )
+    .unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let hop = |note: &str, after: &str| Hop {
+        what: HopWhat::Declared {
+            kind: HopKind::Other,
+            name: "Cans".into(),
+        },
+        note: Some(note.into()),
+        after: Some(after.into()),
+    };
+    for bad in [
+        hop("\u{1b}]52;c;eA==\u{7}", "dac"),
+        hop("a\nb", "dac"),
+        hop("fine", "d\u{9b}ac"),
+    ] {
+        let refused = Config::add_hop(&path, &bad).unwrap_err().to_string();
+        assert!(refused.contains("control character"), "{refused}");
+        let refused = Config::edit_hop(&path, "Amp", |_| Ok(bad.clone())).unwrap_err();
+        assert!(
+            refused.to_string().contains("control character"),
+            "{refused}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    Config::edit_hop(&path, "Amp", |old| {
+        Ok(Hop {
+            after: Some("dac".into()),
+            ..old.clone()
+        })
+    })
+    .unwrap();
+    let read = Config::load_from(&path).unwrap();
+    assert_eq!(read.hops[0].note.as_deref(), Some("old\u{1b}[2J"));
+    assert_eq!(read.hops[0].after.as_deref(), Some("dac"));
+}

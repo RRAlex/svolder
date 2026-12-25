@@ -143,6 +143,17 @@ impl App {
         }
     }
 
+    /// Take `reading`, the answer to a step that was not written because the level it was worked
+    /// out from no longer holds: nothing of the step is on its way, so the level is judged from
+    /// this reading alone again.
+    pub(in crate::tui) fn not_written(&mut self, reading: ValueObject, now: Instant) {
+        if let Ok(id) = reading.id.parse::<FunctionId>() {
+            self.readings.pending.remove(&id);
+            self.readings.sent.remove(&id);
+        }
+        self.apply(Update::Status(reading), now);
+    }
+
     /// Sets whether the link is up and records the change in the strip's history at the wall
     /// clock's now. Every path that changes the link goes through here, so the header and the
     /// strip never disagree.
@@ -152,14 +163,18 @@ impl App {
             self.session.awaiting_fresh = false;
         } else if !connected {
             self.session.awaiting_fresh = true;
+            for reading in self.readings.values.values_mut() {
+                reading.value.kept = true;
+            }
         }
         self.session.connected = connected;
         self.readings.link.record(graph::wall_ms(), connected);
     }
 
     /// Whether the values on screen are from before the link dropped: the link is down, or is
-    /// back and no status has come since, and the device has said something earlier. A device that
-    /// was never heard has nothing to be old.
+    /// back and no status has come since, and the device has said something earlier. A reading a
+    /// refresh takes in as kept from before the link is no status that came since. A device that was
+    /// never heard has nothing to be old.
     pub fn readings_old(&self) -> bool {
         (!self.session.connected || self.session.awaiting_fresh) && !self.readings.values.is_empty()
     }
@@ -173,8 +188,11 @@ impl App {
             return;
         };
         self.readings.unreported.remove(&id);
-        if self.session.connected {
+        if self.session.connected && !value.kept {
             self.session.awaiting_fresh = false;
+            if let Some(facts) = self.session.facts.as_mut().filter(|_| live) {
+                facts.stale = false;
+            }
         }
         if let Entry::Occupied(mut pending) = self.readings.pending.entry(id) {
             let answered = pending.get_mut().answered(value.raw.as_i64());
@@ -283,10 +301,22 @@ impl App {
     /// with everything else, and the header flashes only for one that was not on before, so
     /// pressing `r` while a fault stands leaves the header still.
     ///
+    /// A reading marked kept when the link dropped stays so while it comes with the time it was
+    /// heard before: a daemon too old to say which it kept repeats it like any other.
+    ///
     /// A bar still gliding towards a value from before the refresh is dropped along with that
     /// value, so it draws at the fresh reading at once rather than finishing an easing towards a
     /// target the refresh has already overtaken.
-    pub fn replace_all(&mut self, values: Vec<ValueObject>, now: Instant) {
+    pub fn replace_all(&mut self, mut values: Vec<ValueObject>, now: Instant) {
+        for value in &mut values {
+            let had = value.id.parse().ok();
+            let had = had.and_then(|id: FunctionId| self.readings.values.get(&id));
+            value.kept |= had.is_some_and(|had| {
+                had.value.kept
+                    && value.heard_at_ms.is_some()
+                    && had.value.heard_at_ms == value.heard_at_ms
+            });
+        }
         // A refresh reads the device afresh, so nothing is stepped from what was asked before it.
         self.readings.pending.clear();
         self.readings.unreported.clear();
@@ -297,6 +327,7 @@ impl App {
         self.readings.values.clear();
         self.readings.easings.clear();
         self.now = now;
+        self.session.awaiting_fresh |= !values.is_empty() && values.iter().all(|value| value.kept);
         for value in values {
             self.status(value, now, false);
         }
@@ -434,6 +465,20 @@ impl App {
     /// The raw value one function reads now, for the controls that carry a number.
     pub(crate) fn raw_of(&self, id: FunctionId) -> Option<i64> {
         self.readings.values.get(&id)?.raw_i64()
+    }
+
+    /// [`App::raw_of`] as a change is worked out from it: nothing for a reading kept from before
+    /// the link that is up, which is shown and never stepped from.
+    pub(crate) fn current_raw(&self, id: FunctionId) -> Option<i64> {
+        let reading = self.readings.values.get(&id)?;
+        (!reading.value.kept).then(|| reading.raw_i64()).flatten()
+    }
+
+    /// The raw value one function was at before the link that is up, while the device has not
+    /// reported it since.
+    pub(crate) fn kept_raw(&self, id: FunctionId) -> Option<i64> {
+        let reading = self.readings.values.get(&id)?;
+        reading.value.kept.then(|| reading.raw_i64()).flatten()
     }
 
     /// How often one function is reporting, as of the last tick.

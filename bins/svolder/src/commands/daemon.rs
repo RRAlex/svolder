@@ -78,11 +78,17 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a program that has not finished is looked at again.
 const POLL: Duration = Duration::from_millis(20);
 
+/// How long a verb that waits for a unit's job gives `systemctl`: the service unit's
+/// `TimeoutStopSec`, after which systemd ends a daemon that hangs in its stop, and the usual
+/// deadline on top.
+pub(crate) const JOB_BOUND: Duration = Duration::from_secs(60).saturating_add(TIMEOUT);
+
 /// Running `systemctl`, `journalctl` and `tail`.
 ///
-/// One place runs them all, so every verb gives its program the same deadline and looks it up
-/// the same way — and a test that names a `systemctl` of its own, or puts programs of its own
-/// on a `PATH` of its own, drives every verb without a systemd anywhere near it.
+/// One place runs them all, so every query has the same deadline, a verb waiting on a unit's job
+/// gets the longer one ([`Ctl::job`]), and every program is looked up the same way — and a test
+/// that names a `systemctl` of its own, or puts programs of its own on a `PATH` of its own,
+/// drives every verb without a systemd anywhere near it.
 pub struct Ctl {
     /// The `systemctl` to run: whatever [`checks::live::systemctl_program`] names.
     systemctl: OsString,
@@ -184,6 +190,18 @@ impl Ctl {
     /// A `systemctl` that refuses says why in its own words, and those are worth more than
     /// anything said about it here, so they are carried into the failure the caller reports.
     pub fn systemctl(&self, args: &[&str]) -> Result<(), String> {
+        self.run_within(args, TIMEOUT)
+    }
+
+    /// [`Ctl::systemctl`] for a verb that waits for units' jobs (`restart`, `stop`, `enable
+    /// --now`, `disable --now`): a daemon standing down can take as long as its unit allows, so
+    /// the program is given [`JOB_BOUND`].
+    pub(crate) fn job(&self, args: &[&str]) -> Result<(), String> {
+        self.run_within(args, JOB_BOUND)
+    }
+
+    /// Run `systemctl --user <args>`, giving up on it after `bound`.
+    fn run_within(&self, args: &[&str], bound: Duration) -> Result<(), String> {
         let spelled = format!(
             "{} --user {}",
             self.systemctl.to_string_lossy(),
@@ -198,7 +216,7 @@ impl Ctl {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("{spelled}: {e}"))?;
-        let waited = wait_within(&mut child, TIMEOUT);
+        let waited = wait_within(&mut child, bound);
         // A refusal is a line or two on either stream, far inside the pipe's own buffer, so
         // the child is never waiting on a reader that has not started.
         let said = child.wait_with_output().ok().map(said).unwrap_or_default();

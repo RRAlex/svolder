@@ -15,7 +15,8 @@ import { createFeed } from '../../../bins/svolderd/web/themes/voidgarden/scene-w
 import { createDirector } from '../../../bins/svolderd/web/themes/voidgarden/director.js';
 import { debugOf, readoutLines } from '../../../bins/svolderd/web/themes/voidgarden/debug.js';
 import {
-  PLACEMENTS, SCOPE, Scope, createRibbon, fadePlacement, layout, placementOf, traceOf, triggerOf,
+  PLACEMENTS, SCOPE, Scope, createRibbon, fadePlacement, layout, placementFor, placementOf, traceOf,
+  triggerOf,
 } from '../../../bins/svolderd/web/themes/voidgarden/scope.js';
 import { fixtureView } from '../../../bins/svolderd/web/themes/voidgarden/scope-fixture.js';
 import { recorded } from './voidgarden-rig.mjs';
@@ -509,6 +510,51 @@ await okAsync('the_wave_stream_opens_only_while_held_and_the_other_themes_stay_o
   assert.equal(core.analysis.holders, 0, 'the plain one stays shut while the wave one is held');
   wave.close();
   assert.equal(core.analysisWave.holders, 0);
+});
+
+ok('with_no_window_at_all_every_placement_draws_a_line_that_has_a_length', () => {
+  const scope = new Scope();
+  for (let i = 0; i < 60; i++) scope.step(1 / 60, null, i / 60);
+  assert.equal(scope.seen, false);
+  const out = createRibbon();
+  for (const want of PLACEMENTS) {
+    const shown = placementFor(want, !scope.seen);
+    const s = layout(shown, scope.traces(), { cx: 0, cy: 0, r: 0.3, live: false, level: 0.5 }, out);
+    assert.ok((s.maxX - s.minX) + (s.maxY - s.minY) > 0.1, `${want} drawn as ${shown} is a point`);
+  }
+  assert.equal(placementFor('stereo', false), 'stereo', 'a window keeps the stereo figure');
+});
+
+ok('through_the_feed_frames_without_w_are_never_drawn_as_the_stereo_figure', () => {
+  const page = JSON.parse(readFileSync(new URL('./fixtures/voidgarden-pages.json', import.meta.url))).pages.base;
+  /** The placements drawn and picked over 60 tracks, the frames carrying the window `w` or none. */
+  const drawn = (w) => {
+    const feed = createFeed();
+    feed.hello(1000, 0);
+    feed.capture({ capture: 'running', sink: 'null', why: null });
+    let at = 0;
+    const out = [];
+    for (let i = 0; i < 60; i++) {
+      const track = { ...page.host?.track, headline: `song ${i}`, artist: 'who' };
+      const now = { ...page, host: { ...page.host, track } };
+      // before the first frame nothing says that no window will come
+      if (i === 0) {
+        const s = feed.step(0.033, at, { page: now });
+        assert.equal(s.placement, s.director.scope, 'before the first frame: the director’s pick');
+      }
+      at += 33;
+      feed.push(wire(w, { t: 1000 + at }), at);
+      const s = feed.step(0.033, at, { page: now });
+      out.push({ drawn: s.placement, picked: s.director.scope });
+    }
+    return out;
+  };
+  const guest = drawn(null);
+  assert.ok(guest.some((p) => p.picked === 'stereo'), 'the director picks stereo for some track');
+  assert.deepEqual(guest.filter((p) => p.drawn === 'stereo'), []);
+  assert.ok(guest.every((p) => p.drawn === (p.picked === 'stereo' ? 'ring' : p.picked)));
+  const signed = drawn(sine(110, 0.4, 0.7));
+  assert.ok(signed.every((p) => p.drawn === p.picked), 'with a window the pick stays');
 });
 
 console.log(`voidgarden-scope: ${n} passed`);

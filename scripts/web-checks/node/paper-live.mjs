@@ -15,6 +15,8 @@ import { SECTIONS, esc, sheet } from '../../../bins/svolderd/web/themes/paper/dr
 import { keeper } from '../../../bins/svolderd/web/core/freeze.js';
 import { PARTS_OF, createLive } from '../../../bins/svolderd/web/themes/paper/live.js';
 import { place } from '../../../bins/svolderd/web/themes/paper/place.js';
+import { wireControls } from '../../../bins/svolderd/web/themes/paper/controls-wire.js';
+import { page as domPage } from './dom.mjs';
 
 let n = 0;
 const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
@@ -534,6 +536,82 @@ await ok('place_sets_marks_through_the_style_object', () => {
   assert.deepEqual(lone.style, {}, 'an x without a y is left alone');
   assert.deepEqual(bad.style, {});
   assert.deepEqual(empty.style, {});
+});
+
+await ok('the_focus_stays_on_the_transport_word_across_a_draw', async () => {
+  const jsdom = domPage(`<div id="paper">${Object.keys(SECTIONS).map((name) => `<div id="p-${name}"></div>`).join('')}</div>`);
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: jsdom.window, document: jsdom.document });
+  try {
+    const store = createStore(pageOf('playing'), { fetch: async () => ({ status: 200, json: async () => ({}) }) });
+    const core = {
+      model: store,
+      computer: { side: () => 'dac', view: () => null, on: () => () => {} },
+      frame: { realign() {}, anchor() {} },
+    };
+    const controller = new jsdom.window.AbortController();
+    const live = createLive({ core, root: jsdom.document.body, signal: controller.signal, view: view() });
+    live.drawAll();
+    const { device } = store.page();
+    const word = (button) => jsdom.document.querySelector(`#p-playing [data-button="${button}"]`);
+    for (const [button, after, status] of [['next', 'next', 'playing'], ['pause', 'play', 'paused']]) {
+      word(button).focus();
+      const playingNow = structuredClone(store.device().playing);
+      playingNow.track = { ...playingNow.track, headline: `Another ${button}`, status };
+      store.applyPart(store.shown(), 'playing', playingNow);
+      assert.equal(jsdom.document.activeElement, word(after), `focus stays on ${after}`);
+    }
+    controller.abort();
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});
+
+await ok('a_scale_step_asked_after_a_switch_is_written_to_the_new_device_only', async () => {
+  const jsdom = domPage('<div id="p-controls"><div class="p-scale" tabindex="0" data-key="balance"'
+    + ' aria-valuenow="0"></div></div>');
+  const before = { window: globalThis.window, document: globalThis.document };
+  Object.assign(globalThis, { window: jsdom.window, document: jsdom.document });
+  try {
+    const shown = { name: 'A' };
+    const calls = [];
+    const answers = [];
+    const switched = [];
+    const control = { key: 'balance', raw: 0, lo: -10, hi: 10, centre: 0 };
+    const actions = {
+      setControl(key, body, options) {
+        calls.push([body.raw, options.device]);
+        return new Promise((resolve) => answers.push(resolve));
+      },
+    };
+    const core = {
+      model: { shown: () => shown.name, device: () => ({ controls: [control] }) },
+      freeze: { keeper: () => ({ hand: () => ({ grip() {}, letGo() {}, stop() {} }), reset() {} }) },
+      actions,
+    };
+    const controller = new jsdom.window.AbortController();
+    wireControls({
+      root: jsdom.document.body,
+      core,
+      live: { onSwitch: (fn) => switched.push(fn) },
+      act: { act: (field, value, call) => call(actions) },
+      signal: controller.signal,
+    });
+    const right = () => jsdom.document.querySelector('.p-scale').dispatchEvent(
+      new jsdom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    right();
+    shown.name = 'B';
+    switched.forEach((fn) => fn());
+    right();
+    assert.deepEqual(calls, [[1, 'A'], [2, 'B']], 'the new device has its own run');
+    answers.forEach((answer) => answer({ ok: true }));
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    assert.equal(calls.length, 2, 'nothing more reaches the old device');
+    controller.abort();
+  } finally {
+    Object.assign(globalThis, before);
+  }
 });
 
 console.log(`paper-live: ${n} passed`);

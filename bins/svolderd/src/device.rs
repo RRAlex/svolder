@@ -33,7 +33,7 @@ mod ring;
 pub(crate) use answers::error_for;
 pub use answers::{Refused, code_for};
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use svolder_ble::{Advertisement, DeviceState, Episode, Session, Transport};
@@ -252,10 +252,41 @@ pub struct Feed {
     /// Every reading the device has confirmed, in function-id order: what `state` answers
     /// with.
     pub readings: Vec<Message>,
+    /// The functions among [`Feed::readings`] whose reading is kept from before the link that is
+    /// up (every one while none is): the device has not reported them on it, so they are shown
+    /// and nothing is worked out from them ([`Feed::current`]).
+    pub kept: BTreeSet<FunctionId>,
     /// When the actor last heard each reading from the device, in unix milliseconds: what a
     /// reading's `heard_at_ms` is answered from. A reading kept from before a disconnect keeps
     /// its stamp.
     pub heard_at: BTreeMap<FunctionId, u64>,
+}
+
+impl Feed {
+    /// Function `id`'s raw reading, when the device has reported it on the link that is up: what
+    /// a change may be worked out from. A reading kept from before a lost link may be far from
+    /// where the device stands now, its knob turned meanwhile, so it is none.
+    pub fn current(&self, id: FunctionId) -> Option<i64> {
+        self.readings
+            .iter()
+            .find(|m| m.id == id && !self.kept.contains(&id))
+            .and_then(|m| m.value.as_i64())
+    }
+
+    /// Function `id`'s raw reading kept from before the link that is up, while the device has not
+    /// reported it on it: what the front ends show, and never where the device is.
+    pub fn kept_reading(&self, id: FunctionId) -> Option<i64> {
+        self.readings
+            .iter()
+            .find(|m| m.id == id && self.kept.contains(&id))
+            .and_then(|m| m.value.as_i64())
+    }
+
+    /// [`Feed::current`] as a scene reads a control: a toggle is the step 0 or 1
+    /// ([`svolder_profiles::scene::raw_of`]).
+    pub fn current_step(&self, id: FunctionId) -> Option<i64> {
+        svolder_profiles::scene::raw_of(&self.readings)(id).filter(|_| !self.kept.contains(&id))
+    }
 }
 
 /// The handler's end of one device actor.
@@ -459,12 +490,14 @@ pub fn spawn(
 /// How a probe's first discover-and-connect attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FirstAttempt {
-    /// The link is up; `refused` when the device turned the passphrase away on it.
+    /// The link is up and the device has said something on it; `refused` when it turned the
+    /// passphrase away.
     Connected {
         /// whether the device refused the code
         refused: bool,
     },
-    /// The attempt failed; `heard` when a listen heard the device before the connect failed.
+    /// The attempt failed, or the link it opened was lost or stayed silent; `heard` when a listen
+    /// heard the device before that.
     Failed {
         /// whether the device was heard
         heard: bool,
@@ -534,6 +567,7 @@ fn spawn_reporting(
         feed,
         session: None,
         last_state: DeviceState::default(),
+        written: HashMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -636,6 +670,10 @@ struct Actor {
     /// The readings as of the moment the session was handed to an attempt, so `state` and
     /// `get` still answer while the attempt runs.
     last_state: DeviceState,
+    /// The raw step last written to each level and when, until the device reports it or
+    /// [`ASKED_LIFETIME`](crate::writer::ASKED_LIFETIME) passes: a step goes from it while it is
+    /// below the reading, so a lowering whose answer is on its way, or lost, is never undone.
+    written: HashMap<FunctionId, (i64, tokio::time::Instant)>,
     /// The reason the last attempt failed, so a repeat of it is logged quietly.
     last_failure: Option<String>,
     /// How the configured passphrase last judged against the advertisement, which a change of

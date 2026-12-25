@@ -684,9 +684,9 @@ fn lead(app: &App, sections: &[Vec<Entry>]) -> usize {
 
 /// What the mouse does on the tone-control screen ([`TONE_GESTURES`]), each gesture with the
 /// reason it does nothing on `app` now where there is one: a device with no tone control has no
-/// such screen, and with mouse capture off the terminal keeps the mouse to itself.
+/// such screen on its own side, and with mouse capture off the terminal keeps the mouse to itself.
 fn gestures(app: &App) -> Vec<Entry> {
-    let reason = match (app.profile.eq.is_some(), app.mouse) {
+    let reason = match (app.tone_spec().is_some(), app.mouse) {
         (false, _) => Some("needs an EQ"),
         (true, false) => Some("mouse capture off"),
         (true, true) => None,
@@ -761,7 +761,7 @@ fn reason(hint: &KeyHint, app: &App) -> Option<&'static str> {
     Some(match hint.when {
         // `available` is true for `Always`, so the early return above has already taken it.
         When::Always => return None,
-        When::HasEq => "needs an EQ",
+        When::HasEq | When::HasTone => "needs an EQ",
         When::HasPresets => "needs presets",
         When::HasMute => "needs a mute",
         When::HasPhase => "needs a phase switch",

@@ -28,21 +28,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use svolder_host::RouteFacts;
-use svolder_ipc::TubeChange;
 use svolder_ipc::host::{
     DacFacts, DacStage, HostView, ROUTE_NOT_READ, SETUP_LIMIT, SetupSummary, path_line,
     setup_check, sink_is_dac, tube_voicing_word,
 };
+use svolder_ipc::{HostEqOp, TubeChange};
 use svolder_mqtt::computer::path::{self, ConfigLine, ConfigState, PathState};
 use svolder_mqtt::{computer, payload, topics};
 use svolder_profiles::Family;
 use svolder_proto::Value;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use super::line::begin;
 use super::{BridgeTask, ComputerLink, METERS_EVERY, PublishedDevice, WriteOutcome};
-use crate::host::{EqSwitch, SlowHolds, Watcher};
+use crate::host::{EqSwitch, SlowHolds, Watcher, loudness_op};
 use crate::log;
 
 /// How long a start waits for the host to report the computer's EQ before it takes down what an
@@ -85,10 +86,10 @@ pub(super) struct Published {
     pub(super) path_state: Option<PathState>,
     /// The config sensor's state and attributes last published.
     pub(super) config_state: Option<ConfigState>,
-    /// The tube amount commanded last, with the phrase the log says of it.
-    tube_amount: Arc<Latest<(String, TubeChange)>>,
-    /// The loudness strength commanded last, in percent, with the phrase the log says of it.
-    loudness_strength: Arc<Latest<(String, f64)>>,
+    /// The tube amounts commanded.
+    tube_amount: Slider,
+    /// The loudness strengths commanded.
+    loudness_strength: Slider,
     /// Makes the slow hold on the route reads; `None` where nothing reads a route.
     slow: Option<SlowHolds>,
     /// The hold on the route reads, while the broker is connected and the entities published.
@@ -101,37 +102,35 @@ pub(super) struct Published {
     pub(super) since: Instant,
 }
 
-/// The newest value of one number command, for the write that applies it. Writes run as tasks that
-/// may finish in any order, so an older value could land last; here a command only leaves its value
-/// in the slot, and each write, in turn, takes what the slot holds then and applies that. A write
-/// that finds the slot empty has been overtaken: a later write applied its value.
-pub(super) struct Latest<T> {
-    value: std::sync::Mutex<Option<T>>,
-    turn: tokio::sync::Mutex<()>,
-}
+/// The values one slider was dragged through. Each takes its place in the computer's line as it
+/// arrives, among what the other front ends ask for, and leaves the line when a newer one arrives
+/// before its turn, so a drag makes one change under way and one waiting.
+#[derive(Default)]
+pub(super) struct Slider(watch::Sender<u64>);
 
-impl<T> Latest<T> {
-    fn new() -> Self {
-        Latest {
-            value: std::sync::Mutex::new(None),
-            turn: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    /// Leave `value` as the newest, replacing one that no write has taken yet.
-    fn put(&self, value: T) {
-        *self.value.lock().expect("the slot") = Some(value);
-    }
-
-    /// Apply the newest value with `apply`, after the writes before this one; `None` when a
-    /// write before it already took the newest.
-    async fn apply<R, F: std::future::Future<Output = R>>(
+impl Slider {
+    /// Ask `switch` for `op`, the slider's newest value; `what` is the phrase the log says of it.
+    fn to(
         &self,
-        apply: impl FnOnce(T) -> F,
-    ) -> Option<R> {
-        let _turn = self.turn.lock().await;
-        let value = self.value.lock().expect("the slot").take()?;
-        Some(apply(value).await)
+        writes: &mut JoinSet<WriteOutcome>,
+        switch: Arc<dyn EqSwitch>,
+        what: String,
+        op: HostEqOp,
+    ) {
+        self.0.send_modify(|asked| *asked += 1);
+        let mut asked = self.0.subscribe();
+        let overtaken = Box::pin(async move {
+            if asked.changed().await.is_err() {
+                // The slider is gone: no newer value comes.
+                std::future::pending::<()>().await;
+            }
+        });
+        begin(writes, (), async move {
+            match switch.slide(op, overtaken).await {
+                Some(result) => WriteOutcome::Number(what, result),
+                None => WriteOutcome::Replaced,
+            }
+        });
     }
 }
 
@@ -188,8 +187,8 @@ impl BridgeTask {
             speakers_state: None,
             path_state: None,
             config_state: None,
-            tube_amount: Arc::new(Latest::new()),
-            loudness_strength: Arc::new(Latest::new()),
+            tube_amount: Slider::default(),
+            loudness_strength: Slider::default(),
             slow: link.slow,
             hold: None,
             connected: false,
@@ -597,8 +596,10 @@ impl BridgeTask {
                 return;
             }
             let what = format!("turning the EQ {}", if on { "on" } else { "off" });
-            self.writes
-                .spawn(async move { WriteOutcome::Computer(what, switch.set_on(on).await) });
+            let key = computer::EQ_KEY.to_string();
+            self.computer_line.push(&mut self.writes, key, async move {
+                WriteOutcome::Computer(what, switch.set_on(on).await)
+            });
             return;
         }
         if bypass_key {
@@ -607,8 +608,10 @@ impl BridgeTask {
             }
             let on = on.unwrap_or_default();
             let what = format!("turning the bypass {}", if on { "on" } else { "off" });
-            self.writes
-                .spawn(async move { WriteOutcome::Computer(what, switch.bypass(on).await) });
+            let key = computer::bypass::BYPASS_KEY.to_string();
+            self.computer_line.push(&mut self.writes, key, async move {
+                WriteOutcome::Computer(what, switch.bypass(on).await)
+            });
             return;
         }
         if tube_key || voicing_key || amount_key {
@@ -639,23 +642,18 @@ impl BridgeTask {
                 }
             };
             if amount_key {
-                let slot = Arc::clone(&published.tube_amount);
-                slot.put((what, change));
-                self.writes.spawn(async move {
-                    match slot
-                        .apply(|(what, change)| async move {
-                            WriteOutcome::Computer(what, switch.tube(change).await)
-                        })
-                        .await
-                    {
-                        Some(outcome) => outcome,
-                        None => WriteOutcome::Replaced,
-                    }
-                });
-                return;
+                let op = HostEqOp::Tube { change };
+                let slider = &published.tube_amount;
+                return slider.to(&mut self.writes, switch, what, op);
             }
-            self.writes
-                .spawn(async move { WriteOutcome::Computer(what, switch.tube(change).await) });
+            let key = match tube_key {
+                true => computer::tube::SWITCH_KEY,
+                false => computer::tube::VOICING_KEY,
+            };
+            self.computer_line
+                .push(&mut self.writes, key.to_string(), async move {
+                    WriteOutcome::Computer(what, switch.tube(change).await)
+                });
             return;
         }
         if ld_key || strength_key {
@@ -682,25 +680,12 @@ impl BridgeTask {
                 },
             };
             if let Some(strength) = strength {
-                let slot = Arc::clone(&published.loudness_strength);
-                slot.put((what, strength));
-                self.writes.spawn(async move {
-                    match slot
-                        .apply(|(what, strength)| async move {
-                            WriteOutcome::Computer(
-                                what,
-                                switch.loudness(None, Some(strength)).await,
-                            )
-                        })
-                        .await
-                    {
-                        Some(outcome) => outcome,
-                        None => WriteOutcome::Replaced,
-                    }
-                });
-                return;
+                let op = loudness_op(None, Some(strength));
+                let slider = &published.loudness_strength;
+                return slider.to(&mut self.writes, switch, what, op);
             }
-            self.writes.spawn(async move {
+            let key = computer::loudness::SWITCH_KEY.to_string();
+            self.computer_line.push(&mut self.writes, key, async move {
                 WriteOutcome::Computer(what, switch.loudness(on, strength).await)
             });
             return;
@@ -736,8 +721,14 @@ impl BridgeTask {
                     ),
                 },
             };
-            self.writes
-                .spawn(async move { WriteOutcome::Computer(what, switch.speakers(on, set).await) });
+            let key = match set_key {
+                true => computer::speakers::SET_KEY,
+                false => computer::speakers::SWITCH_KEY,
+            };
+            self.computer_line
+                .push(&mut self.writes, key.to_string(), async move {
+                    WriteOutcome::Computer(what, switch.speakers(on, set).await)
+                });
             return;
         }
         let Some(crossfeed) = eq.crossfeed.as_ref() else {
@@ -769,8 +760,14 @@ impl BridgeTask {
                 ),
             },
         };
-        self.writes
-            .spawn(async move { WriteOutcome::Computer(what, switch.crossfeed(on, choice).await) });
+        let key = match preset_key {
+            true => computer::crossfeed::PRESET_KEY,
+            false => computer::crossfeed::SWITCH_KEY,
+        };
+        self.computer_line
+            .push(&mut self.writes, key.to_string(), async move {
+                WriteOutcome::Computer(what, switch.crossfeed(on, choice).await)
+            });
     }
 
     /// The end of a command to the computer: say so when it was refused.

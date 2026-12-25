@@ -183,8 +183,8 @@ export function wireComputer({
     // ---- the mode, the type words, the removing and adding
 
     /** Send the change `fields` of point `n` at once (a type). */
-    function send(n, fields) {
-      actions.setPoint(n, fields, { done: true }).catch(nothing);
+    function send(n, fields, ref) {
+      actions.setPoint(n, fields, { done: true, ref }).catch(nothing);
       live.draw('tone');
     }
 
@@ -218,18 +218,19 @@ export function wireComputer({
           }
           if (closeOf(el)) return;
           const now = points()[n - 1]?.type;
+          const ref = el.dataset.pointRef;
           keep.around(() => openList({
             opener: el,
             label: WORDS.typeList,
             options: POINT_TYPES.map((t) => ({ value: t, text: t, on: t === now })),
-            choose: (type) => send(n, { type }),
+            choose: (type) => send(n, { type }, ref),
             signal,
             onClose: () => keep.release(),
           }));
           break;
         }
         case 'c-remove':
-          actions.removePoint(n).catch(nothing);
+          actions.removePoint(n, { ref: el.dataset.pointRef }).catch(nothing);
           break;
         case 'c-add':
           actions.addNext().then((done) => {
@@ -266,10 +267,12 @@ export function wireComputer({
       if (cell) release(cell);
     }, { signal });
 
-    /** The cell's text put back as the point has it. */
+    /** The cell's text put back as its row's point has it (as drawn once that point is gone). */
     function putBack(cell) {
-      const now = points()[Number(cell.dataset.n) - 1];
-      if (now) cell.value = valueWords[cell.dataset.param](now[cell.dataset.param]);
+      const ref = cell.dataset.pointRef;
+      const now = ref === undefined ? points()[Number(cell.dataset.n) - 1]
+        : points().find((p) => p.ref === ref);
+      cell.value = now ? valueWords[cell.dataset.param](now[cell.dataset.param]) : cell.defaultValue;
     }
 
     /** A typed value is written by the core as typed (`2.9k`, `+3,2`, rounded to the places of its
@@ -279,9 +282,7 @@ export function wireComputer({
       release(cell);
       const n = Number(cell.dataset.n);
       const { param } = cell.dataset;
-      const now = points()[n - 1];
-      if (!now) return;
-      actions.cell(n, param, cell.value, valueWords[param](now[param])).then((answer) => {
+      actions.cell(n, param, cell.value, cell.defaultValue, cell.dataset.pointRef).then((answer) => {
         if ((!answer.ok || answer.nothing) && cell.isConnected) putBack(cell);
       }).catch(nothing);
       live.draw('tone');
@@ -303,8 +304,8 @@ export function wireComputer({
         putBack(cell);
       } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault();
-        actions.stepPoint(Number(cell.dataset.n), cell.dataset.param, event.key === 'ArrowUp' ? 1 : -1)
-          .catch(nothing);
+        actions.stepPoint(Number(cell.dataset.n), cell.dataset.param, event.key === 'ArrowUp' ? 1 : -1,
+          { ref: cell.dataset.pointRef }).catch(nothing);
         live.draw('tone');
       }
     }, { signal });

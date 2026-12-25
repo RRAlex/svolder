@@ -41,7 +41,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use ring::digest;
 use svolder_host::cover::{self, Cover, CoverPlaces};
-use svolder_host::eq::{EqControl, Keep, SpeakersStore};
+use svolder_host::eq::{EqControl, EqView, Keep, SpeakersStore};
 use svolder_host::fake::FakePlayers;
 use svolder_host::fake::{FakeChain, FakeParams, FakeSink};
 use svolder_host::route::{ChainStages, PlayerMatch, PwDump, SinkFacts, StreamFacts, route};
@@ -62,12 +62,16 @@ use tokio::time::Instant;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::locks::locked;
+use crate::whole::carry_out;
 
 mod capture;
 mod computer;
 pub(crate) mod fake_speakers;
 mod synthetic;
 
+#[cfg(test)]
+pub(crate) use computer::quiets;
+pub(crate) use computer::quiets_stage;
 pub(crate) use computer::{Computer, EqRefusal, SceneRefusal, is_unavailable};
 
 /// How long after the bus went away it is looked for again, and after each look that found
@@ -834,6 +838,13 @@ struct Shared {
 }
 
 impl Shared {
+    /// The computer's controls, or the sentence that says why there are none.
+    fn computer(&self) -> Result<Arc<Computer>, String> {
+        locked(&self.computer)
+            .clone()
+            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())
+    }
+
     /// Run `change` if `generation` is still the current one. The gate is held throughout, so a
     /// halt cannot come between the check and the change: a task that was halted never
     /// publishes an available view, takes the players or leaves a cover behind.
@@ -876,6 +887,37 @@ pub(crate) struct HostService {
     speakers: Mutex<Option<Arc<SpeakersStore>>>,
 }
 
+/// The computer's EQ at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct EqNow {
+    /// The EQ.
+    pub view: EqView,
+    /// How often any front end has asked for less since the daemon started: the tube stage off or
+    /// its amount lower, or the bypass on. It moves too when there was nothing left to turn off.
+    pub quieted: u64,
+}
+
+/// Whether a change that was judged a moment ago may still be made, asked of the computer's EQ as
+/// it is when the change's turn comes.
+pub type Still = Arc<dyn Fn(&EqNow) -> bool + Send + Sync>;
+
+/// The change of the loudness's switch or strength, whichever is given.
+pub(crate) fn loudness_op(on: Option<bool>, strength_pct: Option<f64>) -> HostEqOp {
+    HostEqOp::Loudness {
+        on,
+        strength_pct,
+        reference_pct: None,
+        reference_now: None,
+        done: true,
+    }
+}
+
+/// Ends once a newer value of the same slider has been asked for.
+pub(crate) type Overtaken = BoxFuture<'static, ()>;
+
+/// The words for a change that ended before it was done.
+const CUT_SHORT: &str = "the change of the computer's EQ was cut short";
+
 /// What turns the computer EQ on and off for a front end that holds no controller of its own: the
 /// MQTT client.
 #[async_trait::async_trait]
@@ -902,26 +944,34 @@ pub(crate) trait EqSwitch: Send + Sync {
     /// Change the tube stage: switch it, play a voicing or set its settings, through the host's
     /// own `Tube` op.
     async fn tube(&self, change: TubeChange) -> Result<(), String>;
+
+    /// Carry out `op`, one value of a slider, in its place in the controller's line. It leaves the
+    /// line when `overtaken` ends before its turn: `None`, and nothing was changed.
+    async fn slide(&self, op: HostEqOp, overtaken: Overtaken) -> Option<Result<(), String>>;
 }
 
 /// The computer's controller as the service holds it, reached when a switch is turned.
 struct SharedSwitch(Arc<Shared>);
 
+impl SharedSwitch {
+    /// Carry out one change of the computer's EQ, whole even when the bridge's session ends.
+    async fn change(&self, op: HostEqOp) -> Result<(), String> {
+        let computer = self.0.computer()?;
+        carry_out(async move {
+            computer
+                .eq_op(op, &[], |_| Vec::new(), |_| async { Ok(()) })
+                .await
+        })
+        .await
+        .map_err(|_| "the change of the computer's EQ was cut short".to_string())?
+        .map_err(|refusal| refusal.to_string())
+    }
+}
+
 #[async_trait::async_trait]
 impl EqSwitch for SharedSwitch {
     async fn set_on(&self, on: bool) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
-        computer
-            .eq_op(
-                HostEqOp::Mode { on },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
-            .await
-            .map_err(|refusal| refusal.to_string())
+        self.change(HostEqOp::Mode { on }).await
     }
 
     async fn crossfeed(
@@ -929,97 +979,48 @@ impl EqSwitch for SharedSwitch {
         on: Option<bool>,
         choice: Option<(String, String)>,
     ) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
         let (model, preset) = choice.unzip();
-        computer
-            .eq_op(
-                HostEqOp::Crossfeed {
-                    on,
-                    model,
-                    preset,
-                    amount_pct: None,
-                    crossover_hz: None,
-                    delay_ms: None,
-                    done: true,
-                },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
-            .await
-            .map_err(|refusal| refusal.to_string())
+        self.change(HostEqOp::Crossfeed {
+            on,
+            model,
+            preset,
+            amount_pct: None,
+            crossover_hz: None,
+            delay_ms: None,
+            done: true,
+        })
+        .await
     }
 
     async fn speakers(&self, on: Option<bool>, set: Option<String>) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
-        computer
-            .eq_op(
-                HostEqOp::Speakers {
-                    on,
-                    set,
-                    done: true,
-                },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
-            .await
-            .map_err(|refusal| refusal.to_string())
+        self.change(HostEqOp::Speakers {
+            on,
+            set,
+            done: true,
+        })
+        .await
     }
 
     async fn loudness(&self, on: Option<bool>, strength_pct: Option<f64>) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
-        computer
-            .eq_op(
-                HostEqOp::Loudness {
-                    on,
-                    strength_pct,
-                    reference_pct: None,
-                    reference_now: None,
-                    done: true,
-                },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
-            .await
-            .map_err(|refusal| refusal.to_string())
+        self.change(loudness_op(on, strength_pct)).await
     }
 
     async fn bypass(&self, on: bool) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
-        computer
-            .eq_op(
-                HostEqOp::Bypass { on },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
-            .await
-            .map_err(|refusal| refusal.to_string())
+        self.change(HostEqOp::Bypass { on }).await
     }
 
     async fn tube(&self, change: TubeChange) -> Result<(), String> {
-        let computer = locked(&self.0.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())?;
-        computer
-            .eq_op(
-                HostEqOp::Tube { change },
-                &[],
-                |_| Vec::new(),
-                |_| async { Ok(()) },
-            )
+        self.change(HostEqOp::Tube { change }).await
+    }
+
+    async fn slide(&self, op: HostEqOp, overtaken: Overtaken) -> Option<Result<(), String>> {
+        let computer = match self.0.computer() {
+            Ok(computer) => computer,
+            Err(why) => return Some(Err(why)),
+        };
+        carry_out(async move { computer.slide(op, overtaken).await })
             .await
-            .map_err(|refusal| refusal.to_string())
+            .unwrap_or_else(|_| Some(Err(CUT_SHORT.to_string())))
     }
 }
 
@@ -1241,7 +1242,11 @@ impl HostService {
     /// [`HostService::run_with`] a computer whose EQ runs over `chain` and `params`, serving the
     /// virtual speakers from the store this service was given, as a real computer does.
     #[cfg(test)]
-    pub(crate) fn run_with_eq(&self, chain: FakeChain, params: FakeParams) {
+    pub(crate) fn run_with_eq(
+        &self,
+        chain: impl svolder_host::eq::Chain + 'static,
+        params: FakeParams,
+    ) {
         let control = EqControl::new(Arc::new(chain), Box::new(params), Keep::Memory);
         let control = match locked(&self.speakers).clone() {
             Some(store) => control.with_speakers(store),
@@ -1363,9 +1368,7 @@ impl HostService {
 
     /// The computer's controls, or the sentence that says why there are none.
     pub(crate) fn computer(&self) -> Result<Arc<Computer>, String> {
-        locked(&self.shared.computer)
-            .clone()
-            .ok_or_else(|| "computer controls unavailable: host audio is off".to_string())
+        self.shared.computer()
     }
 
     /// Keep what a write read back in the view, while someone watches (nothing is kept for
@@ -1388,9 +1391,13 @@ impl HostService {
         Ok(volume)
     }
 
-    /// Mute or unmute the computer's sink and read it back.
+    /// Mute or unmute the computer's sink and read it back. The write is made even when who asked
+    /// for it goes away, so a mute never waits for a sink and is then lost.
     pub(crate) async fn host_mute(&self, muted: bool) -> Result<HostVolume, String> {
-        let volume = self.computer()?.set_mute(muted).await?;
+        let computer = self.computer()?;
+        let volume = carry_out(async move { computer.set_mute(muted).await })
+            .await
+            .map_err(|_| "the computer's mute was cut short".to_string())??;
         self.keep_volume(&volume);
         Ok(volume)
     }
@@ -1410,21 +1417,53 @@ impl HostService {
         self.computer()?.eq_op(op, presets, holders, flatten).await
     }
 
+    /// The computer's EQ once every change asked for before this is done; `None` with no computer.
+    pub(crate) async fn eq_in_turn(&self) -> Option<EqNow> {
+        self.computer().ok()?.eq_in_turn().await
+    }
+
+    /// Whether `still` holds of the computer's EQ as it is this moment, whatever waits in its line,
+    /// or what it is instead; with no computer it holds.
+    pub(crate) fn holds_now(&self, still: &Still) -> Result<(), Box<EqNow>> {
+        match self.computer() {
+            Ok(computer) => computer.holds_now(still),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Carry out `op`, whole even when who asked for it goes away, if `still` holds of the EQ when
+    /// its turn comes ([`Computer::eq_op_if`]).
+    pub(crate) async fn host_eq_if(
+        &self,
+        op: HostEqOp,
+        still: Still,
+    ) -> Result<Result<(), String>, Box<EqNow>> {
+        let computer = match self.computer() {
+            Ok(computer) => computer,
+            Err(why) => return Ok(Err(why)),
+        };
+        carry_out(async move { computer.eq_op_if(op, &still).await })
+            .await
+            .unwrap_or_else(|_| Ok(Err(CUT_SHORT.to_string())))
+    }
+
     /// The computer's part of a scene as it plays now ([`Computer::scene_part`]).
     pub(crate) async fn scene_part(&self) -> Result<svolder_host::eq::ComputerPart, String> {
         self.computer()?.scene_part().await
     }
 
-    /// Put a scene's computer part on the computer as one change ([`Computer::scene_recall`]).
+    /// Put a scene's computer part on the computer as one change, if `still` holds when its turn
+    /// comes ([`Computer::scene_recall`]).
     pub(crate) async fn scene_recall(
         &self,
         part: svolder_host::eq::ComputerPart,
+        still: Option<&Still>,
     ) -> Result<svolder_host::eq::Recalled, SceneRefusal> {
         let computer = self.computer().map_err(|words| SceneRefusal {
             words,
             changed: false,
         })?;
-        computer.scene_recall(part).await
+        computer.scene_recall(part, still).await
     }
 
     /// The computer's EQ as it is this moment while its controls can be used (a computer is

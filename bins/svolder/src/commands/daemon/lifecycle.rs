@@ -10,7 +10,7 @@
 //! socket.
 
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use svolder_ipc::checks::SystemdFacts;
@@ -65,7 +65,7 @@ async fn restart_on(
             eprintln!("svolder: {SERVICE_UNIT} is not running; nothing to restart");
             return Ok(());
         }
-        ctl.systemctl(&["restart", SERVICE_UNIT])
+        ctl.job(&["restart", SERVICE_UNIT])
             .map_err(|why| trouble(why, "Run `svolder daemon status`"))?;
         eprintln!("svolder: restarted {SERVICE_UNIT}");
         return Ok(());
@@ -95,7 +95,7 @@ pub async fn stop(g: &Globals<'_>) -> Result<(), Failure> {
 /// [`stop`] over given programs and a given socket.
 async fn stop_on(ctl: &Ctl, socket: &Path) -> Result<(), Failure> {
     if systemd_owns(&ctl.units(), socket) {
-        ctl.systemctl(&["stop", SERVICE_UNIT, SOCKET_UNIT])
+        ctl.job(&["stop", SERVICE_UNIT, SOCKET_UNIT])
             .map_err(|why| trouble(why, "Run `svolder daemon status`"))?;
         eprintln!("svolder: stopped {SERVICE_UNIT} and {SOCKET_UNIT}");
         return Ok(());
@@ -205,11 +205,10 @@ async fn wait_for_the_old_daemon_to_exit(socket: &Path, bound: Duration) -> bool
 /// Wait until the lock the daemon on `socket` holds beside it can be taken, which is when that
 /// daemon has exited: the socket is gone as soon as its accept loop ends, but the daemon still
 /// closes its devices, and a new daemon started before then finds the lock taken and gives up.
-/// Polls with a growing pause and gives up after `bound`, silently.
+/// Polls with a growing pause and gives up after `bound`, silently. No lock file, and one the
+/// daemon would not have taken as its lock, is no lock to wait for.
 async fn the_old_daemon_exits_within(socket: &Path, bound: Duration) -> bool {
-    let mut name = socket.as_os_str().to_owned();
-    name.push(".lock");
-    let Ok(lock) = std::fs::File::open(PathBuf::from(name)) else {
+    let Ok(lock) = svolder_ipc::socket::path::open_lock(socket, false) else {
         return true;
     };
     let deadline = Instant::now() + bound;

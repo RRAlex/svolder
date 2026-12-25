@@ -41,6 +41,9 @@ use crate::eq::speakers::OffReason as SpeakersOff;
 /// What the view says when the stage was found on at the owner's start.
 const RESTART_NOTE: &str = "crossfeed turned off: it is off after a restart";
 
+/// What a stage's note ends with while the stage may still be on the chain.
+const NOT_OUT: &str = " (the stage could not be taken out of the chain yet; trying again)";
+
 impl EqControl {
     /// The rate the stage is worked out for.
     pub(super) fn rate(&self) -> u32 {
@@ -212,27 +215,26 @@ impl EqControl {
             // No chain runs, so there is no stage and nothing to take out. The EQ's own switch
             // stays as the state says: a container applies it again at its start, and a state
             // that says on is not turned off here. A chain that ran for crossfeed alone is gone.
-            self.owed = None;
+            self.stage_is_out();
             self.xf_conf = false;
             self.loaded_xf = None;
             self.sp.conf_on = false;
             self.sp.loaded = None;
             self.pin();
             if self.flat {
-                self.runs = false;
-                self.flat = false;
+                self.flat_chain_gone();
             }
             self.ld_gone();
             let _ = self.save_state();
             return;
         }
         if !owed.plays && !self.flat {
-            self.owed = None;
+            self.stage_is_out();
             let _ = self.save_state();
             return;
         }
         if self.physical_off().await {
-            self.owed = None;
+            self.stage_is_out();
         } else if let Some(owed) = self.owed.as_mut() {
             owed.tried = Some(self.ticks);
             if self.xf_note.is_some() || self.sp.note.is_some() {
@@ -247,8 +249,21 @@ impl EqControl {
             .into_iter()
             .flatten()
         {
-            if !note.contains("could not be taken out") {
-                note.push_str(" (the stage could not be taken out of the chain yet; trying again)");
+            if !note.ends_with(NOT_OUT) {
+                note.push_str(NOT_OUT);
+            }
+        }
+    }
+
+    /// Nothing is owed the chain any more, and the notes do not go on saying that it is.
+    fn stage_is_out(&mut self) {
+        self.owed = None;
+        for note in [self.xf_note.as_mut(), self.sp.note.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(said) = note.strip_suffix(NOT_OUT) {
+                *note = said.to_string();
             }
         }
     }

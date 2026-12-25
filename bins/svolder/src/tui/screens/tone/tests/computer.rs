@@ -620,3 +620,38 @@ fn the_space_and_crossfeed_rows_are_styled_as_the_target_choice() {
         assert!(!model.2.contains(Modifier::REVERSED), "{model:?}");
     }
 }
+
+/// On a device with no tone control of its own (a Loki Max) the computer's side draws the whole
+/// screen: the strip of its stages, each stage's panel, and the curve with its points.
+#[test]
+fn a_device_with_no_tone_control_draws_the_computers_stages() {
+    let mut app = crate::tui::test_support::app_showing_on("lokimax", Screen::Device);
+    assert!(app.profile.eq.is_none());
+    app.host.computer.eq = Some(crate::tui::test_support::computer_eq_stages(
+        crate::tui::app::Space::Crossfeed,
+    ));
+    app.flip_side();
+    assert!(app.on_computer());
+    app.show(Screen::Tone);
+    for (key, panel) in [
+        (None, "┏ EQ · "),
+        (Some('L'), "┏ Loudness"),
+        (Some('X'), "┏ Space"),
+        (Some('T'), "┏ Tube"),
+    ] {
+        if let Some(key) = key {
+            app.key(KeyEvent::from(KeyCode::Char(key)));
+        }
+        let rows = rows_of(&app, 100, 40);
+        assert!(holds(&rows, " EQ ● "), "the strip, after {key:?}: {rows:?}");
+        assert!(holds(&rows, panel), "after {key:?}: {rows:?}");
+    }
+    let area = Rect::new(0, 0, 100, 40);
+    assert!(!tone::frames_of(area, &app).is_empty(), "no frames");
+    let curve = tone::curve_of(area, &app).expect("the curve is drawn");
+    assert!(!tone::points(&app, curve).is_empty(), "no points");
+    assert!(
+        tone::nearest_centre(&app, curve, curve.x + 3).is_some(),
+        "no point to grab"
+    );
+}

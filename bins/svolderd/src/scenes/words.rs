@@ -68,6 +68,14 @@ pub(super) fn still_applying(device: &str) -> String {
     format!("{device} is still applying a change")
 }
 
+/// Why a save asked after a recall is refused: a device takes long to answer.
+pub(super) const STILL_RECALLING: &str =
+    "a scene is still being recalled: save again once it is done";
+
+/// Why a save that waited for a recall is refused: another one came.
+pub(super) const RECALLED_MEANWHILE: &str =
+    "another scene was recalled before this one could be saved: save again if you still want it";
+
 /// The question a recall asks when it would play `preset` on the devices `held` (their names)
 /// and on the computer: `scene` is the scene's name.
 pub(super) fn plays_twice(scene: &str, preset: &str, held: &[String]) -> String {

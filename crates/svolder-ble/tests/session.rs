@@ -2083,3 +2083,188 @@ async fn a_refusal_after_a_proof_ends_it() {
     assert!(s.recv().await.is_some());
     assert!(!s.code_accepted());
 }
+
+/// A peripheral that reports ever new functions fills neither the session's state nor what it
+/// hands out: the ones the profile does not name are kept up to a bound, and what the profile
+/// names is still read.
+#[tokio::test(start_paused = true)]
+async fn functions_the_profile_does_not_name_are_kept_up_to_a_bound() {
+    let reg = Registry::builtin().unwrap();
+    let profile = reg.get("gungnir2-v2").unwrap().clone();
+    let transport = Arc::new(FakeTransport::from_profile(
+        &profile,
+        "0102030405060708".parse::<UnitId>().unwrap(),
+        3,
+        Passphrase::NONE,
+    ));
+    let advert = transport.advertisement();
+    let shared = Arc::clone(&transport) as Arc<dyn Transport>;
+    let mut s = Session::new(shared, advert, profile, Passphrase::NONE);
+    s.connect().await.unwrap();
+    hear_firmware(&mut s).await;
+    let before = s.state().messages().count();
+    let mut handed = std::collections::BTreeSet::new();
+    let volume = FunctionId::one(10);
+    for round in 0..40u8 {
+        for sub in 0..250u8 {
+            let id = FunctionId::three(180, round, sub);
+            transport.push(&[Message::status(id, Value::U8(sub))]);
+        }
+        transport.push(&[Message::status(volume, Value::U8(round))]);
+        loop {
+            let heard = s.recv().await.expect("the link stays up");
+            if heard.id == volume {
+                break;
+            }
+            handed.insert(heard.id);
+        }
+        assert_eq!(s.state().get(volume).unwrap().value, Value::U8(round));
+    }
+    let kept = s.state().messages().count() - before;
+    assert_eq!(kept, svolder_ble::UNNAMED_CAP);
+    assert_eq!(handed.len(), kept, "more is handed out than kept");
+    assert_eq!(
+        s.state().counters().dropped,
+        (40 * 250 - svolder_ble::UNNAMED_CAP) as u64
+    );
+    // One that is kept already is still followed.
+    let known = FunctionId::three(180, 0, 0);
+    transport.push(&[Message::status(known, Value::U8(99))]);
+    assert_eq!(s.recv().await.expect("a status").id, known);
+}
+
+/// A session made from an advertisement of `product`, connected to the fake Gungnir 2 with
+/// [`Session::connect_as`]: the session, and the product ids `choose` was asked about.
+async fn connected_as(product: u16, code: Passphrase) -> (Session, Vec<u16>) {
+    let reg = Registry::builtin().unwrap();
+    let own = reg.get("gungnir2-v2").unwrap().clone();
+    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let transport = FakeTransport::from_profile(&own, unit, 3, pass);
+    let mut advert = transport.advertisement();
+    advert.manufacturer.product_id = product;
+    let heard = reg.select(product, 3).unwrap().clone();
+    let mut session = Session::new(Arc::new(transport), advert, heard, code);
+    let mut asked = Vec::new();
+    session
+        .connect_as(|advert| {
+            asked.push(advert.manufacturer.product_id);
+            (own.clone(), Some(pass))
+        })
+        .await
+        .unwrap();
+    (session, asked)
+}
+
+/// The profile is chosen again only when the device the link is open on advertised another
+/// product than the one heard, and then with its own advertisement, before the first refresh:
+/// what the refresh waits for and the code it is written under are already the device's.
+#[tokio::test(start_paused = true)]
+async fn a_connect_goes_by_the_advertisement_of_the_device_it_reached() {
+    let code = |digits| Passphrase::from_digits(digits).unwrap();
+    let (session, asked) = connected_as(2, code([1, 2, 3, 4])).await;
+    assert_eq!(
+        asked, [0; 0],
+        "the device that was heard is the one reached"
+    );
+    assert!(session.code_accepted());
+
+    let (session, asked) = connected_as(19, code([9, 9, 9, 9])).await;
+    assert_eq!(asked, [2]);
+    assert_eq!(session.profile().name, "gungnir2-v2");
+    assert_eq!(session.advertisement().manufacturer.product_id, 2);
+    assert!(!session.refused() && session.code_accepted());
+}
+
+/// A session on the `auto-off` profile over a fake that says what the test pushes.
+async fn pushed_session() -> (Session, Arc<FakeTransport>) {
+    let reg = Registry::from_sources(vec![("auto-off".into(), AUTO_OFF_PROFILE.into())]).unwrap();
+    let profile = reg.get("auto-off").unwrap().clone();
+    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let transport = Arc::new(FakeTransport::from_profile(
+        &profile,
+        unit,
+        3,
+        Passphrase::NONE,
+    ));
+    let advert = transport.advertisement();
+    let shared = Arc::clone(&transport) as Arc<dyn Transport>;
+    let mut s = Session::new(shared, advert, profile, Passphrase::NONE);
+    s.connect().await.unwrap();
+    (s, transport)
+}
+
+/// A device that reports an `auto_off` readout on in every message of every frame, and toggles
+/// its power, far faster than a write goes out, does not make the session fall behind it: the
+/// reports of one readout that wait for the same write are answered by one, so soon after the
+/// flood nothing of it is left to read or to answer, and a command is taken in between.
+#[tokio::test(start_paused = true)]
+async fn a_flood_of_auto_off_reports_leaves_no_backlog() {
+    let (mut s, transport) = pushed_session().await;
+    let device = transport.device();
+    let base = commands(&device);
+    let mut frame = vec![Message::status(TEMPERATURE, Value::Bool(true)); 40];
+    frame.push(Message::status(FunctionId::one(10), Value::Bool(false)));
+    frame.push(Message::status(FunctionId::one(10), Value::Bool(true)));
+
+    let flood = tokio::spawn(async move {
+        for _ in 0..1000 {
+            transport.push(&frame);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    });
+    let started = tokio::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(1) {
+        let _ = tokio::time::timeout(Duration::from_secs(1), s.recv()).await;
+    }
+    let echo = tokio::time::timeout(
+        Duration::from_secs(8),
+        s.set(Message::command(FunctionId::one(10), Value::Bool(true))),
+    )
+    .await
+    .expect("a command is answered during the flood");
+    assert!(echo.is_ok(), "{echo:?}");
+    while !flood.is_finished() {
+        let _ = tokio::time::timeout(Duration::from_millis(10), s.recv()).await;
+    }
+    let over = tokio::time::Instant::now();
+    while !quiet(&mut s).await {
+        assert!(
+            over.elapsed() < Duration::from_secs(3),
+            "the session still works off the flood {:?} after it ended",
+            over.elapsed()
+        );
+    }
+    let written = commands(&device) - base;
+    let slots = started.elapsed().as_millis() as usize / 20;
+    assert!(written <= slots, "{written} writes in {slots} write slots");
+}
+
+/// A listen that replaced the advertisement since the profile was chosen leaves nothing between it
+/// and the device's own to tell apart: the profile is chosen again all the same, once.
+#[tokio::test(start_paused = true)]
+async fn a_connect_goes_by_an_advertisement_heard_since_the_profile_was_chosen() {
+    let reg = Registry::builtin().unwrap();
+    let own = reg.get("gungnir2-v2").unwrap().clone();
+    let pass = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let transport = FakeTransport::from_profile(&own, unit, 3, pass);
+    let real = transport.advertisement();
+    let mut stray = real.clone();
+    stray.manufacturer.product_id = 19;
+    let heard = reg.select(19, 3).unwrap().clone();
+    let mut session = Session::new(Arc::new(transport), stray, heard, pass);
+    session.set_advertisement(real);
+    for asked_for in [vec![2], vec![]] {
+        let mut asked = Vec::new();
+        session
+            .connect_as(|advert| {
+                asked.push(advert.manufacturer.product_id);
+                (own.clone(), None)
+            })
+            .await
+            .unwrap();
+        assert_eq!(asked, asked_for);
+        assert_eq!(session.profile().name, "gungnir2-v2");
+    }
+}

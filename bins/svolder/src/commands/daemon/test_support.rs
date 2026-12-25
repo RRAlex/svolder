@@ -67,6 +67,20 @@ impl Tools {
         install_script(&path, &script);
     }
 
+    /// Makes `systemctl <verb>` take `seconds` before it does what it does, as a unit whose job
+    /// takes that long does.
+    pub(super) fn slow(&self, verb: &str, seconds: u32) {
+        let path = self.dir.0.join("systemctl");
+        let script = std::fs::read_to_string(&path).expect("the fake is there");
+        let record = self.dir.0.join("record.txt");
+        let slow = format!(
+            "case \" $* \" in *' {verb} '*) sleep {seconds}; echo 'finished {verb}' >> '{}' ;; esac",
+            record.display()
+        );
+        let script = script.replacen("case ", &format!("{slow}\ncase "), 1);
+        install_script(&path, &script);
+    }
+
     /// The programs, as a verb runs them.
     pub(crate) fn ctl(&self) -> Ctl {
         Ctl::in_dir(&self.dir.0)

@@ -2339,3 +2339,52 @@ async fn two_recalls_waiting_for_fits_end_on_the_later_request_whichever_fit_end
         fake.stop().await;
     }
 }
+
+/// Half an hour of every reading a device with a tone control keeps, a point a second each: the
+/// most a strip is asked for. A reading is found without spelling out ids or walking its points,
+/// so the strip costs a fraction of a second even unoptimised, and a guest asking over and over
+/// does not hold the daemon's workers.
+#[test]
+fn a_half_hour_strip_of_dense_readings_is_cheap() {
+    for name in ["gungnir2-v2", "vidar2"] {
+        let p = profile_named(name);
+        let mut ids: Vec<String> = p.controls.iter().map(|c| c.id.to_string()).collect();
+        if let Some(eq) = &p.eq {
+            ids.push(eq.mode_id().to_string());
+            for band in 0..eq.bands.len() {
+                for param in [
+                    svolder_profiles::EqParam::Frequency,
+                    svolder_profiles::EqParam::Gain,
+                    svolder_profiles::EqParam::Q,
+                ] {
+                    ids.extend(eq.band_id(band, param).map(|id| id.to_string()));
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        let secs = svolder_ipc::READINGS_SPAN_SECS;
+        let all: Vec<SeriesOut> = ids
+            .into_iter()
+            .map(|id| SeriesOut {
+                id,
+                key: None,
+                aggregate: Aggregate::Last,
+                points: (0..secs).map(|s| (s * 1000, 1.0)).collect(),
+            })
+            .collect();
+        let past = Past {
+            now_ms: secs * 1000,
+            series: &all,
+            recalls: &[],
+            link: &[],
+        };
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(!strip(&p, &past, secs).bars.is_empty(), "{name}");
+        }
+        let took = started.elapsed();
+        eprintln!("{name}: ten strips in {took:?}");
+        assert!(took.as_millis() < 1500, "{name}: ten strips took {took:?}");
+    }
+}

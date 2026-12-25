@@ -47,6 +47,16 @@ pub(super) const RELOAD_WAIT: Duration = Duration::from_secs(5);
 /// An edit of the configuration file at the path the daemon reads.
 pub type ConfigEdit = Box<dyn FnOnce(&Path) -> Result<(), ConfigError> + Send>;
 
+/// Log that writing `what` `narrowed` the mode of the file at `path`, where it did.
+pub(super) fn note_narrowed(path: &Path, narrowed: bool, what: &str) {
+    if narrowed {
+        crate::log::info(&format!(
+            "{} was readable by others: {what} was written, so it is now 0600",
+            path.display()
+        ));
+    }
+}
+
 /// Why a configuration write did not happen.
 #[derive(Debug)]
 pub enum ConfigWriteError {
@@ -282,17 +292,30 @@ impl Daemon {
         }
     }
 
+    /// The hold a write keeps until it is done, or the refusal of a daemon whose stop has begun.
+    async fn write_hold(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, ConfigWriteError> {
+        let hold = Arc::clone(&self.writes).read_owned().await;
+        // Judged with the hold in hand: the stop marks first and then waits for every hold, so
+        // a write that sees no mark here is one the stop waits for, and none starts after it.
+        match self.is_stopping() {
+            true => Err(ConfigWriteError::Stopping),
+            false => Ok(hold),
+        }
+    }
+
+    /// Run `edit` on the file the daemon reads, off the async threads and under every guard of
+    /// [`Daemon::edit_then_reload`], and leave the reload to the caller.
+    pub(super) async fn edit_file(&self, edit: ConfigEdit) -> Result<(), ConfigWriteError> {
+        let hold = self.write_hold().await?;
+        self.write_and_hold(edit, hold).await
+    }
+
     /// Run `edit` on the file the daemon reads, off the async threads, then have the daemon
     /// reload it. The reload is waited for no longer than the daemon's reload wait (a daemon not
     /// made shared, which only tests do, waits for it without bound); one that fails is logged,
     /// since the write itself has happened. Once the daemon's stop has begun nothing is written.
     pub(crate) async fn edit_then_reload(&self, edit: ConfigEdit) -> Result<(), ConfigWriteError> {
-        let hold = Arc::clone(&self.writes).read_owned().await;
-        // Judged with the hold in hand: the stop marks first and then waits for every hold, so
-        // a write that sees no mark here is one the stop waits for, and none starts after it.
-        if self.is_stopping() {
-            return Err(ConfigWriteError::Stopping);
-        }
+        let hold = self.write_hold().await?;
         // The write, the snapshot and the reload are one task a caller that goes away cannot
         // split: a write that landed is always announced to the snapshot, so it never reads as
         // a hand edit, and always applied.

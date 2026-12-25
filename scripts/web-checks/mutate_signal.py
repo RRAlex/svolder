@@ -97,7 +97,7 @@ MUTATIONS = {
     'the typed cell is read after the field was put back': (['an_untouched_cell_writes_nothing', 'the_mode_the_type_a_typed_value'], [
         (S + 'computer-wire.js', "        field.value = field.defaultValue;\n        if (field.isConnected)", "        if (field.isConnected)"),
         (S + 'computer-wire.js', "        field.blur();\n      },", "        field.value = field.defaultValue;\n        field.blur();\n      },"),
-        ('core/table.js', 'await cell(n, param, typed, shown);', 'await cell(n, param, input.value, shown);'),
+        ('core/table.js', 'await cell(n, param, typed, shown, ...', 'await cell(n, param, input.value, shown, ...'),
     ], 'computer_signal.py'),
     'a second finger off the graph leaves the tap': (['a_second_finger_off_the_graph_makes_the_tap_no_tap'], [
         (S + 'computer-wire.js', "addEventListener('pointerdown', () => hand.dropTap(), { signal, capture: true });",

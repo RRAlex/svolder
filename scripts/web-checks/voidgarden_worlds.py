@@ -64,26 +64,27 @@ ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); c
 # controller look 12-18
 # wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the ground's frames, recorded at release-0.46.0 909ef247b
 # recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
+# the near trees stand upright (flora.js's profiles) in the frames
 BASE = {
     ('chromium', 'webgl2'): [
-        {'mean': [5.940, 4.749, 29.670], 'luma': 6.801, 'lit': 963},
+        {'mean': [5.891, 4.716, 29.685], 'luma': 6.769, 'lit': 963},
         {'mean': [49.228, 17.541, 9.050], 'luma': 23.665, 'lit': 8049},
-        {'mean': [8.156, 64.729, 74.217], 'luma': 53.387, 'lit': 10751},
+        {'mean': [8.154, 64.710, 74.196], 'luma': 53.371, 'lit': 10751},
     ],
     ('chromium', 'webgpu'): [
-        {'mean': [5.942, 4.750, 29.666], 'luma': 6.802, 'lit': 965},
+        {'mean': [5.894, 4.718, 29.686], 'luma': 6.771, 'lit': 965},
         {'mean': [49.233, 17.544, 9.053], 'luma': 23.668, 'lit': 8050},
-        {'mean': [8.154, 64.712, 74.196], 'luma': 53.372, 'lit': 10751},
+        {'mean': [8.152, 64.695, 74.179], 'luma': 53.359, 'lit': 10751},
     ],
     ('firefox', 'webgl2'): [
-        {'mean': [5.960, 4.768, 29.693], 'luma': 6.821, 'lit': 970},
+        {'mean': [5.913, 4.737, 29.716], 'luma': 6.790, 'lit': 969},
         {'mean': [49.262, 17.540, 9.088], 'luma': 23.674, 'lit': 8050},
-        {'mean': [8.152, 64.706, 74.185], 'luma': 53.367, 'lit': 10747},
+        {'mean': [8.151, 64.690, 74.168], 'luma': 53.354, 'lit': 10747},
     ],
     ('firefox', 'webgpu'): [
-        {'mean': [5.961, 4.769, 29.702], 'luma': 6.823, 'lit': 971},
+        {'mean': [5.915, 4.737, 29.723], 'luma': 6.792, 'lit': 970},
         {'mean': [49.265, 17.541, 9.088], 'luma': 23.675, 'lit': 8050},
-        {'mean': [8.153, 64.709, 74.188], 'luma': 53.369, 'lit': 10747},
+        {'mean': [8.151, 64.692, 74.171], 'luma': 53.356, 'lit': 10747},
     ],
 }
 MEAN_TOL = 0.02

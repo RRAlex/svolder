@@ -31,8 +31,9 @@ turning, and two columns at the sides scrolling. The director picks one when the
 section changes (`placementOf`: pure from the seed, the section, how many there have been and the
 stereo width; never the one before), the hero fades the shown one out and the next in over 0.7 s,
 and `?vg-debug=scope-above|ring|stereo|under|sides` forces one for checks and look runs. With no
-feed, or an older daemon whose frames have no `w`, the scope is a flat line that breathes with the
-level. Stills and `frame(seed, t)` draw it from `scope-fixture.js`, six windows recorded from the
+feed, a guest, or an older daemon whose frames have no `w`, the scope is a flat line that breathes with
+the level; when frames come without one and none was ever seen, the stereo figure, flat only a point, is
+placed as a ring (`placementFor`, in the feed). Stills and `frame(seed, t)` draw it from `scope-fixture.js`, six windows recorded from the
 fake host's synthetic music, so a seed's picture is the same each time.
 
 **Lenses.** The lenses in the post chain (a style inside a shape, up to three at once) are described in

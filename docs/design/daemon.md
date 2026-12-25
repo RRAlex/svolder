@@ -89,7 +89,7 @@ for a daemon that can, and this one never produces it). Each reading's stamp is 
 readings `DeviceState::heard_since_stale` says the device reported on that link), and every
 `ValueObject` the daemon builds carries it as `heard_at_ms`: `state`, `get`, a set's echo and the
 `status` events. A reading kept after the link goes, or one a reconnect's burst did not repeat,
-keeps its stamp.
+keeps its stamp, and is in `Feed.kept`, and `kept` on the wire, until the new link brings it again.
 
 The signal is advert-only because nothing else reaches an unprivileged service. A spike against two
 dongles found no `Device1.RSSI` while a device is connected (BlueZ reports it during discovery and
@@ -218,38 +218,38 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
   the order a front end calls it in is the order the writer sees.
 - **Relative steps are resolved at the writer.** `up` and `down` become absolute steps from where
   the function is heading (the step last asked, while fresh, against the reading), by
-  `roles::next_step` (`crates/svolder-profiles/src/roles.rs`), and are resolved again as the write
-  goes out (`Task::refreshed`). Two quick `down` presses before the first echo move two steps, and a
-  lowering in flight is never undone by a raise.
-- **The volume rule.** `Writer::glide` asks `safety::judge` with `Rules::writer` whether the level
-  lands at once or climbs. Those rules have no cap and ask no question: the front end applies both
-  before it submits (MQTT and the web page clamp to their cap, MCP refuses and asks; the front
-  ends' own `Rules` are `Rules::mqtt`, `web` and `mcp`). A climb belongs to the origin that asked:
-  its own next glide steers it, and any other write to the volume, a mute, a power-off, a reading
-  the climb did not write, a lost link or a changed profile ends it. `Writer::climb` publishes it
-  on a watch channel the actor's `forward` task turns into `Event::Climb`. A glide that waited and
-  became a rise is capped (95, or the base above it), answered `Landed`, and does not climb on.
-  The rule itself is in [the map](../architecture.md#where-the-volume-safety-rule-lives-and-why).
+  `roles::next_step` (`crates/svolder-profiles/src/roles.rs`), again as the write goes out
+  (`Task::refreshed`). Two quick `down` presses move two steps, and a lowering in flight is never
+  undone, nor by the actor, which works out a step that had no reading (`Actor::build_relative`).
+- **The volume rule** ([the map](../architecture.md#where-the-volume-safety-rule-lives-and-why)).
+  `Writer::glide` asks `safety::judge` with `Rules::writer` whether the level lands at once or
+  climbs; the front end has applied its cap and its question before it submits. A climb belongs to
+  the origin that asked: its own next glide steers it, and any other write to the volume, a mute, a
+  power-off, a reading the climb did not write, a lost link or a changed profile ends it.
+  `Writer::climb` publishes it on a watch channel the actor's `forward` task turns into
+  `Event::Climb`. A glide that waited and became a rise is capped (95, or the base above it),
+  answered `Landed`, and does not climb on.
 - **A silent device is not climbed on.** When the device reads itself muted or off (`silent`,
-  `silences`), a glide writes only the step that may land at once, and a running climb ends.
+  `silences`), a glide writes only the step that may land at once, and a running climb ends. A raise
+  of the TUI's own climb (`Writer::set_from`) is dropped then, and once its level no longer holds
+  (`Task::strays`); its lowering always goes out, held to a deeper one, or to 95 if unread.
 - **Recall as a batch.** `Writer::recall` plans a tone-control preset from the device's readings
-  when it starts (`recall::plan`, `tone::preset::recall_named`), holds every write to the
-  functions it rewrites that arrives meanwhile, and sends the plan in order. A later recall
-  replaces one that has not started. `Writer::apply` puts a device's built-in setting
-  (`recall::plan_setting`) in the same line: one waited raw write per band, every band going down
-  before any goes up, none for a band already on its value, and no effect on the recall memory.
-  A setting holds the writes to the bands it sets, to the tone control, and to a device slot's
-  recall or save (both are actions); a save therefore never stores a half-applied setting. It
-  drops only the held `Latest` writes to its own bands. A slot's recall goes out only once no
-  held write is in flight and no echo is awaited for a control it changes (`Queued::barrier`),
-  so the echoes from before it are in first: a band written without waiting is answered at its
-  `Ack` and the next write on the band goes at once, while its echo is awaited on the side
-  until it comes or the session's set timeout passes (`Task::echoing`). A band written again
-  while an echo is awaited is awaited until the timeout after its latest write, since the first
-  echo cannot be told from the second. A band whose echo is late is marked unreported for the
-  recall that goes out meanwhile (`Task::unsure`). After it goes out the band readings are from before
-  it: a setting treats each band as unread until that band's own report arrives
-  (`Task::unreported`), and writes it whatever it reads. Presets are described in
+  when it starts (`recall::plan`, `tone::preset::recall_named`), holds every write to the functions
+  it rewrites that arrives meanwhile, and sends the plan in order. A later recall replaces one that
+  has not started. `Writer::apply` puts a device's built-in setting (`recall::plan_setting`) in the
+  same line: one waited raw write per band, every band going down before any goes up, none for a
+  band already on its value, and no effect on the recall memory. A setting holds the writes to the
+  bands it sets, to the tone control, and to a device slot's recall or save (both are actions); a
+  save therefore never stores a half-applied setting. It drops only the held `Latest` writes to its
+  own bands. A slot's recall goes out only once no held write is in flight and no echo is awaited
+  for a control it changes (`Queued::barrier`), so the echoes from before it are in first: a band
+  written without waiting is answered at its `Ack` and the next write on the band goes at once,
+  while its echo is awaited on the side until it comes or the session's set timeout passes
+  (`Task::echoing`). A band written again while an echo is awaited is awaited until the timeout
+  after its latest write, since the first echo cannot be told from the second. A band whose echo is
+  late is marked unreported for the recall that goes out meanwhile (`Task::unsure`). After it goes
+  out the band readings are from before it: a setting treats each band as unread until that band's
+  own report arrives (`Task::unreported`), and writes it whatever it reads. Presets are described in
   [tone-control-and-presets.md](tone-control-and-presets.md).
 - **One line per function as the profile reads it.** `key_of` keys a raw write on `read_as` of
   its id, so a band written as `6.1` waits behind the same band written as `6.1.3`; an action
@@ -273,8 +273,8 @@ it was. It holds one lock for the whole reload, then:
 - `reconcile` matches devices by name, case-insensitively. A new name gets an actor; a lost name has
   its actor stopped; a name whose unit id changed has the old actor stopped before the new one
   starts, so the radio is free. Everything else (passphrase, profile, input labels) goes to the
-  running actor as `Command::Configure`, so a device whose settings changed keeps its link; a rename
-  costs nothing (`DeviceHandle::renamed`).
+  running actor as `Command::Configure`, so a device whose settings changed keeps its link; so
+  does one renamed only in letter case (`DeviceHandle::renamed`), any other rename does not.
 - `bridge_to`, `mcp_to` and `web_to` bring each service in line with its section through a slot
   (`Slot` in `bins/svolderd/src/http_slot.rs` for web and MCP, `BridgeSlot` in `handler.rs` for the
   MQTT client): a server already serving the section is kept, a changed one is
@@ -288,7 +288,7 @@ it was. It holds one lock for the whole reload, then:
   ends a climb.
 
 The device set is swapped in whole, so a request in flight resolves against one complete set or the
-other.
+other, and an open event stream moves with it (`bins/svolderd/src/handler/events.rs`).
 
 Every read that becomes the config snapshot (the first read at start, `reload_all`'s, and the
 read-back after a write the daemon makes in `edit_then_reload`) is held with the file's mtime from
@@ -348,11 +348,11 @@ coming would hold the front end until its deadline.
 `auto` earns one fresh reading. A loop of drop and reconnect against a wrong code would keep the
 device's radio busy and lock out the app.
 
-**Retries back off.** The schedule grows to a minute, because scanning for a device that is off
+**Retries back off.** The schedule grows to 30 seconds, because scanning for a device that is off
 spends power and airtime every other user of the radio shares; a command or a configuration change
 that suggests the device is reachable restarts it.
 
-**Cancel-safe selects.** Both arms of the actor's `select!` lose nothing when dropped, and
+**Cancel-safe selects.** The arms of the actor's `select!` lose nothing when dropped, and
 reconnection runs outside it in a task, so a cancelled branch never orphans a radio connection. Keep
 any new arm cancel-safe.
 

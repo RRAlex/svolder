@@ -26,8 +26,7 @@ for (const g of ['space', 'fire', 'flyers', 'art', 'film', 'lightshow']) {
   MODULES[g] = await import(`${WEB}layers/objects/${g}.js`).catch(() => null);
 }
 const CUE = await import(`${WEB}layers/light-cue.js`).catch(() => null);
-// the beacons lane (3.7) owns layers/beacon-kinds.js: absent before the merge, the assertion is skipped
-const BEACONS = await import(`${WEB}layers/beacon-kinds.js`).catch(() => null);
+const { beaconKindOf } = await import(`${WEB}layers/beacon-kinds.js`);
 
 const CAM = { x: 0, y: 7, z: 0 };
 const FLAT = { riverX: () => 0, half: () => 6, ground: () => 0 };
@@ -454,9 +453,7 @@ ok('the_lenses_word_parses', () => {
   assert.deepEqual(debugOf('?vg-debug=lenses:3').unknown, []);
   assert.equal(debugOf('?vg-debug=lenses:4').lenses, null);
   assert.deepEqual(debugOf('?vg-debug=lenses:4').unknown, ['lenses:4']);
-  const kindOf = BEACONS?.beaconKindOf ?? BEACONS?.kindOfName;
-  if (kindOf) assert.equal(kindOf('towers'), 8);
-  else console.log('skip beacon kind name: layers/beacon-kinds.js is 3.7\'s, not merged yet');
+  assert.equal(beaconKindOf('towers'), 8);
   assert.equal(debugOf('?vg-debug=obj:moon,lenses:2').obj, 'moon');
   assert.equal(debugOf('?vg-debug').lenses, null);
 });

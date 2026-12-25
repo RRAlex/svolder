@@ -51,9 +51,9 @@ pub use codes::{
     CODE_COMPUTER_UNAVAILABLE, CODE_LINK, CODE_NOT_FOUND, CODE_TIMEOUT, CODE_UNKNOWN_REQUEST,
     CODE_USAGE, FEATURE_ADAPTER_HINT, FEATURE_ADAPTER_SWITCH, FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD,
     FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_MQTT_SET,
-    FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SPEAKERS,
-    FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, NO_DEVICES_CONFIGURED, NOT_CONNECTED,
-    NOT_FOUND_YET, WEB_OFF, not_found_yet,
+    FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SET_FROM,
+    FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, NO_DEVICES_CONFIGURED,
+    NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, not_found_yet,
 };
 pub use device_config::{ConfiguredDevice, DeviceConfigOp, PassphraseKind, ProfileChoice};
 pub use host_cover::{COVER_CHUNK_BYTES, CoverReader, cover_chunk};
@@ -107,6 +107,11 @@ pub struct ValueObject {
     /// and from a daemon too old to stamp
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard_at_ms: Option<u64>,
+    /// whether the reading is kept from before the link that is up, the device not having reported
+    /// it since: where the device was, which nothing is stepped from. Absent when false, and from a
+    /// daemon too old to say
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
 
 /// One configured device's identity and live connection state (for `devices`).
@@ -252,6 +257,9 @@ pub enum Reason {
     /// AutoEq's repository could not be reached, or what it sent could not be used: the fetch
     /// failed or ran out of time, the file was too large or not text, or no index was had.
     Unreachable,
+    /// The profile a front end would pin a device to is not one for the device: it is another
+    /// product's, or it reads the device's volume on another scale. The socket may pin it.
+    OtherProduct,
     /// A save of a scene found nothing to save: no device is connected and the computer's
     /// controls are not there.
     NothingToSave,
@@ -642,6 +650,7 @@ impl ValueObject {
             value: r.value,
             unit: r.unit.clone(),
             heard_at_ms: None,
+            kept: false,
         }
     }
 }

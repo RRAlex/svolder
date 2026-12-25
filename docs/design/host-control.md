@@ -49,7 +49,8 @@ when another front end's release re-sorts the list. Removing the last point sets
 keeps its frequency, type and Q. A hand sets frequency 20 Hz to 20 kHz, gain ±12 dB and Q 0.1 to 10:
 the controller holds a set and an add to them (the web refuses an add outside them, 422). A preset
 inside the correction format's ranges plays as written and an edit of one field leaves the others
-alone; one outside them is refused.
+alone; one outside them is refused. A field a preset wrote outside the hand ranges is held between
+them and where it is (`hold`): an edit moves it by what was asked, and never further out.
 
 **The preamp is automatic.** It is the lower of a preset's stated preamp and minus the curve's peak,
 sent in the same call as every live update, so no whole update passes unity, mid-drag included
@@ -197,7 +198,9 @@ recall without `confirm` with `Response::Ask { message, name, devices }`, never 
 ```
 
 The page puts `ask.question` to the user. Yes sends the same request again with `"confirm": true`,
-which flattens the devices first; no sends nothing. A preset that changes nothing is not asked.
+which flattens the devices first; no sends nothing. A preset that changes nothing is not asked. Once
+sent, the move is carried out to its end even when the page is closed half way (`whole` in
+`bins/svolderd/src/handler.rs`).
 
 ## The model
 
@@ -261,8 +264,11 @@ Every change is an `Intent` the loop carries out in `run/computer.rs`. Joined to
 request (`HostEq { op }`, `HostVolume`, `HostMute`), run one at a time so a drag's last value lands
 last; the daemon's both-sides question comes back as `Response::Ask` and the preset list asks it, a
 yes repeating the recall with `confirm`. With no daemon the loop owns an `EqControl` over the
-process's one `Host`, ticked every 50 ms, and its watch channel feeds the view. A drag keeps its own
-values on screen while it runs and sends at most 20 a second, the last always.
+process's one `Host`, ticked every 50 ms, and its watch channel feeds the view. A switch or a reopen
+can go from one kind of session to the other: `take_over` makes the controller, or lets go of it
+with nothing turned off (`ComputerLink::settle`). A daemon's answer to an EQ change is waited for
+20 s, but holds the changes after it for 3 s at most. A drag keeps its own values on screen while it
+runs and sends at most 20 a second, the last always.
 
 ## The flip in each theme
 
@@ -271,8 +277,10 @@ Night drive): see [the second page](host-control-themes.md).
 
 ## MCP
 
-`get_host` reads the computer (volume, mute, the EQ and its points, the player, the loudness, the
-crossfeed, the tube stage and the virtual speakers). `set_host_volume` takes a whole percent from 0
+`get_host` reads the computer (volume, mute, the EQ and its points, the player's status, the
+loudness, the crossfeed, the tube stage and the virtual speakers). Of the player it gives the status
+alone: a track's title, artist and album are text a third party writes
+([mcp-server.md](mcp-server.md)). `set_host_volume` takes a whole percent from 0
 to 100; above 100 is refused (the cap is 100 %, not `max_volume_db`). A rise of more than 6 dB on
 the volume's cubic scale asks the client, counted from the lowest level this server saw, so a
 staircase of small steps asks at the sum; a level not read yet counts as 1 %. `host_mute` unmuting

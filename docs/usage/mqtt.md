@@ -71,7 +71,9 @@ arguments are readable by every local user), never printed or logged, never read
 client, and masked while it is typed. `config.toml` is created readable by its owner alone (0600); a
 file that already exists keeps the mode it has, except that a configuration made group- or
 world-readable is narrowed to 0600 when a password is written into it, and the CLI or TUI says so
-once (a running daemon reports it in its answer, and logs it).
+once (a running daemon reports it in its answer, and logs it). The four digits of a device's
+passphrase narrow it the same way; a running daemon then says so in its log only, `svolder add`
+without one says so itself, and the TUI and the setup wizard do not.
 
 The web UI and the MCP server have no MQTT settings.
 
@@ -269,6 +271,20 @@ takes, with its validation and its refusal of every protected function id — so
 device that `svolder set` would refuse; anything else is logged and dropped. A burst on one topic —
 a slider dragged in Home Assistant — coalesces: one write per control is in flight at a time, and
 the latest value is the one sent next.
+
+Commands that arrive faster than they are carried out never queue up without end. A slot's pick
+replaces the one waiting; of the tube amount and the loudness strength only the newest value waits;
+and an identify press while one is still out is dropped. Commands to the computer take their place as
+they arrive, among what the other front ends ask for, and so do scene recalls and saves. Past eight
+switches and selects, or eight scenes, still unanswered, the next ones wait: one per control or
+scene, the newest, and 64 at most, past which the oldest is dropped and the daemon's log names it. A
+command longer than 4096 bytes is dropped unread.
+
+No message goes over 256 KiB either way. A longer one of svolder's own (a list of thousands of
+scenes) is not published, and the daemon's log names its topic. A longer one from the broker ends
+the connection; the MQTT client then comes back without its discovery subscription, which only
+serves to clear old entries. If such a message still returns (a retained one on a command topic),
+remove it on the broker: the waits between attempts grow to a minute.
 
 Commands for different controls reach the device in the order they arrive, and a command that has to
 wait for the one in flight on its control is not overtaken by a later command for another control: a
@@ -536,9 +552,11 @@ never flips it to `custom`. Choosing a name recalls that scene, and choosing `cu
 (it is a state, as in the crossfeed select). While `commands` is off the select is a `sensor`. The
 **Scene save** text saves the sound as it is now under the name typed (1 to 40 characters); a name
 that is taken is refused in the daemon's words, which land in the `saved` attribute, since the save
-never replaces a scene. Rename and delete are not on Home Assistant: use the TUI, the web page, the
-CLI or the MCP tools. A name of 40 characters with blanks round it is refused by Home Assistant,
-which counts the text untrimmed, though the daemon would trim it.
+never replaces a scene. A save sent right after a recall waits until the recall is done, 5 seconds at
+most, and is refused if another scene is recalled meanwhile. Rename and delete are not on Home
+Assistant: use the TUI, the web page, the CLI or the MCP tools. A name of 40 characters with blanks
+round it is refused by Home Assistant, which counts the text untrimmed, though the daemon would trim
+it.
 
 The select's attributes (`.../attributes`) carry `scenes` (each with its `name` and `parts`, each
 part a `who`, the word `computer` or the device's name, and whether it is `present` to be recalled),

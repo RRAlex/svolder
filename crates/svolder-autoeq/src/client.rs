@@ -8,9 +8,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ureq::Agent;
+use ureq::http::Uri;
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 
 use crate::index::{Entry, Index, Refresh, parse_index};
@@ -294,17 +295,49 @@ impl Client {
             url: url.to_string(),
             reason,
         };
-        let mut response = self
-            .agent(total)
-            .get(url)
-            .call()
-            .map_err(|error| match error {
-                ureq::Error::StatusCode(status) => AutoEqError::Status {
-                    url: url.to_string(),
-                    status,
-                },
-                other => fetch(other.to_string()),
-            })?;
+        let agent = self.agent(total);
+        let ends = Instant::now() + total;
+        let mut target = url.to_string();
+        let mut hops = 0;
+        // Redirects are followed by hand, each one checked before anything is asked of its host,
+        // and all of them within the one time limit.
+        let mut response = loop {
+            let left = ends.saturating_duration_since(Instant::now());
+            let response = agent
+                .get(&target)
+                .config()
+                .timeout_global(Some(left.max(Duration::from_millis(1))))
+                .build()
+                .call()
+                .map_err(|error| match error {
+                    ureq::Error::StatusCode(status) => AutoEqError::Status {
+                        url: url.to_string(),
+                        status,
+                    },
+                    other => fetch(other.to_string()),
+                })?;
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                break response;
+            }
+            hops += 1;
+            if hops > MAX_REDIRECTS {
+                return Err(fetch("too many redirects".into()));
+            }
+            let next = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|location| redirected(&target, location))
+                .ok_or_else(|| fetch("a redirect to no address".into()))?;
+            if !self.may_go_to(&next) {
+                let named = match place(&next) {
+                    Some((scheme, host, port)) => format!("{scheme}://{host}:{port}"),
+                    None => "not a web address".to_string(),
+                };
+                return Err(fetch(format!("redirected to another address ({named})")));
+            }
+            target = next.to_string();
+        };
         let bytes = response
             .body_mut()
             .with_config()
@@ -322,6 +355,14 @@ impl Client {
         })
     }
 
+    /// Whether a redirect may go to `target`: the base's own host, or AutoEq's own.
+    fn may_go_to(&self, target: &Uri) -> bool {
+        [self.base.as_str(), DEFAULT_BASE]
+            .iter()
+            .filter_map(|base| place(&base.parse().ok()?))
+            .any(|base| place(target).is_some_and(|target| target == base))
+    }
+
     fn agent(&self, total: Duration) -> Agent {
         // Only an HTTPS base needs the system's roots read.
         let roots = match self.base.starts_with("https://") {
@@ -336,7 +377,9 @@ impl Client {
             .build();
         let mut config = Agent::config_builder()
             .tls_config(tls)
-            .max_redirects(MAX_REDIRECTS)
+            // `get_text` follows them, and says where they may go.
+            .max_redirects(0)
+            .max_redirects_will_error(false)
             .user_agent(concat!("svolder/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(self.limits.connect))
             .timeout_global(Some(total));
@@ -376,6 +419,48 @@ impl Client {
             }
         }
     }
+}
+
+/// The scheme, the host and the port a request for `url` goes to, or `None` for a URL without them.
+fn place(url: &Uri) -> Option<(String, String, u16)> {
+    let scheme = url.scheme_str()?.to_ascii_lowercase();
+    let port = url.port_u16().or(match scheme.as_str() {
+        "https" => Some(443),
+        "http" => Some(80),
+        _ => None,
+    })?;
+    Some((scheme, url.host()?.to_ascii_lowercase(), port))
+}
+
+/// The address `location` names in an answer for `url`: a whole URL, one without a scheme, a path
+/// on the same host or one beside the file asked for. `None` when it is none of them.
+fn redirected(url: &str, location: &str) -> Option<Uri> {
+    let from: Uri = url.parse().ok()?;
+    let (scheme, authority) = (from.scheme_str()?, from.authority()?);
+    // The start decides, since a path's query may hold a whole address of its own.
+    let whole = if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{authority}{location}")
+    } else if location
+        .split_once("://")
+        .is_some_and(|(before, _)| is_scheme(before))
+    {
+        location.to_string()
+    } else {
+        let beside = from.path().rsplit_once('/').map_or("", |(dir, _)| dir);
+        format!("{scheme}://{authority}{beside}/{location}")
+    };
+    whole.parse().ok()
+}
+
+/// Whether `text` is written as the scheme of an address is: a letter, then letters, digits, `+`,
+/// `-` and `.`.
+fn is_scheme(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// The base URL `configured` names, or the default one when it is unset or blank.

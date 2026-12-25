@@ -734,7 +734,7 @@ pub use manage::{
     played_preamp, safe_preamp,
 };
 pub use paths::EqPaths;
-pub use points::{Change, HAND, HandRanges, Points};
+pub use points::{Change, HAND, HandRanges, Points, hold};
 pub use scene::ComputerPart;
 pub use session::{Params, PwCliSession};
 pub use speakers::{Irs, SetInfo, SpeakersResponse, SpeakersView, speakers_response};

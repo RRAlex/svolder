@@ -88,6 +88,8 @@ pub struct PresetsBox {
     /// The preset the DAC was flattened for, while the apply that follows has not ended: a refusal
     /// of that apply says the DAC was flattened.
     pub computer_flattened: Option<String>,
+    /// The preset on its way from the computer to the DAC, until the computer has let go of it.
+    pub moving_to_dac: Option<String>,
 }
 
 impl PresetsBox {

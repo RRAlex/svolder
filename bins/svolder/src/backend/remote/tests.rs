@@ -85,6 +85,62 @@ async fn a_write_goes_through_after_the_feed_is_open_and_its_echo_arrives_on_it(
     .expect("test timed out");
 }
 
+/// A step goes with the level it was worked out from: nothing comes back for one the daemon sent,
+/// and the level's reading for one it did not write.
+#[tokio::test]
+async fn a_step_names_the_level_it_was_worked_out_from() {
+    tokio::time::timeout(DEADLINE, async {
+        let daemon = stub_daemon().await;
+        let mut backend = RemoteBackend::open(&daemon.socket, None, true)
+            .await
+            .expect("the stub daemon answers");
+        let sent = backend.set_from("volume", 101, 100).await.expect("sent");
+        assert_eq!(sent, None);
+        assert_eq!(daemon.steps(), vec![(101, 100)]);
+        assert!(daemon.sets().is_empty(), "no plain set beside it");
+
+        let kept = crate::test_support::stub_daemon::mute("off");
+        daemon.keeps_the_level(kept.clone());
+        let answer = backend
+            .set_from("volume", 102, 101)
+            .await
+            .expect("answered");
+        assert_eq!(answer, Some(kept));
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A daemon that does not know the request, in either of the words it says so with, is sent the
+/// step as a plain set; any other refusal is the step's own and sends nothing more.
+#[tokio::test]
+async fn a_step_falls_back_to_a_plain_set_on_an_older_daemon() {
+    tokio::time::timeout(DEADLINE, async {
+        for (answer, sets) in [
+            (Response::unknown_request("set_from"), vec!["101"]),
+            (
+                Response::error(
+                    CODE_USAGE,
+                    "bad request: unknown variant `set_from`, expected one of `devices`",
+                ),
+                vec!["101"],
+            ),
+            (Response::error(CODE_LINK, NOT_CONNECTED), vec![]),
+        ] {
+            let daemon = stub_daemon().await;
+            daemon.refuses_steps(answer);
+            let mut backend = RemoteBackend::open(&daemon.socket, None, true)
+                .await
+                .expect("the stub daemon answers");
+            let went = backend.set_from("volume", 101, 100).await;
+            assert_eq!(went.is_ok(), !sets.is_empty(), "{went:?}");
+            assert_eq!(daemon.sets(), sets);
+        }
+    })
+    .await
+    .expect("test timed out");
+}
+
 /// A recall the backend notes is held by the daemon, which lists it on the next open.
 #[tokio::test]
 async fn a_noted_recall_reaches_the_daemon_and_is_listed_at_the_next_open() {
@@ -207,6 +263,40 @@ async fn a_selector_the_daemon_had_to_resolve_is_replaced_by_the_name_it_answere
         assert!(
             matches!(&heard, Some(Update::Status(vo)) if vo.display == "on"),
             "the selected device's own events did not reach the backend: got {heard:?}"
+        );
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A reload that changes only the letter case of the device's name keeps its session, and from
+/// then on the daemon publishes under the new spelling: those events are still this backend's.
+#[tokio::test]
+async fn events_under_the_name_in_another_letter_case_reach_the_backend() {
+    tokio::time::timeout(DEADLINE, async {
+        let daemon = stub_daemon().await;
+        let mut backend = RemoteBackend::open(&daemon.socket, None, true)
+            .await
+            .expect("the stub daemon answers");
+        backend.open_feed().await.expect("the feed opens");
+        let hello = backend.next_status().await.expect("the feed reads");
+        assert!(
+            matches!(hello, Some(Update::Connection { connected: true })),
+            "got {hello:?}"
+        );
+        daemon.publish(Event::Status {
+            device: CANONICAL.to_uppercase(),
+            reading: mute("on"),
+        });
+        // Read after it, so a backend that passed the first over answers with this one.
+        daemon.publish(Event::Status {
+            device: CANONICAL.into(),
+            reading: mute("off"),
+        });
+        let heard = backend.next_status().await.expect("the feed reads");
+        assert!(
+            matches!(&heard, Some(Update::Status(vo)) if vo.display == "on"),
+            "the event under the new spelling was passed over: got {heard:?}"
         );
     })
     .await

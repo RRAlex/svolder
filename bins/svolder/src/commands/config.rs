@@ -15,6 +15,7 @@ use svolder_ipc::config::{
 };
 
 use crate::cli::ConfigCommand;
+use crate::output::printable;
 
 /// Carry out one of the `config` sub-commands.
 pub(crate) fn run(command: ConfigCommand) -> Result<ExitCode, String> {
@@ -114,10 +115,10 @@ fn print_readable(config: &Config) {
             HopWhat::Linked { device } => println!("device = {device}"),
         }
         if let Some(note) = &hop.note {
-            println!("note = {note}");
+            println!("note = {}", printable(note));
         }
         if let Some(after) = &hop.after {
-            println!("after = {after}");
+            println!("after = {}", printable(after));
         }
     }
 }

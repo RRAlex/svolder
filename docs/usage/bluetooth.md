@@ -372,14 +372,21 @@ product and how loudly it hears each configured device; the TUI's Settings (Beha
 adapter) shows the same list and `Enter` on a line saves that adapter.
 
 Name the adapter by its **address** in `adapter`. The `hciN` numbers are the kernel's and move when
-dongles are plugged in a different order or the machine restarts, so a config that names `hci2`
-may mean another dongle after a reboot, silently; the address stays with the hardware, and svolder
-looks up the `hciN` that has it every time a session starts. An address no adapter has is an error
-that lists the adapters there are; it is never a quiet fall back to another one. What svolder
-remembers for a device (the state file) is the address too. The daemon follows a changed `adapter`
-when it reloads (a Settings pick, `svolder daemon reload`, a hangup): it lets go of its links and
-its scans on the old adapter and connects every device again through the new one, with no restart,
-unless its own command line names the adapter.
+dongles are plugged in a different order or the machine restarts, so a config that names `hci2` may
+mean another dongle after a reboot, silently; the address stays with the hardware, and svolder looks
+up the `hciN` that has it when a direct session or the daemon starts, and the daemon again each time
+it reloads. An address no adapter has is an error that lists the adapters there are; it is never a
+quiet fall back to another one. A running daemon keeps the `hciN` it found, so after dongles were
+plugged in again under other numbers, run `svolder daemon reload`: it finds the address again and
+connects every device through it. If Bluetooth does not answer within 3 seconds, the daemon stays on
+the `hciN` it has, says so in its log and goes on with the rest of the reload; reload again once
+Bluetooth is back. What svolder remembers for a device (the state file) is the address too.
+
+The daemon follows a changed `adapter` when it reloads (a Settings pick, `svolder daemon reload`, a
+hangup): it lets go of its links and its scans on the old adapter and connects every device again
+through the new one, with no restart. A daemon whose own command line or `SVOLDER_ADAPTER` names the
+adapter ignores the file's; an address named there is looked up again at each reload in the same
+way.
 
 When connecting keeps failing on the adapter in use and another adapter hears the device, the
 failure says so, once per streak of failures (one short scan of every adapter, not one per attempt;

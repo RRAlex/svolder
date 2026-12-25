@@ -813,3 +813,122 @@ async fn a_switch_that_can_open_nothing_draws_the_link_down_and_says_so() {
     );
     watching.close().await;
 }
+
+/// Crossfeed turned on through the loop's own controller, once its view says so.
+async fn crossfeed_on(watching: &mut Watching) {
+    watching
+        .computer
+        .direct(svolder_ipc::HostEqOp::Crossfeed {
+            on: Some(true),
+            model: None,
+            preset: None,
+            amount_pct: None,
+            crossover_hz: None,
+            delay_ms: None,
+            done: true,
+        })
+        .expect("a controller");
+    let heard = async {
+        loop {
+            let view = crate::tui::run::computer::next_view(&mut watching.computer.views).await;
+            if view.crossfeed.is_some_and(|crossfeed| crossfeed.on) {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), heard)
+        .await
+        .expect("the view says crossfeed is on");
+}
+
+/// A direct session that becomes a daemon's leaves the computer to it: the loop's own controller
+/// goes without turning anything off, so the end of the loop does not stop what the daemon plays.
+#[tokio::test]
+async fn a_switch_to_a_daemon_leaves_what_the_computer_plays_on() {
+    let daemon = stub_daemon().await;
+    let (backend, gate, app) = fake(SHORT_DEADLINE).await;
+    let opener = opener_on(
+        config_naming(&["fake"]),
+        remote_opener(Log::default(), gate, daemon.socket.clone()),
+    );
+    let mut watching = watching(backend, app, None);
+    let chain = svolder_host::fake::FakeChain::new();
+    *watching.computer = ComputerLink::over(svolder_host::eq::EqControl::new(
+        Arc::new(chain.clone()),
+        Box::new(svolder_host::fake::FakeParams::new()),
+        svolder_host::eq::Keep::Memory,
+    ));
+    watching.app.host.computer.eq = watching.computer.view().map(Box::new);
+    crossfeed_on(&mut watching).await;
+    let before = chain.calls();
+
+    let switched = switch(&opener, &mut watching, Some("fake"), &look(), &mut ()).await;
+    assert_eq!(switched, Switched::Opened);
+    assert!(watching.app.session.daemon);
+    assert!(!watching.computer.holds(), "two controllers on one chain");
+    // What the end of the loop does.
+    watching.computer.shutdown().await;
+    assert_eq!(chain.calls(), before, "the daemon's chain was changed");
+    assert!(
+        watching.app.host.computer.eq.is_none(),
+        "the view is the loop's own, from before the daemon"
+    );
+    watching.close().await;
+}
+
+/// A session that starts with no device open and then opens one directly has the computer's
+/// controls, as one that opens it at the start does.
+#[tokio::test]
+async fn a_device_opened_directly_after_a_start_without_one_brings_the_computers_controls() {
+    let (backend, gate, mut app) = fake(SHORT_DEADLINE).await;
+    app.host.linked = true;
+    let opener = opener_on(
+        config_naming(&["fake"]),
+        fake_open(Log::default(), gate, &[]),
+    );
+    let mut watching = watching(backend, app, None);
+    watching.backend.take().expect("a backend").close().await;
+    *watching.computer = ComputerLink::reaching(|| {
+        ComputerLink::over(svolder_host::eq::EqControl::new(
+            Arc::new(svolder_host::fake::FakeChain::new()),
+            Box::new(svolder_host::fake::FakeParams::new()),
+            svolder_host::eq::Keep::Memory,
+        ))
+    });
+    assert!(!watching.app.computer_offered());
+
+    let switched = switch(&opener, &mut watching, Some("fake"), &look(), &mut ()).await;
+    assert_eq!(switched, Switched::Opened);
+    assert!(watching.computer.holds(), "no controller");
+    assert!(watching.app.computer_offered(), "no switch to the computer");
+    watching.close().await;
+}
+
+/// What the session set up at its start outlives a switch: the terminal's pictures for the
+/// Visualizer, and the demo's join command on the Esc menu.
+#[expect(deprecated, reason = "the cell size is given, as the probe does")]
+#[tokio::test]
+async fn a_switch_keeps_the_pictures_and_the_join_command() {
+    use crate::tui::visualizer::pictures::Pictures;
+
+    let (backend, gate, mut app) = fake(SHORT_DEADLINE).await;
+    let mut picker = ratatui_image::picker::Picker::from_fontsize((10, 20).into());
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+    *app.vis_pictures = Pictures::new(Some(&picker), svolder_ipc::VisualizerPictures::Auto);
+    assert!(app.vis_pictures.enabled());
+    app.session.join_hint = Some("svolder tui --join /tmp/demo.sock".to_string());
+    let opener = opener_on(
+        config_naming(&["fake"]),
+        fake_open(Log::default(), gate, &[]),
+    );
+    let mut watching = watching(backend, app, None);
+
+    let switched = switch(&opener, &mut watching, Some("fake"), &look(), &mut ()).await;
+    assert_eq!(switched, Switched::Opened);
+    assert!(watching.app.vis_pictures.enabled(), "the pictures went off");
+    assert_eq!(
+        watching.app.session.join_hint.as_deref(),
+        Some("svolder tui --join /tmp/demo.sock")
+    );
+    watching.close().await;
+}

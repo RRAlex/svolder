@@ -96,3 +96,102 @@ pub(crate) fn daemons_on(socket: &Path) -> Vec<u32> {
         })
         .collect()
 }
+
+/// A daemon on `socket` that reads one request of each connection and closes it unanswered, as
+/// one that stops under a command does.
+pub(crate) fn a_daemon_that_hangs_up(socket: &std::path::Path) {
+    use tokio::io::AsyncBufReadExt;
+    let listener = tokio::net::UnixListener::bind(socket).expect("the socket is free");
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut line = String::new();
+            let _ = tokio::io::BufReader::new(stream).read_line(&mut line).await;
+        }
+    });
+}
+
+/// What a [`a_daemon_with_a_job`] does once a front end follows its job.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Follow {
+    /// Closes the stream with no end told, as a daemon that is killed does.
+    Closes,
+    /// Says the job is cancelled and closes, as a daemon that stops does.
+    CancelsAndCloses,
+    /// Says the job is cancelled and leaves the stream open, answering nothing from then on, as
+    /// a stopping daemon on a socket the service manager holds does.
+    CancelsAndGoesSilent,
+    /// Says the job is cancelled, holds the stream for a while yet and closes it, and only then
+    /// answers what was asked meanwhile, as a daemon slow to stop under a socket unit does: the
+    /// one started after it answers.
+    CancelsAndStopsSlowly,
+    /// Says the job is cancelled and goes on serving: another client cancelled it.
+    CancelsAndStays,
+    /// Answers the start with a line that is no reply.
+    Garbles,
+}
+
+/// A daemon on `socket` that starts whatever job it is asked for and then does `follow`.
+pub(crate) fn a_daemon_with_a_job(socket: &std::path::Path, follow: Follow) {
+    use svolder_ipc::socket::protocol::Reply;
+    use svolder_ipc::{Event, JobEvent, JobState, Response};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let reply_line =
+        |reply: &Reply| serde_json::to_string(reply).expect("a reply serialises") + "\n";
+    let listener = tokio::net::UnixListener::bind(socket).expect("the socket is free");
+    tokio::spawn(async move {
+        // The connections left open, so that their clients see no end.
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            let _ = stream.read_line(&mut line).await;
+            let asked: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+            let (id, cmd) = (
+                asked["id"].as_u64().unwrap_or_default(),
+                asked["request"]["cmd"].as_str().unwrap_or_default(),
+            );
+            let answer = |response| reply_line(&Reply::Response { id, response });
+            if line.contains("\"follow\"") {
+                let _ = stream.write_all(answer(Response::Ack).as_bytes()).await;
+                if !matches!(follow, Follow::Closes) {
+                    let cancelled = JobEvent {
+                        job: 7,
+                        state: JobState::Cancelled,
+                    };
+                    let event = match cmd {
+                        "speakers" => Event::Speakers(cancelled),
+                        _ => Event::AutoEq(cancelled),
+                    };
+                    let line = reply_line(&Reply::Event { id, event });
+                    let _ = stream.write_all(line.as_bytes()).await;
+                }
+                if matches!(
+                    follow,
+                    Follow::CancelsAndStays
+                        | Follow::CancelsAndGoesSilent
+                        | Follow::CancelsAndStopsSlowly
+                ) {
+                    held.push(stream);
+                }
+                continue;
+            }
+            if cmd == "version" {
+                if matches!(follow, Follow::CancelsAndGoesSilent) {
+                    held.push(stream);
+                } else {
+                    if matches!(follow, Follow::CancelsAndStopsSlowly) {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        held.clear();
+                    }
+                    let _ = stream.write_all(answer(Response::Ack).as_bytes()).await;
+                }
+                continue;
+            }
+            let started = match follow {
+                Follow::Garbles => "no reply at all\n".to_string(),
+                _ => answer(Response::Job { job: 7 }),
+            };
+            let _ = stream.write_all(started.as_bytes()).await;
+        }
+    });
+}

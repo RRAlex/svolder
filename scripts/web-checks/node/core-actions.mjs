@@ -272,6 +272,48 @@ await ok('one_volume_write_is_in_flight_and_the_newest_waits', async () => {
   assert.equal((await third).queued, true);
 });
 
+await ok('a_volume_step_is_sent_with_the_step_it_was_counted_from', async () => {
+  const gates = [];
+  const { actions, posts } = rig({
+    reply: () => new Promise((resolve) => { gates.push(() => resolve({ status: 200 })); }),
+  });
+  const first = actions.setVolume(31, { from: 30 });
+  actions.setVolume(32, { from: 30 });
+  actions.setVolume(33, { from: 31 });
+  await flush();
+  gates.shift()();
+  await flush();
+  gates.shift()();
+  await first;
+  assert.deepEqual(posts.map(([, b]) => b), [{ raw: 31, from: 30 }, { raw: 33, from: 31 }],
+    'the write that waited keeps the step of its own press');
+});
+
+await ok('a_press_on_top_of_a_step_that_waits_counts_from_where_that_one_did', async () => {
+  const gates = [];
+  const { actions, posts } = rig({
+    reply: () => new Promise((resolve) => { gates.push(() => resolve({ status: 200 })); }),
+  });
+  /** What goes out when `asks` come while a press is on its way. */
+  const behind = async (...asks) => {
+    posts.length = 0;
+    const first = actions.setVolume(31, { from: 30 });
+    for (const [raw, from] of asks) actions.setVolume(raw, { from });
+    await flush();
+    gates.shift()();
+    await flush();
+    gates.shift()();
+    await first;
+    return posts.map(([, b]) => b).slice(1);
+  };
+  assert.deepEqual(await behind([32, 31], [33, 32], [34, 33]), [{ raw: 34, from: 31 }], 'three presses');
+  assert.deepEqual(await behind([32, 31], [31, 32]), [{ raw: 31, from: 31 }], 'one up and one down');
+  assert.deepEqual(await behind([50], [51, 50]), [{ raw: 51 }], 'on top of a level: a level');
+  assert.deepEqual(await behind([51, 50], [20]), [{ raw: 20 }], 'a level replaces a press');
+  assert.deepEqual(await behind([33, 31], [21, 20]), [{ raw: 21, from: 20 }],
+    'a press counted from another step stands alone');
+});
+
 await ok('a_refused_volume_write_drops_what_waited_and_reads_the_model', async () => {
   const gates = [];
   const { actions, posts, toasts, gets } = rig({

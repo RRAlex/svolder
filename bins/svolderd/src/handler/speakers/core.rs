@@ -22,8 +22,9 @@ use svolder_ipc::{
 };
 use svolder_speakers::{
     Cancel, Client, Entry, FetchError, Health, ImportError, MAX_SETS, MAX_SOURCE_BYTES, OFF_WORDS,
-    Room, SetMeta, SetStatus, Store, StoreError, sha256_hex,
+    Room, SetMeta, SetStatus, Store, StoreError, own_id, sha256_hex,
 };
+use tokio::sync::Semaphore;
 
 use crate::handler::jobs::JobError;
 use crate::locks::locked;
@@ -110,11 +111,14 @@ pub struct SpeakersLinks {
     pub changed: Box<dyn Fn() + Send + Sync>,
 }
 
-/// The set store, the fetch client and the write gate: one of each in the daemon.
+/// The set store, the fetch client, the write gate and the permit to list the sets: one of each in
+/// the daemon.
 pub(super) struct Core {
     pub(super) client: Client,
     pub(super) store: Arc<Store>,
     gate: Mutex<()>,
+    /// The one permit a listing of the sets runs behind.
+    pub(super) listing: Arc<Semaphore>,
     links: OnceLock<SpeakersLinks>,
 }
 
@@ -221,6 +225,7 @@ impl Core {
             client,
             store: store.into(),
             gate: Mutex::new(()),
+            listing: Arc::new(Semaphore::new(1)),
             links: OnceLock::new(),
         }
     }
@@ -314,12 +319,12 @@ impl Core {
         cancel: &Cancel,
     ) -> Result<SpeakersSaved, Failure> {
         let bytes = read_source(path)?;
-        let id = format!("own-{}", &sha256_hex(&bytes)[..8]);
+        let sha = sha256_hex(&bytes);
         let _gate = locked(&self.gate);
         if cancel.is_cancelled() {
             return Err(Failure::cancelled());
         }
-        let existed = self.store.check(&id).is_ok();
+        let existed = self.store.check(&own_id(&self.store, &sha)).is_ok();
         let label = label.map(str::to_string).unwrap_or_else(|| {
             path.file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned())

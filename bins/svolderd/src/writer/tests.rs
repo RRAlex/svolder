@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use svolder_ipc::ValueObject;
 use svolder_profiles::Registry;
-use svolder_proto::Value;
+use svolder_proto::{Message, Value};
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -38,7 +38,8 @@ struct Stand {
     /// Whether the stand-in answers the next waited set with the timeout the actor answers when
     /// the echo never comes: the device applies the write and says nothing, so the reading stays.
     times_out: Arc<std::sync::atomic::AtomicBool>,
-    /// The ids of raw writes the stand-in refuses after logging them, as a device that says no.
+    /// The ids of raw writes, and the keys of sets, the stand-in refuses after logging them, as a
+    /// device that says no.
     refuses: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -119,8 +120,8 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
                 )));
                 continue;
             }
-            if let Command::Raw { id, .. } = &command
-                && refuses.lock().expect("the refusals").contains(id)
+            if let Command::Raw { id: name, .. } | Command::Set { key: name, .. } = &command
+                && refuses.lock().expect("the refusals").contains(name)
             {
                 let _ = reply.send(Response::error(CODE_LINK, "the device said no"));
                 continue;
@@ -200,12 +201,21 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
     (Writer::spawn(commands, feed_rx), stand)
 }
 
+/// Lose the stand-in's link and have it back with nothing reported on it yet: every reading is
+/// kept from before.
+fn relink(stand: &Stand) {
+    stand.feed.send_modify(|feed| {
+        feed.kept = feed.readings.iter().map(|m| m.id).collect();
+    });
+}
+
 /// Stamp function `id` as heard just now: every stamp is later than every one before it, as a
 /// device's reports are, whatever the clock reads.
 fn heard(feed: &mut Feed, id: FunctionId) {
     static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     feed.heard_at.insert(id, now);
+    feed.kept.remove(&id);
 }
 
 /// `statuses` shown by the stand-in's feed, in order.
@@ -255,7 +265,7 @@ fn mode(name: &str) -> Command {
 fn volume(stand: &Stand) -> Option<i64> {
     let feed = stand.feed.borrow();
     let id = feed.profile.as_ref()?.control_by_key("volume")?.id;
-    reading_of(&feed.readings, id)
+    feed.current(id)
 }
 
 /// The volume steps the stand-in was asked for, in order.
@@ -285,6 +295,7 @@ fn turn(stand: &Stand, raw: i64) {
     let m = svolder_profiles::intent(&profile, "volume", &raw.to_string()).expect("a step");
     let status = Message::status(m.id, m.value);
     stand.feed.send_modify(|feed| {
+        feed.kept.remove(&status.id);
         feed.readings.retain(|r| r.id != status.id);
         feed.readings.push(status.clone());
     });
@@ -357,7 +368,9 @@ fn report_bands(stand: &Stand, bands: [i64; 6]) {
 
 mod climb;
 mod echo;
+mod from;
 mod glide;
+mod kept;
 mod memory;
 mod modes;
 mod ordering;

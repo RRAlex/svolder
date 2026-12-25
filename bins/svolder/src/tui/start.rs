@@ -8,6 +8,7 @@
 //! configuration; [`watch`] is the one place a run turns the loop once it holds a device, shared
 //! with the setup wizard's hand-over so that part is written once.
 
+use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime};
 
@@ -19,11 +20,12 @@ use super::decoration::title::{TerminalTitle, TitleMeter};
 use super::decoration::{intro, intro_sound};
 use super::run::{Adding, Look, Opener};
 use super::terminal::{self, Claim, Guard, claimed, preflight};
-use super::waiting::{INTERRUPTED, wait_for_device};
+use super::waiting::{INTERRUPTED, left_by, signalled, wait_for_device};
 use super::{TuiOptions, app, only_socket, palette, run, theme};
 use crate::backend::{Failure, Globals};
 use crate::recovery::Kind;
 use crate::wizard::live::LiveEffects;
+use crate::wizard::signals::Signals;
 use crate::wizard::{Given, Step, Wizard};
 
 /// [`run`](fn@super::run) over a given terminal claim, loaded configuration and the path it was
@@ -76,7 +78,14 @@ pub(super) async fn run_on(
         Err(failure) => return failure.report(),
     };
     guard.probed = super::art::probe_for(&config.tui);
-    let mut events = super::art::filter::events();
+    // A signal ends the start and the loop as Ctrl-C does, so the terminal is given back and
+    // nothing of this session is left on in the sound's path.
+    let signals = Signals::for_the_screen();
+    let mut events = left_by(
+        super::art::filter::events(),
+        signalled(&signals),
+        terminal::closed,
+    );
     let opening = opener.reopen(g.device, None);
     tokio::pin!(opening);
     // The intro draws on the terminal the open is reaching for a device behind, so it holds
@@ -134,7 +143,7 @@ pub(super) async fn run_on(
     if let Some(exit) = exit {
         look.effects.hand_over(exit);
     }
-    watch(&opener, &adder, opened, guard, events, look).await
+    watch(&opener, &adder, opened, guard, signals, events, look).await
 }
 
 /// How a start ended before the loop took over. One value lives for the start, so the size of
@@ -352,11 +361,14 @@ impl Adding for Live<'_, '_> {
 /// and the terminal is restored before anything is said or released, so a message lands on the
 /// user's own screen and a slow disconnect never holds the alternate one up. An open that
 /// failed has already become the screen the loop starts on, so nothing here reports one.
+///
+/// `events` is the terminal's input with the leaving of `signals` in it ([`left_by`]).
 pub(super) async fn watch<O, A, S>(
     opener: &Opener<O>,
     adder: &A,
     mut watching: run::Watching,
     mut guard: Guard,
+    signals: Signals,
     events: S,
     look: Look,
 ) -> ExitCode
@@ -388,11 +400,22 @@ where
     // terminal's own title back as it gives the screen back.
     title.restore();
     drop(guard);
+    let mut code = ExitCode::from(end.code);
     if let Some(why) = end.why {
-        eprintln!("svolder: {why}");
+        match terminal::closed() {
+            // The loop failed on a terminal that was closed under it: that is a way to leave.
+            true => code = ExitCode::SUCCESS,
+            // A line that cannot be said is no reason to panic.
+            false => {
+                let _ = writeln!(std::io::stderr(), "svolder: {why}");
+            }
+        }
     }
+    // Counted until the loop has ended and turned its stages off, a second signal (a closed
+    // terminal can send two) included; one after that ends the process at once.
+    drop(signals);
     end.watching.release().await;
-    ExitCode::from(end.code)
+    code
 }
 
 #[cfg(test)]

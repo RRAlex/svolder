@@ -680,9 +680,9 @@ def ready(b, d, mode='eq'):
          and b.page("document.querySelector('[data-act=mode].on').dataset.mode") == mode, 8.0)
 
 
-def knob_at(b, raw):
+def knob_at(b, raw, secs=8.0):
     """The page shows step `raw` on the volume track."""
-    return poll(lambda: b.page("document.getElementById('sg-vtrack').getAttribute('aria-valuenow')") == str(raw), 8.0)
+    return poll(lambda: b.page("document.getElementById('sg-vtrack').getAttribute('aria-valuenow')") == str(raw), secs)
 
 
 def control(d, key):
@@ -1078,6 +1078,8 @@ def the_cap():
         posts = volume_posts(b)
         check('  no write goes above the cap', posts != [] and max(posts) <= cap, [cap, posts])
         check('  the model settles at the cap', settled(capped, cap, 10.0), volume(capped)['raw'])
+        # the page reads it a moment after the daemon does (well before an ask left alone lapses, 3 s)
+        knob_at(b, cap, 1.5)
         got = b.page(KNOB)
         check('  and the knob stops at the cap\'s place',
               abs(got['at'] - (cap - m['lo']) / (m['hi'] - m['lo'])) * got['width'] <= 1.5, got)

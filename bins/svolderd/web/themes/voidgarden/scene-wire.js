@@ -48,7 +48,7 @@ import { pickTier } from './tier-probe.js';
 import { ASKED, forcedRungs } from './debug.js';
 import { slowStartOn } from './states.js'; // 0.46.0 5.2 hook
 import { fixtureView } from './scope-fixture.js';
-import { Scope, placementOf } from './scope.js';
+import { Scope, placementFor, placementOf } from './scope.js';
 import { noteDrawMs, stillSpan } from './worlds/tunnel-sponge.js'; // 0.46.0 4.1 hook
 
 /** The longest a world's change waits for the world made ahead to finish compiling, seconds (a bar). */
@@ -133,6 +133,9 @@ const AFFORD_ALL = Object.freeze({ drift: 1, vjfx: true, wfx: true });
 /** The quiet line of a canvas that has no GPU scene. */
 export const NO_GPU_WORDS = 'This theme needs WebGPU or WebGL2';
 
+/** The quiet line of a scene whose GPU device or context was lost. */
+export const RESET_WORDS = 'The browser reset its graphics. Reload the page to get the scene back.';
+
 /** The 64 log bins of the spectrum from the two sides' 240 smoothed bands (the larger side, the
  * bin's mean over the bands it spans). */
 export function spectrumOf(left, right, out = new Float32Array(BINS)) {
@@ -212,9 +215,10 @@ export function createFeed({
   const bins = new Float32Array(BINS);
   const scope = new Scope();
   // what the feed hands the layers each frame, rewritten in place (nothing is allocated a frame)
-  const scopeOut = { traces: null, gain: 1, live: false, level: 0 };
+  const scopeOut = { traces: null, gain: 1, live: false, blind: false, level: 0 };
   let capture = null;
   let silent = true;
+  let windowless = false; // a frame came with no sample window: a guest's, or an older daemon's
   let trackKey = null;
   let pair = PALETTES[0];
   let text = { title: '', artist: '' };
@@ -279,6 +283,7 @@ export function createFeed({
         features.observe(seen);
         silent = isSilent(seen);
         spectrumOf(model.left, model.right, bins);
+        if (!model.wave) windowless = true;
       } else if (!running) {
         silent = true;
       }
@@ -330,6 +335,7 @@ export function createFeed({
       scopeOut.traces = scope.traces();
       scopeOut.gain = scope.gain;
       scopeOut.live = scope.live;
+      scopeOut.blind = windowless && !scope.seen;
       scopeOut.level = features.values.loud;
       return {
         t: director.state.time,
@@ -349,7 +355,7 @@ export function createFeed({
         bands: { left: model.left, right: model.right },
         bins,
         scope: scopeOut,
-        placement: place ?? director.state.scope,
+        placement: place ?? placementFor(director.state.scope, scopeOut.blind),
       };
     },
   };
@@ -609,17 +615,34 @@ export function wireScene(vg, {
   }
 
   /** No GPU scene: the still of the valley and the quiet line, the feed goes on at Still pace. */
-  function fallback() {
+  function fallback(words = NO_GPU_WORDS) {
     run.tier = 'none';
     const still = doc.createElement('div');
     still.id = 'vg-still';
     preview(still);
     const line = doc.createElement('p');
     line.id = 'vg-quiet';
-    line.textContent = NO_GPU_WORDS;
+    line.textContent = words;
     still.append(line);
     canvas.after(still);
     run.still = still;
+  }
+
+  /** The browser took the GPU away (`gpu.lost`): nothing draws on it again, so the scene and the
+   * renderer are let go, and the still says why. */
+  function lost(gpu) {
+    if (signal.aborted || run.gpu !== gpu) return;
+    const { layers } = run;
+    run.gpu = null;
+    run.layers = null;
+    try {
+      layers?.ctx.coverTexture?.dispose?.();
+      layers?.dispose();
+    } catch (error) {
+      globalThis.console?.info?.('Void Garden: the lost scene did not free all', error);
+    }
+    disposeAfterFrames(gpu, win);
+    fallback(RESET_WORDS);
   }
 
   /** Whether the browser offers a GPU canvas at all (checked before the vendored files load). */
@@ -634,6 +657,7 @@ export function wireScene(vg, {
       return;
     }
     let gpu = null;
+    let probeLost = false;
     try {
       const load = async () => {
         const three = await loadThree();
@@ -647,6 +671,7 @@ export function wireScene(vg, {
         seed: feed.director.state.seed, signal,
       });
       run.pick = choice.pick;
+      probeLost = choice.lost === true;
       if (signal.aborted) return;
       gpu = await createGpu({
         canvas, forceWebGL: choice.tier === 'webgl2', why: choice.why, load,
@@ -664,13 +689,17 @@ export function wireScene(vg, {
       run.target = gpu.target(READ.w, READ.h);
       fit();
       run.tier = gpu.tier;
+      gpu.onLost = () => lost(gpu);
+      if (gpu.lost) lost(gpu);
     } catch (error) {
+      // a throw over a lost device, here or in the probe, is the browser's reset, not a missing GPU
+      const reset = gpu?.lost === true || probeLost;
       gpu?.dispose?.();
       run.gpu = null;
       run.layers = null;
       if (!signal.aborted) {
         globalThis.console?.info?.('Void Garden: no GPU scene', error);
-        fallback();
+        fallback(reset ? RESET_WORDS : NO_GPU_WORDS);
       }
     }
   }

@@ -71,6 +71,7 @@ fn app() -> App {
 fn raw_vo(id: &str, value_type: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "?".into(),

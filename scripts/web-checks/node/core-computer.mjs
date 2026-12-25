@@ -1127,8 +1127,8 @@ await ok('a_cell_equal_to_its_own_text_or_the_points_value_writes_nothing', asyn
   assert.deepEqual(fine.posts, []);
   assert.deepEqual(r.posts, []);
   // a value the point does not hold is written, held to the hand range
-  await c.cell(1, 'g', '40', '+14.0 dB');
-  assert.deepEqual(r.posts.at(-1)[1], { g: 12, done: true, slot: 7 });
+  await c.cell(2, 'g', '40', '-2.0 dB');
+  assert.deepEqual(r.posts.at(-1)[1], { g: 12, done: true, slot: beyond[1].slot });
   await c.cell(2, 'f', '2.9k', '100 Hz');
   assert.equal(r.posts.at(-1)[1].f, 2900);
   // a comma is read both ways and the field's range tells which: 1,000 Hz is 1000 (1 is below the range),
@@ -1172,11 +1172,11 @@ await ok('an_arrow_step_never_goes_against_its_key', async () => {
   const beyond = slotted([point('PK', 1000, 14, 1), point('PK', 100, 12, 0.7)]);
   const r = rig({ computer: withPoints(beyond) });
   const c = r.actions.computer;
-  // above the hand range: up is a no-op, down is one step from the range's end
+  // above the hand range: up is a no-op, down is one step from where the point is
   assert.equal((await c.stepPoint(1, 'g', 1)).nothing, true);
   assert.deepEqual(r.posts, []);
   await c.stepPoint(1, 'g', -1);
-  assert.equal(r.posts.at(-1)[1].g, 11.9);
+  assert.equal(r.posts.at(-1)[1].g, 13.9);
   // at the end of the table up is a no-op as well
   assert.equal((await c.stepPoint(2, 'g', 1)).nothing, true);
   assert.equal(r.posts.length, 1);
@@ -1184,6 +1184,37 @@ await ok('an_arrow_step_never_goes_against_its_key', async () => {
   assert.equal(r.posts.at(-1)[1].g, 11.9);
   assert.equal((await c.stepPoint(0, 'g', 1)).ok, false);
   assert.equal((await c.stepPoint(1, 'x', 1)).ok, false);
+});
+
+await ok('a_point_beyond_the_hand_range_moves_by_what_is_asked_and_never_further_out', async () => {
+  const at = async (p, act) => {
+    const r = rig({ computer: withPoints(slotted([p])) });
+    const answer = await act(r.actions.computer);
+    return answer.nothing ? null : r.posts.at(-1)[1];
+  };
+  // a step, from where the point is
+  const step = (p, param, delta) => at(p, (c) => c.stepPoint(1, param, delta)).then((b) => b && b[param]);
+  assert.equal(await step(point('PK', 60, -20, 1), 'g', 1), -19.9);
+  assert.equal(await step(point('PK', 60, -20, 1), 'g', -1), null);
+  assert.equal(await step(point('PK', 60, -20.25, 1), 'g', 1), -20.15);
+  assert.equal(await step(point('PK', 60, -12.04, 1), 'g', 1), -11.94, 'over the end of the range, as far as any step');
+  const ratio = 2 ** (1 / 24);
+  const near = (got, want) => assert.ok(Math.abs(got / want - 1) < 1e-4, `${got} against ${want}`);
+  near(await step(point('PK', 15, 1, 1), 'f', 1), 15 * ratio);
+  near(await step(point('PK', 22000, 1, 1), 'f', -1), 22000 / ratio);
+  assert.equal(await step(point('PK', 22000, 1, 1), 'f', 1), null);
+  near(await step(point('PK', 60, 1, 14), 'q', -1), 14 / 10 ** (1 / 24));
+  assert.equal(await step(point('PK', 60, 1, 14), 'q', 1), null);
+  near(await step(point('PK', 60, 1, 0.05), 'q', 1), 0.05 * 10 ** (1 / 24));
+  // a typed value: held between where the point is and the range, as the daemon holds it
+  const typed = (p, param, text) => at(p, (c) => c.cell(1, param, text, '')).then((b) => b && b[param]);
+  assert.equal(await typed(point('PK', 60, -20, 1), 'g', '-15'), -15);
+  assert.equal(await typed(point('PK', 60, -20, 1), 'g', '-30'), null, 'no further out: nothing to write');
+  assert.equal(await typed(point('PK', 60, -20, 1), 'g', '3'), 3);
+  assert.equal(await typed(point('PK', 60, -20, 1), 'g', '30'), HAND.g[1]);
+  assert.equal(await typed(point('PK', 60, 14, 1), 'g', '40'), null);
+  assert.equal(await typed(point('PK', 22000, 1, 1), 'f', '21k'), 21000);
+  assert.equal(await typed(point('PK', 60, 1, 14), 'q', '12'), 12);
 });
 
 await ok('refuse_posts_nothing_for_a_guest_and_a_read_only_viewer_and_says_why', async () => {

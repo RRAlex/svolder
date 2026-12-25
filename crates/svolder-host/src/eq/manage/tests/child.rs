@@ -3,7 +3,11 @@
 
 //! The child manager: a chain that ends with the host.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::eq::control::{EqControl, Keep};
+use crate::fake::FakeParams;
 
 /// The pid the fake `pipewire` logged, and the command line it runs as.
 fn logged_pid(f: &Fixture) -> (u32, Argv) {
@@ -128,4 +132,44 @@ async fn a_held_host_keeps_its_child_across_calls_and_dropping_it_ends_the_child
         until(|| !argv.runs(second)).await,
         "the child outlived the host"
     );
+}
+
+/// A daemon in a container that starts before the sound is there: no default output yet, or a
+/// chain that does not stay up. The start is tried again, and the state goes on saying on.
+#[tokio::test]
+async fn a_containers_start_that_fails_is_tried_again_until_it_takes() {
+    for began in [true, false] {
+        let f = Fixture::new();
+        container_host(&f)
+            .apply(request("HD 650"))
+            .await
+            .expect("applies");
+        match began {
+            true => std::fs::write(f.dir.join("pipewire-dies"), "").unwrap(),
+            false => std::fs::write(f.dir.join("default"), "0").unwrap(),
+        }
+        let state = f.dir.join("state/svolder/host-eq.toml");
+        let mut control = EqControl::new(
+            Arc::new(container_host(&f)),
+            Box::new(FakeParams::new()),
+            Keep::File(state.clone()),
+        );
+        assert!(control.reapply_if_on().await.is_err(), "began {began}");
+        assert!(!control.sync_running().await, "began {began}");
+        for _ in 0..10 {
+            control.tick().await;
+        }
+        control.reload_if_changed();
+        let view = control.view();
+        assert!(view.on && !view.live, "began {began}: {:?}", view.note);
+        assert!(HostEqState::load(&state).unwrap().unwrap().on);
+        let _ = std::fs::remove_file(f.dir.join("pipewire-dies"));
+        std::fs::write(f.dir.join("default"), "42").unwrap();
+        for _ in 0..20 {
+            control.tick().await;
+        }
+        let view = control.view();
+        assert!(view.on && view.live, "began {began}: {:?}", view.note);
+        assert!(HostEqState::load(&state).unwrap().unwrap().on);
+    }
 }

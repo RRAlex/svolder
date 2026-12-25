@@ -5,6 +5,7 @@
 //! a real writer that records the commands it is sent and applies them to the readings its feed
 //! publishes, so a recall is judged by what reaches each actor.
 
+mod dropped;
 mod events;
 mod races;
 mod recalls;
@@ -38,22 +39,22 @@ use crate::test_support::shown;
 use crate::writer::{Origin, Writer};
 
 /// The unit ids of the stand-in devices.
-pub(super) const BIFROST: &str = "0102030405060708";
-pub(super) const LYR: &str = "0A0B0C0D0E0F1011";
-pub(super) const LOKI: &str = "1112131415161718";
+pub(crate) const BIFROST: &str = "0102030405060708";
+pub(crate) const LYR: &str = "0A0B0C0D0E0F1011";
+pub(crate) const LOKI: &str = "1112131415161718";
 
 /// One stand-in device behind a real writer: it records what it was sent and applies it.
-pub(super) struct Stand {
-    pub(super) handle: Arc<DeviceHandle>,
-    pub(super) log: Arc<std::sync::Mutex<Vec<String>>>,
-    pub(super) gate: Arc<tokio::sync::Semaphore>,
-    pub(super) feed: watch::Sender<Feed>,
-    pub(super) profile: Arc<Profile>,
+pub(crate) struct Stand {
+    pub(crate) handle: Arc<DeviceHandle>,
+    pub(crate) log: Arc<std::sync::Mutex<Vec<String>>>,
+    pub(crate) gate: Arc<tokio::sync::Semaphore>,
+    pub(crate) feed: watch::Sender<Feed>,
+    pub(crate) profile: Arc<Profile>,
     /// The 1-based command the stand answers with an error and does not apply: a device lost.
-    pub(super) fail_at: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) fail_at: Arc<std::sync::atomic::AtomicUsize>,
     /// While set, a write sent without waiting is answered `Ack` and its echo is held (the TUI
     /// sends every write so; the device's report comes a moment later).
-    pub(super) late_echo: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) late_echo: Arc<std::sync::atomic::AtomicBool>,
     /// The echoes held by `late_echo`, published by [`Stand::flush_late`].
     late: Arc<std::sync::Mutex<Vec<Message>>>,
 }
@@ -61,7 +62,7 @@ pub(super) struct Stand {
 impl Stand {
     /// The commands the stand was sent, in order, not counting the reloads' (`Configure` and
     /// `Reload`, which every config write sends to every device).
-    pub(super) fn log(&self) -> Vec<String> {
+    pub(crate) fn log(&self) -> Vec<String> {
         let log = self.log.lock().expect("the log").clone();
         log.into_iter()
             .filter(|line| line != "another command")
@@ -69,7 +70,7 @@ impl Stand {
     }
 
     /// The first raw value of the select `key`: what the stand reads as it is seeded.
-    pub(super) fn first(&self, key: &str) -> i64 {
+    pub(crate) fn first(&self, key: &str) -> i64 {
         let control = self.profile.control_by_key(key).expect("a control");
         control
             .values
@@ -80,7 +81,7 @@ impl Stand {
 
     /// The second raw value of the select `key`: one the stand does not read as it is seeded,
     /// which reads its first.
-    pub(super) fn other(&self, key: &str) -> i64 {
+    pub(crate) fn other(&self, key: &str) -> i64 {
         let control = self.profile.control_by_key(key).expect("a control");
         control
             .values
@@ -90,7 +91,7 @@ impl Stand {
     }
 
     /// The raw step the stand reads for `key`.
-    pub(super) fn raw(&self, key: &str) -> Option<i64> {
+    pub(crate) fn raw(&self, key: &str) -> Option<i64> {
         let id = self.profile.control_by_key(key)?.id;
         let feed = self.feed.borrow();
         feed.readings
@@ -100,26 +101,26 @@ impl Stand {
     }
 
     /// The stand reads nothing of `key` any more, as a device that has just reconnected.
-    pub(super) fn forget(&self, key: &str) {
+    pub(crate) fn forget(&self, key: &str) {
         let id = self.profile.control_by_key(key).expect("a control").id;
         self.feed
             .send_modify(|feed| feed.readings.retain(|m| m.id != id));
     }
 
     /// The stand reads no reading at all, as a device that has just reconnected.
-    pub(super) fn forget_all(&self) {
+    pub(crate) fn forget_all(&self) {
         self.feed.send_modify(|feed| feed.readings.clear());
     }
 
     /// The held echoes come in: the device reports what it was sent.
-    pub(super) fn flush_late(&self) {
+    pub(crate) fn flush_late(&self) {
         for message in self.late.lock().expect("late").drain(..) {
             self.feed.send_modify(|feed| heard(feed, &message));
         }
     }
 
     /// The oldest held echo comes in, and no other.
-    pub(super) fn flush_next(&self) {
+    pub(crate) fn flush_next(&self) {
         let message = {
             let mut late = self.late.lock().expect("late");
             (!late.is_empty()).then(|| late.remove(0))
@@ -130,12 +131,12 @@ impl Stand {
     }
 
     /// The stand reads `readings` again.
-    pub(super) fn read_again(&self, readings: Vec<Message>) {
+    pub(crate) fn read_again(&self, readings: Vec<Message>) {
         self.feed.send_modify(|feed| feed.readings = readings);
     }
 
     /// The stand's readings.
-    pub(super) fn readings(&self) -> Vec<Message> {
+    pub(crate) fn readings(&self) -> Vec<Message> {
         self.feed.borrow().readings.clone()
     }
 }
@@ -215,7 +216,7 @@ fn seeded(profile: &Profile, extra: &[(&str, i64)]) -> Vec<Message> {
 
 /// A stand-in device of the built-in profile `profile` named `name` on `unit`, reading
 /// everything, with `extra` readings (key and raw step) over the seeded ones.
-pub(super) fn stand(profile: &str, name: &str, unit: &str, extra: &[(&str, i64)]) -> Stand {
+pub(crate) fn stand(profile: &str, name: &str, unit: &str, extra: &[(&str, i64)]) -> Stand {
     let registry = Registry::builtin().expect("the built-in profiles load");
     let profile = Arc::new(registry.get(profile).expect("a built-in").clone());
     let (feed, feed_rx) = watch::channel(Feed {
@@ -317,15 +318,15 @@ pub(super) fn stand(profile: &str, name: &str, unit: &str, extra: &[(&str, i64)]
 }
 
 /// A daemon over stand-in devices, a fake computer and a config file of its own.
-pub(super) struct Rig {
-    pub(super) daemon: Arc<Daemon>,
-    pub(super) dir: PathBuf,
-    pub(super) config: PathBuf,
+pub(crate) struct Rig {
+    pub(crate) daemon: Arc<Daemon>,
+    pub(crate) dir: PathBuf,
+    pub(crate) config: PathBuf,
     /// The file the recalled scene is kept in.
-    pub(super) state: PathBuf,
-    pub(super) chain: FakeChain,
-    pub(super) params: FakeParams,
-    pub(super) stands: Vec<Stand>,
+    pub(crate) state: PathBuf,
+    pub(crate) chain: FakeChain,
+    pub(crate) params: FakeParams,
+    pub(crate) stands: Vec<Stand>,
 }
 
 impl Drop for Rig {
@@ -338,7 +339,7 @@ impl Rig {
     /// A rig over `stands` (each named as its config block is) with a fake computer when
     /// `computer`; `more` are the lines appended to the config (devices that never connect,
     /// scenes).
-    pub(super) async fn new(stands: Vec<Stand>, computer: bool, more: &str) -> Rig {
+    pub(crate) async fn new(stands: Vec<Stand>, computer: bool, more: &str) -> Rig {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let dir = std::env::temp_dir().join(format!(
             "svolderd-scenes-{}-{}",
@@ -362,7 +363,7 @@ impl Rig {
     }
 
     /// A rig over a config and a state file that are there already.
-    pub(super) async fn over(
+    pub(crate) async fn over(
         stands: Vec<Stand>,
         computer: bool,
         dir: PathBuf,
@@ -410,13 +411,13 @@ impl Rig {
     }
 
     /// One scene request, as a socket client sends it.
-    pub(super) async fn ask(&self, op: SceneOp) -> Response {
+    pub(crate) async fn ask(&self, op: SceneOp) -> Response {
         self.daemon
             .handle_from(Origin::Socket, Request::Scene { op })
             .await
     }
 
-    pub(super) async fn recall(&self, name: &str) -> Response {
+    pub(crate) async fn recall(&self, name: &str) -> Response {
         self.ask(SceneOp::Recall {
             name: name.into(),
             confirm: false,
@@ -424,7 +425,7 @@ impl Rig {
         .await
     }
 
-    pub(super) async fn save(&self, name: &str) -> Response {
+    pub(crate) async fn save(&self, name: &str) -> Response {
         self.ask(SceneOp::Save {
             name: name.into(),
             force: false,
@@ -433,7 +434,7 @@ impl Rig {
     }
 
     /// Write `scenes` to the config as the file spells them and have the daemon read it.
-    pub(super) async fn add(&self, scenes: &[Scene]) {
+    pub(crate) async fn add(&self, scenes: &[Scene]) {
         for scene in scenes {
             Config::add_scene(&self.config, scene).expect("a scene is added");
         }
@@ -441,12 +442,12 @@ impl Rig {
     }
 
     /// The scenes' view as it is now.
-    pub(super) fn view(&self) -> ScenesView {
+    pub(crate) fn view(&self) -> ScenesView {
         self.daemon.scenes_watch().borrow().clone()
     }
 
     /// The view once `done` holds of it, waiting no longer than five seconds for the changes.
-    pub(super) async fn view_when(
+    pub(crate) async fn view_when(
         &self,
         what: &str,
         done: impl Fn(&ScenesView) -> bool,
@@ -473,7 +474,7 @@ impl Rig {
     }
 
     /// The EQ of the fake computer as it is now.
-    pub(super) fn eq(&self) -> EqView {
+    pub(crate) fn eq(&self) -> EqView {
         self.daemon
             .host()
             .scene_eq()
@@ -482,7 +483,7 @@ impl Rig {
 }
 
 /// How many times the fake chain was applied.
-pub(super) fn applies(chain: &FakeChain) -> usize {
+pub(crate) fn applies(chain: &FakeChain) -> usize {
     chain
         .calls()
         .iter()
@@ -491,7 +492,7 @@ pub(super) fn applies(chain: &FakeChain) -> usize {
 }
 
 /// A peaking filter.
-pub(super) fn pk(f: f64, g: f64, q: f64) -> SourceFilter {
+pub(crate) fn pk(f: f64, g: f64, q: f64) -> SourceFilter {
     SourceFilter {
         kind: FilterKind::Peaking,
         f,
@@ -501,7 +502,7 @@ pub(super) fn pk(f: f64, g: f64, q: f64) -> SourceFilter {
 }
 
 /// A computer part that plays `filters` under `name` at `preamp_db` with every stage off.
-pub(super) fn computer_part(
+pub(crate) fn computer_part(
     name: &str,
     filters: Vec<SourceFilter>,
     preamp_db: f64,
@@ -523,7 +524,7 @@ pub(super) fn computer_part(
 }
 
 /// The built-in preset `name` of `profile`'s tone control, as a scene's tone: no source.
-pub(super) fn tone_of(profile: &Profile, name: &str) -> Preset {
+pub(crate) fn tone_of(profile: &Profile, name: &str) -> Preset {
     let eq = profile.eq.as_ref().expect("a tone control");
     preset::find(&preset::builtins(eq), name)
         .expect("a built-in")
@@ -531,7 +532,7 @@ pub(super) fn tone_of(profile: &Profile, name: &str) -> Preset {
 }
 
 /// A device's part for the stand `on`, with `tone` and `controls` (key and raw step).
-pub(super) fn part(on: &Stand, tone: Option<Preset>, controls: &[(&str, i64)]) -> DevicePart {
+pub(crate) fn part(on: &Stand, tone: Option<Preset>, controls: &[(&str, i64)]) -> DevicePart {
     DevicePart {
         udid: on.handle.udid.clone(),
         name: on.handle.name.clone(),
@@ -545,7 +546,7 @@ pub(super) fn part(on: &Stand, tone: Option<Preset>, controls: &[(&str, i64)]) -
 }
 
 /// A scene of `name` holding `computer` and `devices`.
-pub(super) fn scene(name: &str, computer: Option<ComputerPart>, devices: Vec<DevicePart>) -> Scene {
+pub(crate) fn scene(name: &str, computer: Option<ComputerPart>, devices: Vec<DevicePart>) -> Scene {
     Scene {
         name: name.to_string(),
         computer,
@@ -554,7 +555,7 @@ pub(super) fn scene(name: &str, computer: Option<ComputerPart>, devices: Vec<Dev
 }
 
 /// The error answer's words and reason.
-pub(super) fn refused(answer: Response) -> (String, Option<svolder_ipc::Reason>) {
+pub(crate) fn refused(answer: Response) -> (String, Option<svolder_ipc::Reason>) {
     match answer {
         Response::Error {
             message, reason, ..
@@ -564,7 +565,7 @@ pub(super) fn refused(answer: Response) -> (String, Option<svolder_ipc::Reason>)
 }
 
 /// The outcome of a recall's answer, as (who, status, notes).
-pub(super) fn outcomes(
+pub(crate) fn outcomes(
     answer: Response,
 ) -> Vec<(
     String,
@@ -581,7 +582,7 @@ pub(super) fn outcomes(
 }
 
 /// The raw step of function `id` among `readings`.
-pub(super) fn reading(readings: &[Message], id: FunctionId) -> Option<i64> {
+pub(crate) fn reading(readings: &[Message], id: FunctionId) -> Option<i64> {
     readings
         .iter()
         .find(|m| m.id == id)
@@ -589,7 +590,7 @@ pub(super) fn reading(readings: &[Message], id: FunctionId) -> Option<i64> {
 }
 
 /// The next scenes' view on `events`, whatever else comes first.
-pub(super) async fn next_scenes(events: &mut BoxStream<'static, Event>) -> ScenesView {
+pub(crate) async fn next_scenes(events: &mut BoxStream<'static, Event>) -> ScenesView {
     loop {
         let event = tokio::time::timeout(Duration::from_secs(5), events.next())
             .await

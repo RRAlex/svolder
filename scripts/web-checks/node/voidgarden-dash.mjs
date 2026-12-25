@@ -123,7 +123,7 @@ function stage({
     actions: {
       canWrite: () => state.page.viewer.writes === true,
       setVolume: async (value, options) => {
-        did.push(['setVolume', value, options.device]);
+        did.push(['setVolume', value, options.device, options.from]);
         if (volumeOfDevice()) Object.assign(volumeOfDevice(), { raw: value, text: `−${100 - value} dB` });
         emit('volume', { device: 'D', raw: value });
         return { ok: true };
@@ -170,7 +170,7 @@ function stage({
 
 /** The page's volume keys over a staged dash, as the mount makes them. */
 const keysOf = (s) => wireVolumeKeys({
-  doc: s.document, nudge: s.wired.nudge, writable: s.wired.writable, covered: () => s.core.frame.covered(), now: () => now, signal: s.vg.signal,
+  doc: s.document, nudge: s.wired.nudge, writable: s.wired.writable, side: s.wired.side, covered: () => s.core.frame.covered(), now: () => now, signal: s.vg.signal,
 });
 
 /** Whether the device's volume key is out of reach. */
@@ -230,6 +230,12 @@ await ok('the_computers_side_reads_its_percent_and_a_guests_keys_are_drawn_inert
   assert.match(html, /id="vg-vol"[^>]*>42 %</);
   const guest = drawDash(pageOf(device(), { viewer: { guest: true, writes: false } }), null);
   assert.match(guest, /id="vg-vup"[^>]*aria-disabled="true"/);
+});
+
+await ok('the_reason_the_computer_cannot_be_used_is_the_daemons_sentence_once', () => {
+  const why = 'computer controls unavailable: no pw-cli on this computer';
+  const comp = { side: 'dac', sw: { side: 'dac', dac: 'D', computer: 'This computer', unavailable: why }, volume: null };
+  assert.ok(drawDash(pageOf(device()), comp).includes(`<span class="vg-why" role="status">${why}</span>`));
 });
 
 await ok('the_card_escapes_the_words_and_says_try_now_and_the_seconds', () => {
@@ -367,7 +373,8 @@ await ok('mute_steps_the_computer_and_the_computers_mute_when_it_is_the_side_sho
   s.dash.querySelector('#vg-mute').click();
   assert.deepEqual(s.did.at(-1), ['setControl', 'mute', { value: true }]);
   s.dash.querySelector('#vg-vup').click();
-  assert.deepEqual(s.did.at(-1).slice(0, 2), ['setVolume', 41], 'a click with no pointer is one key step');
+  assert.deepEqual(s.did.at(-1), ['setVolume', 41, 'D', 40],
+    'a click with no pointer is one key step, named from the reading');
   s.state.side = 'computer';
   s.state.view = { side: 'computer', sw: { side: 'computer', dac: 'D', computer: 'This computer' }, volume: { pct: 42, text: '42', unit: '%', muted: false, aria: 'v', inert: false } };
   s.redraw();
@@ -412,6 +419,159 @@ await ok('up_and_down_do_nothing_while_a_control_has_the_focus_or_the_page_is_co
   s.state.covered = true;
   keys.key(new s.window.KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
   assert.equal(s.did.length, 0);
+  s.stop();
+});
+
+await ok('a_key_held_on_the_computers_side_ends_when_the_side_goes_back_to_the_device_unflipped', () => {
+  for (const hand of ['pointer', 'arrow']) {
+    const s = stage({ side: 'computer' });
+    const keys = keysOf(s);
+    if (hand === 'pointer') pointer(s.window, 'pointerdown', s.dash.querySelector('#vg-vup'));
+    else keys.key(new s.window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    advance(380 + 70);
+    const steps = s.did.filter((d) => d[0] === 'computer.step').length;
+    assert.ok(steps >= 2, `${hand}: the computer's volume steps while held`);
+    // the computer's controls go away: the side is the device's with no flip said
+    s.state.side = 'device';
+    advance(1000);
+    assert.equal(s.did.filter((d) => d[0] === 'setVolume').length, 0, `${hand}: no write to the device`);
+    assert.equal(s.did.filter((d) => d[0] === 'computer.step').length, steps, `${hand}: the hold is over`);
+    s.stop();
+  }
+});
+
+await ok('presses_dropped_while_the_page_was_not_live_add_nothing_to_the_next_one', async () => {
+  const s = stage();
+  s.core.actions.setVolume = async (value) => {
+    s.did.push(['setVolume', value]);
+    return s.state.stream === 'open' ? { ok: true } : { ok: false, status: 0, dropped: true, raw: value };
+  };
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  s.state.stream = 'waiting';
+  for (let i = 0; i < 3; i++) {
+    s.wired.nudge(1);
+    await settle();
+  }
+  s.state.stream = 'open';
+  s.wired.nudge(1);
+  assert.deepEqual(s.did.map((d) => d[1]), [41, 41, 41, 41], 'every press is one step from the level');
+  s.stop();
+});
+
+await ok('presses_dropped_behind_a_failed_write_add_nothing_to_the_next_one', async () => {
+  const s = stage();
+  const answers = [];
+  s.core.actions.setVolume = (value) => {
+    s.did.push(['setVolume', value]);
+    return new Promise((resolve) => { answers.push(resolve); });
+  };
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  for (let i = 0; i < 3; i++) s.wired.nudge(1);
+  let end;
+  const run = new Promise((resolve) => { end = resolve; });
+  answers[1]({ ok: true, queued: true, run });
+  answers[2]({ ok: true, queued: true, run });
+  await settle();
+  end({ ok: false, status: 0 });
+  answers[0]({ ok: false, status: 0 });
+  await settle();
+  s.wired.nudge(1);
+  assert.equal(s.did.at(-1)[1], 41, 'one step from the level');
+  s.stop();
+});
+
+await ok('a_press_after_another_hand_lowered_the_volume_goes_on_from_there', () => {
+  const s = stage();
+  s.core.actions.setVolume = (value) => { s.did.push(['setVolume', value]); return new Promise(() => {}); };
+  for (let i = 0; i < 3; i++) s.wired.nudge(1);
+  assert.equal(s.did.at(-1)[1], 43);
+  // the device reads the step asked, then another hand's, before the write is answered
+  for (const raw of [43, 20]) {
+    s.state.page.device.volume.raw = raw;
+    s.emit('volume', { device: 'D', raw });
+  }
+  s.wired.nudge(1);
+  assert.equal(s.did.at(-1)[1], 21);
+  s.stop();
+});
+
+await ok('a_step_of_its_own_read_after_the_next_ones_answer_costs_no_press', async () => {
+  const s = stage();
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const read = (raw) => { s.state.page.device.volume.raw = raw; s.emit('volume', { device: 'D', raw }); };
+  s.core.actions.setVolume = async (value, options) => {
+    s.did.push([value, options.from]);
+    return { ok: true, landed: { raw: value } };
+  };
+  s.wired.nudge(1);
+  await settle();
+  s.wired.nudge(1);
+  await settle();
+  read(41);
+  s.wired.nudge(1);
+  await settle();
+  assert.deepEqual(s.did, [[41, 40], [42, 41], [43, 42]]);
+  // another hand's
+  read(20);
+  s.wired.nudge(1);
+  assert.deepEqual(s.did.at(-1), [21, 20]);
+  s.stop();
+});
+
+await ok('a_climbs_reading_heard_late_stands_for_where_it_goes', async () => {
+  const s = stage();
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const read = (raw, target) => {
+    Object.assign(s.state.page.device.volume, { raw, target });
+    s.emit('volume', { device: 'D', raw, target });
+  };
+  s.core.actions.setVolume = async (value, options) => {
+    s.did.push([value, options.from]);
+    return { ok: true, landed: { raw: value } };
+  };
+  for (let i = 0; i < 5; i++) s.wired.nudge(1);
+  await settle();
+  // from below any step the page asked
+  read(30, 45);
+  s.wired.nudge(1);
+  await settle();
+  // still the climb to 45, heard after the answer that moved it on
+  read(31, 45);
+  s.wired.nudge(1);
+  assert.deepEqual(s.did.slice(-2), [[46, 45], [47, 46]]);
+  s.stop();
+});
+
+await ok('a_press_names_the_step_it_was_counted_from', () => {
+  const s = stage();
+  const named = [];
+  s.core.actions.setVolume = (value, options) => { named.push([value, options.from]); return new Promise(() => {}); };
+  s.wired.nudge(1);
+  // another hand's level is read before the write is answered
+  s.state.page.device.volume.raw = 20;
+  s.emit('volume', { device: 'D', raw: 20 });
+  s.wired.nudge(1);
+  assert.deepEqual(named, [[41, 40], [42, 41]]);
+  s.stop();
+});
+
+await ok('a_held_enter_writes_nothing_to_the_device_once_the_side_is_no_longer_the_first_press_one', () => {
+  const s = stage({ side: 'computer' });
+  // a browser clicks the focused button at each keydown of Enter that nothing prevented
+  const enter = (repeat) => {
+    const el = s.dash.querySelector('#vg-vup');
+    const down = new s.window.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+    el.dispatchEvent(down);
+    if (!down.defaultPrevented) el.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true, detail: 0 }));
+  };
+  enter(false);
+  enter(true);
+  assert.equal(s.did.filter((d) => d[0] === 'computer.step').length, 2, 'held on its side it steps');
+  s.state.side = 'device';
+  enter(true);
+  assert.equal(s.did.filter((d) => d[0] === 'setVolume').length, 0);
+  enter(false);
+  assert.equal(s.did.filter((d) => d[0] === 'setVolume').length, 1, 'a new press is its own');
   s.stop();
 });
 
@@ -1004,6 +1164,35 @@ await ok('explore_works_whatever_the_device_a_page_out_of_reach_keeps_the_scenes
   s.state.page = pageOf(device({ card: { kind: 'unreachable', title: 'x', try_now: true } }));
   s.redraw();
   for (const kind of ['seed', 'scene', 'effect']) assert.equal(s.dash.querySelector(`#vg-ex-${kind}`).inert, false, kind);
+  s.stop();
+});
+
+await ok('a_step_queued_behind_a_write_is_answered_with_it_so_another_hands_lowering_wins', async () => {
+  const s = stage();
+  const level = () => s.state.page.device.volume;
+  const sent = [];
+  const answers = [];
+  let run = null;
+  s.core.actions.setVolume = (value) => {
+    sent.push(value);
+    if (run) return Promise.resolve({ ok: true, queued: true, run });
+    run = new Promise((resolve) => { answers.push(resolve); });
+    return run;
+  };
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const start = level().raw;
+  s.wired.nudge(1);
+  s.wired.nudge(1);
+  await settle();
+  answers[0]({ ok: true, landed: { raw: start + 2 } });
+  await settle();
+  for (const raw of [start + 2, 5]) {
+    Object.assign(level(), { raw });
+    s.emit('volume', { device: 'D', raw });
+  }
+  s.core.actions.setVolume = async (value) => { sent.push(value); return { ok: true }; };
+  s.wired.nudge(1);
+  assert.equal(sent.at(-1), 6);
   s.stop();
 });
 

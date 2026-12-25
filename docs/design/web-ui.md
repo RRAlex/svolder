@@ -77,9 +77,9 @@ The routes are the page (`/`, `?device=NAME`), the sign-in (`/login`, `/pair`, `
   the page when it is signed in; it also takes a link's code out of the address bar before
   anything else.
 - **Guest and read-only.** `[web] guest = "read"` lets a visitor without a cookie see the screens
-  (no unit id, passphrase, config path or token) with every control drawn inert; every write
-  answers 401 to a guest and 403 when `[web] writes` is off. `auth = "none"` is allowed only on a
-  loopback address.
+  with every control inert, and no unit id, passphrase, token or path (so not why the computer's EQ
+  fails: `for_guest`); every write answers 401 to a guest and 403 when `[web] writes` is off.
+  `auth = "none"` is allowed only on a loopback address.
 
 ## The view models
 
@@ -240,7 +240,7 @@ daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the ca
   browser may keep, since the address changes with the picture; any other hash is a 404
   (`web/host.rs`). A cover that goes after the page asked for it hides its `<img>`.
 - **The frames.** `GET api/v1/host/frames` (`web/host/frames.rs`) is a stream of its own, for the
-  visualizer (`?only=levels` for the meters, `?with=wave` for the scope), reader-gated as the device stream is (a guest may watch; a rotated token ends it at
+  visualizer (`?only=levels` for the meters, `?with=wave` for the scope), reader-gated as the device stream is (a guest may watch, but never gets `w`; a rotated token ends it at
   once; with the host off it is a 404). It opens with `retry: 2000` and a `hello` event `{"now_ms",
   "capture": "starting|running|unavailable", "sink": name|null, "why": text|null}`, where `now_ms`
   is the daemon's clock (the page's offset to it comes from here, taken again on each stream; each
@@ -293,7 +293,7 @@ returns shows the device's echo; a write a newer one replaced answers 204 and th
 - **The volume** is judged first by `Rules::web` with the page's cap (`[web] max_volume_db`, which
   clamps and, below every step, still lets the page lower), then sent as a glide: a raise above
   three quarters of the range climbs a tenth of the range a second, and a second page, another
-  front end or a touch of the mute steers or ends the climb. `volume/stop` ends one.
+  front end, a mute or `volume/stop` steers or ends it. A press says its [`from`](volume-change.md).
 - **Other controls** are newest-wins: a select by name, a toggle as a bool, a level in its units.
 - **The tone control** (`writes/tone.rs`): a band's frequency, gain or Q, the mode, the loudness
   strength, a preset's recall. A band write takes exactly one of `step` (one step either way),

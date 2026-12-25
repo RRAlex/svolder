@@ -6,7 +6,11 @@ use std::sync::Arc;
 use svolder_ipc::config::{WebConfig, WebGuest};
 
 use crate::fleet::Unavailable;
-use crate::web::test_support::{Code, call, fake_daemon, get, open, page_model, web, web_with};
+use crate::web::test_support::{
+    Code, call, events_until, fake_daemon, fake_daemon_fleet, fake_daemon_playing, get, open,
+    page_model, web, web_with,
+};
+use tower::ServiceExt;
 
 /// The routes that served the screen and its parts as HTML, and the old per-device event stream,
 /// answer 404: the page draws from the model and the JSON events.
@@ -656,4 +660,138 @@ async fn a_device_removed_mid_request_is_a_404_on_the_series_route() {
     let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
     assert!(said["error"].is_string(), "{said}");
     dac.stop().await;
+}
+
+/// A guest names a device by its name or its product name, never by its unit id: a right and a
+/// wrong prefix of the id get the same answer, on every read route that takes a device. A
+/// signed-in viewer may still name one by the id.
+#[tokio::test]
+async fn a_guest_cannot_find_a_devices_unit_id() {
+    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
+    let device = fake_daemon_fleet(&[
+        ("gungnir2-v2", "dac", "0102030405060708"),
+        ("vidar2", "amp", "f1f2f3f4f5f6f7f8"),
+    ])
+    .await;
+    let web = web_with(
+        WebConfig {
+            enabled: true,
+            guest: WebGuest::Read,
+            ..WebConfig::default()
+        },
+        Arc::clone(&device.fleet),
+        Some(TOKEN),
+    );
+    let cookie = format!(
+        "{}={}",
+        crate::web::auth::cookie_name(8738),
+        crate::web::auth::mint(TOKEN, crate::web::auth::now_secs())
+    );
+    let signed = |path: &str| {
+        let mut request = get(path);
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        request
+    };
+    for path in [
+        "/api/v1/devices/{}/model",
+        "/api/v1/devices/{}/strip",
+        "/api/v1/devices/{}/series",
+    ] {
+        let at = |name: &str| path.replace("{}", name);
+        for name in ["amp", "AMP"] {
+            let read = call(&web, get(&at(name))).await;
+            assert_eq!(read.status, Code::OK, "{path} {name}: {}", read.body);
+        }
+        let right = call(&web, get(&at("f1f2"))).await;
+        let wrong = call(&web, get(&at("e1e2"))).await;
+        assert_eq!(right.status, Code::NOT_FOUND, "{path}: {}", right.body);
+        assert_eq!(
+            right.body.replace("f1f2", "e1e2"),
+            wrong.body,
+            "{path}: a right prefix reads as a wrong one"
+        );
+        let owner = call(&web, signed(&at("f1f2"))).await;
+        assert_eq!(owner.status, Code::OK, "{path}: {}", owner.body);
+    }
+    let right = call(&web, get("/api/v1/events?device=f1f2")).await;
+    assert_eq!(right.status, Code::NOT_FOUND, "{}", right.body);
+    let shown = |body: &str| page_model(body)["shown"].clone();
+    let page = call(&web, get("/?device=f1f2")).await;
+    let plain = call(&web, get("/")).await;
+    assert_eq!(shown(&page.body), shown(&plain.body));
+    assert_eq!(shown(&call(&web, get("/?device=amp")).await.body), "amp");
+    assert_eq!(
+        shown(&call(&web, signed("/?device=f1f2")).await.body),
+        "amp"
+    );
+    let followed = async |request: hyper::Request<axum::body::Body>| -> serde_json::Value {
+        let response = crate::web::router::router(web.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let seen = events_until(response.into_body(), |seen| {
+            seen.iter().any(|(name, _)| name == "model")
+        })
+        .await;
+        let (_, data) = seen.iter().find(|(name, _)| name == "model").unwrap();
+        serde_json::from_str::<serde_json::Value>(data).unwrap()["followed"].clone()
+    };
+    let right = followed(get("/api/v1/events?follow=f1f2")).await;
+    assert_eq!(right, followed(get("/api/v1/events?follow=e1e2")).await);
+    assert_ne!(right, followed(get("/api/v1/events?follow=amp")).await);
+    assert_ne!(right, followed(signed("/api/v1/events?follow=f1f2")).await);
+    device.stop().await;
+}
+
+/// The computer's route reads the shown device by the same rule: the start of a unit id changes
+/// nothing for a guest, in the presets listed or elsewhere.
+#[tokio::test]
+async fn a_guest_cannot_find_a_unit_id_through_the_computers_presets() {
+    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
+    let device = fake_daemon_playing("gungnir2-v2", "amp").await;
+    let web = web_with(
+        WebConfig {
+            enabled: true,
+            guest: WebGuest::Read,
+            ..WebConfig::default()
+        },
+        Arc::clone(&device.fleet),
+        Some(TOKEN),
+    );
+    let cookie = format!(
+        "{}={}",
+        crate::web::auth::cookie_name(8738),
+        crate::web::auth::mint(TOKEN, crate::web::auth::now_secs())
+    );
+    let presets = async |path: &str, signed: bool| {
+        let mut request = get(path);
+        if signed {
+            request
+                .headers_mut()
+                .insert("cookie", cookie.parse().unwrap());
+        }
+        let reply = call(&web, request).await;
+        assert_eq!(reply.status, Code::OK, "{path}: {}", reply.body);
+        serde_json::from_str::<serde_json::Value>(&reply.body).unwrap()["computer"]["presets"]
+            .clone()
+    };
+    // the host's controls are there once it has started
+    let by_name = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let listed = presets("/api/v1/host?device=amp", false).await;
+            if listed.as_array().is_some_and(|list| !list.is_empty()) {
+                break listed;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the computer's presets");
+    let right = presets("/api/v1/host?device=0102", false).await;
+    assert_eq!(right, presets("/api/v1/host?device=e1e2", false).await);
+    assert_ne!(right, by_name);
+    assert_eq!(by_name, presets("/api/v1/host?device=0102", true).await);
+    device.stop().await;
 }

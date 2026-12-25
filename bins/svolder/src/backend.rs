@@ -72,7 +72,7 @@ use crate::recovery::{Kind, next_step};
 
 /// The transport double a test severs and reopens a fake device's link through.
 #[cfg(test)]
-pub(crate) use direct::test_support::FakeGate;
+pub(crate) use direct::test_support::{FakeGate, Stray};
 
 /// Everything a device verb needs to know beyond its own arguments.
 pub struct Globals<'a> {
@@ -857,6 +857,23 @@ impl Backend {
         }
     }
 
+    /// Set the level `key` to raw step `raw`, worked out while it was heading for `from`, without
+    /// waiting for the echo. The daemon writes a raise only while that still holds, and answers
+    /// with the level's reading when it did not; nothing comes back for a step that was sent. A
+    /// direct link, where no other front end writes but a knob can turn, judges the step the same
+    /// way.
+    pub async fn set_from(
+        &mut self,
+        key: &str,
+        raw: i64,
+        from: i64,
+    ) -> Result<Option<ValueObject>, WriteError> {
+        match self {
+            Backend::Direct(direct) => direct.set_from(key, raw, from).await,
+            Backend::Remote(remote) => remote.set_from(key, raw, from).await,
+        }
+    }
+
     /// Send one command straight to a function id, bypassing the profile.
     pub async fn raw(
         &mut self,
@@ -1324,9 +1341,22 @@ pub(crate) async fn try_connect(
         _ => Wire::Ble,
     };
     let backend = Backend::direct(&alone.borrow(), &config, wire, true).await?;
-    let refusal = backend.refusal();
+    code_taken(backend).await
+}
+
+/// Whether the device behind `backend`, a direct session just opened, takes the code the session
+/// was keyed with, which a device that answers late says some time after the connect. The session
+/// is closed before this answers.
+async fn code_taken(mut backend: Backend) -> Result<(), Failure> {
+    let taken = match &mut backend {
+        Backend::Direct(direct) => direct.code_taken().await,
+        Backend::Remote(remote) => match remote.refused() {
+            true => Err(Failure::from_ble(&BleError::PassphraseRejected)),
+            false => Ok(()),
+        },
+    };
     backend.close().await;
-    refusal.map_or(Ok(()), Err)
+    taken
 }
 
 #[cfg(test)]

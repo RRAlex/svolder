@@ -7,16 +7,17 @@
 //! Every command answers at once when the link is down, so a front end is never left waiting on
 //! a device that is away.
 
-use svolder_ble::DeviceState;
+use svolder_ble::{BleError, DeviceState};
 use svolder_ipc::Response;
 use svolder_profiles::roles;
-use svolder_profiles::{EqMode, EqParam, ProfileError, intent};
+use svolder_profiles::{ControlKind, EqMode, EqParam, ProfileError, intent};
 use svolder_proto::function::IDENTIFY;
 use svolder_proto::{FunctionId, Message, ProtoError, Value, ValueType};
 
 use super::answers::{Refused, error_for, no_eq, not_connected, usage, usage_error};
 use super::{Actor, Command};
 use crate::log;
+use crate::writer::ASKED_LIFETIME;
 use svolder_ipc::{CODE_LINK, CODE_TIMEOUT, CODE_USAGE, Reason};
 
 impl Actor {
@@ -42,7 +43,15 @@ impl Actor {
                 no_wait,
             } => match self.build_set(&key, &value, step) {
                 Ok(message) => self.send(message, no_wait).await,
-                Err(refused) => refused.into(),
+                Err(refused) => {
+                    if refused.code == CODE_TIMEOUT
+                        && let Some(session) = self.session.as_mut()
+                    {
+                        // A step with no reading to go from: ask for it, so the next one has it.
+                        session.ask_again();
+                    }
+                    refused.into()
+                }
             },
             Command::Raw {
                 id,
@@ -100,6 +109,7 @@ impl Actor {
         // An action has no echo and no reading: it is sent as a write that waits for nothing, and
         // nothing of it is published or folded as a status, however the command asked.
         let no_wait = no_wait || self.profile.action_of(message.id).is_some();
+        let step = self.level_step(&message);
         let outcome = {
             let session = self.session.as_mut().expect("a link implies a session");
             if no_wait {
@@ -108,6 +118,22 @@ impl Actor {
                 session.set(message).await.map(Some)
             }
         };
+        if let Some((id, raw)) = step {
+            match &outcome {
+                Ok(Some(_)) => {
+                    self.written.remove(&id);
+                }
+                // Not read back, or lost on the way: the device may have it.
+                Ok(None)
+                | Err(
+                    BleError::Timeout(_) | BleError::Unconfirmed { .. } | BleError::Connection(_),
+                ) => {
+                    self.written.insert(id, (raw, tokio::time::Instant::now()));
+                }
+                // It was never written, so the one before it stands.
+                Err(_) => {}
+            }
+        }
         match outcome {
             Ok(None) => Response::Ack,
             Ok(Some(confirmed)) => {
@@ -252,17 +278,39 @@ impl Actor {
         }
     }
 
-    /// The command that nudges a level control from what the device last reported.
+    /// The level `message` writes, under the id the session reports it by, and the raw step.
+    fn level_step(&self, message: &Message) -> Option<(FunctionId, i64)> {
+        let id = self.profile.read_as(message.id);
+        let level = self.profile.control_by_id(id)?.kind == ControlKind::Level;
+        level.then_some(id).zip(message.value.as_i64())
+    }
+
+    /// The device reported `m`: a step written and now read back is no longer what a step goes from.
+    pub(super) fn read_back(&mut self, m: &Message) {
+        let written = self.written.get(&m.id).map(|(raw, _)| *raw);
+        if written.is_some() && written == m.value.as_i64() {
+            self.written.remove(&m.id);
+        }
+    }
+
+    /// The command that nudges a level control from what the device last reported on this link, or
+    /// from the step last written to it while that is lower and not read back: the writer's own rule
+    /// for a lowering on its way, for the steps it could not work out itself. A reading kept from
+    /// before the link is no reading to step from, since a knob turned meanwhile would make a `down`
+    /// from it a rise.
     ///
     /// A control that cannot be stepped is turned away before the current value is looked
     /// up, as it is on the CLI's direct path, so `set mute up` complains about the control
     /// (code 1) rather than about a reading a boolean was never going to supply (code 4).
     pub(super) fn build_relative(&self, key: &str, delta: i64) -> Result<Message, Refused> {
-        let current = self
-            .profile
-            .control_by_key(key)
-            .and_then(|control| self.state_of().get(control.id))
-            .and_then(|m| m.value.as_i64());
+        let current = self.profile.control_by_key(key).and_then(|control| {
+            let reading = self.state_of().current(control.id)?.value.as_i64()?;
+            let written = self
+                .written
+                .get(&control.id)
+                .filter(|(_, at)| at.elapsed() < ASKED_LIFETIME);
+            Some(written.map_or(reading, |(raw, _)| reading.min(*raw)))
+        });
         roles::relative_step(&self.profile, key, current, delta)
             .map_err(|e| usage(e.to_string()))?
             .ok_or_else(|| Refused {

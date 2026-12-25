@@ -8,7 +8,7 @@ fn bands(stand: &Stand) -> Option<[i64; 6]> {
     let feed = stand.feed.borrow();
     let mut bands = [0; 6];
     for (band, raw) in (1..=6).zip(bands.iter_mut()) {
-        *raw = reading_of(&feed.readings, FunctionId::three(6, band, 3))?;
+        *raw = feed.current(FunctionId::three(6, band, 3))?;
     }
     Some(bands)
 }

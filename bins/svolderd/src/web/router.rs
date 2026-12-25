@@ -305,7 +305,8 @@ async fn page_for(
     query: &std::collections::HashMap<String, String>,
     headers: &HeaderMap,
 ) -> pages::Page {
-    let shown = shown(web, devices, query.get("device").map(String::as_str));
+    let asked = query.get("device").map(String::as_str);
+    let shown = shown(web, viewer, devices, asked);
     let loaded = match shown.as_ref() {
         Some(info) => api::load_off_thread(web, &info.name).await.ok(),
         None => None,
@@ -344,9 +345,14 @@ async fn page_over(
 
 /// The device the page shows: the one asked for (`?device=`), else the default or only
 /// device, else the first listed.
-fn shown(web: &Web, devices: &[DeviceInfo], asked: Option<&str>) -> Option<DeviceInfo> {
+fn shown(
+    web: &Web,
+    viewer: Viewer,
+    devices: &[DeviceInfo],
+    asked: Option<&str>,
+) -> Option<DeviceInfo> {
     asked
-        .and_then(|name| web.fleet.resolve(Some(name)).ok())
+        .and_then(|name| api::named(web, viewer, name).ok())
         .or_else(|| web.fleet.resolve(None).ok())
         .or_else(|| devices.first().cloned())
 }
@@ -511,10 +517,15 @@ async fn asset(State(web): State<Web>, Path(file): Path<String>, headers: Header
         true => bare(StatusCode::NOT_MODIFIED),
         false => {
             let body = match packed || !asset.gzipped {
-                true => asset.bytes.into_owned(),
-                false => asset.into_plain().into_owned(),
+                true => asset.bytes,
+                false => asset.into_plain(),
             };
-            let mut response = Body::from(body).into_response();
+            // An embedded file is served from where it lies, with no copy.
+            let body = match body {
+                std::borrow::Cow::Borrowed(bytes) => Body::from(bytes),
+                std::borrow::Cow::Owned(bytes) => Body::from(bytes),
+            };
+            let mut response = body.into_response();
             response
                 .headers_mut()
                 .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
@@ -636,6 +647,7 @@ pub(crate) fn status_of(reason: Option<svolder_ipc::Reason>, code: u8) -> Status
         | Reason::NotConnected
         | Reason::NotFoundYet
         | Reason::NothingToSave
+        | Reason::OtherProduct
         | Reason::NotWaiting => StatusCode::CONFLICT,
         Reason::Stopping => StatusCode::SERVICE_UNAVAILABLE,
         Reason::Internal | Reason::Unknown => StatusCode::INTERNAL_SERVER_ERROR,

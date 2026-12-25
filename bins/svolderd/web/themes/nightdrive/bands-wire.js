@@ -59,7 +59,8 @@ export function wireBands({
       event.preventDefault();
       if (field.dataset.point) {
         // what was typed is rounded, held to the hand range and written as a last value; a cell left as it was writes nothing
-        core.actions.computer.cell(Number(field.dataset.point), field.dataset.param, field.value, field.defaultValue);
+        core.actions.computer.cell(Number(field.dataset.point), field.dataset.param, field.value,
+          field.defaultValue, field.dataset.pointRef);
         field.blur();
         return;
       }
@@ -105,6 +106,10 @@ export function wireBands({
         field.value = text;
         field.defaultValue = text;
       }
+      // the row's controls go to the point it shows now
+      for (const el of body.querySelectorAll(`tr[data-point="${p.n}"] [data-point-ref]`)) {
+        if (el !== typing) el.dataset.pointRef = p.ref;
+      }
     }
   }
   /** Whether a stepper may step and a hold may repeat: one rule, so a step is never taken that its hold cannot end. */
@@ -133,7 +138,7 @@ export function wireBands({
     if (el.dataset.act === 'point-step') {
       // a held press goes on with the same point after a re-sort: the burst follows it, the drawn number may not
       const n = held && stepper.burst ? stepper.burst.n : Number(el.dataset.point);
-      stepper.step(n, el.dataset.param, Number(el.dataset.step), { hold: held });
+      stepper.step(n, el.dataset.param, Number(el.dataset.step), { hold: held, ref: el.dataset.pointRef });
     } else if (el.dataset.act === 'band') {
       core.actions.setBand(Number(el.dataset.band), BAND_PARAM[el.dataset.param],
         { step: Number(el.dataset.step) }, { device: target });

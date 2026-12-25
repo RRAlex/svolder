@@ -36,6 +36,23 @@ fn the_config_home_falls_back_to_the_passwd_home_when_home_is_unset() {
     assert_eq!(config_home_from(None, None, none), PathBuf::from(".config"));
 }
 
+/// A blank `XDG_STATE_HOME` is as good as none, not the directory the process runs in.
+#[test]
+fn a_blank_state_home_is_no_state_home() {
+    use std::ffi::OsString;
+    let home = || Some(PathBuf::from("/h"));
+    assert_eq!(
+        state_home_from(Some(OsString::from("/xdg")), home),
+        PathBuf::from("/xdg")
+    );
+    for unset in [None, Some(OsString::new())] {
+        assert_eq!(
+            state_home_from(unset, home),
+            PathBuf::from("/h/.local/state")
+        );
+    }
+}
+
 /// A unit test never resolves the user's own homes, with or without `make test`: every home is
 /// under the temporary directory.
 #[test]

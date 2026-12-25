@@ -17,7 +17,8 @@ use super::*;
 
 const BASE_MS: u64 = 1_000_000_000;
 
-/// A feed that tells what the test sends and answers the device list from what it holds.
+/// A feed that tells what the test sends and answers the device list from what it holds, whose
+/// rows say a link is up or gone as the last [`Input::Connection`] did.
 struct Script {
     inputs: mpsc::UnboundedReceiver<Result<Input, Failure>>,
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
@@ -26,10 +27,15 @@ struct Script {
 
 impl Feed for Script {
     async fn next(&mut self) -> Result<Input, Failure> {
-        match self.inputs.recv().await {
-            Some(input) => input,
-            None => std::future::pending().await,
+        let Some(input) = self.inputs.recv().await else {
+            return std::future::pending().await;
+        };
+        if let Ok(Input::Connection(connected)) = input {
+            for device in self.devices.lock().unwrap().iter_mut() {
+                device.connected = connected;
+            }
         }
+        input
     }
 
     fn devices(&self) -> BoxFuture<'static, Option<Vec<DeviceInfo>>> {
@@ -54,6 +60,7 @@ fn reading(id: &str, raw: u8) -> ValueObject {
         value: None,
         unit: None,
         heard_at_ms: None,
+        kept: false,
     }
 }
 
@@ -122,7 +129,7 @@ impl Rig {
     fn new(signal: Option<Signal>) -> Rig {
         Rig {
             model: model(signal),
-            devices: Vec::new(),
+            devices: vec![info(signal)],
             readings: None,
             skew: Rc::default(),
             gone: Rc::default(),
@@ -282,7 +289,8 @@ async fn the_same_line_is_never_printed_twice_in_a_row() {
 #[tokio::test(start_paused = true)]
 async fn a_line_is_printed_when_the_signal_turns_old() {
     let heard = BASE_MS - 100_000;
-    let (lines, _) = drive(Some(advert(-58, heard)), Vec::new(), |tx| async move {
+    let devices = vec![info(Some(advert(-58, heard)))];
+    let (lines, _) = drive(Some(advert(-58, heard)), devices, |tx| async move {
         tx.send(Ok(host())).unwrap();
         tx.send(Ok(scenes())).unwrap();
         tokio::time::sleep(Duration::from_secs(30)).await;
@@ -384,6 +392,7 @@ async fn no_device_streams_a_null_device() {
     let mut rig = Rig::new(None);
     rig.model.link = None;
     rig.model.profile = None;
+    rig.devices = Vec::new();
     let (lines, _) = drive_rig(rig, |tx| async move {
         tx.send(Ok(host())).unwrap();
         tx.send(Ok(scenes())).unwrap();
@@ -395,13 +404,74 @@ async fn no_device_streams_a_null_device() {
     assert!(lines[0].1.contains("\"device\":null"), "{}", lines[0].1);
 }
 
+/// A stream whose device left the daemon's list (another name, or taken out of the configuration)
+/// ends so that it is begun again on the device there is now.
+#[tokio::test(start_paused = true)]
+async fn a_device_that_left_the_daemon_ends_the_stream_to_begin_again() {
+    let mut other = info(None);
+    other.name = "Living room".into();
+    for devices in [vec![other], Vec::new()] {
+        let (_, ended) = drive(None, devices.clone(), |tx| async move {
+            tx.send(Ok(host())).unwrap();
+            tx.send(Ok(scenes())).unwrap();
+            tokio::time::sleep(DEVICES_EVERY + Duration::from_secs(1)).await;
+        })
+        .await;
+        assert!(
+            matches!(ended, Some(Ended::Restart)),
+            "with {devices:?} the stream went on: {ended:?}"
+        );
+    }
+}
+
+/// The daemon says the link of a renamed device is gone at the moment of the rename: the list is
+/// read then, so the stream ends at once and not at the next fifteen-second read. A device whose
+/// link only dropped is still in the list, and its stream goes on.
+#[tokio::test(start_paused = true)]
+async fn a_lost_link_reads_the_list_so_a_rename_ends_the_stream_at_once() {
+    let mut renamed = info(None);
+    renamed.name = "Living room".into();
+    for (devices, ends) in [(vec![renamed], true), (vec![info(None)], false)] {
+        let (_, ended) = drive(None, devices.clone(), |tx| async move {
+            tx.send(Ok(host())).unwrap();
+            tx.send(Ok(scenes())).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            tx.send(Ok(Input::Connection(false))).unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        })
+        .await;
+        assert_eq!(
+            matches!(ended, Some(Ended::Restart)),
+            ends,
+            "with {devices:?}: {ended:?}"
+        );
+    }
+}
+
+/// A name that changed only in letter case is the same device: the stream goes on and its row is
+/// still read.
+#[tokio::test(start_paused = true)]
+async fn a_name_in_another_letter_case_is_the_same_device() {
+    let mut own = info(Some(advert(-85, BASE_MS)));
+    own.name = "BIFROST 3".into();
+    let (lines, ended) = drive(Some(advert(-58, BASE_MS)), vec![own], |tx| async move {
+        tx.send(Ok(host())).unwrap();
+        tx.send(Ok(scenes())).unwrap();
+        tokio::time::sleep(DEVICES_EVERY + Duration::from_secs(1)).await;
+    })
+    .await;
+    assert!(ended.is_none(), "{ended:?}");
+    let lines = lines.borrow();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].1.contains("\"dbm\":-85"), "{}", lines[1].1);
+}
+
 /// The ages are read from the wall clock: a suspend that only the wall clock sees (the monotonic
 /// one stands still) still turns a reading old at the next look, not hours late.
 #[tokio::test(start_paused = true)]
 async fn a_suspend_cannot_keep_a_stale_signal_bright() {
-    let mut rig = Rig::new(Some(advert(-58, BASE_MS)));
+    let rig = Rig::new(Some(advert(-58, BASE_MS)));
     let skew = Rc::clone(&rig.skew);
-    rig.devices = Vec::new();
     let (lines, _) = drive_rig(rig, |tx| async move {
         tx.send(Ok(host())).unwrap();
         tx.send(Ok(scenes())).unwrap();

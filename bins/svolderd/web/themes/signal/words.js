@@ -21,8 +21,6 @@ export const AS_SENT = 'arrives as sent';
 export { THIS_COMPUTER as COMPUTER_NAME } from '../../core/computer.js';
 export const COMPUTER_SERVER = 'PipeWire';
 export const CONTROLS_BELOW = 'controls below';
-/** What the hop says where the computer's controls cannot be used. */
-export const UNAVAILABLE = (why) => `computer controls unavailable: ${why}`;
 
 /** The player's name when the track says none. */
 export const PLAYER_NAME = 'Player';

@@ -159,6 +159,10 @@ impl Link for TappedLink {
             .boxed()
     }
 
+    fn advertisement(&self) -> Option<&Advertisement> {
+        self.inner.advertisement()
+    }
+
     async fn disconnect(&self) -> Result<(), BleError> {
         self.inner.disconnect().await
     }

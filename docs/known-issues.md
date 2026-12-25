@@ -194,6 +194,12 @@ that branch rather than listed here.
   drops (`crates/svolder-ble/src/bluez/transport.rs`, `crates/svolder-ble/src/episode.rs`,
   `bins/svolderd/src/device/attempt.rs`, `bins/svolder/src/backend/direct.rs`,
   `bins/svolder/src/commands/device/select.rs`).
+- [limit] **An advertisement is not signed.** A device says which product it is, and in which unit id
+  it answers, in an advertisement anyone in radio range can send too. svolder reads the profile from
+  the advertisement of the very device its link is open on, so a stray one with the same unit id does
+  not change how the volume is read; one that also carries the device's Bluetooth address cannot be
+  told apart. A `profile` in the device's entry settles it: the pinned profile is used whatever is
+  advertised (`crates/svolder-ble/src/session.rs`, `crates/svolder-ble/src/bluez/transport.rs`).
 - [trade-off, with Bifrost 3 testing] **A verb against an absent device takes 20 seconds or more.**
   A session's `connect` keeps trying for `SessionConfig::connect_deadline`, 20 seconds, so a verb
   run without the daemon against a device the adapter still holds but that is gone fails after the
@@ -207,6 +213,15 @@ that branch rather than listed here.
   and a recalled band can be up to 12 dB above 0. The MCP server asks first (below). The save
   asks wherever it is offered (`bins/svolder/src/commands/device/device_presets.rs`,
   `bins/svolderd/src/mcp/tools.rs`).
+- [trade-off] **A dongle that comes back under another number is followed at the next reload.** The
+  daemon turns the address in `adapter`, `--adapter` or `SVOLDER_ADAPTER` into its `hciN` when it
+  starts and at each reload, and keeps that number in between: nothing looks the address up again on
+  its own. So when dongles swap numbers while the daemon runs (moved ports, a resume from suspend),
+  it goes on over the old number, or fails there, until `svolder daemon reload`. A reload that
+  Bluetooth does not answer within 3 seconds stays on the old number too, with a warning in the log,
+  so that the rest of the file is still applied; the next reload looks again (`Daemon::adapter_to`
+  in `bins/svolderd/src/handler.rs`). Looking at every failed connect would cost a D-Bus read of all
+  adapters each time for something that takes two dongles and a re-plug.
 - [trade-off] **A switch of adapter can make the first connect on the new one slow.** The old link
   is closed once the new adapter's work is done, not once the old link's own release has finished,
   so when that release runs on in the background the first connect attempt on the new adapter can
@@ -265,6 +280,11 @@ that branch rather than listed here.
   the one asked about, by up to the band's whole range, 24 dB on bands 1 and 6 (the floor at
   +12 dB, the band lowered to -12 dB within the window, a setting that targets +12 dB). It is the
   window `set_control` has (`bins/svolderd/src/mcp/tools.rs`).
+- [trade-off] **An assistant's `set_control` does not wait for its own scene recall.** `load_scene`
+  judges the scene's built-in bands (a Loki Max's) before it sends the recall. A `set_control` sent
+  in parallel that lowers one of those bands, so that no lowering ever waits, can reach the device
+  before the recall, which then raises the band from that lower level with no question, by up to the
+  band's whole range (`bins/svolderd/src/mcp/tools/scenes.rs`).
 - [trade-off] **Home Assistant's mute, power, gain and Preset are not guarded.** With
   `commands = true`, a `mute OFF`, a `power ON`, a gain select set higher or a Loki Max's Preset
   select (a slot, or a built-in setting that raises a band) from Home Assistant goes to the device
@@ -279,6 +299,12 @@ that branch rather than listed here.
   was called; a knob turned down between that reading and the write can make an allowed change
   land as a larger rise than the one asked about. Above three quarters of the range the daemon's
   climb paces the rise (`bins/svolderd/src/mcp/tools.rs`).
+- [trade-off] **A renamed device starts its MCP volume floor over.** The levels of the last minute
+  are kept under the device's name, so after a rename the floor is the level the device has when it
+  connects under the new one. A volume that was turned up by hand less than a minute before the
+  rename is then judged from where it was turned up to: a request that ends more than 6 dB above
+  that still asks, and `max_volume_db` still holds. A rename is an edit of the configuration, which
+  no MCP tool can make (`bins/svolderd/src/mcp/tools/guard.rs`, `Floors`).
 - [trade-off] **A timed-out MCP glide or recall keeps running.** When the daemon's deadline
   passes, the tool answers with an error, but the glide or recall stays in the writer until it
   ends: a write is bounded by its own deadline and a climb by its own end, so the device may
@@ -339,7 +365,12 @@ that branch rather than listed here.
 - [trade-off] **A device can be pinned to a base profile.** The profile lists of the web page, the
   wizard and the TUI's editor offer the base profiles (`dac-common`, `amp-common`, `mesh-eq-5`),
   which have no product id, marked `base`, and the daemon accepts any registry name
-  (`known_profile`) (`bins/svolderd/src/handler/device_config.rs`).
+  (`known_profile`) from the terminal, whatever the device is: its volume, the caps on it and the
+  climb are then read on that profile's scale. A pin from the web page is judged by the unit id of
+  the block it is written to (`judge_pin`): one for another product is refused for a device this
+  daemon has heard since it started or that the adapter still holds. A device known to neither, one
+  that has been off since the daemon started, is taken with any pin, which stays when it comes on
+  (`bins/svolderd/src/handler/device_config.rs`).
 - [trade-off] **A deleted `config.toml` is only offered back.** While the file is missing the daemon
   keeps its running configuration and says to restore the file and reload; to start afresh with no
   file, run `svolder daemon restart`, which reads a missing file as an empty configuration
@@ -464,6 +495,14 @@ that branch rather than listed here.
   recall that scene from the TUI, the web page, the CLI or MCP. The `outcome` and `saved` attributes
   are the last answers made through Home Assistant and are lost on a daemon restart
   (`bins/svolderd/src/mqtt_bridge/scenes.rs`).
+- [limit] **A too long retained message on a command topic keeps the MQTT bridge reconnecting.**
+  A message over 256 KiB ends the connection. The bridge goes back without its discovery
+  subscription, but it needs its command topics, so a retained one there comes again on every
+  connect; the waits grow to a minute until it is removed on the broker
+  (`crates/svolder-mqtt/src/client.rs`).
+- [limit] **A refused scene's words go to the broker as the daemon says them.** When the
+  configuration cannot be written they name its path, which holds the account's name, in the scene
+  select's `outcome` or `saved` attribute (`bins/svolderd/src/mqtt_bridge/scenes.rs`).
 - [limit] **A scene recall rebuilds the chain when it needs another speakers set or a stage the
   running chain lacks.** Live updates being off, a crossfeed, speakers, loudness or tube stage the
   running chain lacks, a config-held crossfeed or speakers stage going off, and another virtual
@@ -623,12 +662,12 @@ that branch rather than listed here.
   previews, the overlay and the TUI's tone header measure the gap on 181 points, so a line and a
   header can differ by a hair (`crates/svolder-profiles/src/tone/fit.rs`).
 - [debt] **Most CLI paths read any failed connect as no daemon.** `svolder_ipc::is_running` is a
-  bare connect, so a socket that is there but cannot be opened (another user's, a path too long)
-  reads as no daemon for `svolder devices`, the reload after a CLI write, the capture hand-over and
-  the summary, which then go on without it; `web on|off` tells the two apart through
-  `Client::connect_if_any` and names the socket (`crates/svolder-ipc/src/socket/client.rs`,
-  `bins/svolder/src/commands/device.rs`, `bins/svolder/src/commands/device/devices.rs`,
-  `bins/svolder/src/commands/capture/handover.rs`).
+  bare connect, so a socket that is there but cannot be opened (another user's, a path too long, a
+  fallback directory that is not private) reads as no daemon for `svolder devices`, the reload after
+  a CLI write, the capture hand-over and the summary, which then go on without it; `web on|off`
+  tells the two apart through `Client::connect_if_any` and names the socket
+  (`crates/svolder-ipc/src/socket/client.rs`, `bins/svolder/src/commands/device.rs`,
+  `bins/svolder/src/commands/device/devices.rs`, `bins/svolder/src/commands/capture/handover.rs`).
 - [trade-off] **`svolder host crossfeed` with no daemon assumes 48 kHz.** `show` has no sink to ask,
   so it works the delay floor out at 48 kHz; a daemon uses the sink's rate, so the two can differ by a
   few hundredths of a millisecond (`bins/svolder/src/commands/host_crossfeed.rs`, `offline`).
@@ -705,6 +744,19 @@ that branch rather than listed here.
   fails at quit (a lock the daemon holds past its wait) the writes still queued fail the same way,
   so a quit waits once, and each is toasted `not saved: the file is busy`
   (`bins/svolder/src/tui/run/writes.rs`).
+- [trade-off] **A touch on the web page's dial does not stop the climb of the TUI's volume bar.**
+  The TUI paces its own bar's climb, so a TUI that ends stops climbing, and the daemon knows of no
+  climb to stop. Any change of the volume, a mute and a power-off do stop it: the daemon drops a
+  step whose starting level no longer holds. A daemon from before the `set_from` request cannot
+  tell, so there a step on its way can undo a lowering made in the same instant
+  (`bins/svolder/src/tui/app/glide.rs`, `bins/svolderd/src/writer.rs`).
+- [limit] **A key that steps a gain, a band or the loudness does not have the device asked again.**
+  A device that answered nothing to the refresh of a reconnect leaves its readings as kept from
+  before the link. These keys then write nothing and say `the device has not reported this since it
+  reconnected`, and the web page's band and loudness steps are refused, until the device reports the
+  value by itself or the link is made again; `r` reads the daemon's own memory. Only a relative
+  volume step asks the device for everything again (`bins/svolder/src/tui/app/controls.rs`,
+  `Session::ask_again` in `crates/svolder-ble/src/session.rs`).
 - [trade-off] **A joined TUI starts its own capture when its daemon dies, and a daemon too slow to
   answer is left alone for 30 s.** While the daemon's frames connection is open the TUI's own
   capture stays stopped, and when the daemon goes away the own capture takes over, so the Spectrum
@@ -844,7 +896,8 @@ that branch rather than listed here.
 - [limit] **A guest's read view on a wildcard listen can be read through DNS rebinding.** With
   `guest = "read"` on `0.0.0.0` or `::` and no `[web] hosts`, the server answers any `Host`, so a
   web page a visitor on the network opens can make their browser read the guest view (device
-  names, values, preset names); the config warns, and `[web] hosts` closes it
+  names, values, preset names, what is playing with its cover, and the live analysis of the
+  computer's sound); the config warns, and `[web] hosts` closes it
   (`crates/svolder-ipc/src/config.rs`, `bins/svolderd/src/http.rs`).
 - [limit] **A pinch whose first finger already began to scroll cannot be stopped.** On the web
   page's graph, a finger put down away from every point is the page's, and once the browser has
@@ -1081,10 +1134,6 @@ that branch rather than listed here.
   unit whose spawn failed at a reload is retried, and logged, at every probe end; `start_unwatched`
   appends the actor it starts to the set, so the order differs from the file's until the next reload
   (`bins/svolderd/src/handler/probe.rs`, `bins/svolderd/src/handler.rs`).
-- [bug] **An own set's id is 32 bits of the source's SHA-256, and a save overwrites the id.** `own-`
-  plus 8 hex characters, and `Store::save` replaces an existing id, the pinned one included. Sixteen
-  hex characters, or refusing a save over the pinned id whose source differs, would close it
-  (`crates/svolder-speakers/src/import.rs`).
 - [limit] **With no live updates, a sink rate change does not re-check the set's WAV.** The chain is
   not watched then, and `rebuild_for_missing_set` runs from `watch` only. svolder never removes a
   pinned WAV, so only one deleted by hand reaches it (`crates/svolder-host/src/eq/control.rs`,
@@ -1130,7 +1179,8 @@ that branch rather than listed here.
 - [limit] **A chain that dies is restarted by the exit watch only after it was applied or seen.**
   The watch is armed when the chain is first applied or seen in the graph, so a non-container daemon
   that finds no chain at start still does not apply one; a chain that dies while the daemon is a
-  container's and the state says on is restarted as any death is (a crash loop leaves the EQ off). A
+  container's and the state says on is restarted as any death is (a crash loop leaves the EQ off),
+  and so is one the container's start could not bring up, unless it is to run for loudness alone. A
   unit that systemd restarts itself (`Restart=on-failure`) may also be restarted through apply by
   the watch; a second apply replaces the first and never stacks
   (`crates/svolder-host/src/eq/control/exit.rs`).

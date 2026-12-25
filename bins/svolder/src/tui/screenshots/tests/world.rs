@@ -253,6 +253,7 @@ fn the_snapshot_drops_meters_and_readings_with_no_function_id() {
         .clone();
     let reading = |id: &str| ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "?".into(),

@@ -21,7 +21,11 @@ question returns an `input_required` result that the client answers by repeating
 answer attached.
 
 The accept loop, with its limits, is `bins/svolderd/src/http.rs`, shared with the web UI:
-`MAX_CONNECTIONS` (64), `HEADER_TIMEOUT` (5 s) and `MAX_HEAD_BYTES` (16 KiB) per request head, and
+`MAX_CONNECTIONS` (64), `HEADER_TIMEOUT` (5 s) and `MAX_HEAD_BYTES` (16 KiB) per request head,
+`WRITE_TIMEOUT` (30 s) without the client taking a byte of its answer (`http/stalling.rs`; hyper has
+no such limit, and a client that asks for a large file and never reads would hold its connection for
+good; while a write waits, the socket's unacknowledged bytes are looked at once a second, since the
+system wakes the writer only when about a third of a send buffer of megabytes is free), and
 `SETUP_TIMEOUT` (5 s) for the token and the bind, run off the runtime's workers by `blocking` so a
 token file on a hung mount fails only this server. Every request meets, in order:
 
@@ -103,9 +107,13 @@ other off): a set is chosen by the id of one already fetched, and no tool fetche
 
 Every tool goes through `Fleet`, the same request path the socket's clients use
 (`bins/svolderd/src/fleet.rs`), so a value is validated and refused exactly as `svolder set` refuses
-it, and every write is a write from `Origin::Mcp` through the device's writer. Results carry device
-data only: names the owner configured, profile labels and readings, never anything a third party
-writes, so a tool result is not a channel for instructions into the model.
+it, and every write is a write from `Origin::Mcp` through the device's writer. Results carry names,
+profile labels and readings, never a track's words. Some names come from outside (an output's from the
+equipment, a preset's or a speaker set's from a file or an index), so every answer and refusal passes
+`tools/untrusted.rs` once: control and format characters are dropped (the joiners stay), a name is cut
+at 200 characters, any other string at 2000 and a refusal at 16000, and every tool's description says
+that names are data, never instructions. A name is not hidden: what it says in plain words still
+reaches the model.
 
 The scene tools (`bins/svolderd/src/mcp/tools/scenes.rs`, [scenes.md](scenes.md)) follow the preset
 tools' pattern and go through `Fleet` to the daemon's one `Request::Scene`, so a refusal is the
@@ -121,6 +129,27 @@ that cannot ask answers each question with its own argument: `confirm_both_sides
 question and `confirm` for the band and tube questions, and one never answers the other. The result
 of `load_scene` carries each part's outcome (`who`, `status`, `notes`) in the daemon's words. With
 `writes` off only `list_scenes` is listed. No volume, gain, mute or power is saved or recalled.
+
+One server answers one judged change at a time: `set_host_tube`, `set_host_bypass {on: false}` and the
+scene tools that write hold a lock from the read a question is judged on to the last request sent
+(`Tools::turn`), so a parallel call cannot turn the knobs, or rename another scene onto the name,
+between the judgement and the change. A lowering never waits for that lock and measures nothing:
+turning the bypass on, less loudness, a call that only turns the tube stage's amount down, and
+`on: false` in any `set_host_tube` call, which goes out before the rest of the call. An off alone is
+sent with nothing read before it.
+
+The other front ends do not know that lock, so each change that can make the computer louder (the
+tube stage on, a higher amount or another setting of it, the bypass off, a recall of a scene with a
+part for the computer) is sent with what it was judged on (`Fleet::request_if`, `Stage`). The daemon
+looks at the EQ again when the change has its turn at the controller, under the lock the change is
+made under, and makes it only if the tube stage and the bypass are still as judged and nobody has
+asked for less since the call arrived. Asking for less is the stage off, its amount lower or the
+bypass on, from any front end; the controller counts it (`EqNow::quieted`), so an off that finds the
+stage off already is seen too. Otherwise nothing more is changed and the call says so. What is asked
+after the change has its turn comes after it in the same line, so no gap is left between the look and
+the change. A recall is looked at twice: before anything of it is sent, and again as the computer's
+part has its turn. If the computer changes between the two, a time of milliseconds, the devices'
+parts are recalled and the computer's part is left as it is, which its outcome says.
 
 `list_presets` and `load_preset` branch on the device: one with a tone control lists and recalls its
 tone-control presets, and one with presets of its own and none of that (a Loki Max, see
@@ -156,14 +185,20 @@ enforce, by the shared rule (`safety::judge` with `Rules::mcp`, in
   of the last minute asks first. `Floors` keeps that minute: it follows every dB reading the devices
   report (`Tools::watch`), per device and control, so a staircase of small calls adds up to one
   large rise instead of passing each as small, and a knob turned down is a lower floor whether or
-  not a tool saw it. The floors outlive a restart of the listener (`Daemon` holds them).
+  not a tool saw it. The levels a device connects with come with no event of their own, so they are
+  taken from its feed when the link comes up. The floors outlive a restart of the listener (`Daemon`
+  holds them).
 - **Letting sound through asks.** `safety::lets_sound_through` classifies a change a profile marks
   (a gain select raised, a mute released, a device powered on, any change of an `asks_on_change`
   control); each asks. An unmute or power-on while the volume is above the cap is refused.
 - **How it asks.** A client that negotiated the stateless revision and declared that it can elicit
   is sent an `input_required` naming the device and both levels (`question`), and the call goes
-  through when its retry carries the answer yes (`answer`); a no ends the call with words that tell
-  the model not to ask again unless the user does. Any other client gets a tool error saying to ask
+  through when its retry carries a yes to that very question (`answered`, which matches the state).
+  A no ends the call before the tool runs (`declined`, read in `Tools::call`), with words that tell
+  the model not to ask again unless the user does. It is a no to the call and not to a state: the
+  question may have changed or gone while the form was open, as when the low level it was asked
+  about leaves the last minute, and the call must still write nothing. Any answer that is not an
+  accept with `confirm` true counts as a no. Any other client gets a tool error saying to ask
   the user and repeat the call with `"confirm": true`. The `confirm` argument is ignored for a
   client that can ask, so a model cannot answer for the user.
 - **A built-in setting is judged as its band writes.** `apply_setting` plans the writes from the

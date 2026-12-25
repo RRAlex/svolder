@@ -452,7 +452,7 @@ fn output_within(command: &mut Command) -> Option<String> {
 pub fn env_facts(socket: &Path) -> EnvFacts {
     let wireplumber_version = wireplumber_version();
     EnvFacts {
-        runtime_dir: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+        runtime_dir: crate::socket::path::runtime_dir(),
         socket_dir_writable: socket.parent().and_then(writable),
         container: in_container(),
         nixos: Path::new("/etc/NIXOS").exists(),
@@ -521,10 +521,10 @@ fn version_from_banner(banner: &str) -> Option<String> {
 /// system's directory or this user's. A commented-out line switches nothing off, so the lines
 /// the file's own syntax ignores are ignored here too.
 fn midi_disabled() -> bool {
-    let mut dirs = vec![PathBuf::from("/etc/wireplumber/wireplumber.conf.d")];
-    if let Some(user) = config_home() {
-        dirs.push(user.join("wireplumber").join("wireplumber.conf.d"));
-    }
+    let dirs = drop_in_dirs(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        crate::config::home_dir(),
+    );
     dirs.iter().any(|dir| {
         std::fs::read_dir(dir).is_ok_and(|entries| {
             entries
@@ -543,12 +543,17 @@ fn midi_disabled() -> bool {
     })
 }
 
-/// `$XDG_CONFIG_HOME`, or `.config` under the user's home directory when it is unset; `None`
-/// when neither is known.
-fn config_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
+/// Where WirePlumber's configuration drop-ins are: the system's directory, and this user's under
+/// `xdg` (`$XDG_CONFIG_HOME`, blank as good as none) or `home`'s `.config`, when either is known.
+fn drop_in_dirs(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Vec<PathBuf> {
+    let user = xdg
+        .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
-        .or_else(|| crate::config::home_dir().map(|home| home.join(".config")))
+        .or_else(|| home.map(|home| home.join(".config")));
+    std::iter::once(PathBuf::from("/etc"))
+        .chain(user)
+        .map(|base| base.join("wireplumber").join("wireplumber.conf.d"))
+        .collect()
 }
 
 /// The config file's text, `None` when there is no file and `Err` when there is one that could
@@ -633,6 +638,22 @@ mod tests {
             ]
         );
         assert!(rfkill_in(&dir).is_empty());
+    }
+
+    /// A blank `XDG_CONFIG_HOME` is as good as none: the user's drop-ins are looked for under the
+    /// home directory, never under the current one.
+    #[test]
+    fn a_blank_config_home_is_no_config_home() {
+        let dirs = |xdg: Option<&str>| drop_in_dirs(xdg.map(Into::into), Some("/h".into()));
+        let system = PathBuf::from("/etc/wireplumber/wireplumber.conf.d");
+        for (xdg, user) in [
+            (Some("/xdg"), "/xdg/wireplumber/wireplumber.conf.d"),
+            (None, "/h/.config/wireplumber/wireplumber.conf.d"),
+            (Some(""), "/h/.config/wireplumber/wireplumber.conf.d"),
+        ] {
+            assert_eq!(dirs(xdg), [system.clone(), user.into()], "{xdg:?}");
+        }
+        assert_eq!(drop_in_dirs(None, None), [system]);
     }
 
     /// A D-Bus error is told by its name first, as the bluetooth-service check reads it.

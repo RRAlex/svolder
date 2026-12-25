@@ -473,6 +473,9 @@ pub struct App {
     pub(crate) frame_flags: FrameFlags,
     /// The screen being shown.
     pub screen: Screen,
+    /// Whether the device screen shows in the tone-control screen's place while the device is
+    /// waited for ([`App::settle_screen`]). A screen the user picks ends it.
+    pub(crate) tone_left: bool,
     /// The focused pane of the device screen.
     pub pane: Pane,
     /// Whether the volume and the tone control shown are the device's or the computer's.
@@ -609,6 +612,7 @@ impl App {
                 loading: None,
             },
             screen: Screen::Device,
+            tone_left: false,
             pane: Pane::Controls,
             side: Side::Dac,
             drawn: Drawn::default(),
@@ -655,6 +659,7 @@ impl App {
                 autoeq_weeks: RefreshWeeks::default(),
                 loaded_preset: None,
                 computer_flattened: None,
+                moving_to_dac: None,
             },
             tone: ToneEdit {
                 band: 0,

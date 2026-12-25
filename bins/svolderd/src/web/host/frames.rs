@@ -19,12 +19,13 @@
 //!
 //! With `?only=levels` a frame is just `{"t", "lv"}` (about 45 bytes instead of 700), for a
 //! page that draws meters only; the other events are the same, and any other query is ignored.
-//! With `?with=wave` a frame also carries `"w"`, the picture of its last samples for a scope:
+//! With `?with=wave` a signed-in viewer's frame also carries `"w"`, its last samples for a scope:
 //! the base64 of 1024 bytes, the left channel's 512 then the right's, each a signed byte
 //! (`i8`, two's complement) at a fixed gain of 127 for full scale (see
 //! [`Frame::wave`](svolder_host::Frame::wave)); it adds about 1.4 kB. The two combine:
 //! `?only=levels&with=wave` is `{"t", "lv", "w"}`. Only the exact pairs `only=levels` and
-//! `with=wave` count; without `with=wave` a frame is the bytes it always was.
+//! `with=wave` count; without `with=wave` a frame is the bytes it always was. A guest's frames never
+//! carry `w`, whatever the query: the windows of successive frames join up into the sound itself.
 //! In `lv` a peak byte of 255 is an over (a sample at or above 16-bit full scale).
 //!
 //! `t` is the capture's unix milliseconds on the daemon's clock, `l` and `r` the bands of the
@@ -33,8 +34,8 @@
 //! connection that is gone is noticed within that even while no frame flows.
 //!
 //! The stream holds the daemon's capture for as long as it is open: the capture starts with
-//! the first and stops 2 s after the last. It is read as the device stream is: a guest may,
-//! and a rotated token ends it. A page that reads slowly loses the frames it is too late for,
+//! the first and stops 2 s after the last. It is read as the device stream is: a guest may (the
+//! levels and the bands, not the samples), and a rotated token ends it. A page that reads slowly loses the frames it is too late for,
 //! never the capture's pace. With no host (off) the route is a 404.
 
 use std::convert::Infallible;
@@ -50,9 +51,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::host::{CaptureState, FramesEvent};
-use crate::web::Web;
 use crate::web::api::reader;
 use crate::web::router::error;
+use crate::web::{Viewer, Web};
 
 /// How many events wait for the connection before newer frames are dropped.
 const QUEUE: usize = 8;
@@ -70,16 +71,17 @@ pub(super) async fn frames(
     // Subscribed before the cookie is looked at: a token rotated between the two ends the
     // stream, instead of slipping past a check that read the old one.
     let signed_out = web.signed_out.subscribe();
-    if let Err(refused) = reader(&web, &headers) {
-        return refused;
-    }
+    let viewer = match reader(&web, &headers) {
+        Ok(viewer) => viewer,
+        Err(refused) => return refused,
+    };
     let Some(events) = web.fleet.host_frames() else {
         return error(StatusCode::NOT_FOUND, "host audio is not available");
     };
     let (tx, rx) = mpsc::channel(QUEUE);
     let shape = Shape {
         levels_only: levels_only(query.as_deref()),
-        with_wave: with_wave(query.as_deref()),
+        with_wave: viewer == Viewer::Signed && with_wave(query.as_deref()),
     };
     tokio::spawn(follow(web.clone(), events, signed_out, tx, shape));
     Sse::new(ReceiverStream::new(rx).map(Ok::<_, Infallible>))
@@ -185,7 +187,7 @@ fn capture_json(state: &CaptureState, now_ms: Option<u64>) -> String {
 struct Shape {
     /// `only=levels`: just the time and the levels.
     levels_only: bool,
-    /// `with=wave`: the wave of the last samples too.
+    /// `with=wave` from a signed-in viewer: the wave of the last samples too.
     with_wave: bool,
 }
 

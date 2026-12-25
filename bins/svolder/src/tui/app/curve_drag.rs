@@ -333,7 +333,7 @@ pub(crate) fn drawn_raw(app: &App, id: FunctionId) -> Option<i64> {
             .position(|&param| eq.band_id(drag.band, param) == Some(id))?;
         drag.held[slot]
     });
-    held.map(i64::from).or_else(|| app.planned_raw(id))
+    held.map(i64::from).or_else(|| app.shown_raw(id))
 }
 
 /// The steps a drag to `at` on `curve` asks of its band, as `[frequency, gain, Q]` with `None`
@@ -442,27 +442,53 @@ pub(super) fn point_index(
     }
 }
 
-/// Where a drag to `at` puts its point: the values it holds now.
+/// Where a drag to `at` puts its point: the values it holds now. A left drag puts it where the
+/// pointer is, but leaves a value a preset set beyond the chart alone until the pointer brings it
+/// in ([`still_off`]), so a point is never moved against the drag.
 fn point_values(drag: &CurveDrag, curve: Rect, at: (u16, u16)) -> Option<[f64; 3]> {
-    use super::side::{F_RANGE, G_RANGE, Q_FACTOR, Q_RANGE};
+    use super::side::Q_FACTOR;
+    use svolder_host::eq::{HAND, hold};
     let held = drag.point.as_deref()?;
     let (start, mut now) = (held.start, held.shown.unwrap_or(held.start));
     match drag.gesture {
         Gesture::Move => {
+            let off = still_off(drag, start, curve, at);
             if drag.column.is_none() {
-                now[0] = tone::frequency_at(curve, at.0).clamp(F_RANGE.0, F_RANGE.1);
+                now[0] = match off[0] {
+                    true => start[0],
+                    false => tone::frequency_at(curve, at.0).clamp(HAND.f.0, HAND.f.1),
+                };
             }
             if drag.row.is_none() {
-                let g = tone::gain_at(curve, at.1).clamp(G_RANGE.0, G_RANGE.1);
-                now[1] = (g * 10.0).round() / 10.0;
+                let g = tone::gain_at(curve, at.1).clamp(HAND.g.0, HAND.g.1);
+                now[1] = match off[1] {
+                    true => start[1],
+                    false => (g * 10.0).round() / 10.0,
+                };
             }
         }
         Gesture::Width => {
             let right = f64::from(at.0) - f64::from(drag.from.0);
-            now[2] = (start[2] * Q_FACTOR.powf(-right)).clamp(Q_RANGE.0, Q_RANGE.1);
+            now[2] = hold(start[2] * Q_FACTOR.powf(-right), HAND.q, start[2]);
         }
     }
     Some(now)
+}
+
+/// Whether the pointer at `at` leaves the point's frequency and its gain, in that order, where the
+/// press found them (`start`), beyond the chart. Such a point is drawn on the chart's edge, so the
+/// edge stands for the point's own value, and only a pointer brought into the chart puts it on the
+/// chart: more than [`REACH`] cells in from the press, so a slip across the edge does not, except
+/// that a boost comes down with the first row.
+fn still_off(drag: &CurveDrag, start: [f64; 3], curve: Rect, at: (u16, u16)) -> [bool; 2] {
+    let [f, g, _] = start;
+    let (x, y) = drag.from;
+    [
+        (f < F_MIN && at.0 <= x.saturating_add(REACH))
+            || (f > F_MAX && at.0.saturating_add(REACH) >= x),
+        (g < tone::GAIN_FLOOR_DB && at.1.saturating_add(REACH) >= y)
+            || (g > tone::GAIN_CEILING_DB && at.1 <= curve.y),
+    ]
 }
 
 /// The computer point's `Set`, every field at the values `v`.

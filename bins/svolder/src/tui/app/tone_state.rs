@@ -434,22 +434,27 @@ impl App {
 
     /// The raw value one function is on its way to: the step asked for last while the device has
     /// not answered every write asking for it (see [`super::Readings::pending`]), and otherwise the
-    /// one it reads. Every plan of a band edit, a flatten or a recall is made from this, as is a
-    /// step of the tone control's mode or loudness, so a write made before the device has answered
-    /// the ones before it follows on from what they asked for rather than from the readings they
-    /// are about to replace.
+    /// one it reads ([`App::current_raw`]: none from before the link that is up). Every plan of a
+    /// band edit, a flatten or a recall is made from this, as is a step of the tone control's mode
+    /// or loudness, so a write made before the device has answered the ones before it follows on
+    /// from what they asked for rather than from the readings they are about to replace.
     pub(crate) fn planned_raw(&self, id: FunctionId) -> Option<i64> {
         match self.readings.pending.get(&id) {
             Some(pending) => Some(i64::from(pending.step)),
-            None => self.raw_of(id),
+            None => self.current_raw(id),
         }
     }
 
-    /// The mode the tone control is on its way to ([`App::planned_raw`]), once a write or a
-    /// reading names one.
+    /// [`App::planned_raw`] as it is drawn: a reading kept from before the link is shown too.
+    pub(crate) fn shown_raw(&self, id: FunctionId) -> Option<i64> {
+        self.planned_raw(id).or_else(|| self.raw_of(id))
+    }
+
+    /// The mode the tone control is on its way to, or shows ([`App::shown_raw`]), once a write or a
+    /// reading names one: a mode is chosen, or toggled, from the one on the screen.
     pub(crate) fn planned_mode(&self) -> Option<EqMode> {
         let eq = self.profile.eq.as_ref()?;
-        u8::try_from(self.planned_raw(eq.mode_id())?)
+        u8::try_from(self.shown_raw(eq.mode_id())?)
             .ok()
             .and_then(EqMode::from_raw)
     }

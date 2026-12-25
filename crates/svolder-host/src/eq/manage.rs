@@ -616,6 +616,9 @@ pub struct Host {
     tube_note: Mutex<Option<String>>,
     /// The last [`Host::keep_conf`] asked for the tube node and wrote the config without it.
     kept_without_tube: std::sync::atomic::AtomicBool,
+    /// The last [`Host::apply`] failed after it had stopped the chain that was on, and recorded
+    /// it as off.
+    apply_ended_chain: std::sync::atomic::AtomicBool,
     /// The chain the child manager started, which ends when this value is dropped.
     child: Mutex<Option<tokio::process::Child>>,
     /// Held by an apply or a remove from its start to its end, so two never interleave.
@@ -657,6 +660,7 @@ impl Host {
             dump: PwDump::from_env(),
             tube_note: Mutex::new(None),
             kept_without_tube: std::sync::atomic::AtomicBool::new(false),
+            apply_ended_chain: std::sync::atomic::AtomicBool::new(false),
             child: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             epoch: tokio::sync::watch::Sender::new(0),
@@ -749,6 +753,8 @@ impl Host {
     /// written or deleted, leaves a computer EQ that is on as it was.
     pub async fn apply(&self, request: ApplyRequest) -> Result<HostEqState, EqFailure> {
         let _gate = self.gate.lock().await;
+        self.apply_ended_chain
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let applied = self.apply_held(request).await;
         self.epoch.send_modify(|epoch| *epoch += 1);
         applied
@@ -903,15 +909,21 @@ impl Host {
         }
         if let Err(failure) = brought {
             // The output that was the default goes back, what was written is taken away
-            // again, and a computer EQ that was on is recorded as off.
+            // again, and a computer EQ that was on is recorded as off. A state another svolder
+            // wrote meanwhile is that one's: it is not replaced by the older one read above, and
+            // an off it says is not this apply's doing.
             if state.route == Route::Default {
                 self.restore_default(&state).await;
             }
             let _ = self.stop_manager(manager).await;
             self.delete_files();
-            if let Some(mut old) = previous {
-                old.on = false;
-                let _ = old.save(&self.state);
+            let now = self.state();
+            let ended = now == previous && previous.is_some_and(|previous| previous.on);
+            self.apply_ended_chain
+                .store(ended, std::sync::atomic::Ordering::Relaxed);
+            if let Some(mut now) = now {
+                now.on = false;
+                let _ = now.save(&self.state);
             }
             return Err(failure);
         }
@@ -1629,6 +1641,12 @@ pub trait Chain: Send + Sync {
         false
     }
 
+    /// Whether the last [`Chain::apply`] failed after it had stopped the chain that was on, and
+    /// recorded it as off itself: that off is nobody's turn-off, and no chain runs.
+    fn apply_ended_chain(&self) -> bool {
+        false
+    }
+
     /// Resolves when the chain this host is running ends without an apply or a remove having
     /// stopped it, as [`Host::exited`]. A chain that cannot be waited on never resolves, which
     /// is the default.
@@ -1665,6 +1683,11 @@ impl Chain for Host {
 
     fn kept_without_tube(&self) -> bool {
         self.kept_without_tube
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn apply_ended_chain(&self) -> bool {
+        self.apply_ended_chain
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 

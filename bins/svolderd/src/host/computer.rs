@@ -14,10 +14,11 @@
 //! - The volume is read every [`VOLUME_EVERY`] while someone watches, once after a write and once
 //!   for a one-shot `host` request; with nobody watching nothing is read.
 //! - Nothing here writes to the computer's audio unless a request asks it to. Starting the
-//!   service writes nothing; only a daemon in a container applies the chain again, once per
+//!   service writes nothing; only a daemon in a container applies the chain again, at each
 //!   start of the computer side (the daemon's start, or the host coming back on after a reload),
-//!   when the saved state says it was on ([`Computer::start`]). The view never says on while no
-//!   chain runs. The one exception is the crossfeed: a state that says it plays was left by a
+//!   when the saved state says it was on ([`Computer::start`]); one that fails is tried again
+//!   after 1, 2, 4 and then every 8 s. The view says on with no chain only while a try is still to
+//!   come. The one exception is the crossfeed: a state that says it plays was left by a
 //!   run that did not stop, so the start takes the stage out (or removes a chain that ran for it
 //!   alone), and a stop or a reload that ends the computer side does the same
 //!   ([`Computer::shutdown`]): crossfeed never stays on across a restart. The virtual speakers
@@ -26,13 +27,14 @@
 //!   the last value is always written. The volume is 0 to 100 on the wire.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use super::Shared;
+use super::{EqNow, Overtaken, Shared, Still};
 use svolder_host::eq::{ComputerPart, EqControl, EqView, Keep, LevelHint, PwCliSession, Recalled};
 use svolder_host::{Sink, SinkState};
-use svolder_ipc::HostEqOp;
 use svolder_ipc::host::{HostVolume, run_eq_op};
+use svolder_ipc::{HostEqOp, TubeChange};
 use svolder_profiles::tone::preset::{self, BothSides, Preset};
 use tokio::sync::{Mutex, watch};
 use tokio::time::Instant;
@@ -57,6 +59,10 @@ const VOLUME_MAX: u8 = 100;
 
 /// The start of every reason the computer's controls cannot be used.
 const UNAVAILABLE: &str = "computer controls unavailable";
+
+/// Why a scene's part that was judged on other settings than it finds is not put on the computer.
+const CHANGED_MEANWHILE: &str =
+    "the computer's tube stage or bypass was changed meanwhile: its part was left as it is";
 
 /// Whether `message` is one of the reasons the computer's controls cannot be used.
 pub(crate) fn is_unavailable(message: &str) -> bool {
@@ -110,6 +116,38 @@ pub(crate) struct SceneRefusal {
 /// The most points the EQ view says there can be when no controller runs.
 const POINTS_MAX: u8 = svolder_host::eq::live::SLOTS as u8;
 
+/// Whether `op` asks for less of the tube stage than `eq` plays: off, a lower amount, or the
+/// bypass. One that finds the stage off already asks for it all the same.
+pub(crate) fn quiets(op: &HostEqOp, eq: &EqView) -> bool {
+    match op {
+        HostEqOp::Bypass { on } => *on,
+        HostEqOp::Tube { change } => quiets_stage(change, amount_db(eq)),
+        _ => false,
+    }
+}
+
+/// Whether `change` asks for less of a tube stage whose amount is `amount_db`.
+pub(crate) fn quiets_stage(change: &TubeChange, amount_db: f32) -> bool {
+    match change {
+        TubeChange::Off => true,
+        TubeChange::Knobs { values } => values
+            .get("amount")
+            .is_some_and(|amount| (*amount as f32) < amount_db),
+        _ => false,
+    }
+}
+
+/// Whether the tube stage of `after` is off or lower where the one of `before` was not.
+fn turned_down(before: &EqView, after: &EqView) -> bool {
+    (before.tube.on && !after.tube.on)
+        || (before.tube.settings.voicing == after.tube.settings.voicing
+            && amount_db(after) < amount_db(before))
+}
+
+fn amount_db(eq: &EqView) -> f32 {
+    eq.tube.settings.knobs().amount_db
+}
+
 /// What the computer's controls are made of.
 pub(crate) struct Computer {
     /// The default sink, or why there is none.
@@ -120,6 +158,8 @@ pub(crate) struct Computer {
     writes: Mutex<VolumeWrites>,
     /// The newest volume asked for, with its number.
     asked: std::sync::Mutex<(u64, u8)>,
+    /// See [`EqNow::quieted`]. It moves only under the controller's lock.
+    quieted: AtomicU64,
 }
 
 /// The volume writes made: the number of the last request one covered, when, and what it read
@@ -145,6 +185,7 @@ impl Computer {
         Computer {
             writes: Mutex::default(),
             asked: std::sync::Mutex::default(),
+            quieted: AtomicU64::new(0),
             sink,
             eq: eq.map(|control| Eq {
                 view: control.watcher(),
@@ -306,21 +347,31 @@ impl Computer {
     }
 
     /// The start of the computer side: in a container, apply the chain again when the saved
-    /// state says it was on and none runs; then, whatever the place, take the EQ as off in the
-    /// view when it is said to be on and no chain runs. Outside a container nothing is applied.
+    /// state says it was on and none runs (the controller tries one that fails again); then,
+    /// whatever the place, take the EQ as off in the view when it is said to be on and no chain
+    /// runs or is tried again. Outside a container nothing is applied.
     async fn start(&self, container: bool) {
         let Ok(control) = self.control() else { return };
         let mut control = control.lock().await;
-        if container {
-            match control.reapply_if_on().await {
-                Ok(true) => crate::log::info("host: the computer EQ was applied again"),
-                Ok(false) => {}
-                Err(why) => crate::log::warn(&format!(
-                    "host: the computer EQ was not applied again: {why}"
-                )),
+        let applied = match container {
+            true => control.reapply_if_on().await,
+            false => Ok(false),
+        };
+        control.sync_running().await;
+        match applied {
+            Ok(true) => crate::log::info("host: the computer EQ was applied again"),
+            Ok(false) => {}
+            Err(why) => {
+                // Still on with no chain only while its start is tried again.
+                let next = match control.view().on {
+                    true => " yet, trying again",
+                    false => "",
+                };
+                crate::log::warn(&format!(
+                    "host: the computer EQ was not applied again{next}: {why}"
+                ));
             }
         }
-        control.sync_running().await;
     }
 
     /// Stop the computer's controls gracefully: the crossfeed and the tube turn off (and a chain
@@ -390,10 +441,79 @@ impl Computer {
                     );
                 }
                 let mut control = control.lock().await;
-                Ok(run_eq_op(&mut control, op)
-                    .await
-                    .map_err(|e| e.to_string())?)
+                Ok(self.run(&mut control, op).await?)
             }
+        }
+    }
+
+    /// Carry out `op` on `control`, and count one that quiets, whatever it finds ([`EqNow`]).
+    async fn run(&self, control: &mut EqControl, op: HostEqOp) -> Result<(), String> {
+        if quiets(&op, &control.view()) {
+            self.quieted.fetch_add(1, Ordering::SeqCst);
+        }
+        run_eq_op(control, op).await.map_err(|why| why.to_string())
+    }
+
+    /// The EQ of `control`.
+    fn now(&self, control: &EqControl) -> EqNow {
+        EqNow {
+            view: control.view(),
+            quieted: self.quieted.load(Ordering::SeqCst),
+        }
+    }
+
+    /// The EQ once every change asked for before this is done; `None` with no controller.
+    pub(super) async fn eq_in_turn(&self) -> Option<EqNow> {
+        let control = self.control().ok()?.lock().await;
+        Some(self.now(&control))
+    }
+
+    /// Whether `still` holds of the EQ as it was last published, or what it is instead.
+    pub(super) fn holds_now(&self, still: &Still) -> Result<(), Box<EqNow>> {
+        let now = EqNow {
+            view: self.eq_view(),
+            quieted: self.quieted.load(Ordering::SeqCst),
+        };
+        match still(&now) {
+            true => Ok(()),
+            false => Err(Box::new(now)),
+        }
+    }
+
+    /// Carry out `op`, a change of one stage, if `still` holds of the EQ when its turn comes, looked
+    /// at under the lock the change is made under, so no other change comes between the two; else
+    /// nothing is changed and the EQ is given as it was found.
+    pub(super) async fn eq_op_if(
+        &self,
+        op: HostEqOp,
+        still: &Still,
+    ) -> Result<Result<(), String>, Box<EqNow>> {
+        let mut control = match self.control() {
+            Ok(control) => control.lock().await,
+            Err(why) => return Ok(Err(why)),
+        };
+        let now = self.now(&control);
+        if !still(&now) {
+            return Err(Box::new(now));
+        }
+        Ok(self.run(&mut control, op).await)
+    }
+
+    /// Carry out `op`, one value of a slider, when its turn comes; `None`, with nothing changed,
+    /// when `overtaken` ends before that.
+    pub(super) async fn slide(
+        &self,
+        op: HostEqOp,
+        overtaken: Overtaken,
+    ) -> Option<Result<(), String>> {
+        let control = match self.control() {
+            Ok(control) => control,
+            Err(why) => return Some(Err(why)),
+        };
+        tokio::select! {
+            biased;
+            mut control = control.lock() => Some(self.run(&mut control, op).await),
+            () = overtaken => None,
         }
     }
 
@@ -406,15 +526,28 @@ impl Computer {
     /// Put a scene's computer part on the computer as one change, under the controller's lock.
     /// A refusal is the controller's words, and says whether the computer's part is nevertheless
     /// not what it was before (a recall that failed after it began to change things and could not
-    /// put everything back): the part is read under the same lock, before and after.
-    pub(super) async fn scene_recall(&self, part: ComputerPart) -> Result<Recalled, SceneRefusal> {
+    /// put everything back): the part is read under the same lock, before and after. With `still`,
+    /// a part it does not hold for, asked under that lock too, is refused and nothing changes.
+    pub(super) async fn scene_recall(
+        &self,
+        part: ComputerPart,
+        still: Option<&Still>,
+    ) -> Result<Recalled, SceneRefusal> {
         let words = |why: String| SceneRefusal {
             words: why,
             changed: false,
         };
         let mut control = self.control().map_err(words)?.lock().await;
+        if still.is_some_and(|still| !still(&self.now(&control))) {
+            return Err(words(CHANGED_MEANWHILE.to_string()));
+        }
         let before = control.computer_part();
-        match control.recall(part).await {
+        let played = control.view();
+        let recalled = control.recall(part).await;
+        if turned_down(&played, &control.view()) {
+            self.quieted.fetch_add(1, Ordering::SeqCst);
+        }
+        match recalled {
             Ok(recalled) => Ok(recalled),
             Err(failure) => Err(SceneRefusal {
                 words: failure.to_string(),

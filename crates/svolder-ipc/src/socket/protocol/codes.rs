@@ -113,6 +113,11 @@ pub const FEATURE_ADAPTER_HINT: &str = "adapter_hint";
 /// (`Request::HostFrames { wave: true }`): what a scope draws from.
 pub const FEATURE_HOST_WAVE: &str = "host_wave";
 
+/// The feature a daemon lists when it takes the `set_from` request
+/// ([`Request::SetFrom`](super::Request::SetFrom)): a level's write whose raise is dropped once
+/// the level it was worked out from no longer holds.
+pub const FEATURE_SET_FROM: &str = "set_from";
+
 /// Everything this build's daemon supports, as its `version` answer lists it: the one place the
 /// list is kept. A front end asks through `DaemonInfo::supports`.
 pub const FEATURES: &[&str] = &[
@@ -131,6 +136,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_ADAPTER_SWITCH,
     FEATURE_ADAPTER_HINT,
     FEATURE_HOST_WAVE,
+    FEATURE_SET_FROM,
 ];
 
 /// The message of the code-3 [`Response::Error`] a daemon answers a command with while it holds no

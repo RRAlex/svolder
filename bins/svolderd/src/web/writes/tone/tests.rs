@@ -9,7 +9,10 @@ use svolder_ipc::{Request, Response};
 use svolder_profiles::{EqMode, EqParam, EqSpec, units};
 use svolder_proto::FunctionId;
 
-use crate::web::test_support::{Code, FakeDaemon, call, fake_daemon, open, post, web, web_with};
+use crate::web::test_support::{
+    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, open, post, relinked, web,
+    web_with,
+};
 use crate::writer::Origin;
 
 /// The fake's tone control.
@@ -366,6 +369,42 @@ async fn the_loudness_steps_within_its_range() {
     )
     .await;
     assert_eq!(reply.status, Code::UNPROCESSABLE_ENTITY, "{}", reply.body);
+    dac.stop().await;
+}
+
+/// A band or the loudness is not stepped from a reading kept from before a lost link: the step is
+/// refused until the device has reported, and then goes from where the device is.
+#[tokio::test(start_paused = true)]
+async fn a_step_does_not_go_from_a_reading_kept_from_before_the_link() {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    let eq = eq(&dac);
+    let gain = eq.band_id(0, EqParam::Gain).expect("a gain");
+    let loudness = eq.loudness_id();
+    relinked(&dac, &transport, |device| {
+        for id in [gain, loudness] {
+            device.set_raw(id, svolder_proto::Value::U8(30));
+        }
+    })
+    .await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    for (path, body, id) in [
+        ("eq/bands/1", r#"{"param":"g","step":1}"#, gain),
+        ("eq/loudness", r#"{"step":1}"#, loudness),
+    ] {
+        let path = format!("/api/v1/devices/dac/{path}");
+        let reply = call(&web, post(&path, body)).await;
+        assert_eq!(reply.status, Code::CONFLICT, "{path}: {}", reply.body);
+        let held = transport.device().lock().unwrap().reading(id);
+        assert_eq!(held, Some(svolder_proto::Value::U8(30)), "{path}");
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let step = post(
+        "/api/v1/devices/dac/eq/bands/1",
+        r#"{"param":"g","step":1}"#,
+    );
+    let reply = call(&web, step).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert!(comes_to(&dac, gain, 31).await);
     dac.stop().await;
 }
 

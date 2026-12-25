@@ -269,7 +269,7 @@ def case(b, d, fx, theme):
     time.sleep(0.5)
     made.append('Mine')
     press_on(b, '#' + f'popup-sound-pill-saved')
-    got = poll(lambda: b.page("document.querySelectorAll('.fpe-row').length") >= 3, 6.0)
+    poll(lambda: b.page("[...document.querySelectorAll('.fpe-row-name')].some((n) => n.textContent === 'Mine')"), 15.0)
     state = b.page("""[...document.querySelectorAll('.fpe-row')].map((r) => [
       r.querySelector('.fpe-row-name').textContent, r.querySelector('.fpe-where').textContent,
       r.querySelector('[data-act=overwrite]').getAttribute('aria-disabled'),

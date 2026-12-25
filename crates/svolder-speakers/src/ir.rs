@@ -56,6 +56,15 @@ pub struct Angles {
     pub right: Direction,
 }
 
+impl Angles {
+    /// Whether every angle and distance is a finite number.
+    pub(crate) fn are_numbers(&self) -> bool {
+        [self.left, self.right]
+            .iter()
+            .all(|d| d.az_deg.is_finite() && d.el_deg.is_finite() && d.distance_m.is_finite())
+    }
+}
+
 /// The magnitude of each of the four paths, in dB on [`CURVE_POINTS`] log-spaced frequencies.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Curve {
@@ -315,6 +324,10 @@ pub fn prepare(mut irs: Irs) -> Result<(Irs, Report), ConvertError> {
     }
     // The numbers are those of the f32 samples that play, after the scale.
     let (worst, power) = (worst_gain(&irs), centred_power(&irs));
+    let loudness_db = 10.0 * power.log10();
+    if !loudness_db.is_finite() {
+        return Err(ConvertError::Cancels);
+    }
     let taps = irs.ch[0].len();
     let report = Report {
         taps,
@@ -324,7 +337,7 @@ pub fn prepare(mut irs: Irs) -> Result<(Irs, Report), ConvertError> {
         padded,
         scale_db: db(scale),
         worst_gain_db: db(worst),
-        loudness_db: 10.0 * power.log10(),
+        loudness_db,
         curve: curve(&irs),
     };
     Ok((irs, report))

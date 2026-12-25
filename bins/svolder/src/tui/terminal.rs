@@ -24,6 +24,22 @@ pub trait MouseCapture {
     fn set_mouse(&mut self, on: bool) -> std::io::Result<()>;
 }
 
+/// Whether the terminal is closed: its window is gone, or the ssh session it came over dropped.
+///
+/// Nothing drawn to it arrives and nothing more is typed on it. It must not be read either: the
+/// input reader never comes back from a closed terminal, and turns on it for as long as the
+/// process lives.
+pub(super) fn closed() -> bool {
+    let mut asked = libc::pollfd {
+        fd: libc::STDOUT_FILENO,
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `poll` is given one `pollfd` that outlives the call, its count, and no time to wait.
+    let answered = unsafe { libc::poll(&raw mut asked, 1, 0) };
+    answered == 1 && asked.revents & libc::POLLHUP != 0
+}
+
 /// Discards the input the terminal has sent but nobody has read.
 ///
 /// A mouse report that was in flight when capture went off would otherwise be read by the shell

@@ -106,7 +106,9 @@ from a label. A new control that raises the output and carries no flag is a defe
 | `asks_on_change` | `select` or `toggle` | A change raises or may raise the output in a way no order describes, so it asks first. |
 
 The volume's own rules (the cap, the question, the glide) hang on the level whose key is `volume`,
-so a device's output volume is called `volume`.
+so a device's output volume is called `volume`. They count a higher step as louder, so a volume
+whose `convert` does not rise from the bottom of its range to the top (one that counts attenuation,
+as `linear = [0.0, -80.0]`) is refused when the profile loads.
 
 ### Key readings
 

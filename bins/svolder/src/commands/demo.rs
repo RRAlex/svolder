@@ -36,6 +36,7 @@ use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +49,7 @@ use crate::backend::Globals;
 use crate::commands::web;
 use crate::recovery::{Failure, Kind};
 use crate::tui;
+use crate::wizard::signals;
 
 /// The configuration the demo daemon reads: the fake device, under the unit id it reports.
 const CONFIG: &str = "schema = 1\n[[device]]\nname = \"demo\"\nudid = \"0102030405060708\"\n";
@@ -293,7 +295,6 @@ impl Demo {
         // goes when this process is killed outright; the parent is looked at afterwards, since
         // one that ended before the call would never send it.
         unsafe {
-            use std::os::unix::process::CommandExt;
             let parent = libc::getpid();
             command.pre_exec(move || {
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
@@ -711,7 +712,10 @@ fn remove_computer_eq(dir: &Path) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
+    // In a process group of its own, so the hangup a closed window sends the demo's group does not
+    // end it before the chain is gone.
     let Ok(mut child) = Command::new(exe)
+        .process_group(0)
         .args(["host", "eq", "remove"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -814,6 +818,8 @@ pub async fn run(g: &Globals<'_>, no_color: bool, socket: PathBuf, asked: Option
     if INTERRUPTED.load(Ordering::SeqCst) {
         return ExitCode::SUCCESS;
     }
+    // [`Demo`] is dropped after the runtime: no signal may end the process on the way there.
+    signals::never_default();
     // A signal drops the TUI, which gives the terminal back.
     tokio::select! {
         code = tui::run(&globals, options) => code,

@@ -53,6 +53,27 @@ pub fn lands_at_once(range: (i64, i64), base: Option<i64>, target: i64) -> bool 
     target <= safe_step(range) || base.is_some_and(|base| target <= base)
 }
 
+/// The level a press of `by` steps goes from on a volume heading for `level`: the target of the
+/// `climb` that is on, which takes it above `level`, unless the press is a lowering, which ends a
+/// climb where the volume is. A press of no steps is one its front end held to the top of the range
+/// or to its cap, and leaves the climb on.
+pub fn pressed_from(by: i64, climb: Option<i64>, level: i64) -> i64 {
+    match climb {
+        Some(target) if by >= 0 => target.max(level),
+        _ => level,
+    }
+}
+
+/// Where a press of `by` steps that came to `raw` lands on a level heading for `level`: at `raw`
+/// where that is lower, since the presses before it may have landed already, and else no further
+/// than the press itself from `level`.
+pub fn pressed(raw: i64, by: i64, level: i64) -> i64 {
+    match raw < level {
+        true => raw,
+        false => raw.min(level.saturating_add(by)),
+    }
+}
+
 /// Whether `control` is a level in dB, the kind the rise question measures.
 pub fn in_db(control: &Control) -> bool {
     control.kind == ControlKind::Level
@@ -66,8 +87,11 @@ pub fn in_db(control: &Control) -> bool {
 /// What a front end knows of the control it judges a change of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Situation {
-    /// The last raw reading; `None` while the device has not reported one.
+    /// The last raw reading; `None` while the device has not reported one on the link that is up.
     pub reading: Option<i64>,
+    /// The raw reading kept from before that link, where there is one and no `reading`: what a
+    /// front end shows. It is never where the control is, only what the change was asked against.
+    pub kept: Option<i64>,
     /// The lower of the reading and the last raw value sent and not yet confirmed: what a raise
     /// is judged from, so a lowering whose echo was lost is never undone. The reading when
     /// nothing is unconfirmed.
@@ -89,7 +113,8 @@ pub enum OverCap {
     Refuse,
 }
 
-/// What a volume the device has never reported earns.
+/// What a volume the device has never reported earns. One with a reading kept from before the link
+/// ([`Situation::kept`]) earns [`Unread::SafeFirst`] whatever the rules say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     /// Nothing is written, not even a lowering.
@@ -230,7 +255,9 @@ pub struct Judgement {
 /// (by the snapped step or the value asked for) and lets a lowering through. The question
 /// applies to every level in dB ([`in_db`]): a rise more than the rules' limit above the lower of
 /// the base ([`Situation::base`]) and the window's floor. The glide applies to the volume alone:
-/// a target at or below [`safe_step`] or the base lands at once, anything else climbs.
+/// a target at or below [`safe_step`] or the base lands at once, anything else climbs. A volume
+/// with only a kept reading ([`Situation::kept`]) goes to [`safe_step`] at most, and climbs on from
+/// there only for a target above that reading: one at or below it was asked for as a lowering.
 pub fn judge(control: &Control, situation: &Situation, target: i64, rules: &Rules) -> Judgement {
     // What a raise is judged from: never above the reading, so a base the device has not
     // confirmed cannot make a raise look like a lowering.
@@ -311,10 +338,11 @@ pub fn judge(control: &Control, situation: &Situation, target: i64, rules: &Rule
     };
     let motion = match control.range {
         Some(range) if rules.glide && roles::is_volume(control) => match situation.reading {
-            None => match rules.unread {
-                Unread::Skip => Motion::Nothing,
-                Unread::SafeFirst if target <= safe_step(range) => Motion::Now(target),
-                Unread::SafeFirst => Motion::Glide {
+            None => match situation.kept {
+                None if rules.unread == Unread::Skip => Motion::Nothing,
+                _ if target <= safe_step(range) => Motion::Now(target),
+                Some(kept) if target <= kept => Motion::Now(safe_step(range)),
+                _ => Motion::Glide {
                     first: Some(safe_step(range)),
                     target,
                 },

@@ -183,6 +183,8 @@ branch; `BASE=A TO=B` for the diff A to B alone) runs `touched.py`: it lists the
 files affect, both engines, each with the file that made it affected, and prints the
 `WEB_CHECKS_ONLY="..." bash scripts/web-checks/run-all.sh` line that runs them. The rule is that it
 never under-selects: when in doubt it lists more and says why (a `WARNING` line).
+`WEB_CHECKS_ONLY` takes labels between any white space; a name that is no check of that gate ends the
+run with exit 2 and names it.
 
 The map has two halves. A browser check records the files its browsers asked the daemon for on every
 run, in `target/web-checks/deps/<script>-<engine>@<pid>.txt` (`common.py`; an asset path under
@@ -249,7 +251,8 @@ count, so grep for it yourself. A change to a file of the gate itself (run-all.s
 runs what the other files name and says the full gate is owed at merge.
 `python3 -I scripts/web-affected.py --tokens-only BASE` lists what the tokens alone find.
 `make gate-fails LOG=<gate.log>` lists every check still red at the end of a gate log with its FAIL
-lines (triage starts from it).
+lines (triage starts from it). A check left at `retry` or `again` counts as red, and a log with no
+closing `web-checks: N of N checks passed` line is a gate that did not finish (exit 2).
 
 ### The result cache
 
@@ -288,7 +291,9 @@ the `cache` directory under `target/web-checks`; a failed run drops its record; 
 The quick gate's refusal stays by changed
 files, not fingerprints: it is about what the quick set does not run (the smoke's checks read
 `common.py` too, and a fingerprint cannot vouch for a check that is not in the set). `gate_cache.sh`
-proves the fingerprint on a throwaway tree.
+proves the fingerprint on a throwaway tree, and fails when a check reads an environment variable that
+is neither a subset switch nor on its neutral list; `make web-snippets`, part of `make check`, runs
+it with `gate_refusal.sh` and `gate_wait.sh`.
 
 Every run writes `target/web-checks/timing.tsv`, one row per run of a check (the label, the engine,
 the lane `node`, `pool`, `again` (the alone retry of a pool or a serial check) or `serial`, the verdict, the wall seconds, the CPU seconds of the
@@ -423,7 +428,14 @@ repository. Outside a git checkout the gate runs and says it could not tell.
   chooses after the close, a press outside, one at a time, `below` and `auto` places, the keys handed in
   by `key`, `listen` and a modal of the real stack, the place in a popup's page pane, which scrolls).
 - `node/core-volume-ask.mjs`: the volume ask Signal, Paper and Night drive share (`core/volume-ask.js`): the step
-  shown, the step a change starts from, the expiry timer, and Night drive's dash in both orders of the answer.
+  shown (through a climb as well), the step a change starts from, the expiry timer, and Night drive's dash in both
+  orders of the answer.
+- `node/core-volume-press.mjs`: presses of `+` and `−` while another hand lowers the volume: the real asker, actions
+  and store in virtual time before a model of the daemon's rule for a press. A press queued behind one the other hand
+  overtook, one after a lowering read before the write's answer, `+` held over a slow write, a press during a climb,
+  `−` behind a dragged level that still waits, quick `−` that add up, and 300 random orders of `+` (`PRESS_RUNS=N` for
+  more): never louder than the presses made. With the stream's readings up to 300 ms late: a drag up, down or in the
+  climb above three quarters ends where it was asked to and its number goes only its way.
 - `node/core-clock.mjs`: the one ticker of a Device section's ages (`tickAges` of `core/clock.js`), on a
   jsdom page with a fake clock, fake timers and a fake watch of the page: the ages and the signal's age
   step with the clock on the daemon's time, a cell is written only when its words change, a row or a

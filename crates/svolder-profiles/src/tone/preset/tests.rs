@@ -1682,3 +1682,82 @@ fn both_sides_asks_for_a_real_preset_and_frees_a_neutral_one() {
         BothSides::Free
     );
 }
+
+/// How far the curve peaks above 0 dB on the readings of `device`.
+fn peak(eq: &EqSpec, device: &Device) -> f64 {
+    response::peak_db(&response::bands_of(eq, device.read()).expect("every band reads")).max(0.0)
+}
+
+/// How far, in dB, the curve peaks above the louder of its two ends while the writes that take
+/// `from` to `to` (raw frequency, gain and Q steps of each band) land one by one.
+fn overshoot(eq: &EqSpec, from: &[[u8; 3]], to: &[[u8; 3]]) -> f64 {
+    let device_at = |steps: &[[u8; 3]]| {
+        let mut device = Device::at(eq, [64, eq.gain_zero, 64], EqMode::Eq, 0);
+        for (band, raws) in steps.iter().enumerate() {
+            device.set(eq, band, *raws);
+        }
+        device
+    };
+    let (mut device, target) = (device_at(from), device_at(to));
+    let ends = peak(eq, &device).max(peak(eq, &target));
+    let targets: Vec<_> = to.iter().map(|raws| raws.map(Some)).collect();
+    let mut worst = 0.0f64;
+    let writes = band_writes(eq, &device.read(), &targets);
+    for write in writes {
+        device
+            .0
+            .insert(write.id(eq).unwrap(), i64::from(write.raw()));
+        worst = worst.max(peak(eq, &device) - ends);
+    }
+    assert_eq!(device.0, target.0, "every step lands");
+    worst
+}
+
+#[test]
+fn a_boost_that_moves_never_lands_on_a_neighbour_that_has_not_moved_yet() {
+    let eq = tone("mesh-eq-5");
+    let boost = eq.gain_raw(6.0);
+    // Two boosts that both move up (30 to 75 Hz and 90 to 200 Hz), and back down.
+    let mut low = [[64, eq.gain_zero, 64]; 5];
+    let mut high = low;
+    (low[0], low[1]) = ([37, boost, 8], [9, boost, 8]);
+    (high[0], high[1]) = ([123, boost, 8], [85, boost, 8]);
+    for (what, from, to) in [("up", low, high), ("down", high, low)] {
+        let over = overshoot(&eq, &from, &to);
+        assert!(over <= 0.1, "{what}: {over:.2} dB over the louder end");
+    }
+}
+
+#[test]
+fn no_recall_between_two_curves_peaks_above_the_louder_of_them() {
+    // Curves of few, large gains in every band, the ones whose boosts meet on the way.
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    let mut below = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for profile in ["mesh-eq-5", "mesh-eq-3"] {
+        let eq = tone(profile);
+        for round in 0..60 {
+            let gains = [0.0, 6.0, 6.0, -6.0, 3.0].map(|db| eq.gain_raw(db));
+            let mut curve = |kept: Option<&[[u8; 3]]>| -> Vec<[u8; 3]> {
+                (0..eq.bands.len())
+                    .map(|band| {
+                        let gain = match kept {
+                            // Every second pair keeps its gains, so every boost moves whole.
+                            Some(kept) => kept[band][1],
+                            None => gains[below(5) as usize],
+                        };
+                        [below(128) as u8, gain, below(128) as u8]
+                    })
+                    .collect()
+            };
+            let from = curve(None);
+            let to = curve((round % 2 == 0).then_some(from.as_slice()));
+            let over = overshoot(&eq, &from, &to);
+            assert!(over <= 0.5, "{over:.2} dB over, {from:?} to {to:?}");
+        }
+    }
+}

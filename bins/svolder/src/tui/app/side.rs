@@ -7,7 +7,7 @@
 //! The computer side has a mode (`Off` or `EQ`) and a table of points, `a` adding one and `x`
 //! removing the focused one. Every change goes out as an [`Intent::HostEq`].
 
-use svolder_host::eq::{EqView, PointView};
+use svolder_host::eq::{EqView, HAND, PointView, hold};
 use svolder_ipc::HostEqOp;
 
 use super::{App, ControlsCursor, Intent, Screen, ToneRow};
@@ -30,10 +30,6 @@ pub(super) const Q_FACTOR: f64 = 1.1;
 const NEW_F: f64 = 1000.0;
 /// The Q a new point starts with.
 const NEW_Q: f64 = 1.0;
-/// The hand ranges: frequency, gain and Q.
-pub(super) const F_RANGE: (f64, f64) = (20.0, 20_000.0);
-pub(super) const G_RANGE: (f64, f64) = (-12.0, 12.0);
-pub(super) const Q_RANGE: (f64, f64) = (0.1, 10.0);
 
 /// The cursor id of the Target row: the switch is no control's row, so it has an address of its
 /// own for the trail and the shimmer to name it by. Safe: it is only a key into the frame's
@@ -52,7 +48,14 @@ impl App {
     /// computer's side a device with none (a Loki Max) is given the Gungnir 2's five bands, as
     /// `svolder host eq apply` does. Nothing built from it is written to the device.
     pub(crate) fn preset_spec(&self) -> Option<svolder_profiles::EqSpec> {
-        if let Some(eq) = self.profile.eq.clone() {
+        self.tone_spec().cloned()
+    }
+
+    /// The tone control the tone-control screen is laid out for, which is the one
+    /// [`App::preset_spec`] names. `None` where there is no such screen: a device with no tone
+    /// control, on its own side.
+    pub(crate) fn tone_spec(&self) -> Option<&svolder_profiles::EqSpec> {
+        if let Some(eq) = self.profile.eq.as_ref() {
             return Some(eq);
         }
         if !self.on_computer() {
@@ -68,7 +71,29 @@ impl App {
                     .eq
                     .clone()
             })
-            .clone()
+            .as_ref()
+    }
+
+    /// Leave the tone-control screen for the device's where there is nothing to draw on it: a
+    /// device with no tone control whose computer's side is no longer the one shown, or a device
+    /// that is waited for, whose tone control is known once it opens.
+    pub(crate) fn settle_screen(&mut self) {
+        if self.screen == Screen::Tone && self.tone_spec().is_none() {
+            self.show(Screen::Device);
+            self.tone_left = matches!(
+                self.session.holding,
+                Some(crate::tui::app::Holding::Waiting { .. })
+            );
+        }
+    }
+
+    /// The screen the app that replaces this one starts on: the one showing, or the tone-control
+    /// screen a wait took away ([`App::settle_screen`]).
+    pub(crate) fn screen_to_keep(&self) -> Screen {
+        match self.tone_left {
+            true => Screen::Tone,
+            false => self.screen,
+        }
     }
 
     /// Whether the computer's controls are there and can be used, so the screens lay a switch
@@ -426,6 +451,7 @@ impl App {
         if self.screen == Screen::Device {
             self.cursor = self.cursor_over(on_switch);
         }
+        self.settle_screen();
         self.frame_flags.screen_changed = true;
         intents
     }
@@ -550,7 +576,7 @@ impl App {
         let Some(point) = self.computer_points().get(at).cloned() else {
             return Vec::new();
         };
-        let g = (point.g + GAIN_STEP * dir.signum() as f64).clamp(G_RANGE.0, G_RANGE.1);
+        let g = hold(point.g + GAIN_STEP * dir.signum() as f64, HAND.g, point.g);
         match g == point.g {
             true => Vec::new(),
             false => vec![set_point(at, point.slot, [None, Some(g), None], true)],
@@ -563,8 +589,11 @@ impl App {
         let Some(point) = self.computer_points().get(at).cloned() else {
             return Vec::new();
         };
-        let f = (point.f * 2f64.powf(octaves)).clamp(F_RANGE.0, F_RANGE.1);
-        vec![set_point(at, point.slot, [Some(f), None, None], true)]
+        let f = hold(point.f * 2f64.powf(octaves), HAND.f, point.f);
+        match f == point.f {
+            true => Vec::new(),
+            false => vec![set_point(at, point.slot, [Some(f), None, None], true)],
+        }
     }
 
     /// Multiply point `at`'s Q by `factor`.
@@ -572,8 +601,11 @@ impl App {
         let Some(point) = self.computer_points().get(at).cloned() else {
             return Vec::new();
         };
-        let q = (point.q * factor).clamp(Q_RANGE.0, Q_RANGE.1);
-        vec![set_point(at, point.slot, [None, None, Some(q)], true)]
+        let q = hold(point.q * factor, HAND.q, point.q);
+        match q == point.q {
+            true => Vec::new(),
+            false => vec![set_point(at, point.slot, [None, None, Some(q)], true)],
+        }
     }
 
     /// What the Q keys multiply by.

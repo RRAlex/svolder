@@ -10,6 +10,11 @@
 const link = location.hash.match(/^#login=([A-Za-z0-9_-]{22})$/);
 const garbled = location.hash.startsWith('#login=') && !link;
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+// A link put in the address bar of a tab that shows this page changes only the fragment, which
+// loads nothing: the page starts again, and finds the link as above.
+window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#login=')) location.reload();
+});
 
 const said = document.getElementById('said');
 

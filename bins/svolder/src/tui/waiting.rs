@@ -7,7 +7,9 @@
 //! Ctrl-C arrives as a key and a wait has to read it. [`waiting`] is that one wait, shared by the
 //! start, the wizard and the device list's own waits.
 
-use std::time::Instant;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
@@ -134,6 +136,58 @@ pub(super) fn gives_up(key: KeyEvent) -> bool {
         KeyCode::Char('q') => true,
         _ => false,
     }
+}
+
+/// How long after one Ctrl-C [`left_by`] reads the next, once it has been asked to leave.
+const LEAVE_AGAIN: Duration = Duration::from_millis(100);
+
+/// `events` with a Ctrl-C read off it once `left` ends or the terminal is `closed`, and another
+/// every [`LEAVE_AGAIN`] after: a signal that asks the TUI to go, and a terminal that is gone, are
+/// the key that leaves it, wherever the input is being read, so the start, the loop and a wait
+/// inside either end as they do for the key. One press is not enough, since the setup wizard takes
+/// it for its own and leaves the TUI running.
+///
+/// `closed` is asked before every read ([`terminal::closed`](super::terminal::closed)), and a
+/// closed terminal is not read: the read would not come back.
+pub(super) fn left_by<S>(
+    events: S,
+    left: impl Future<Output = ()> + Unpin,
+    closed: impl Fn() -> bool + Unpin,
+) -> impl Stream<Item = std::io::Result<Event>> + Unpin
+where
+    S: Stream<Item = std::io::Result<Event>> + Unpin,
+{
+    let mut events = events;
+    let mut left = Some(left);
+    let mut leaving: Option<tokio::time::Interval> = None;
+    futures::stream::poll_fn(move |cx| {
+        let gone = closed();
+        if let Some(asked) = left.as_mut()
+            && (gone || Pin::new(asked).poll(cx).is_ready())
+        {
+            left = None;
+            leaving = Some(tokio::time::interval(LEAVE_AGAIN));
+        }
+        if let Some(leaving) = leaving.as_mut()
+            && leaving.poll_tick(cx).is_ready()
+        {
+            let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+            return Poll::Ready(Some(Ok(Event::Key(ctrl_c))));
+        }
+        match gone {
+            // The next Ctrl-C wakes the reader.
+            true => Poll::Pending,
+            false => Pin::new(&mut events).poll_next(cx),
+        }
+    })
+}
+
+/// A wait for the next of `signals`, for [`left_by`].
+pub(super) fn signalled(
+    signals: &crate::wizard::signals::Signals,
+) -> futures::future::BoxFuture<'static, ()> {
+    let presses = signals.presses();
+    Box::pin(async move { presses.next().await })
 }
 
 #[cfg(test)]

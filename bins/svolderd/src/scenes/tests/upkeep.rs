@@ -165,7 +165,7 @@ async fn a_new_daemon_starts_with_the_recalled_scene_and_ranks_it_first() {
     second
         .daemon
         .host()
-        .scene_recall(twin_part())
+        .scene_recall(twin_part(), None)
         .await
         .expect("the part is put on");
     let ranked = second
@@ -194,7 +194,7 @@ async fn a_new_daemon_starts_with_the_recalled_scene_and_ranks_it_first() {
     third
         .daemon
         .host()
-        .scene_recall(twin_part())
+        .scene_recall(twin_part(), None)
         .await
         .expect("the part is put on");
     let view = third.view_when("a scene on", |v| v.on.is_some()).await;

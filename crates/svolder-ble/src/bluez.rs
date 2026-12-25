@@ -5,6 +5,7 @@
 //! characteristic UUIDs, decoding a scanned device's manufacturer data into an
 //! `Advertisement`, and mapping btleplug errors to `BleError`.
 //!
+//! - `bus`: one connection to the system bus, closed once nobody uses it.
 //! - `releases`: the radio work kept for callers that may stop waiting for it, per device.
 //! - [`transport`]: the BlueZ central transport: scan, connect, write TX frames, stream RX.
 
@@ -17,6 +18,7 @@ use crate::advert::{Advertisement, ManufacturerRecord};
 use crate::error::BleError;
 use svolder_proto::{ADVERT_COMPANY_ID, ManufacturerData};
 
+pub(crate) mod bus;
 mod releases;
 pub mod transport;
 

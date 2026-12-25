@@ -582,7 +582,7 @@ async fn a_caller_dropped_during_the_write_still_has_the_change_applied() {
     };
     let edit: ConfigEdit = Box::new(move |path| {
         std::thread::sleep(Duration::from_millis(200));
-        Config::add_device(path, &device)
+        Config::add_device(path, &device).map(drop)
     });
     let waited =
         tokio::time::timeout(Duration::from_millis(50), daemon.edit_then_reload(edit)).await;
@@ -687,6 +687,46 @@ async fn a_write_while_the_file_is_gone_is_refused_and_makes_no_file() {
     let fresh = shared(&dir.0.join("fresh.toml"));
     fresh.save_preset("mine", curve(3.0), false).await.unwrap();
     assert!(dir.0.join("fresh.toml").exists());
+}
+
+/// The walk's adapter switch while the file the daemon read is gone is refused in the missing-file
+/// words as every other write is: no file is made, and the running devices stay.
+#[tokio::test]
+async fn an_adapter_switch_while_the_file_is_gone_is_refused_and_makes_no_file() {
+    let dir = scratch("switch-gone");
+    let path = dir.0.join("config.toml");
+    let daemon = stamped(
+        &path,
+        "schema = 1\n\n[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n",
+        0,
+    );
+    daemon.reload_all().await.unwrap();
+    assert_eq!(daemon.devices().len(), 1);
+    std::fs::remove_file(&path).unwrap();
+    let refused = daemon
+        .switch_adapter_to("AA:BB:CC:DD:EE:01", "hci0")
+        .await
+        .expect_err("a write with the file gone is refused");
+    assert!(refused.contains("is missing"), "{refused}");
+    assert!(!path.exists(), "the file was made again");
+    assert_eq!(daemon.devices().len(), 1, "the device was stopped");
+    assert_eq!(daemon.config_snapshot().devices.len(), 1);
+    daemon.shutdown().await;
+}
+
+/// Once the daemon's stop has begun the adapter switch writes nothing.
+#[tokio::test]
+async fn an_adapter_switch_after_the_stop_began_writes_nothing() {
+    let dir = scratch("switch-stopping");
+    let path = dir.0.join("config.toml");
+    let daemon = stamped(&path, "schema = 1\n", 0);
+    daemon.shutdown().await;
+    let refused = daemon
+        .switch_adapter_to("AA:BB:CC:DD:EE:01", "hci0")
+        .await
+        .expect_err("a write after the stop is refused");
+    assert_eq!(refused, "the daemon is stopping");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "schema = 1\n");
 }
 
 /// A file deleted after the daemon's check and before its writer reads it, under the lock, is

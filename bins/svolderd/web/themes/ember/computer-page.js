@@ -44,6 +44,7 @@ export function paintEditor() {
       const value = box.querySelector(`.stp[data-param="${param}"] .v`);
       if (value && value.textContent !== text) value.textContent = text;
     }
+    for (const el of box.querySelectorAll('[data-point-ref]')) el.dataset.pointRef = point.ref;
   }
 }
 
@@ -71,6 +72,8 @@ export function patch() {
       const cell = row.querySelector(`.cell[data-param="${param}"]`);
       if (cell && cell.textContent !== words && !cell.querySelector('input')) cell.textContent = words;
     }
+    // the row's controls go to the point it shows now
+    for (const el of row.querySelectorAll('[data-point-ref]:not(input)')) el.dataset.pointRef = p.ref;
   }
   paintEditor();
   const pline = part.querySelector('.pline');

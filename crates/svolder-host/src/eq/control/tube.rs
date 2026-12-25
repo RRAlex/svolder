@@ -403,8 +403,7 @@ impl EqControl {
             self.tb.loaded = false;
             self.pin();
             if self.flat {
-                self.runs = false;
-                self.flat = false;
+                self.flat_chain_gone();
             }
             let _ = self.save_state();
             return;

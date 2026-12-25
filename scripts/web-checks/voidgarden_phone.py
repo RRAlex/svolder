@@ -355,10 +355,16 @@ def the_first_tap_on_a_live_scene_only_wakes(d):
         dimmed = "document.getElementById('voidgarden').classList.contains('vg-dim')"
         check('the_first_tap_on_a_live_scene_only_wakes: the canvas is live and the chrome fades',
               b.page(f'{vb.DRIVER}.tier()') == 'webgl2' and poll(lambda: b.page(dimmed), 30.0), b.page(f'{vb.DRIVER}.tier()'))
+        # a finger's events wait for the next frame, and a software frame can take longer than the read after it: the wake is
+        # recorded as it happens, and waited for
+        b.page("(() => { const e = document.getElementById('voidgarden'); window.__vgWoke = false;"
+               " new MutationObserver(() => { if (!e.classList.contains('vg-dim')) window.__vgWoke = true; })"
+               ".observe(e, { attributes: true, attributeFilter: ['class'] }); })()")
         touch_at(b, 195, 300)
+        woke = poll(lambda: b.page('window.__vgWoke'), 30.0)
         ptr = b.page(f'{vb.DRIVER}.perf().pointer')
         check('  the first tap on the faded scene wakes the chrome and counts no click, floods nothing, swings nothing',
-              not b.page(dimmed) and ptr['clicks'] == 0 and ptr['floodPeak'] == 0 and ptr['reached'] == {'x': 0, 'y': 0}, ptr)
+              woke and ptr['clicks'] == 0 and ptr['floodPeak'] == 0 and ptr['reached'] == {'x': 0, 'y': 0}, ptr)
         check('  no page error', vb.logs(b) == [], vb.logs(b)[:3])
     finally:
         b.close()

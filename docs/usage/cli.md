@@ -26,7 +26,7 @@ Usage: svolder doctor [OPTIONS]
 
 Options:
   -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
-      --json                   Print one JSON object per check instead of text
+      --json                   Print the checks as one JSON array instead of text
       --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
       --yes                    Apply the fixes this verb can apply itself without asking
       --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
@@ -366,7 +366,8 @@ Options:
   profile is an amplifier and `other` otherwise; `live` is true when the linked device is
   configured.
 - `hops add <NAME> --kind <KIND> [--note <TEXT>] [--after <DAC>]` declares a piece of equipment. The
-  kind is `amp`, `headphones`, `speakers` or `other`.
+  kind is `amp`, `headphones`, `speakers` or `other`. A control character in the note or the
+  `after`, such as a tab, is refused.
 - `hops link <DEVICE> [--note <TEXT>] [--after <DAC>]` links a configured device, which the hop is
   then named after.
 - `hops edit <ID> [--name <NAME>] [--kind <KIND>] [--note <TEXT> | --no-note] [--after <DAC>]`
@@ -402,7 +403,8 @@ refused the passphrase on too, as the official app's identify does. At most one 
 every 2 seconds per device, however many front ends ask: a request inside that gap sends nothing
 and says so. A device whose link is down is the usual exit 3, with the wait until the daemon tries
 it again, as in `device not connected, next attempt in 12 s`. A daemon older than this verb
-answers `the daemon cannot identify a device, which this svolder asks it to`, exit 1. A device
+answers `the daemon cannot identify a device, which this svolder asks it to`, exit 7: run
+`svolder daemon restart`. A device
 whose profile offers no identify (the Mesh Card, where the app offers none) is refused in words,
 `NAME offers no identify`, exit 1; `svolder raw 200` can still send the function.
 
@@ -1338,7 +1340,8 @@ Options:
 ```
 
 Ctrl-C ends the command with exit 0, and is answered at once, even while the snapshot reprinted
-after a reconnect is still being read. A direct session's release that takes over half a second
+after a reconnect is still being read. So does a reader of its output that has gone
+(`svolder watch --json | head -1`), noticed at the next line it prints. A direct session's release that takes over half a second
 first prints `svolder: releasing NAME…` on stderr, once. A Ctrl-C during the release (a second one
 when Ctrl-C ended the loop) stops waiting for it:
 `svolder: not waiting for the release; the device may stay held for a moment` on stderr, and exit
@@ -1454,7 +1457,8 @@ stopped.`; several devices, no `-d` and no `default_device` exit 2 with the cand
 too old to know a request exits 7 (see ["Exit Codes"](exit-codes.md#exit-codes)). A configured
 device that is away, not found yet, or no device at all is not a failure: the stream goes on with
 `present: false` or `device: null`, and the computer's EQ and the scenes stay usable. A stream that
-began with `device: null` ends with exit 0 and no message once a device appears: start it again.
+began with `device: null` ends with exit 0 and no message once a device appears, and so does one
+whose device was renamed or taken out of the configuration: start it again.
 
 The `run` vectors put `--` before every name, so a scene or preset whose name starts with `-` can
 be selected. A caller that must not start anything runs them with the global `--no-start` (see

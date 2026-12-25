@@ -206,6 +206,12 @@ export function placementOf({
   return PLACEMENTS[0];
 }
 
+/** The placement to draw for the director's `want`. When frames come with no sample window
+ * (`blind`: a guest's carry none) the stereo figure, whose flat line is a single point, is a ring. */
+export function placementFor(want, blind) {
+  return blind && want === 'stereo' ? 'ring' : want;
+}
+
 /** One step of the change of placement over `dt` seconds: `state` is `{ shown, mix }` (null `shown`
  * takes `want` at once). The shown one fades out, the next takes its place, fades in. */
 export function fadePlacement(state, want, dt) {

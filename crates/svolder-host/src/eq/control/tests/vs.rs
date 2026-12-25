@@ -162,6 +162,10 @@ impl Chain for HookChain {
         self.inner.state()
     }
 
+    fn apply_ended_chain(&self) -> bool {
+        self.inner.apply_ended_chain()
+    }
+
     async fn exited(&self) {
         self.inner.exited().await
     }
@@ -1337,6 +1341,52 @@ async fn a_rebuild_for_a_missing_set_that_fails_is_tried_again_until_it_takes() 
         looks(&mut rig.control, 2).await;
         assert_eq!(applies(&rig.chain).len(), built + 1);
     }
+}
+
+/// A rebuild without a missing set that took the chain down, whose start fails: the chain is tried
+/// again after longer and longer waits, as one that died is, and the note says the wait. Once a
+/// start goes through, the chain plays without the set and nothing more is tried.
+#[tokio::test]
+async fn a_rebuild_for_a_missing_set_that_ends_the_chain_waits_longer_after_each_try() {
+    let mut rig = playing().await;
+    std::fs::remove_file(rig.store.wav_path("set-a").unwrap()).unwrap();
+    rig.chain.fails_to_start(Some(no()));
+    rig.params.set_node(Some(vnode(1, 44_100)));
+    let built = applies(&rig.chain).len();
+    looks(&mut rig.control, 30).await;
+    // The rebuild, then after 1, 1, 2, 4, 8 and 8 s.
+    let tries = applies(&rig.chain).len() - built;
+    assert!((5..=8).contains(&tries), "{tries} tries in 30 s");
+    let view = rig.control.view();
+    assert!(view.on);
+    let note = view.note.unwrap_or_default();
+    assert!(note.ends_with("trying again in 8 s"), "{note}");
+    rig.chain.fails_to_start(None);
+    looks(&mut rig.control, 9).await;
+    let calls = applies(&rig.chain);
+    assert_eq!(calls.len(), built + tries + 1, "one more, which took");
+    assert_eq!(calls.last().unwrap().speakers, None);
+    looks(&mut rig.control, 9).await;
+    assert_eq!(applies(&rig.chain).len(), calls.len(), "nothing is owed");
+}
+
+/// The EQ turned off while a rebuild without a missing set is owed: the note that promised the next
+/// try goes with the chain.
+#[tokio::test]
+async fn a_rebuild_that_is_not_owed_any_more_is_not_said_to_be_tried_again() {
+    let mut rig = playing().await;
+    std::fs::remove_file(rig.store.wav_path("set-a").unwrap()).unwrap();
+    rig.hook
+        .set(|call| matches!(call, ChainCall::Apply(_)).then(no));
+    rig.params.set_node(Some(vnode(1, 44_100)));
+    looks(&mut rig.control, 1).await;
+    let note = rig.control.view().note.unwrap_or_default();
+    assert!(note.contains("trying again"), "{note}");
+    rig.control.set_on(false).await.unwrap();
+    looks(&mut rig.control, 3).await;
+    let view = rig.control.view();
+    assert!(!view.on);
+    assert_eq!(view.note, None);
 }
 
 #[tokio::test]

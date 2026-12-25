@@ -201,18 +201,18 @@ and is outside the glide (the "`svolder set` is outside the volume's glide" entr
   of the range a second. `Climb` steps that glide. Each front end has its own `Rules`
   (`Rules::tui`, `mqtt`, `web`, `mcp`) because their promises differ: a cap clamps for MQTT and
   the web page, and refuses for MCP.
-- **Who applies it:** each front end judges with its own `Rules` and applies the cap (for MCP,
-  the question too) before it submits: the web page in `bins/svolderd/src/web/writes.rs`, MQTT in
-  `crates/svolder-mqtt/src/command.rs`, MCP in `bins/svolderd/src/mcp/tools.rs`. The daemon's
-  writer then judges the glide with `Rules::writer`, which has no cap and asks no question
+- **Who applies it:** each front end judges with its own `Rules` and applies the cap (for MCP, the
+  question too) before it submits: the web page in `bins/svolderd/src/web/writes.rs`, MQTT in
+  `crates/svolder-mqtt/src/command.rs`, MCP in `bins/svolderd/src/mcp/tools.rs`. The daemon's writer
+  then judges the glide with `Rules::writer`, which has no cap and asks no question
   (`Writer::glide`). The TUI's `glide` module (`bins/svolder/src/tui/app/glide.rs`) judges with
-  `Rules::tui` (no cap, no question) and paces the climb itself, for a dragged bar or a raise past
-  three quarters.
-  A single `up` step moves one raw step, and the TUI still paces it: `App::paces`
-  (`tui/app/glide.rs`, with its `StepPace` credit) lets a `+` or a wheel raise that would land above
-  three quarters through only as the glide's credit allows, and drops it whole otherwise. The
-  daemon's writer and the direct backend keep the step arithmetic honest: `roles::next_step`
-  steps from where the volume is heading, so a lowering sent just before a raise is never undone.
+  `Rules::tui` (no cap, no question) and paces a bar's climb itself; each step names the level it
+  was worked out from, and the writer drops a raise whose level no longer holds or that meets a mute
+  (`Task::strays`). It paces single `up` steps too: `App::paces` (with its `StepPace` credit) lets a
+  `+` or a wheel raise that would land above three quarters through only as the glide's credit
+  allows, and drops it whole otherwise. The daemon's writer and the direct backend keep the step
+  arithmetic honest: `roles::next_step` steps from where the volume is heading, so a lowering sent
+  just before a raise is never undone.
 - **The device-side refusals** sit beside it: `svolder-proto` cannot encode the firmware-update
   functions at all, and the daemon turns them away again in `Actor::send`.
 - **The tests:** [`scripts/safety-tests.list`](../scripts/safety-tests.list) lists every test that

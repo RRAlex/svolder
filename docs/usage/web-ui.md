@@ -140,9 +140,21 @@ of it (see "Behind a proxy"). `svolder doctor` notes a listen address off loopba
 `guest = "read"` lets anyone who reaches the page look without signing in. A guest sees the devices,
 their values, the link, faults with their advice, the meters, the strip, the preset names with the
 one that is on, and the declared hops with their notes; never a unit id, a passphrase note, a path
-or the daemon's version. A guest opens the Devices popup read-only (see Devices): the device list,
-the Overview, each device's facts without its unit id, its signal, key graphs and All readings, and
-nothing that changes a device.
+or the daemon's version. When the computer's controls or its EQ cannot be used, a guest reads only
+that, and why after signing in: the reason can name a file of yours. Of a note on the EQ or one of
+its stages a guest reads only that there is one (`the computer EQ has a note; sign in to read it`);
+four fixed sentences of the EQ's, such as `level held until the music pauses`, are shown as they
+are. A guest opens the Devices popup read-only (see Devices): the device list, the Overview, each
+device's facts without its unit id, its signal, key graphs and All readings, and nothing that
+changes a device.
+
+Of the computer's sound a guest gets the live analysis the visualizer draws: the left and right
+levels and 240 frequency bands a channel, 30 times a second, with the beat and tempo. This is no
+recording, but it is detailed: it shows when something plays and what kind of thing, can identify
+music, and speech in it (a call, a voice message) could be recovered in part by someone who sets out
+to. The sound's own samples, which Void Garden's scope draws, go to a signed-in viewer only. Looking
+at the page is enough to start the analysis. The player's title, artist and cover are shown to a
+guest too (see "Now playing"). Turn guest read on only on a network whose users may have all this.
 
 Every control is drawn and inert, a touch on one says `Sign in to change this` with a Sign in
 button, and every write answers 401. The header's Sign in button opens the sign-in page, and a link
@@ -174,9 +186,15 @@ rule Home Assistant's slider does (see
   of the range a second from there; from above, nothing is written at once and the climb starts from
   the reading. The knob shows the climb, a dotted arc from the level to its target, the target tick
   and a note.
-- A touch on the dial stops a climb, whoever started it, and so does Mute.
+- A touch on the dial stops a climb the daemon paces, whoever started it, and so does Mute. The
+  terminal paces the climb of its own volume bar: any change of the volume and Mute stop that one
+  too, a mere touch does not.
 - A volume the device has not reported yet gets at most three quarters of the range first; until a
   reading arrives the knob is inert and reads `–`.
+- Right after a lost link comes back, the page shows the volume from before it until the device
+  reports again, and the device's own knob may have been turned meanwhile. A press of one step is
+  refused until then, a level below the one shown goes to three quarters of the range at most, and
+  one above it to three quarters first.
 - Unmuting, powering a device on and raising a gain are not guarded here, as on the TUI and in Home
   Assistant (see "Home Assistant's mute, power and gain are not guarded" in `docs/known-issues.md`).
 
@@ -1190,7 +1208,8 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
   another dissolves on every drop. Its wires are drawn in the cover's two colours (the bass warm, the highs
   cool) over a darker body.
 - **The scope.** The oscilloscope round the sphere draws the sound itself, from a window of the played
-  samples (needs a daemon that sends it; an older one gets a flat line that breathes with the level). It
+  samples (a guest is not sent them, nor does an older daemon send them: the scope is then a flat line or
+  ring that breathes with the level). It
   moves between places by section: above, a ring, a stereo figure, an arc under, or the sides. It
   stands still on a steady tone from about 48 Hz up (it looks for a crossing in the first half of a
   43 ms window and draws the half after it), so
@@ -1439,7 +1458,8 @@ box send the reload, so a section a hand edit changed meanwhile takes effect the
 - A `Host` header the server answers to, else `403` with an empty body. The list is the address it
   is bound to (with its port; on a loopback address also `localhost`, `127.0.0.1` and `[::1]`; every
   `Host` where `listen` is `0.0.0.0` or `::` and `hosts` is empty) plus `hosts`, where an entry
-  without a port matches any port and one with a port that port only. With `hosts` set, a wildcard
+  without a port matches any port and one with a port that port only. Port 80 or 443, in `hosts` or
+  in `listen`, counts as no port, since browsers leave those two out. With `hosts` set, a wildcard
   listen answers to those names and the loopback names only.
 - For a POST, one `Origin` header, an `http` or `https` origin whose host and port are the request's
   own `Host`, or one of `origins`; none, `null`, a second `Origin` or any other is `403` with an
@@ -1451,7 +1471,10 @@ box send the reload, so a section a hand edit changed meanwhile takes effect the
 
 A request head over 16 KiB, or one that takes more than 5 seconds to arrive (and, on a connection
 kept alive, the next one), is dropped by the shared accept loop, which holds at most 64 connections
-at once and closes one past that as it is accepted.
+at once and closes one past that as it is accepted. A connection whose client takes nothing of its
+answer for 30 seconds is closed too; a slow one that keeps reading, and an event stream with nothing
+to say, stay open. What counts is what the client's system takes: one with a large buffer to empty
+first takes nothing for a while, so a client that reads a few kB a second behind it can be closed.
 
 Every answer, a refusal included, carries `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`,
@@ -1504,6 +1527,13 @@ refusal (the daemon's, a volume rule's, a configuration file that cannot be writ
 value that is not a number in its unit, a name a preset or a hop cannot have or a hop that cannot
 take that edit, and `204` for a write a newer one replaced. Every error body is `{"error":"…"}`.
 
+`POST api/v1/devices/DEVICE/volume` takes `{"raw", "from"?}`: `raw` is the device's step to go to.
+With `from`, the step the change was counted from, `raw - from` is a press up or down: `from` is the
+step the volume was at, or the one asked for just before, or for a press up during a climb the step
+it climbs to. If the volume has moved since, it goes no further than that press from where the volume
+is now, or from the target of a climb that is still on, and it is refused (`409`) while the device
+has not reported its volume since it connected.
+
 `POST api/v1/host/speakers` is a write like the others and changes the computer's virtual speakers
 (No room · HRTF, With room · BRIR): `{"on"?, "set"?, "done"?}`, where `set` is the id of a fetched
 set (the view's `sets` lists them). Choosing a set rebuilds the chain once while they play; on
@@ -1553,8 +1583,8 @@ change nothing; a body that is no change is a `400`. `api/v1/host` carries the s
 computer's `eq` as `tube`.
 
 **The routes at a glance**, every one the daemon serves under `api/v1/` with its method. A segment
-that varies is in capitals (`DEVICE` is a device's name or unit id, `JOB` a job's number, `N`, `KEY`
-and `BAND` what the paragraphs above name). *Takes* is the body's fields (a GET's query fields start
+that varies is in capitals (`DEVICE` is a device's name or unit id (a guest names it by its name or
+product name only), `JOB` a job's number, `N`, `KEY` and `BAND` what the paragraphs above name). *Takes* is the body's fields (a GET's query fields start
 with `?`), `none` for a route that reads nothing, and `not listed` where the paragraphs above and
 below are all there is. The table is checked against the daemon's sources and the page's scripts
 (`make routes-doc-check`): a route or a field missing here, or one the daemon does not serve, fails.
@@ -1637,10 +1667,14 @@ afterwards, and beside it `profiles`: every profile a device can be pinned to, b
 and `"base":true` marks a profile that describes no product of its own), and `config_changed`: the
 daemon's words that `config.toml` changed since its last reload or is missing, or `null`. An edit's
 `profile` is taken when it is one of those names and refused as `invalid` otherwise; the list is
-empty while a file in the profiles folder cannot be read, and every pin is refused then. A
+empty while a file in the profiles folder cannot be read, and every pin is refused then. The profile
+is also the scale the volume is read on, so a device that has advertised a product with a profile of
+its own is pinned from the page only to a profile for that product, or to a base profile that reads
+the volume as the product's own does; any other is refused as `other_product`, and the TUI's device
+editor still takes it. A device svolder has not heard yet takes any. A
 passphrase travels in a request's body only, and no answer carries one. A refusal is
 `{"error":"…","reason":"…"}`: `422` for `taken` and `invalid`, `404` for `missing`, `409` for
-`read_only` and `file_busy`, `503` for `stopping`. While the daemon's `config.toml` is gone a write
+`read_only`, `file_busy` and `other_product`, `503` for `stopping`. While the daemon's `config.toml` is gone a write
 is a `409` `read_only` too, and the page shows the daemon's missing-file words in place of the
 read-only sentence. A body that is not what a route takes is a `400` with no `reason`, whose words
 name the key at fault and never what the body held; a body over 4 KB is a `413` in plain text, which

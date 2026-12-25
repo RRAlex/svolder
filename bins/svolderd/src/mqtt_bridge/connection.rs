@@ -14,10 +14,14 @@ use tokio::sync::mpsc;
 use super::{BridgeTask, Op, STOP_WITHIN, address, sleep_until};
 use crate::log;
 
+/// The most writes out at once before the bridge stops taking messages: several times the
+/// controls of the devices a machine has.
+pub(super) const WRITES_MAX: usize = 512;
+
 impl BridgeTask {
     pub(super) async fn run(
         mut self,
-        mut events: mpsc::UnboundedReceiver<ClientEvent>,
+        mut events: mpsc::Receiver<ClientEvent>,
         mut ops: mpsc::UnboundedReceiver<Op>,
         mut changes: mpsc::UnboundedReceiver<String>,
     ) {
@@ -41,7 +45,8 @@ impl BridgeTask {
                     }
                     None => return,
                 },
-                event = events.recv() => match event {
+                // Past the bound no further message is taken, which holds the broker back.
+                event = events.recv(), if self.writes.len() < WRITES_MAX => match event {
                     Some(event) => self.client_event(event),
                     None => return,
                 },
@@ -59,8 +64,8 @@ impl BridgeTask {
     }
 
     /// Say `offline` for every device, then have the client say it for the bridge and
-    /// disconnect. A write in flight is the device's writer's, which finishes it, a recall
-    /// included.
+    /// disconnect. A write in flight is the device's writer's, which finishes it, a preset's
+    /// recall included, and a scene's recall runs on in the daemon.
     async fn farewell(mut self) {
         self.writes.abort_all();
         let base = &self.config.base_topic;
@@ -110,6 +115,14 @@ impl BridgeTask {
             ClientEvent::Unanswered { filter } => log::warn(&format!(
                 "mqtt: the broker did not answer the subscription to {filter} within 10 s; \
                  announcing anyway, and commands there may not arrive until it does"
+            )),
+            ClientEvent::TooLarge { topic, bytes } => log::warn(&format!(
+                "mqtt: {topic} was not published: {bytes} bytes are more than one message holds"
+            )),
+            ClientEvent::Skipped { filters } => log::warn(&format!(
+                "mqtt: a message too big to read came from the broker; not subscribing to {} \
+                 again until the bridge restarts, so old entries there are not cleared",
+                filters.join(", ")
             )),
             ClientEvent::Message {
                 topic,

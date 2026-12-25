@@ -77,7 +77,7 @@ async fn a_parent_config_is_put_back_before_the_other_discovery_configs() {
 
 /// The next event the client reports that `wanted` accepts.
 async fn next_event(
-    events: &mut mpsc::UnboundedReceiver<ClientEvent>,
+    events: &mut mpsc::Receiver<ClientEvent>,
     wanted: impl Fn(&ClientEvent) -> bool,
 ) -> ClientEvent {
     let deadline = tokio::time::Instant::now() + STEP;
@@ -699,7 +699,7 @@ async fn a_stop_before_the_answer_still_puts_out_what_is_held() {
 }
 
 /// Whether a `Connected` is among the events already delivered.
-fn events_have_connected(events: &mut mpsc::UnboundedReceiver<ClientEvent>) -> bool {
+fn events_have_connected(events: &mut mpsc::Receiver<ClientEvent>) -> bool {
     let mut seen = false;
     while let Ok(event) = events.try_recv() {
         seen |= event == ClientEvent::Connected;
@@ -748,4 +748,214 @@ async fn what_is_asked_for_while_held_goes_out_once_with_the_last_word() {
     let extra = tokio::time::timeout(Duration::from_millis(300), read_packet(&mut stream)).await;
     assert!(extra.is_err(), "one message per topic: {extra:?}");
     client.stop(Duration::from_millis(100)).await;
+}
+
+/// A retained payload too big for a packet is refused and said, never stored: the connection
+/// stays up, everything else goes out, and a reconnect replays nothing that would break it.
+#[tokio::test]
+async fn a_retained_payload_too_big_to_send_is_refused_and_breaks_nothing() {
+    let broker = TestBroker::start();
+    let proxy = Proxy::start(broker.port).await;
+    let (client, mut events) = Client::start(settings(proxy.port));
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    let mut watcher = Watcher::connect(broker.port, &["svolder/U/#"]).await;
+    let huge = vec![b'x'; 300 * 1024];
+    client.retain("svolder/U/attributes", huge.clone());
+    client.announce("svolder/U/config", huge.clone());
+    client.publish("svolder/U/meters", huge);
+    client.retain("svolder/U/state", "after");
+    let seen = watcher.wait_for("svolder/U/state", STEP, |_| true).await;
+    assert_eq!(seen.payload, "after");
+    let said = next_event(&mut events, |e| {
+        matches!(e, ClientEvent::TooLarge { .. } | ClientEvent::Lost { .. })
+    })
+    .await;
+    assert!(
+        matches!(&said, ClientEvent::TooLarge { topic, .. } if topic == "svolder/U/attributes"),
+        "{said:?}"
+    );
+    proxy.cut();
+    next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await;
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    client.retain("svolder/U/state", "again");
+    watcher
+        .wait_for("svolder/U/state", STEP, |s| s.payload == "again")
+        .await;
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(STEP).await;
+}
+
+/// A retained message too big to read, on a subscription the client can do without, costs the
+/// connection once: the client says so, goes back without that subscription and stays.
+#[tokio::test]
+async fn an_oversized_retained_message_does_not_keep_the_connection_down() {
+    let broker = TestBroker::roomy();
+    let watcher = Watcher::connect(broker.port, &[]).await;
+    watcher
+        .retain(
+            "homeassistant/x/svolder_U/y/config",
+            &"x".repeat(300 * 1024),
+        )
+        .await;
+    let (client, mut events) = Client::start(settings(broker.port));
+    client.subscribe("svolder/U/+/set");
+    client.subscribe_optional("homeassistant/+/svolder_U/+/config");
+    next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await;
+    let said = next_event(&mut events, |e| matches!(e, ClientEvent::Skipped { .. })).await;
+    assert_eq!(
+        said,
+        ClientEvent::Skipped {
+            filters: vec!["homeassistant/+/svolder_U/+/config".to_string()]
+        }
+    );
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    // A device added later is not looked for there either.
+    client.subscribe_optional("homeassistant/+/svolder_U/+/config");
+    watcher.publish("svolder/U/volume/set", "-30").await;
+    let arrived = next_event(&mut events, |e| {
+        matches!(e, ClientEvent::Message { .. } | ClientEvent::Lost { .. })
+    })
+    .await;
+    assert!(
+        matches!(arrived, ClientEvent::Message { .. }),
+        "{arrived:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(STEP).await;
+}
+
+/// The same on a subscription the client needs: each further such end waits longer, though the
+/// broker accepted the connection in between.
+#[tokio::test]
+async fn an_oversized_message_that_returns_is_retried_ever_more_slowly() {
+    let broker = TestBroker::roomy();
+    let watcher = Watcher::connect(broker.port, &[]).await;
+    watcher
+        .retain("svolder/U/mute/set", &"x".repeat(300 * 1024))
+        .await;
+    let (client, mut events) = Client::start(settings(broker.port));
+    client.subscribe("svolder/U/+/set");
+    let mut waits = Vec::new();
+    while waits.len() < 2 {
+        if let ClientEvent::Lost { retry_in, .. } =
+            next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await
+        {
+            waits.push(retry_in);
+        }
+    }
+    assert!(waits[1] > Duration::from_secs(3), "{waits:?}");
+    client.stop(STEP).await;
+}
+
+/// Messages that arrive faster than the owner takes them wait on the broker's side of the socket,
+/// not in the client's memory: few are held here and none is lost, and a stop still says
+/// `offline` past a backlog nobody takes.
+#[tokio::test]
+async fn a_slow_owner_holds_the_broker_back_and_loses_nothing() {
+    const SENT: usize = 1000;
+    let broker = TestBroker::start();
+    let (client, mut events) = Client::start(settings(broker.port));
+    client.subscribe("svolder/U/+/set");
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    let mut watcher = Watcher::connect(broker.port, &[AVAILABILITY]).await;
+    for n in 0..SENT {
+        watcher
+            .publish("svolder/U/volume/set", &n.to_string())
+            .await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(events.len() <= 64, "{} held", events.len());
+    let mut got = 0;
+    while got < SENT {
+        if let ClientEvent::Message { payload, .. } =
+            next_event(&mut events, |e| matches!(e, ClientEvent::Message { .. })).await
+        {
+            assert_eq!(payload, got.to_string().into_bytes());
+            got += 1;
+        }
+    }
+    for _ in 0..SENT {
+        watcher.publish("svolder/U/volume/set", "0").await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    client.stop(STEP).await;
+    watcher
+        .wait_for(AVAILABILITY, STEP, |s| s.payload == "offline")
+        .await;
+}
+
+/// The largest message that goes out is one that fills a packet to the byte: a payload one byte
+/// longer is refused and said, and the connection stays up.
+#[tokio::test]
+async fn the_longest_message_that_fits_a_packet_is_sent_and_one_byte_more_is_refused() {
+    const TOPIC: &str = "svolder/U/attributes";
+    // Beside the topic and the payload a packet holds a type byte, three length bytes, the
+    // topic's length and a packet id.
+    let fits = 256 * 1024 - TOPIC.len() - 8;
+    let broker = TestBroker::roomy();
+    let (client, mut events) = Client::start(settings(broker.port));
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    let mut watcher = Watcher::connect(broker.port, &["svolder/U/#"]).await;
+    for over in 1..=4 {
+        client.retain(TOPIC, vec![b'x'; fits + over]);
+        let said = next_event(&mut events, |e| {
+            matches!(e, ClientEvent::TooLarge { .. } | ClientEvent::Lost { .. })
+        })
+        .await;
+        assert_eq!(
+            said,
+            ClientEvent::TooLarge {
+                topic: TOPIC.to_string(),
+                bytes: fits + over
+            }
+        );
+    }
+    client.retain(TOPIC, vec![b'x'; fits]);
+    let seen = watcher.wait_for(TOPIC, STEP, |_| true).await;
+    assert_eq!(seen.payload.len(), fits);
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(STEP).await;
+}
+
+/// While the owner takes nothing, the client stops reading the socket: what a broker can push at
+/// it is what the kernel's buffers hold, not the client's memory.
+#[tokio::test]
+async fn an_owner_that_takes_nothing_stops_the_socket_being_read() {
+    use tokio::io::AsyncWriteExt;
+    /// Far more than the socket's buffers on both ends hold.
+    const OFFERED: usize = 64 * 1024 * 1024;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let (client, events) = Client::start(settings(port));
+    let mut stream = bare_accept(&listener).await;
+
+    // One message of 64 KiB, not retained and unacknowledged.
+    let topic = b"svolder/U/volume/set";
+    let body = 2 + topic.len() + 64 * 1024;
+    let mut packet = vec![0x30];
+    let mut left = body;
+    while left > 0x7f {
+        packet.push((left & 0x7f) as u8 | 0x80);
+        left >>= 7;
+    }
+    packet.push(left as u8);
+    packet.extend((topic.len() as u16).to_be_bytes());
+    packet.extend(topic);
+    packet.resize(packet.len() + 64 * 1024, b'x');
+
+    let mut taken = 0;
+    while taken < OFFERED {
+        match tokio::time::timeout(Duration::from_secs(2), stream.write_all(&packet)).await {
+            Ok(written) => written.expect("the client keeps the connection"),
+            Err(_) => break,
+        }
+        taken += packet.len();
+    }
+    assert!(
+        taken < OFFERED / 2,
+        "{taken} bytes were read off the socket"
+    );
+    drop(events);
+    drop(client);
 }

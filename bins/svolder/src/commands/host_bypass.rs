@@ -95,10 +95,11 @@ fn saved_bypass() -> BypassView {
 /// The bypass a saved state holds: none when a stage is on in it, which is the daemon's start
 /// rule (a command-line apply keeps the held set, and the daemon drops it on adopting a state
 /// with a stage on).
-fn bypass_of_state(state: Option<&svolder_host::eq::HostEqState>) -> BypassView {
+pub(super) fn bypass_of_state(state: Option<&svolder_host::eq::HostEqState>) -> BypassView {
     match state {
         Some(state)
-            if !state.on
+            if (!state.on || state.flat)
+                && !state.tube_on
                 && !state.crossfeed_on
                 && !state.speakers_on
                 && !state.loudness.is_some_and(|loudness| loudness.on) =>

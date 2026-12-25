@@ -1631,6 +1631,7 @@ fn stub_response(request: &Request, stub: &Stub) -> Response {
             device: "fake".into(),
             values: vec![ValueObject {
                 heard_at_ms: None,
+                kept: false,
                 id: "10".into(),
                 key: Some("volume".into()),
                 label: "Volume".into(),

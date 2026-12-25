@@ -221,12 +221,9 @@ ok('the_sea_s_sky_and_ambient_light_are_pulled_toward_grey_and_the_shader_uses_i
   assert.ok(/const sky = greyed\(/.test(src) && /greyed\(env\.ambC\)/.test(src), 'the shader greys both terms');
 });
 
-// Owed until lane 2.7's journey floor is merged (journey.js: `pose(cam, J, t, epoch, seam)` with `seam.floorAt`): the
-// camera over the land and over the sea through a climb between two different seeds, both ways. Until then the
-// assertion is skipped and the case says so.
-const FLOOR_MERGED = /floorAt/.test(readFileSync(new URL(`${WEB}vj/journey.js`, import.meta.url), 'utf8'));
+// The camera over the land and over the sea through a climb between two different seeds, both ways (journey.js:
+// `pose(cam, J, t, epoch, seam)` with `seam.floorAt`).
 ok('the_camera_stays_over_the_land_and_the_sea_through_a_climb_between_two_seeds', () => {
-  if (!FLOOR_MERGED) { console.log('owed: the journey floor (lane 2.7) is not merged, the clearance is not asserted'); return; }
   const groundSeam = (seed) => {
     const t = createTerrain(seed);
     return { height: t.height, riverX: t.riverX, flightX: t.groundX, flightY: () => 0, groundY: t.groundY, floorAt: null };

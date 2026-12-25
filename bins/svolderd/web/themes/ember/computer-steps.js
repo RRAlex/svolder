@@ -21,9 +21,12 @@ function step(button, hold) {
   const { computer } = ember.core;
   const n = computer.picked();
   if (n === null) return;
-  const { param, dir } = button.dataset;
-  hand.step(n, param, Number(dir), { hold });
+  const { param, dir, pointRef } = button.dataset;
+  hand.step(n, param, Number(dir), { hold, ref: pointRef });
 }
+
+/** The press of a stepper that is held now (the core's hold), or null. */
+let held = null;
 
 /** A press on a stepper steps once and, held, repeats; `true` when the press was one. */
 export function pressed(event) {
@@ -32,13 +35,16 @@ export function pressed(event) {
   if (event.button !== 0 || off(button) || !usable()) return true;
   const { param, dir } = button.dataset;
   const same = `#part-tone [data-comp="step"][data-param="${param}"][data-dir="${dir}"]`;
-  ember.core.repeat(event, {
+  held = ember.core.repeat(event, {
     root: document.body,
     el: button,
     step: (el) => step(el, true),
     find: () => document.querySelector(same),
     live: usable,
-    onEnd: () => hand.finishBurst(),
+    onEnd: () => {
+      held = null;
+      hand.finishBurst();
+    },
     signal: ember.signal ?? undefined,
   });
   if (!usable()) hand.finishBurst();
@@ -54,4 +60,9 @@ export function pressedByKey(button) {
 /** The hand that does the steps. */
 export function installSteps(given) {
   hand = given.hand;
+  // a point removed by another front end: the hold is over, never on to the point listed there now
+  const off = ember.core.computer.on(({ type }) => {
+    if (type === 'gone') held?.end();
+  });
+  ember.signal?.addEventListener('abort', off, { once: true });
 }

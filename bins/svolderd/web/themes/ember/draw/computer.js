@@ -71,7 +71,7 @@ export function switchPill(sw, { oob = false } = {}) {
   if (!sw) return `<span id="part-switch" class="sideseg" hidden${swap(oob)}></span>`;
   const option = (side, label) => `<button type="button" class="opt"${attr('aria-pressed', sw.side === side ? 'true' : 'false')}${attr('id', `side-${side}`)}${attr('data-side', side)}>${esc(label)}</button>`;
   const why = sw.unavailable
-    ? `<span class="why" role="status">computer controls unavailable: ${esc(sw.unavailable)}</span>` : '';
+    ? `<span class="why" role="status">${esc(sw.unavailable)}</span>` : '';
   return `<span id="part-switch" class="sideseg"${swap(oob)}><span class="seg" role="group" aria-label="Show the controls of">${option('dac', sw.dac)}${option('computer', sw.computer)}</span>${why}</span>`;
 }
 
@@ -142,10 +142,12 @@ export function bypassToggle(bypass, inert) {
 function row(point, { picked, inert }) {
   const off = inert ? attr('aria-disabled', 'true') : '';
   const words = pointWords(point);
-  const cell = (param, word) => `<button type="button" class="cell"${attr('data-comp', 'cell')}${attr('data-n', point.n)}${attr('data-param', param)}${attr('aria-label', `${word} of point ${point.n}`)}${off}>${esc(words[param])}</button>`;
+  // the point the row is drawn for: what is typed or chosen here goes to it
+  const slot = point.ref === undefined ? '' : attr('data-point-ref', point.ref);
+  const cell = (param, word) => `<button type="button" class="cell"${attr('data-comp', 'cell')}${attr('data-n', point.n)}${attr('data-param', param)}${slot}${attr('aria-label', `${word} of point ${point.n}`)}${off}>${esc(words[param])}</button>`;
   const options = POINT_TYPES.map((t) => `<option${t === point.type ? ' selected' : ''}>${t}</option>`).join('');
-  const type = `<select class="ptype"${attr('data-comp', 'type')}${attr('data-n', point.n)}${attr('aria-label', `Type of point ${point.n}`)}${inert ? ' disabled aria-disabled="true"' : ''}>${options}</select>`;
-  const remove = `<button type="button" class="px"${attr('data-comp', 'remove')}${attr('data-n', point.n)}${attr('aria-label', `Remove point ${point.n}`)}${off}>×</button>`;
+  const type = `<select class="ptype"${attr('data-comp', 'type')}${attr('data-n', point.n)}${slot}${attr('aria-label', `Type of point ${point.n}`)}${inert ? ' disabled aria-disabled="true"' : ''}>${options}</select>`;
+  const remove = `<button type="button" class="px"${attr('data-comp', 'remove')}${attr('data-n', point.n)}${slot}${attr('aria-label', `Remove point ${point.n}`)}${off}>×</button>`;
   return `<div class="pt${picked === point.n ? ' on' : ''}" role="group"${attr('aria-label', `Point ${point.n}`)}${attr('data-n', point.n)}><span class="pn">${point.n}</span>${type}${cell('f', 'Frequency')}${cell('g', 'Gain')}${cell('q', 'Q')}${remove}</div>`;
 }
 
@@ -158,7 +160,8 @@ const STEPPERS = [['f', 'Frequency'], ['g', 'Gain'], ['q', 'Q']];
 export function editorBody(point, inert) {
   const words = pointWords(point);
   const off = inert ? attr('aria-disabled', 'true') : '';
-  const button = (param, label, dir) => `<button type="button" class="btn sm"${attr('data-comp', 'step')}${attr('data-param', param)}${attr('data-dir', dir)}${attr('aria-label', `${dir < 0 ? 'Lower' : 'Raise'} the ${label.toLowerCase()}`)}${off}>${dir < 0 ? MINUS : '+'}</button>`;
+  const slot = point.ref === undefined ? '' : attr('data-point-ref', point.ref);
+  const button = (param, label, dir) => `<button type="button" class="btn sm"${attr('data-comp', 'step')}${slot}${attr('data-param', param)}${attr('data-dir', dir)}${attr('aria-label', `${dir < 0 ? 'Lower' : 'Raise'} the ${label.toLowerCase()}`)}${off}>${dir < 0 ? MINUS : '+'}</button>`;
   const stepper = ([param, label]) => `<div class="stp"${attr('data-param', param)}><span class="lbl">${label}</span>${button(param, label, -1)}<span class="v">${esc(words[param])}</span>${button(param, label, 1)}</div>`;
   return `<h4>Point ${point.n}</h4>${STEPPERS.map(stepper).join('')}`;
 }

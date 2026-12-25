@@ -68,13 +68,14 @@ export function refusal(answer) {
 /**
  * One write at a time, the newest waiting: `send(value)` runs `write(value)` unless one is in
  * flight, when it replaces the value waiting (the writer is newest-wins too). `write` answers
- * a refusal's words, or nothing; `refused` hears them, and drops what was waiting.
+ * a refusal's words, or nothing; `refused` hears them, and drops what was waiting. `replace(waiting,
+ * value)` says what waits then, for a value that carries something of the one it replaces.
  */
-export function newest(write, refused) {
+export function newest(write, refused, replace = (_waiting, value) => value) {
   let waiting = null;
   let sending = false;
   return async (value) => {
-    waiting = value;
+    waiting = waiting === null ? value : replace(waiting, value);
     if (sending) return;
     sending = true;
     try {

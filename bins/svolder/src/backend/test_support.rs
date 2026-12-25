@@ -35,6 +35,13 @@ impl Backend {
         (Backend::Direct(Box::new(direct)), gate)
     }
 
+    /// A backend opened over `air`, whose first link is a stray device's and whose later ones are
+    /// the real one's, both under one unit id.
+    pub(crate) async fn over_stray(air: &std::sync::Arc<Stray>) -> Backend {
+        let direct = direct::test_support::opened_over(air, "1234").await;
+        Backend::Direct(Box::new(direct))
+    }
+
     /// Say that this backend is on the configured device called `name`, which a fake device has
     /// no configuration file to have been picked out of.
     pub(crate) fn configured_as(&mut self, name: &str) {

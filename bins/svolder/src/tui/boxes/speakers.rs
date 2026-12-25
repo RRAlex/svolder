@@ -25,6 +25,7 @@ use svolder_host::eq::speakers::Room;
 use svolder_ipc::{HostEqOp, SpeakersCatalogue, SpeakersRoom, SpeakersSaved};
 
 use crate::commands::interrupts::Presses;
+pub(crate) use crate::speakers::size_text;
 
 use crate::tui::app::{App, Intent};
 
@@ -276,17 +277,6 @@ pub fn room_words(room: SpeakersRoom) -> String {
         SpeakersRoom::No => Room::No,
     };
     format!("{} \u{b7} {}", room.name(), room.term())
-}
-
-/// A download's size in words: `35 MB`, `1.1 MB`, `640 kB`.
-pub fn size_text(bytes: u64) -> String {
-    let mb = bytes as f64 / 1_000_000.0;
-    match bytes {
-        0 => String::new(),
-        b if b < 1_000_000 => format!("{} kB", (b as f64 / 1000.0).round()),
-        _ if mb < 10.0 => format!("{mb:.1} MB"),
-        _ => format!("{mb:.0} MB"),
-    }
 }
 
 impl App {

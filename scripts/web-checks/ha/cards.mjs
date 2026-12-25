@@ -39,12 +39,27 @@ const mount = (tag, config, hass) => {
 const $ = (el, sel) => el.shadowRoot.querySelector(sel);
 const $$ = (el, sel) => [...el.shadowRoot.querySelectorAll(sel)];
 const text = (el, sel) => $(el, sel).textContent.replace(/\s+/g, ' ').trim();
-const ptr = (target, type, x = 0, y = 0) => {
+const ptr = (target, type, x = 0, y = 0, more = {}) => {
   const e = new window.Event(type, { bubbles: true, cancelable: true });
-  Object.assign(e, { clientX: x, clientY: y, pointerId: 1 });
+  Object.assign(e, { clientX: x, clientY: y, pointerId: 1, ...more });
   target.dispatchEvent(e);
 };
 const click = (el) => el.dispatchEvent(new window.Event('click', { bubbles: true }));
+// jsdom lays nothing out: the dial gets a 3 px box centred on (0, 0), so its ring has a radius of 1.2
+// and a point about 1 from the centre is on it.
+const boxOf = window.Element.prototype.getBoundingClientRect;
+window.Element.prototype.getBoundingClientRect = function box() {
+  return this.classList.contains('dial') ? { left: -1.5, top: -1.5, width: 3, height: 3 } : boxOf.call(this);
+};
+const on = (deg) => [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+// A turn of the dial by `deg` degrees (clockwise, louder, is positive), from the ring's left point.
+const grab = (dial) => ptr(dial, 'pointerdown', ...on(180));
+const turnTo = (dial, deg) => ptr(dial, 'pointermove', ...on(180 + deg));
+const turn = (dial, deg) => { grab(dial); turnTo(dial, deg); ptr(dial, 'pointerup', ...on(180 + deg)); };
+const degOf = (db) => (db / 96.33) * 270;
+const keyOn = (el, k, type = 'keydown') => el.dispatchEvent(new window.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true }));
+const tap = (el, k) => { keyOn(el, k); keyOn(el, k, 'keyup'); };
+const values = (hass) => hass.calls.map((c) => c[2].value);
 
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
@@ -81,7 +96,7 @@ test('faceplate: header, dial, keys, readouts, chips and the link strip', () => 
   assert.equal(text(el, '.sub'), 'fw 3 · 48 kHz');
   assert.match(text(el, '.link'), /connected/);
   assert.equal(text(el, '.dial .db'), '−40.0 dB');
-  assert.equal(text(el, '.dial .raw'), 'raw 74/127');
+  assert.doesNotMatch($(el, '.dial').textContent, /raw|127/, 'the daemon publishes no device step, so none is shown');
   const keys = $$(el, '.key');
   assert.deepEqual(keys.map((k) => [k.textContent, k.getAttribute('aria-pressed')]), [['Mute', 'false'], ['Phase invert', 'true']]);
   const rw = $$(el, '.rw').map((r) => r.textContent.replace(/\s+/g, ' ').trim());
@@ -128,6 +143,8 @@ test('faceplate: a tap after a drag the daemon has not answered writes nothing (
   const el = mount('svolder-faceplate-card', FACE_CFG, hass);
   const dial = $(el, '.dial');
   ptr(dial, 'pointerdown', -1, 1);
+  // round the ring, not across it: a step through the middle would count for nothing
+  ptr(dial, 'pointermove', -1, -1);
   ptr(dial, 'pointermove', 0, -1);
   ptr(dial, 'pointerup', 0, -1);
   assert.equal(hass.calls.length, 1);
@@ -148,6 +165,356 @@ test('faceplate: the keys toggle and the chips select, one call each', () => {
     ['switch', 'turn_off', { entity_id: 'switch.dac_phase_invert' }],
     ['select', 'select_option', { entity_id: 'select.dac_input', option: 'coax' }],
   ]);
+});
+
+const at = (db) => mock({ ...FACE, 'number.dac_volume': [String(db), FACE['number.dac_volume'][1]] });
+const faceMount = (hass) => { const el = mount('svolder-faceplate-card', FACE_CFG, hass); return [el, () => $(el, '.dial')]; };
+const arrive = (el, hass, value) => {
+  hass.put('number.dac_volume', [String(value), FACE['number.dac_volume'][1]]);
+  el.hass = { ...hass, states: { ...hass.states } };
+};
+// what Home Assistant hands the card: the same object, its `states` entry replaced
+const update = (el, hass, value) => { hass.put('number.dac_volume', [String(value), FACE['number.dac_volume'][1]]); el.hass = hass; };
+
+test('faceplate: only a press on the ring turns the dial; a swipe elsewhere is left to the page', () => {
+  const hass = at(-50);
+  const [, dial] = faceMount(hass);
+  for (const [x, y] of [[-0.4, 0.4], [-1.3, 1.3]]) {
+    ptr(dial(), 'pointerdown', x, y);
+    ptr(dial(), 'pointermove', x, y - 1.5);
+    ptr(dial(), 'pointerup', x, y - 1.5);
+  }
+  assert.deepEqual(hass.calls, [], 'a straight swipe near the centre or from a corner writes nothing');
+  const css = $(faceMount(at(-50))[0], 'style').textContent;
+  assert.doesNotMatch(css.match(/\.dial \{[^}]*\}/)[0], /touch-action: none/);
+});
+
+// the DAC's own dB steps, which the state reads in: the daemon takes the nearest to what is asked
+const DAC_DB = readFileSync(new URL('../../../crates/svolder-profiles/src/db_tables.rs', import.meta.url), 'utf8')
+  .match(/DAC_ATTENUATION_DB[^=]*=\s*\[([^\]]*)\]/)[1].split(',').map((v) => Number(v.trim() || NaN)).filter(Number.isFinite);
+const nearestDb = (db) => DAC_DB.reduce((a, b) => (Math.abs(b - db) < Math.abs(a - db) ? b : a));
+
+// the dial at the size it is drawn, its box at (0, 0): a finger's reach is told in pixels
+function sized(run) {
+  const small = window.Element.prototype.getBoundingClientRect;
+  window.Element.prototype.getBoundingClientRect = function box() {
+    return this.classList.contains('dial') ? { left: 0, top: 0, width: 170, height: 170 } : boxOf.call(this);
+  };
+  try { run(); } finally { window.Element.prototype.getBoundingClientRect = small; }
+}
+const touchStart = (el, x, y) => {
+  const e = new window.Event('touchstart', { bubbles: true, cancelable: true });
+  Object.assign(e, { changedTouches: [{ clientX: x, clientY: y }] });
+  el.dispatchEvent(e);
+  return e.defaultPrevented;
+};
+const finger = { pointerType: 'touch' };
+const swipe = (dial, pts, more) => {
+  ptr(dial, 'pointerdown', ...pts[0], more);
+  for (const p of pts.slice(1)) ptr(dial, 'pointermove', ...p, more);
+  ptr(dial, 'pointerup', ...pts.at(-1), more);
+};
+const line = ([x0, y0], [x1, y1], n = 12) => Array.from({ length: n + 1 }, (_, i) => [x0 + ((x1 - x0) * i) / n, y0 + ((y1 - y0) * i) / n]);
+const dotOf = (dial) => ['cx', 'cy'].map((a) => Number(dial.querySelector('.dot').getAttribute(a)) * 1.7);
+
+test('faceplate: a finger turns the dial from its dot only; a page swipe over the ring writes nothing', () => sized(() => {
+  for (const type of ['touch', 'pen']) {
+    const hass = at(-50);
+    const [, dial] = faceMount(hass);
+    swipe(dial(), line([45, 145], [45, 25]), { pointerType: type });
+    assert.deepEqual(hass.calls, [], type);
+    assert.equal(touchStart(dial(), 45, 145), false, 'the page scrolls from the ring');
+    assert.equal(touchStart(dial(), 85, 85), false, 'and from the middle');
+    const [x, y] = dotOf(dial());
+    assert.equal(touchStart(dial(), x + 15, y), true, 'a touch by the dot turns the dial and does not scroll');
+    swipe(dial(), [[x, y], [x + 30, y + 6]], { pointerType: type });
+    assert.ok(values(hass)[0] > -50, `${values(hass)}`);
+  }
+}));
+
+test('faceplate: a pass by the middle of the dial adds nothing to the turn', () => sized(() => {
+  const hass = at(-50);
+  const [, dial] = faceMount(hass);
+  // from the ring's left point, straight past the middle, to its right point
+  swipe(dial(), line([17, 83], [153, 83], 34), { pointerType: 'mouse' });
+  assert.ok(values(hass).every((v) => v < -47), `${values(hass)}`);
+  // the same pass when a busy page gets it as one move: nothing lands near the middle
+  const h2 = at(-50);
+  const [, d2] = faceMount(h2);
+  swipe(d2(), line([17, 83], [153, 83], 1), { pointerType: 'mouse' });
+  assert.deepEqual(h2.calls, []);
+}));
+
+// points round the ring at `r` of its radius, a point every 5 degrees or less, on the 170 px dial
+const round = (r, a, b, n = Math.ceil(Math.abs(b - a) / 5)) => Array.from({ length: n + 1 }, (_, i) => {
+  const [x, y] = on(a + ((b - a) * i) / n);
+  return [85 + 68 * r * x, 85 + 68 * r * y];
+});
+// a busy page: the browser hands `pts` over as one move at the last of them; `list` is false on a page
+// served over plain http, where the event does not have the points between
+const merged = (dial, pts, list) => ptr(dial, 'pointermove', ...pts.at(-1), {
+  pointerType: 'mouse', ...(list ? { getCoalescedEvents: () => pts.map(([clientX, clientY]) => ({ clientX, clientY })) } : {}),
+});
+// a mouse drag from -40 dB: the points of `first` come as one move, the rest one by one
+const busyDrag = (list, first, ...rest) => {
+  const hass = at(-40);
+  const [, dial] = faceMount(hass);
+  ptr(dial(), 'pointerdown', ...first[0], { pointerType: 'mouse' });
+  merged(dial(), first.slice(1), list);
+  for (const p of rest.flat()) ptr(dial(), 'pointermove', ...p, { pointerType: 'mouse' });
+  ptr(dial(), 'pointerup', ...[first, ...rest].flat().at(-1), { pointerType: 'mouse' });
+  return values(hass);
+};
+
+test('faceplate: a quick turn down round the ring counts when a busy page gets it as one move', () => sized(() => {
+  for (const list of [true, false]) {
+    for (const [r, down, back] of [[0.7, 80, 70], [0.9, 120, 110], [1, 170, 160]]) {
+      const [low] = busyDrag(list, round(r, 180, 180 - down));
+      assert.ok(Math.abs(low - Math.max(-96.33, -40 - (down / 270) * 96.33)) < 0.4, `${down} down at ${r}, list ${list}: ${low}`);
+      const [v] = busyDrag(list, round(r, 180, 180 - down), round(r, 180 - down, 180 - down + back));
+      assert.ok(Math.abs(v + 43.568) < 0.4, `${down} down and ${back} back at ${r}, list ${list}: ${v}`);
+    }
+  }
+}));
+
+test('faceplate: a pass by the middle on a busy page is told from a turn by the points between', () => sized(() => {
+  for (const y of [79, 83, 87, 91]) {
+    const pts = line([17, y], [153, y], 17);
+    assert.deepEqual(busyDrag(true, pts), busyDrag(true, pts.slice(0, 2), pts.slice(2)), `the same as on an idle page, y ${y}`);
+    // its two ends alone may be a quick turn: that never raises
+    assert.ok(busyDrag(false, pts).every((v) => v < -40), `y ${y}: ${busyDrag(false, pts)}`);
+  }
+}));
+
+test('faceplate: a turn down the dial could not follow is paid back before a turn up counts', () => sized(() => {
+  // one move of 200 degrees down looks like 160 up
+  assert.deepEqual(busyDrag(false, round(1, 180, -20), round(1, -20, 170)), []);
+  // cut short through the middle, then back up round the ring to just below the start
+  const cut = [...round(0.8, 180, 160), ...line(round(0.4, 160, 160, 1)[0], round(0.4, 60, 60, 1)[0], 20)];
+  const back = round(0.8, 60, 170);
+  assert.ok(busyDrag(true, cut, back).every((v) => v <= -40), `${busyDrag(true, cut, back)}`);
+}));
+
+test('faceplate: a drag, however small, never lands on the other side of its start or above what it asked', () => sized(() => {
+  const bad = [];
+  let wrote = 0;
+  const turned = ([x0, y0], [x1, y1]) => ((Math.atan2(y1 - 85, x1 - 85) - Math.atan2(y0 - 85, x0 - 85)) / (1.5 * Math.PI)) * 96.33;
+  for (const from of DAC_DB) {
+    for (const [x, y, dx, dy] of [[40, 45, 1, 1], [40, 45, -1, 1], [40, 45, 1, 0], [130, 45, -1, 0], [130, 125, 1, -1], [85, 17, -1, 0], [85, 17, 1, 0], [153, 85, 0, -1]]) {
+      const hass = at(from);
+      const [el, dial] = faceMount(hass);
+      const [p, q] = [[x, y], [x + dx, y + dy]];
+      swipe(dial(), [p, q], { pointerType: 'mouse' });
+      const by = turned(p, q);
+      for (const v of values(hass)) {
+        wrote += 1;
+        if (by < 0 ? v >= from : v <= from || v > from + by + 0.001) bad.push(`${from}, ${by.toFixed(3)} asked: ${v}`);
+      }
+      // out and back to where it began, by steps that do not add up to a clean zero
+      hass.calls.length = 0;
+      swipe(dial(), [p, q, [x + 5, y + 7], [x + 11, y + 3], q, p], { pointerType: 'mouse' });
+      if (hass.calls.some((c) => c[2].value > from)) bad.push(`${from}, out and back: ${values(hass)}`);
+      el.remove();
+    }
+  }
+  assert.ok(wrote > 100, `${wrote}`);
+  assert.deepEqual(bad.slice(0, 5), [], `${bad.length} of ${wrote}`);
+}));
+
+test('faceplate: a small turn down lands at or below a level another hand lowered during the hold', () => {
+  const bad = [];
+  for (const from of DAC_DB.filter((v) => v > -45)) {
+    for (const lowered of DAC_DB.filter((v) => v < from - 1 && v > -90)) {
+      const hass = at(from);
+      const [el, dial] = faceMount(hass);
+      grab(dial());
+      turnTo(dial(), degOf(-0.3));
+      arrive(el, hass, lowered);
+      ptr(dial(), 'pointerup');
+      if (values(hass).some((v) => v > lowered)) bad.push(`${from} lowered to ${lowered}: ${values(hass)}`);
+      el.remove();
+    }
+  }
+  assert.deepEqual(bad.slice(0, 5), [], `${bad.length}`);
+});
+
+test('faceplate: the hand cursor is on the ring only', () => {
+  const [el] = faceMount(at(-50));
+  const css = $(el, 'style').textContent;
+  assert.doesNotMatch(css.match(/\.dial \{[^}]*\}/)[0], /cursor: grab/);
+  assert.match(css, /\.dial \.ring[^{]*\{[^}]*cursor: grab/);
+  assert.ok($(el, '.dial .ring'));
+});
+
+test('faceplate: a page that loses the focus during a turn writes nothing', () => {
+  const hass = at(-50);
+  const [el, dial] = faceMount(hass);
+  grab(dial());
+  turnTo(dial(), 60);
+  dial().dispatchEvent(new window.Event('blur'));
+  ptr(dial(), 'pointercancel');
+  ptr(dial(), 'pointerup');
+  assert.deepEqual(hass.calls, []);
+  assert.equal(text(el, '.dial .db'), '−50.0 dB');
+  keyOn(dial(), 'ArrowDown');
+  dial().dispatchEvent(new window.Event('blur'));
+  assert.equal(hass.calls.length, 1, 'a held key is still written when the focus leaves');
+});
+
+test('faceplate: raising keys never build far above the level the state shows', () => {
+  for (const [key, most] of [['PageUp', -42], ['ArrowUp', -46], ['ArrowRight', -46]]) {
+    const hass = at(-50);
+    const [el, dial] = faceMount(hass);
+    for (let i = 0; i < 12; i += 1) {
+      tap(dial(), key);
+      hass.put('sensor.dac_signal', [String(-60 - i), { unit_of_measurement: 'dBm' }]);
+      el.hass = { ...hass, states: { ...hass.states } };
+    }
+    const top = Math.max(...values(hass));
+    assert.ok(top <= most, `${key}: ${values(hass)}`);
+  }
+});
+
+test('faceplate: a cancelled pointer writes nothing and the dial reads the entity again', () => {
+  const hass = at(-50);
+  const [, dial] = faceMount(hass);
+  grab(dial());
+  turnTo(dial(), 60);
+  ptr(dial(), 'pointercancel');
+  assert.deepEqual(hass.calls, []);
+  assert.equal($(dial().getRootNode().host, '.dial .db').textContent, '−50.0 dB');
+  ptr(dial(), 'pointerup');
+  assert.deepEqual(hass.calls, []);
+});
+
+test('faceplate: a further turn down before the state is back starts from what was written', () => {
+  const hass = at(-20);
+  const [, dial] = faceMount(hass);
+  turn(dial(), degOf(-20));
+  turn(dial(), degOf(-5));
+  const [first, second] = values(hass);
+  assert.ok(first < -39 && second < first - 4, `${first} then ${second}`);
+});
+
+test('faceplate: Home then ArrowUp stays near the bottom, and arrow taps add up', () => {
+  const hass = at(-20);
+  const [, dial] = faceMount(hass);
+  tap(dial(), 'Home');
+  tap(dial(), 'ArrowUp');
+  assert.ok(values(hass)[1] < -90, `${values(hass)}`);
+  const h2 = at(-20);
+  const [, d2] = faceMount(h2);
+  for (let i = 0; i < 4; i += 1) tap(d2(), 'ArrowDown');
+  const v = values(h2);
+  assert.ok(v.every((x, i) => x < (i ? v[i - 1] : -20)), `${v}`);
+});
+
+test('faceplate: a turn up after an unanswered turn down starts from the lower level', () => {
+  const hass = at(-20);
+  const [, dial] = faceMount(hass);
+  turn(dial(), degOf(-20));
+  turn(dial(), degOf(5));
+  assert.ok(values(hass)[1] < -30, `${values(hass)}`);
+});
+
+test('faceplate: a raise the state never showed is not built on by the next drag or key', () => {
+  for (const next of [(dial) => turn(dial(), degOf(2)), (dial) => tap(dial(), 'ArrowUp')]) {
+    const hass = at(-50);
+    const [, dial] = faceMount(hass);
+    turn(dial(), degOf(20));
+    next(dial);
+    assert.ok(values(hass)[1] < -47, `${values(hass)}`);
+  }
+});
+
+test('faceplate: once the state shows what was written, a later change is what a press starts from', () => {
+  const hass = at(-20);
+  const [el, dial] = faceMount(hass);
+  turn(dial(), degOf(-20));
+  update(el, hass, values(hass)[0]);
+  update(el, hass, -25);
+  tap(dial(), 'ArrowUp');
+  assert.ok(values(hass)[1] > -25, `${values(hass)}`);
+});
+
+test('faceplate: an older reading keeps the memory of what was written; three seconds end it', () => {
+  const hass = at(-20);
+  const [el, dial] = faceMount(hass);
+  turn(dial(), degOf(-20));
+  update(el, hass, -20);
+  turn(dial(), degOf(5));
+  assert.ok(values(hass)[1] < -30, `up after an older reading stays low: ${values(hass)}`);
+  const h2 = at(-20);
+  const [, d2] = faceMount(h2);
+  const real = Date.now;
+  turn(d2(), degOf(-20));
+  try { Date.now = () => real() + 4000; turn(d2(), degOf(-5)); } finally { Date.now = real; }
+  assert.ok(Math.abs(values(h2)[1] + 25) < 1.5, `${values(h2)}`);
+});
+
+test('faceplate: arrow taps faster than the state, one write late, never lose a press down or rise past a step', () => {
+  assert.equal(DAC_DB.length, 127);
+  const bad = [];
+  // from every step of the device, short of the bottom where four presses down run out of dial
+  for (const from of DAC_DB.filter((v) => v > -90)) {
+    const hass = at(from);
+    const [el, dial] = faceMount(hass);
+    for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp']) {
+      tap(dial(), key);
+      const late = values(hass).at(-2);
+      if (late !== undefined) update(el, hass, nearestDb(late));
+    }
+    const v = values(hass);
+    const downs = v.slice(0, 4).every((x, i) => x < (i ? v[i - 1] : from));
+    if (!downs || v[4] > v[3] + 0.76) bad.push(`${from}: ${v.join(' ')}`);
+    el.remove();
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('faceplate: an arrow down after an arrow up lowers the device from every one of its steps', () => {
+  const bad = [];
+  for (const from of DAC_DB.filter((v) => v > -90)) {
+    const hass = at(from);
+    const [el, dial] = faceMount(hass);
+    tap(dial(), 'ArrowUp');
+    if (nearestDb(values(hass)[0]) !== from) update(el, hass, nearestDb(values(hass)[0]));
+    tap(dial(), 'ArrowDown');
+    const [up, down] = values(hass);
+    if (down >= up) bad.push(`${from}: ${up} ${down}`);
+    el.remove();
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('faceplate: a volume another hand lowered during the hold is what the turn starts from', () => {
+  for (const [deg, most] of [[degOf(2), -57.5], [degOf(-2), -61.5]]) {
+    const hass = at(-20);
+    const [el, dial] = faceMount(hass);
+    grab(dial());
+    turnTo(dial(), deg);
+    arrive(el, hass, -60);
+    ptr(dial(), 'pointerup');
+    assert.equal(hass.calls.length, 1);
+    assert.ok(values(hass)[0] <= most, `${values(hass)}`);
+  }
+});
+
+test('faceplate: arrow keys add up at quiet levels until the device takes its next step', () => {
+  // the DAC's own steps down here are 1 to 3 dB apart: the daemon takes the nearest
+  const steps = [-62.2, -60.2, -58.2, -57.2, -55.9, -55.2];
+  for (const [key, from, past] of [['ArrowDown', -58.199, (v) => v < -58.5], ['ArrowUp', -62.199, (v) => v > -62]]) {
+    const hass = at(from);
+    const [el, dial] = faceMount(hass);
+    hass.callService = (domain, service, data) => {
+      hass.calls.push([domain, service, data]);
+      const nearest = steps.reduce((a, b) => (Math.abs(b - data.value) < Math.abs(a - data.value) ? b : a));
+      if (Math.abs(nearest - Number(hass.states['number.dac_volume'].state)) > 0.01) update(el, hass, nearest);
+    };
+    for (let i = 0; i < 3; i += 1) tap(dial(), key);
+    const level = Number(hass.states['number.dac_volume'].state);
+    assert.ok(past(level), `${key} from ${from} ends at ${level}`);
+  }
 });
 
 const BAL = { 'number.dac_balance': ['0', { min: -127, max: 127, step: 1 }] };
@@ -209,6 +576,23 @@ test('eq: the tone control mode is a row of chips, the on one marked; a chip sel
   click($$(el, '.modes .chip')[0]);
   click($$(el, '.modes .chip')[1]);
   assert.deepEqual(hass.calls, [['select', 'select_option', { entity_id: 'select.dac_tone_control_mode', option: 'flat' }]]);
+});
+
+test('eq: a second finger neither moves, ends nor cancels the first one\'s drag', () => {
+  const hass = mock(bandStates());
+  const el = eqMount(hass);
+  const plot = $(el, '.plot');
+  const second = { pointerId: 2 };
+  ptr($$(el, '.plot .hit')[1], 'pointerdown', 100, 60);
+  ptr(plot, 'pointermove', 100, 40);
+  const shown = $(el, '.plot .curve').getAttribute('d');
+  ptr(plot, 'pointermove', 100, 100, second);
+  assert.equal($(el, '.plot .curve').getAttribute('d'), shown);
+  ptr(plot, 'pointerup', 100, 100, second);
+  ptr(plot, 'pointercancel', 100, 100, second);
+  assert.deepEqual(hass.calls, []);
+  ptr(plot, 'pointerup', 100, 40);
+  assert.ok(hass.calls.length > 0);
 });
 
 test('eq: mode chips with commands off show the value and move nothing', () => {
@@ -364,6 +748,52 @@ test('eq: commands off, the curve is drawn and nothing can be dragged or written
   assert.equal($$(el, '.band').length, 5);
   assert.equal($$(el, '.read input').length, 0, 'plain text values, no fields');
   assert.equal(text(el, '.read'), 'Band 1: 31 Hz +6.0 dB Q 0.50');
+});
+
+test('eq: a cancelled pointer writes nothing and the point goes back', () => {
+  const hass = mock(bandStates());
+  const el = eqMount(hass);
+  ptr($$(el, '.hit')[1], 'pointerdown', 100, 40);
+  ptr($(el, '.plot'), 'pointermove', 160, 20);
+  ptr($(el, '.plot'), 'pointercancel', 160, 20);
+  ptr($(el, '.plot'), 'pointerup', 160, 20);
+  assert.deepEqual(hass.calls, []);
+  assert.equal($$(el, '.band')[1].textContent, '213 Hz−2.6 dB');
+  assert.equal(el._held, 0);
+});
+
+test('eq: bands with no reading show a dash, draw no point, and the arrows write nothing', () => {
+  for (const word of ['unavailable', 'unknown']) {
+    const s = bandStates();
+    for (const id of Object.keys(s)) if (/_band_/.test(id)) s[id] = [word, s[id][1]];
+    // one band with a frequency and no gain
+    s['number.dac_band_2_frequency'] = ['213', { min: 20, max: 20000, step: 1 }];
+    const hass = mock(s);
+    const el = eqMount(hass);
+    assert.doesNotMatch(el.shadowRoot.innerHTML, /NaN/);
+    assert.equal($$(el, '.pt').length, 0);
+    assert.equal($$(el, '.band')[0].textContent, '——');
+    assert.equal($$(el, '.band')[1].textContent, '213 Hz—');
+    for (const [i, k] of [[0, 'ArrowUp'], [1, 'ArrowRight']]) {
+      $$(el, '.band')[i].dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+      $$(el, '.band')[i].dispatchEvent(new window.KeyboardEvent('keyup', { key: k, bubbles: true }));
+    }
+    assert.deepEqual(hass.calls, []);
+  }
+});
+
+test('eq: only a touch on a point is kept from the page; a swipe elsewhere on the plot scrolls it', () => {
+  const el = eqMount(mock(bandStates()));
+  const touch = (target) => {
+    const e = new window.Event('touchstart', { bubbles: true, cancelable: true });
+    target.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  assert.equal(touch($(el, '.plot')), false);
+  assert.equal(touch($$(el, '.hit')[1]), true);
+  assert.doesNotMatch($(el, 'style').textContent.match(/\.plot \{[^}]*\}/)[0], /touch-action: none/);
+  const ro = eqMount(mock(readOnly(bandStates())), roCfg(eqCfg()));
+  assert.equal(touch($$(ro, '.hit')[1]), false, 'commands off: nothing to drag');
 });
 
 // ---- the EQ card's typed fields ----
@@ -716,6 +1146,24 @@ test('chain: both exclusive modules on is flagged; commands off writes nothing',
   assert.deepEqual(hass.calls, []);
 });
 
+test('chain: a slider let go after another state came still writes its value', async () => {
+  const hass = mock({ ...CHAIN, 'sensor.pc_chain_level': ['-14.8', { words: 'plays −14.8 dB in all' }] });
+  const el = mount('svolder-chain-card', { ...CHAIN_CFG, entities: { ...CHAIN_CFG.entities, level_chain: 'sensor.pc_chain_level' } }, hass);
+  const range = $(el, 'input[type=range]');
+  ptr(range, 'pointerdown');
+  range.value = '10';
+  range.dispatchEvent(new window.Event('input', { bubbles: true }));
+  hass.put('sensor.pc_chain_level', ['-20', { words: 'plays −20.0 dB in all' }]);
+  el.hass = hass;
+  ptr(range, 'pointerup');
+  assert.equal($(el, 'input[type=range]'), range, 'the slider is still there for its change event');
+  range.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await tick();
+  assert.deepEqual(hass.calls, [['number', 'set_value', { entity_id: 'number.pc_loudness_strength', value: 10 }]]);
+  assert.equal(el._held, 0);
+  assert.match(text(el, '.total'), /20\.0/);
+});
+
 // The tube module of the chain card
 const TUBE = {
   'switch.pc_tube': ['on'], 'select.pc_tube_voicing': ['SET', { options: ['OTL', 'Hybrid', 'SET', 'Push-pull'] }],
@@ -966,12 +1414,13 @@ test('the cards never write on their own: setConfig and hass calls make no servi
 });
 
 // ---- fix 1: lifecycle, focus, keys, Q, hostile strings ----
-test('chain: a press on the slider that moves nothing releases the hold; a detached card lets go too', () => {
+test('chain: a press on the slider that moves nothing releases the hold; a detached card lets go too', async () => {
   const hass = mock(CHAIN);
   const el = mount('svolder-chain-card', CHAIN_CFG, hass);
   const range = $(el, 'input[type=range]');
   ptr(range, 'pointerdown');
   ptr(range, 'pointerup');
+  await tick();
   hass.put('switch.pc_loudness', ['on']);
   el.hass = { ...hass, states: { ...hass.states } };
   assert.equal($(el, '[data-sw="2"]').textContent, 'On', 'painted again');
@@ -1017,11 +1466,11 @@ test('faceplate: a dial key press is one write on key up; PageUp is ten steps; E
   assert.ok(hass.calls[0][2].value > -40 && hass.calls[0][2].value < -30, hass.calls[0][2].value);
 });
 
-test('faceplate: a volume with no range of its own shows no raw step and no arc', () => {
+test('faceplate: a volume with no range of its own shows its value and no arc', () => {
   const s = readOnly(FACE);
   s['sensor.dac_volume'] = ['-40', { unit_of_measurement: 'dB' }];
   const el = mount('svolder-faceplate-card', roCfg(FACE_CFG), mock(s));
-  assert.equal(text(el, '.dial .raw'), '');
+  assert.equal(text(el, '.dial .db'), '−40.0 dB');
   assert.equal($(el, '.dial .val').getAttribute('d'), '');
 });
 

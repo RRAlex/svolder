@@ -40,20 +40,21 @@ export function wireControls({
   const hand = keep.hand({ pending: () => pending, ms: LET_GO_MS });
   signal.addEventListener('abort', () => hand.stop(), { once: true });
 
-  /** One write in flight per scale, the latest waiting, each to the device the scale was shown
-   * for; `pending` is the write now in flight. */
+  /** One write in flight per device and scale, the latest waiting, each to the device the scale was
+   * shown for; `pending` is the write now in flight. */
   const writers = new Map();
   function send(key, raw) {
-    let w = writers.get(key);
+    const device = store.shown();
+    const id = `${device}|${key}`;
+    let w = writers.get(id);
     if (!w) {
       w = { busy: null, next: null };
-      writers.set(key, w);
+      writers.set(id, w);
     }
     if (w.busy) {
       w.next = raw;
       return;
     }
-    const device = store.shown();
     w.busy = (async () => {
       let now = raw;
       while (now !== null && !signal.aborted) {

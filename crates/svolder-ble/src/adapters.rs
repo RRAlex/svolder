@@ -13,11 +13,11 @@
 use std::path::Path;
 use std::time::Duration;
 
-use btleplug::api::{Central, Manager as _};
-use btleplug::platform::Manager;
+use btleplug::api::Central;
 use futures::StreamExt;
 use futures::future::join_all;
 
+use crate::bluez::bus::Bus;
 use crate::bluez::transport::{BluezTransport, adapter_name};
 use crate::error::BleError;
 use crate::transport::Transport;
@@ -156,13 +156,8 @@ pub fn usb_label(sys: &Path, name: &str) -> Option<String> {
 
 /// The adapters BlueZ reports, with their addresses and USB products, in name order.
 pub async fn present() -> Result<Vec<AdapterInfo>, BleError> {
-    let manager = Manager::new()
-        .await
-        .map_err(|e| crate::bluez::map_btleplug_error(&e))?;
-    let adapters = manager
-        .adapters()
-        .await
-        .map_err(|e| crate::bluez::map_btleplug_error(&e))?;
+    let bus = Bus::open().await?;
+    let adapters = bus.adapters().await?;
     let mut found = Vec::new();
     for adapter in adapters {
         let Some(name) = adapter

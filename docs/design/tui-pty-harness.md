@@ -26,8 +26,9 @@ with no host audio, in a pty of a given size and reads what it draws. It is one 
 - **The harness** (`harness.rs`): `Tui::start(cols, rows, Responder)`, `send_keys`, `send_bytes`,
   `send_mouse` (click, drag, wheel; SGR reports), `resize`, `wait_for` (polls the parsed screen,
   woken by every chunk, up to a deadline, never a fixed sleep), `screen_text`, `cell`, `find`,
-  `raw`, `queries`, `answers` and `quit`, which proves a clean exit: status 0, the alternate screen
-  left, mouse reporting off, the cursor shown, the demo's private directory gone.
+  `raw`, `queries`, `answers`, `signal` and `quit`, which proves a clean exit: status 0, the
+  alternate screen left, mouse reporting and raw mode off, the cursor shown, the demo's private
+  directory gone.
 
 The Responders are `None` (silence, as some tmux and SSH set-ups are), `Plain` (DA1 without
 attribute 4, and `CSI 5n`), `Sixel` (DA1 with 4, the cell and window size for `CSI 16t` and
@@ -72,6 +73,20 @@ and that no answer is read as a key.
   a key sent just after another input is an open issue of the TUI.
 - `finish` (what `quit` ends in) also checks the main screen holds no text of a terminal reply
   and that no process of the run (its daemon) is left.
+
+## A signal and a closed terminal
+
+The cases in `signals.rs` send SIGTERM and SIGHUP to `svolder tui`, `svolder setup` and the demo,
+and check the exit code and that the terminal is given back: 0 for the TUI and the demo, 130 for a
+daemon's setup walk. The demo gets the signal again and again until it is gone, as a closed window
+sends SIGHUP twice, and must still remove its directory.
+
+A terminal that is really closed cannot be read back, so `make tui-hangup-check`
+(`scripts/tui-hangup-check.py`) covers it from outside: it closes the terminal under `svolder add`,
+and a shell's window with `svolder tui`, `svolder setup` or the demo running in it, and checks the
+exit code and that no process and no directory is left. What goes wrong there goes wrong by chance
+(a failed draw can come before the signal), so give the script more rounds than the target's six
+after a change: `python3 scripts/tui-hangup-check.py 30`.
 
 ## Wall time
 

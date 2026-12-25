@@ -63,6 +63,10 @@ struct Air {
     releases: AtomicUsize,
     /// How long after the next link comes up it is cut, once, when a test armed it.
     sever_after: Mutex<Option<Duration>>,
+    /// How long after it comes up every link from now on stays silent, when a test asked for it.
+    speaks_after: Mutex<Option<Duration>>,
+    /// How long what the device answers a write with is on its way, when a test asked for it.
+    answers_after: Mutex<Duration>,
     /// Off the air for good: not heard, not reached.
     gone: AtomicBool,
 }
@@ -92,8 +96,11 @@ impl Air {
 struct Current {
     /// The link's ordinal, the `connects` count when it was opened.
     token: usize,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<Note>,
 }
+
+/// One notification on its way: when it arrives, and its frame.
+type Note = (tokio::time::Instant, Vec<u8>);
 
 /// A transport that talks to one in-process fake device.
 pub struct FakeTransport {
@@ -357,6 +364,20 @@ impl FakeTransport {
         *self.air.sever_after.lock().expect("sever mutex") = Some(after);
     }
 
+    /// Test seam: have the device say nothing for this long after each link from now on comes up,
+    /// and then everything it had to say at once, as over a weak link: what it is asked for
+    /// meanwhile is done. Read as the link's notifications are taken.
+    pub fn speak_late(&self, after: Duration) {
+        *self.air.speaks_after.lock().expect("silence mutex") = Some(after);
+    }
+
+    /// Test seam: have every answer to a write from now on arrive this long after the write, as over a
+    /// radio: the device has done what it was told by then. What it reports on its own is not held
+    /// up, but never overtakes an answer on its way.
+    pub fn answer_late(&self, after: Duration) {
+        *self.air.answers_after.lock().expect("answer mutex") = after;
+    }
+
     /// Test seam: take the device off the air `after` this long, for good: the link that is up
     /// is cut, and it is neither heard by a scan nor held nor reached afterwards. Needs a Tokio
     /// runtime.
@@ -390,12 +411,12 @@ impl FakeTransport {
             return;
         };
         if let Some(tx) = self.current_sender() {
-            let _ = tx.send(frame);
+            let _ = tx.send((tokio::time::Instant::now(), frame));
         }
     }
 
     /// The sender of the link that is up, if one is.
-    fn current_sender(&self) -> Option<mpsc::UnboundedSender<Vec<u8>>> {
+    fn current_sender(&self) -> Option<mpsc::UnboundedSender<Note>> {
         self.current
             .lock()
             .expect("current link mutex")
@@ -478,7 +499,7 @@ pub fn drive_signal(transport: &FakeTransport, period: Duration) {
                 .as_ref()
                 .map(|current| current.tx.clone());
             if let Some(tx) = tx {
-                let _ = tx.send(frame);
+                let _ = tx.send((tokio::time::Instant::now(), frame));
             }
         }
     });
@@ -533,6 +554,7 @@ impl Transport for FakeTransport {
             });
         }
         Ok(Box::new(FakeLink {
+            advert: self.advertisement(),
             token,
             device: Arc::clone(&self.device),
             current: Arc::clone(&self.current),
@@ -557,18 +579,20 @@ impl Transport for FakeTransport {
 /// One connection to the fake device. Writes are handled synchronously and the resulting
 /// notifications are pushed onto the notification channel.
 struct FakeLink {
+    /// What the device advertised when the link was opened.
+    advert: Advertisement,
     /// Which `connect` opened this link: it acts on the device only while it is the one up.
     token: usize,
     device: Arc<Mutex<FakeDevice>>,
     current: Arc<Mutex<Option<Current>>>,
     air: Arc<Air>,
-    rx: Mutex<Option<mpsc::UnboundedReceiver<Vec<u8>>>>,
+    rx: Mutex<Option<mpsc::UnboundedReceiver<Note>>>,
 }
 
 impl FakeLink {
     /// This link's sender while it is the link that is up; `None` once it was severed,
     /// released or replaced.
-    fn sender(&self) -> Option<mpsc::UnboundedSender<Vec<u8>>> {
+    fn sender(&self) -> Option<mpsc::UnboundedSender<Note>> {
         self.current
             .lock()
             .expect("current link mutex")
@@ -588,19 +612,40 @@ impl Link for FakeLink {
             let mut device = self.device.lock().expect("device mutex");
             device.handle(frame)
         };
+        let arrives =
+            tokio::time::Instant::now() + *self.air.answers_after.lock().expect("answer mutex");
         for note in notifications {
             // A send fails only once the notification receiver has been dropped, so there
             // is nobody left to tell and the result is ignored.
-            let _ = sender.send(note);
+            let _ = sender.send((arrives, note));
         }
         Ok(())
     }
 
     fn notifications(&self) -> Notifications {
-        match self.rx.lock().expect("rx mutex").take() {
-            Some(rx) => UnboundedReceiverStream::new(rx).boxed(),
-            None => stream::empty().boxed(),
+        let Some(rx) = self.rx.lock().expect("rx mutex").take() else {
+            return stream::empty().boxed();
+        };
+        let notes = UnboundedReceiverStream::new(rx).then(|(arrives, frame)| async move {
+            // What has arrived is handed over without a timer, which could hold it up a tick.
+            if arrives > tokio::time::Instant::now() {
+                tokio::time::sleep_until(arrives).await;
+            }
+            frame
+        });
+        match *self.air.speaks_after.lock().expect("silence mutex") {
+            Some(after) => stream::once(async move {
+                tokio::time::sleep(after).await;
+                notes
+            })
+            .flatten()
+            .boxed(),
+            None => notes.boxed(),
         }
+    }
+
+    fn advertisement(&self) -> Option<&Advertisement> {
+        Some(&self.advert)
     }
 
     async fn disconnect(&self) -> Result<(), BleError> {
@@ -926,6 +971,29 @@ mod tests {
         let t = transport();
         let other = "AABBCCDDEEFF0011".parse::<UnitId>().unwrap();
         assert!(matches!(t.connect(other).await, Err(BleError::NotFound)));
+    }
+
+    /// A late answer has the device do what it was told at once and say so later, and what it reports
+    /// on its own meanwhile comes behind that answer.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_answer_comes_after_the_write_was_done() {
+        let volume = FunctionId::one(10);
+        let t = transport();
+        let link = t.connect(unit()).await.unwrap();
+        let mut notes = link.notifications();
+        t.answer_late(Duration::from_millis(80));
+        let code = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+        let set = encode_command(&Message::command(volume, Value::U8(40)), code).unwrap();
+        let sent = tokio::time::Instant::now();
+        link.write(&set).await.unwrap();
+        let held = t.device().lock().unwrap().reading(volume).unwrap().as_i64();
+        assert_eq!(held, Some(40));
+        t.push(&[Message::status(volume, Value::U8(41))]);
+        for raw in [40, 41] {
+            let note = decode_notification(&notes.next().await.expect("a note")).unwrap();
+            assert_eq!(note.messages[0].value.as_i64(), Some(raw));
+            assert!(sent.elapsed() >= Duration::from_millis(80));
+        }
     }
 
     /// An armed sever cuts the next link once its delay has passed, and that link only.

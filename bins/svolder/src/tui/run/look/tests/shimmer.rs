@@ -205,6 +205,7 @@ fn a_reading_the_device_pushed_glows_its_row_and_sweeps_nothing() {
     let pushed = |raw: i64| {
         Update::Status(ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: cursor.to_string(),
             key: None,
             label: "?".into(),

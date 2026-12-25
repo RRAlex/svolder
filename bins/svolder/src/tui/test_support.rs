@@ -121,6 +121,7 @@ pub(crate) fn assert_usage_md_shows_trimmed(rows: &[String], what: &str) {
 pub(crate) fn vo(id: &str, key: Option<&str>, raw: Value, display: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: key.map(str::to_string),
         label: key.unwrap_or("?").to_string(),
@@ -136,6 +137,7 @@ pub(crate) fn vo(id: &str, key: Option<&str>, raw: Value, display: &str) -> Valu
 pub(crate) fn plain_vo(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "?".into(),
@@ -158,6 +160,22 @@ pub(crate) fn hear(app: &mut App, values: Vec<ValueObject>) {
 /// Report one reading, with no key of its own.
 pub(crate) fn hear_one(app: &mut App, id: &str, raw: i64) {
     app.apply(Update::Status(plain_vo(id, raw)), Instant::now());
+}
+
+/// Lose the link of `app`'s device and have it back, the device silent on it so far: a refresh
+/// then takes in the readings the app held, each as one kept from before the link.
+pub(crate) fn relinked(app: &mut App) {
+    let now = Instant::now();
+    for connected in [false, true] {
+        app.apply(Update::Connection { connected }, now);
+    }
+    let held = app.readings.values.values();
+    let kept = held.map(|reading| ValueObject {
+        kept: true,
+        ..reading.value.clone()
+    });
+    let kept = kept.collect();
+    app.replace_all(kept, now);
 }
 
 /// The built-in Gungnir 2 profile: five bands at 40, 160, 632, 2515 and 10000 Hz, gains of
@@ -447,6 +465,7 @@ pub(super) fn configured(name: &str, udid: &str) -> DeviceConfig {
 pub(super) fn raw_reading(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "?".into(),

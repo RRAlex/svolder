@@ -872,6 +872,7 @@ fn the_capture_follows_the_switches_the_sink_and_the_meters() {
         .clone();
     let meter = svolder_ipc::ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "20.1".into(),
         key: None,
         label: "Meter".into(),
@@ -932,6 +933,7 @@ fn the_capture_runs_for_the_spectrum_row_while_it_is_on_the_screen() {
         .clone();
     let meter = svolder_ipc::ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "20.1".into(),
         key: None,
         label: "Meter".into(),

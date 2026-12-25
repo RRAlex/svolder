@@ -4,7 +4,7 @@
 //! The scene tools: `list_scenes`, `load_scene`, `save_scene`, `rename_scene` and `delete_scene`.
 
 use svolder_ipc::config::Scene;
-use svolder_ipc::{PartOutcome, PartRow, PartStatus, SceneOp, SceneRow, ScenesView};
+use svolder_ipc::{PartOutcome, PartRow, PartStatus, SceneOp, SceneRow, ScenesView, TubeChange};
 use svolder_profiles::scene::DevicePart;
 
 use super::presets::{bands, db_of};
@@ -72,28 +72,6 @@ fn ops(fleet: &Scripted) -> Vec<SceneOp> {
 
 fn recall(name: &str, confirm: bool) -> CallToolRequestParams {
     call("load_scene", json!({"name": name, "confirm": confirm}))
-}
-
-/// The retry of `request` that answers the question whose state is `state` with `action`.
-fn answered(
-    mut request: CallToolRequestParams,
-    state: &str,
-    action: Value,
-) -> CallToolRequestParams {
-    request.request_state = Some(state.to_string());
-    request.input_responses = Some([(ASK.to_string(), action)].into_iter().collect());
-    request
-}
-
-fn yes() -> Value {
-    json!({"action": "accept", "content": {"confirm": true}})
-}
-
-fn state_of(response: CallToolResponse) -> String {
-    let CallToolResponse::InputRequired(asked) = response else {
-        panic!("not a question: {response:?}")
-    };
-    asked.request_state.clone().expect("a state")
 }
 
 #[tokio::test]
@@ -246,6 +224,31 @@ async fn a_recall_the_daemon_asks_about_asks_once_and_goes_on_a_yes() {
             confirm: true
         })
     );
+}
+
+/// While the form is open the device the scene plays the preset on leaves, so the daemon no longer
+/// asks: the no still ends the call, with no scene request sent.
+#[tokio::test]
+async fn a_no_to_the_both_sides_question_recalls_nothing_once_the_daemon_stops_asking() {
+    let fleet = scripted("lokimax", &bands([15; 6]));
+    with_scenes(&fleet, vec![plain_scene("Desk")]);
+    *fleet.scene_reply.lock().unwrap() = Some(Box::new(|_| Response::Ask {
+        message: "Desk plays Warm twice. Recall it anyway?".into(),
+        name: "Warm".into(),
+        devices: vec!["amp".into()],
+    }));
+    let state = state_of(run(&fleet, None, recall("Desk", false), true).await);
+    with_scenes(&fleet, vec![plain_scene("Desk")]);
+    fleet.scene_ops.lock().unwrap().clear();
+    for no in noes() {
+        let retry = answered(recall("Desk", false), &state, no.clone());
+        let answer = run(&fleet, None, retry, true).await;
+        assert!(
+            is_error(&answer) && error_words(&answer).contains("declined"),
+            "{no}: {answer:?}"
+        );
+    }
+    assert!(ops(&fleet).is_empty(), "{:?}", ops(&fleet));
 }
 
 #[tokio::test]
@@ -947,4 +950,515 @@ async fn a_scene_that_raises_a_band_and_brings_a_loud_tube_asks_both_in_one_ques
     .await;
     assert!(went(&answer), "{answer:?}");
     assert_eq!(ops(&fleet_ask).len(), 1);
+}
+
+/// What one call judged is what is applied: a second call of the same server that would change it
+/// waits for the first to end. Without that, a call that asks nothing lands while another is
+/// measuring, and a loud tube stage comes on with no question.
+#[tokio::test]
+async fn a_second_call_cannot_change_what_the_first_one_judged() {
+    // the knobs are turned while the stage is off, during the measurement that lets it on
+    let fleet = computer_fleet(20);
+    let tools = server(&fleet, None);
+    let caller = Caller { can_ask: true };
+    let (on, knobs) = tokio::join!(
+        tools.call(call("set_host_tube", json!({"on": true})), caller),
+        tools.call(
+            call(
+                "set_host_tube",
+                json!({"voicing": "push-pull", "amount": 30})
+            ),
+            caller
+        ),
+    );
+    let asked = [on.unwrap(), knobs.unwrap()]
+        .iter()
+        .any(|reply| matches!(reply, CallToolResponse::InputRequired(_)));
+    let tube = fleet.host.lock().unwrap().eq.as_ref().unwrap().tube.clone();
+    let loud = tube.on && tube.settings.voicing == svolder_host::eq::tube::TubeVoicing::PushPull;
+    assert!(asked || !loud, "a loud stage came on unasked");
+
+    // a scene is renamed while the recall of its name is being judged
+    let fleet = computer_fleet(20);
+    with_scenes(&fleet, vec![tube_scene("Calm", true, |_| {})]);
+    let tools = server(&fleet, None);
+    let (loaded, renamed) = tokio::join!(
+        tools.call(recall("Calm", true), caller),
+        tools.call(
+            call("rename_scene", json!({"from": "Calm", "to": "Old"})),
+            caller
+        ),
+    );
+    loaded.unwrap();
+    renamed.unwrap();
+    let sent = ops(&fleet);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [SceneOp::Recall { .. }, SceneOp::Rename { .. }]
+        ),
+        "{sent:?}"
+    );
+}
+
+/// Holds back the next request of `fleet` that could undo another one.
+fn stall(fleet: &Scripted) -> Arc<Stall> {
+    let stall = Arc::new(Stall::default());
+    *fleet.stall.lock().unwrap() = Some(Arc::clone(&stall));
+    stall
+}
+
+/// Whether `request` is still waiting when `span` is up.
+async fn waits(tools: &Tools, request: CallToolRequestParams, span: Duration) -> bool {
+    let caller = Caller { can_ask: false };
+    tokio::time::timeout(span, tools.call(request, caller))
+        .await
+        .is_err()
+}
+
+/// Holds the one measurement at a time, as another call's does while it runs, until it is dropped.
+struct Measuring(Option<std::sync::mpsc::Sender<()>>);
+
+impl Drop for Measuring {
+    fn drop(&mut self) {
+        self.0.take();
+    }
+}
+
+async fn measuring() -> Measuring {
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let begun = Arc::new(tokio::sync::Notify::new());
+    let begins = Arc::clone(&begun);
+    tokio::spawn(super::super::host::measured(move || {
+        begins.notify_one();
+        let _ = held.recv();
+    }));
+    begun.notified().await;
+    Measuring(Some(hold))
+}
+
+/// The commands another front end can send that ask for less.
+fn asks_for_less() -> [Request; 3] {
+    let tube = |change| Request::HostEq {
+        op: HostEqOp::Tube { change },
+    };
+    [
+        tube(TubeChange::Off),
+        tube(TubeChange::Knobs {
+            values: [("amount".to_string(), -6.0)].into(),
+        }),
+        Request::HostEq {
+            op: HostEqOp::Bypass { on: true },
+        },
+    ]
+}
+
+/// A lowering goes out at once, whatever another call of the server holds or measures.
+#[tokio::test]
+async fn a_lowering_never_waits_for_another_call() {
+    let loud = |s: &mut TubeSettings| set_corner(s, 6.0, 100.0, 100.0);
+    let [off, _, _] = asks_for_less();
+    for (tool, args) in [
+        ("set_host_tube", json!({"on": false})),
+        ("set_host_tube", json!({"on": false, "amount": 0})),
+        ("set_host_tube", json!({"amount": -6})),
+        ("set_host_tube", json!({"amount": -6, "on": false})),
+        ("set_host_bypass", json!({"on": true})),
+        ("set_host_loudness", json!({"strength_pct": 1})),
+        ("set_host_loudness", json!({"on": false})),
+    ] {
+        let fleet = computer_fleet(20);
+        playing(&fleet, true, loud);
+        let tools = server(&fleet, None);
+        let _held = tools.turn().await;
+        let _measuring = measuring().await;
+        let request = call(tool, args.clone());
+        assert!(
+            !waits(&tools, request, Duration::from_secs(10)).await,
+            "{tool} {args} waits"
+        );
+        assert!(!host_sent(&fleet).is_empty(), "{tool} {args}");
+    }
+    // the rest of a call that turns the stage off may wait; the off does not
+    let fleet = computer_fleet(20);
+    playing(&fleet, true, loud);
+    let tools = server(&fleet, None);
+    let held = tools.turn().await;
+    let short = Duration::from_millis(500);
+    let reset = call("set_host_tube", json!({"on": false, "reset": true}));
+    assert!(waits(&tools, reset, short).await, "a reset waits its turn");
+    assert_eq!(host_sent(&fleet), [off]);
+    // a call that raises waits, and one the stage would refuse sends nothing
+    assert!(waits(&tools, call("set_host_tube", json!({"amount": 9})), short).await);
+    drop(held);
+    for args in [json!({"on": false, "amount": 99}), json!({"amount": -99})] {
+        let fleet = computer_fleet(20);
+        playing(&fleet, true, loud);
+        let reply = run(&fleet, None, call("set_host_tube", args), false).await;
+        assert!(is_error(&reply), "{reply:?}");
+        assert!(host_sent(&fleet).is_empty());
+    }
+}
+
+/// An off needs nothing read: it goes out though the computer's read hangs, and one that fails
+/// after it says that the off was applied.
+#[tokio::test]
+async fn an_off_goes_out_before_the_computer_is_read() {
+    let [off, _, _] = asks_for_less();
+    for args in [json!({"on": false}), json!({"on": false, "amount": 0})] {
+        for reads in [HostReads::Hang, HostReads::Fail] {
+            let fleet = computer_fleet(20);
+            playing(&fleet, true, |_| {});
+            *fleet.host_reads.lock().unwrap() = Some(reads);
+            let tools = server(&fleet, None);
+            let request = call("set_host_tube", args.clone());
+            let caller = Caller { can_ask: false };
+            let wait = Duration::from_millis(500);
+            let reply = tokio::time::timeout(wait, tools.call(request, caller)).await;
+            assert_eq!(host_sent(&fleet).first(), Some(&off), "{args}");
+            assert!(!last_tube(&fleet).0, "{args}");
+            if let Ok(reply) = reply {
+                let words = error_words(&reply.unwrap());
+                assert!(words.contains("applied: off"), "{args}: {words}");
+            }
+        }
+    }
+}
+
+/// What is asked after an off is a new wish: it is carried out, also while the off is still being
+/// answered.
+#[tokio::test]
+async fn a_newer_on_after_an_older_off_is_taken() {
+    let caller = Caller { can_ask: false };
+    for newer in [
+        call("set_host_tube", json!({"on": true})),
+        recall("Calm", false),
+    ] {
+        let fleet = computer_fleet(20);
+        playing(&fleet, true, |_| {});
+        with_scenes(&fleet, vec![tube_scene("Calm", true, |_| {})]);
+        *fleet.host_reads.lock().unwrap() = Some(HostReads::Slow);
+        let tools = server(&fleet, None);
+        let name = newer.name.clone();
+        let off = call("set_host_tube", json!({"on": false}));
+        let (off, newer) = tokio::join!(tools.call(off, caller), async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            tools.call(newer, caller).await
+        });
+        assert!(went(&off.unwrap()), "{name}");
+        let newer = newer.unwrap();
+        assert!(went(&newer), "{name}: {}", error_words(&newer));
+        assert!(last_tube(&fleet).0 || ops(&fleet).len() == 1, "{name}");
+    }
+}
+
+/// Another front end that asks for less while a call is being judged is not undone, though the
+/// stage already was what it asks for: the call sends nothing and says why.
+#[tokio::test]
+async fn what_another_front_end_turns_down_meanwhile_is_not_undone() {
+    let caller = Caller { can_ask: false };
+    let calm = tube_scene("Calm", true, |_| {});
+    let [off, lower, bypass] = asks_for_less();
+    let turn_on = || call("set_host_tube", json!({"on": true, "amount": 1}));
+    let raise = || call("set_host_tube", json!({"amount": 1}));
+    let end_bypass = || call("set_host_bypass", json!({"on": false}));
+    // what the call asks, whether the stage plays, whether the bypass holds it, what comes meanwhile
+    let cases = [
+        (turn_on(), true, false, &off),
+        (turn_on(), false, false, &off),
+        (turn_on(), true, false, &lower),
+        (turn_on(), false, false, &bypass),
+        (raise(), true, false, &off),
+        (raise(), true, false, &lower),
+        (end_bypass(), false, true, &off),
+        (end_bypass(), false, true, &bypass),
+        (recall("Calm", false), false, false, &off),
+        (recall("Calm", false), false, false, &bypass),
+    ];
+    for (request, plays, bypassed, less) in cases {
+        let what = format!("{less:?} during {} {:?}", request.name, request.arguments);
+        let fleet = computer_fleet(20);
+        with_scenes(&fleet, vec![calm.clone()]);
+        match bypassed {
+            true => held_tube(&fleet, |_| {}),
+            false => playing(&fleet, plays, |_| {}),
+        }
+        let tools = server(&fleet, None);
+        let held = measuring().await;
+        let (reply, ()) = tokio::join!(tools.call(request, caller), async {
+            tokio::task::yield_now().await;
+            assert!(matches!(fleet.request(less.clone()).await, Response::Ack));
+            drop(held);
+        });
+        let reply = reply.unwrap();
+        assert!(
+            error_words(&reply).contains("meanwhile"),
+            "{what}: {reply:?}"
+        );
+        assert_eq!(host_sent(&fleet), std::slice::from_ref(less), "{what}");
+        assert!(ops(&fleet).is_empty(), "{what}");
+    }
+}
+
+/// On the daemon itself: an On that is newer than an off still waiting its turn is taken, and the
+/// off another front end sends while a call is judged stands.
+#[tokio::test]
+async fn on_the_daemon_the_newest_wish_for_the_stage_stands() {
+    use crate::scenes::tests::Rig;
+    use crate::writer::Origin;
+    let rig = Rig::new(Vec::new(), true, "").await;
+    rig.params.with_tube_ports();
+    let fleet =
+        crate::fleet::DaemonFleet::new(Arc::downgrade(&rig.daemon), Origin::Mcp, Mode::Ordered);
+    let tools = Tools::new(Arc::new(fleet), true, None);
+    let caller = Caller { can_ask: false };
+    let [off, _, _] = asks_for_less();
+    let on = Request::HostEq {
+        op: HostEqOp::Tube {
+            change: TubeChange::On,
+        },
+    };
+    let plays = || rig.daemon.host().eq_now().expect("a computer").tube.on;
+
+    // the stage's first turning on holds the controller while its chain starts
+    rig.chain.hold_applies(true);
+    let (_, older, newer, ()) = tokio::join!(
+        rig.daemon.handle_from(Origin::Web, on),
+        tools.call(call("set_host_tube", json!({"on": false})), caller),
+        tools.call(call("set_host_tube", json!({"on": true})), caller),
+        async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            rig.chain.hold_applies(false);
+        }
+    );
+    assert!(went(&older.unwrap()));
+    let newer = newer.unwrap();
+    assert!(went(&newer), "{}", error_words(&newer));
+    assert!(plays());
+
+    for request in [
+        call("set_host_tube", json!({"amount": 1})),
+        call("set_host_tube", json!({"on": true, "amount": 1})),
+    ] {
+        let what = format!("{:?}", request.arguments);
+        let held = measuring().await;
+        let (judged, ()) = tokio::join!(tools.call(request, caller), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let less = rig.daemon.handle_from(Origin::Web, off.clone()).await;
+            assert!(matches!(less, Response::Ack));
+            drop(held);
+        });
+        assert!(
+            error_words(&judged.unwrap()).contains("meanwhile"),
+            "{what}"
+        );
+        assert!(!plays(), "{what}");
+    }
+    rig.daemon.shutdown().await;
+}
+
+/// A change of the stage from elsewhere that asks for more is not what was judged either.
+#[tokio::test]
+async fn a_stage_changed_elsewhere_is_not_turned_on_unasked() {
+    let caller = Caller { can_ask: false };
+    let fleet = computer_fleet(20);
+    let tools = server(&fleet, None);
+    let held = measuring().await;
+    let louder = Request::HostEq {
+        op: HostEqOp::Tube {
+            change: TubeChange::Knobs {
+                values: [("amount".to_string(), 30.0)].into(),
+            },
+        },
+    };
+    let on = call("set_host_tube", json!({"on": true}));
+    let (reply, ()) = tokio::join!(tools.call(on, caller), async {
+        tokio::task::yield_now().await;
+        fleet.request(louder.clone()).await;
+        drop(held);
+    });
+    assert!(error_words(&reply.unwrap()).contains("meanwhile"));
+    assert_eq!(host_sent(&fleet), [louder]);
+}
+
+/// A call of several changes, a roll of the number among them, goes through to its end: its own
+/// steps are not taken for someone else's.
+#[tokio::test]
+async fn a_call_is_not_stopped_by_its_own_changes() {
+    let fleet = computer_fleet(20);
+    playing(&fleet, true, |_| {});
+    let args = json!({
+        "voicing": "set", "reset": true, "preset": "planar", "amount": 1, "tube": 1,
+        "roll": true, "drive_follows_volume": true, "on": true
+    });
+    let reply = run(&fleet, None, call("set_host_tube", args), false).await;
+    assert!(went(&reply), "{}", error_words(&reply));
+    assert_eq!(host_sent(&fleet).len(), 8);
+
+    // A lower amount counts as somebody asking for less, also when the call itself asks.
+    for more in [
+        json!({"on": true}),
+        json!({"tube": 1}),
+        json!({"number": 7}),
+        json!({"roll": true}),
+        json!({"drive_follows_volume": true}),
+    ] {
+        let fleet = computer_fleet(20);
+        playing(&fleet, false, |s| set_corner(s, 2.0, 0.0, 0.0));
+        let mut args = more;
+        args["amount"] = json!(1);
+        let reply = run(&fleet, None, call("set_host_tube", args.clone()), false).await;
+        assert!(went(&reply), "{args}: {}", error_words(&reply));
+        assert_eq!(host_sent(&fleet).len(), 2, "{args}");
+    }
+}
+
+fn last_tube(fleet: &Scripted) -> (bool, TubeSettings) {
+    let tube = fleet.host.lock().unwrap().eq.as_ref().unwrap().tube.clone();
+    (tube.on, tube.settings)
+}
+
+fn bypass_sends(fleet: &Scripted) -> Vec<bool> {
+    host_sent(fleet)
+        .into_iter()
+        .filter_map(|request| match request {
+            Request::HostEq {
+                op: HostEqOp::Bypass { on },
+            } => Some(on),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A stage turned off, or bypassed, while a change is being judged stays so: the older call does
+/// not undo the newer one.
+#[tokio::test]
+async fn an_off_that_arrives_meanwhile_is_not_undone() {
+    let loud = |s: &mut TubeSettings| set_corner(s, 6.0, 100.0, 100.0);
+    let caller = Caller { can_ask: true };
+    let off = || call("set_host_tube", json!({"on": false}));
+    let louder = || call("set_host_tube", json!({"on": true, "amount": 6.2}));
+
+    let fleet = computer_fleet(20);
+    playing(&fleet, true, loud);
+    let tools = server(&fleet, None);
+    let (raised, turned_off) =
+        tokio::join!(tools.call(louder(), caller), tools.call(off(), caller));
+    assert!(went(&turned_off.unwrap()));
+    let raised = raised.unwrap();
+    assert!(!last_tube(&fleet).0, "the off was undone: {raised:?}");
+    assert!(error_words(&raised).contains("meanwhile"), "{raised:?}");
+
+    // the bypass turned on meanwhile
+    let fleet = computer_fleet(20);
+    playing(&fleet, true, loud);
+    let tools = server(&fleet, None);
+    let bypass = call("set_host_bypass", json!({"on": true}));
+    let (raised, _) = tokio::join!(tools.call(louder(), caller), tools.call(bypass, caller));
+    assert!(error_words(&raised.unwrap()).contains("meanwhile"));
+    assert_eq!(host_sent(&fleet).len(), 1, "{:?}", host_sent(&fleet));
+
+    // ending a bypass
+    let fleet = computer_fleet(20);
+    held_tube(&fleet, |_| {});
+    let tools = server(&fleet, None);
+    let (ended, _) = tokio::join!(
+        tools.call(call("set_host_bypass", json!({"on": false})), caller),
+        tools.call(call("set_host_bypass", json!({"on": true})), caller),
+    );
+    assert_eq!(bypass_sends(&fleet), [true], "{ended:?}");
+
+    // a scene that turns the stage on
+    let fleet = computer_fleet(20);
+    with_scenes(
+        &fleet,
+        vec![tube_scene("Calm", true, |s| {
+            set_corner(s, 6.0, 100.0, 100.0)
+        })],
+    );
+    let tools = server(&fleet, None);
+    let can_not = Caller { can_ask: false };
+    let (loaded, _) = tokio::join!(
+        tools.call(recall("Calm", true), can_not),
+        tools.call(off(), can_not)
+    );
+    let loaded = loaded.unwrap();
+    assert!(ops(&fleet).is_empty(), "{loaded:?}");
+    assert!(error_words(&loaded).contains("meanwhile"), "{loaded:?}");
+}
+
+/// An off that arrives while a request that turns the stage on is on its way, and has not had its
+/// turn at the computer, stands: the request is not carried out.
+#[tokio::test]
+async fn an_off_during_the_send_of_an_on_stands() {
+    let caller = Caller { can_ask: false };
+    let calm = tube_scene("Calm", true, |_| {});
+    for (request, bypassed) in [
+        (call("set_host_tube", json!({"on": true})), false),
+        (call("set_host_bypass", json!({"on": false})), true),
+        (recall("Calm", false), false),
+    ] {
+        let fleet = computer_fleet(20);
+        with_scenes(&fleet, vec![calm.clone()]);
+        if bypassed {
+            held_tube(&fleet, |_| {});
+        }
+        let tools = server(&fleet, None);
+        let stall = stall(&fleet);
+        let name = request.name.clone();
+        let (first, ()) = tokio::join!(tools.call(request, caller), async {
+            stall.reached.notified().await;
+            let reply = tools
+                .call(call("set_host_tube", json!({"on": false})), caller)
+                .await;
+            assert!(went(&reply.unwrap()));
+            stall.go.notify_one();
+        });
+        assert!(error_words(&first.unwrap()).contains("meanwhile"), "{name}");
+        let [off, _, _] = asks_for_less();
+        assert_eq!(host_sent(&fleet), [off], "{name}");
+        assert!(ops(&fleet).is_empty(), "{name}");
+    }
+}
+
+/// The calls that change what another one judges wait for it: ending a bypass, saving over a
+/// scene and deleting one.
+#[tokio::test]
+async fn a_change_that_another_call_judges_waits_for_it() {
+    let caller = Caller { can_ask: false };
+    let rename = || call("rename_scene", json!({"from": "Calm", "to": "Old"}));
+    for (request, other) in [
+        (
+            call("set_host_bypass", json!({"on": false})),
+            call("set_host_tube", json!({"amount": 1})),
+        ),
+        (
+            call("delete_scene", json!({"name": "Calm", "confirm": true})),
+            rename(),
+        ),
+        (
+            call(
+                "save_scene",
+                json!({"name": "Calm", "replace": true, "confirm": true}),
+            ),
+            rename(),
+        ),
+    ] {
+        let fleet = computer_fleet(20);
+        with_scenes(&fleet, vec![tube_scene("Calm", true, |_| {})]);
+        held_tube(&fleet, |_| {});
+        let tools = server(&fleet, None);
+        let stall = stall(&fleet);
+        let name = request.name.clone();
+        let (first, ()) = tokio::join!(tools.call(request, caller), async {
+            stall.reached.notified().await;
+            let span = Duration::from_secs(10);
+            assert!(
+                waits(&tools, other, span).await,
+                "{name} lets another call by"
+            );
+            stall.go.notify_one();
+        });
+        assert!(went(&first.unwrap()), "{name}");
+    }
 }

@@ -538,6 +538,35 @@ fn refused_and_stale_are_said() {
     );
 }
 
+/// The Link row stops saying the readings are stale once the device has reported one on the link,
+/// and not before: a reading a refresh takes in as kept is none.
+#[test]
+fn the_link_row_stops_saying_stale_at_the_first_fresh_reading() {
+    crate::tui::widgets::graph::hold_wall_ms(WALL);
+    let says_stale = |app: &App| {
+        text(&frame(app, 120, 24))
+            .into_iter()
+            .find(|row| row.contains("Link"))
+            .expect("the Link row")
+            .contains("readings stale")
+    };
+    let mut app = mockup_app();
+    app.session.facts = Some(crate::backend::DeviceRow {
+        stale: true,
+        ..bifrost_facts(None)
+    });
+    crate::tui::test_support::relinked(&mut app);
+    assert!(says_stale(&app));
+    assert!(
+        app.readings_old(),
+        "a refresh with nothing new is no fresh reading"
+    );
+    let volume = converted("10", "volume", 109, "109 (-6.0 dB)", -6.0, "dB");
+    hear(&mut app, vec![volume]);
+    assert!(!says_stale(&app));
+    assert!(!app.readings_old());
+}
+
 /// An amp with two false boolean readouts, both firmware builds and an active fault: on a pane too
 /// narrow for all of that, the dim false readouts go (the last first) and the firmware builds and
 /// the faults keep the room they had without them, with the fault pulse still on.

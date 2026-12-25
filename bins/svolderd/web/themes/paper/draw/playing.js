@@ -8,13 +8,14 @@ import { WORDS } from '../words.js';
 import { esc } from './esc.js';
 import { word } from './word.js';
 
-/** The transport's words for a player in `status`: back, pause or play, next. */
+/** The transport's words for a player in `status`: back, pause or play, next. Each has an id of its
+ * own (pause and play share one), by which the focus is found again after a draw. */
 function transport(status, inert) {
   const middle = status === 'playing'
     ? ['pause', WORDS.pause] : ['play', WORDS.play];
   const words = [['previous', WORDS.back], middle, ['next', WORDS.next]];
   return `<p class="p-transport">${words.map(([button, text]) => word('transport', text, inert,
-    ` data-button="${button}"`)).join(' &middot; ')}</p>`;
+    ` id="p-tr-${button === 'pause' ? 'play' : button}" data-button="${button}"`)).join(' &middot; ')}</p>`;
 }
 
 /** The track's cover, a small print beside its words; nothing where the host has none (no box, no

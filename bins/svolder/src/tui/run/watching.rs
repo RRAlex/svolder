@@ -33,7 +33,7 @@ impl Kept {
     /// What `app` hands on to the app that replaces it.
     pub(in crate::tui) fn of(app: &App) -> Kept {
         Kept {
-            screen: app.screen,
+            screen: app.screen_to_keep(),
             mouse: app.mouse,
             host: app.host.clone(),
             side: app.side,
@@ -213,22 +213,40 @@ impl Watching {
         self.app.host.held_off = held_off;
         self.app.host.linked = !held_off;
         self.host = HostLink::session(unreached);
-        let direct = self
-            .backend
-            .as_ref()
-            .is_some_and(|backend| backend.daemon_socket().is_none());
-        *self.computer = match (unreached, direct) {
-            (false, true) => ComputerLink::live(),
-            _ => ComputerLink::none(),
+        *self.computer = match unreached {
+            true => ComputerLink::none(),
+            false => ComputerLink::reaching(ComputerLink::live),
         };
         if held_off {
             self.app.host.computer.why =
                 Some("computer controls unavailable: host audio is off".to_string());
-        } else if direct && !unreached {
-            self.app.host.computer.eq = self.computer.view().map(Box::new);
-            self.app.host.computer.why = self.computer.why.clone();
         }
+        self.settle_computer();
         self.app.settle_switch();
+    }
+
+    /// Reach the computer's controls the way the session watched now does: through a controller of
+    /// the loop's own with no daemon, and through the daemon otherwise. Called whenever another
+    /// backend is watched, since a switch or a reopen can go from one kind to the other.
+    pub(super) fn settle_computer(&mut self) {
+        let Some(backend) = self.backend.as_ref() else {
+            return;
+        };
+        let direct = backend.daemon_socket().is_none();
+        if !self.computer.settle(direct) {
+            return;
+        }
+        let held = &mut self.app.host;
+        if direct {
+            *held.computer = crate::tui::host::Computer {
+                eq: self.computer.view().map(Box::new),
+                volume: None,
+                why: self.computer.why.clone(),
+            };
+        } else if held.daemon.is_none() && held.computer.why.is_none() {
+            // What shows is the view of the controller let go of; the daemon has not said its own.
+            *held.computer = crate::tui::host::Computer::default();
+        }
     }
 
     /// Leave no search question behind a box that has closed: whatever the closing was (`Esc`, a
@@ -280,6 +298,7 @@ impl Watching {
             socket,
             answer,
             probe,
+            found: false,
         });
     }
 
@@ -296,6 +315,7 @@ impl Watching {
             socket,
             answer,
             probe,
+            found: false,
         });
     }
 

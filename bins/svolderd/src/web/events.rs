@@ -173,7 +173,7 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
     };
     let asked = Asked::parse(query.as_deref());
     let shown = match asked.device.as_deref() {
-        Some(name) => match track(&web, name) {
+        Some(name) => match track(&web, viewer, name) {
             Ok(tracked) => Some(tracked),
             Err(refused) => return refused,
         },
@@ -181,7 +181,7 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
     };
     let mut followed: Vec<Tracked> = Vec::new();
     for name in &asked.follow {
-        let Ok(tracked) = track(&web, name) else {
+        let Ok(tracked) = track(&web, viewer, name) else {
             continue;
         };
         let again = shown
@@ -212,16 +212,13 @@ async fn events(State(web): State<Web>, headers: HeaderMap, RawQuery(query): Raw
         .into_response()
 }
 
-/// The device `name` and its live state; a 404 saying so when there is none.
+/// The device `name` names for `viewer` and its live state; a 404 saying so when there is none.
 #[allow(
     clippy::result_large_err,
     reason = "the refusal is the answer the handler returns as it is"
 )]
-fn track(web: &Web, name: &str) -> Result<Tracked, Response> {
-    let info = web
-        .fleet
-        .resolve(Some(name))
-        .map_err(|why| error(StatusCode::NOT_FOUND, why))?;
+fn track(web: &Web, viewer: Viewer, name: &str) -> Result<Tracked, Response> {
+    let info = api::named(web, viewer, name).map_err(|why| error(StatusCode::NOT_FOUND, why))?;
     let watched = web
         .fleet
         .watch(&info)

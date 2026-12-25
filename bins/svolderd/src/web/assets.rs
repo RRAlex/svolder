@@ -10,8 +10,10 @@
 //! [`Asset::into_plain`] unpacks it for one that does not.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use super::themes::THEMES;
 
@@ -39,17 +41,35 @@ impl Asset {
         }
     }
 
-    /// The file itself, unpacked when it is stored as gzip.
+    /// The file itself, unpacked when it is stored as gzip. An embedded file is unpacked once and
+    /// kept, so a request costs nothing more however often it is asked.
     pub(crate) fn into_plain(self) -> Cow<'static, [u8]> {
         if !self.gzipped {
             return self.bytes;
         }
-        let mut plain = Vec::new();
-        flate2::read::GzDecoder::new(&self.bytes[..])
-            .read_to_end(&mut plain)
-            .expect("a stored gzip is whole");
-        Cow::Owned(plain)
+        match self.bytes {
+            Cow::Borrowed(packed) => Cow::Borrowed(unpacked_once(packed)),
+            Cow::Owned(packed) => Cow::Owned(unpacked(&packed)),
+        }
     }
+}
+
+/// The file in the gzip stream `packed`.
+fn unpacked(packed: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(packed)
+        .read_to_end(&mut plain)
+        .expect("a stored gzip is whole");
+    plain
+}
+
+/// The unpacked form of the embedded file stored as `packed`, made on the first call and kept
+/// for the life of the process: at most one for each embedded file.
+fn unpacked_once(packed: &'static [u8]) -> &'static [u8] {
+    static KEPT: LazyLock<Mutex<HashMap<usize, &'static [u8]>>> = LazyLock::new(Mutex::default);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.entry(packed.as_ptr().addr())
+        .or_insert_with(|| unpacked(packed).leak())
 }
 
 /// Where the files come from.

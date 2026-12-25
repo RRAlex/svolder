@@ -84,7 +84,6 @@ export function touchWatch({ move, end }) {
   return watch;
 }
 
-const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
 const within = (event, rect) => ({ x: event.clientX - rect.left, y: event.clientY - rect.top });
 const touchOf = (list, id) => [...list].find((touch) => touch.identifier === id) ?? null;
 const spacing = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -94,7 +93,9 @@ const spacing = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.client
  * refusal; `points(plot, rect)` gives the points a press can grab (`[{ band, x, y }]`, CSS px
  * within `rect`, the plot's rectangle: `markersIn` makes them from the tone); `rectOf(plot)` the
  * plot's rectangle (its own `getBoundingClientRect()` by default); `usable()` says whether the
- * computer's controls may be used now (a press that is not usable does nothing).
+ * computer's controls may be used now (a press that is not usable does nothing). A method that
+ * answers `'refused'` has said why: the page may not write, or another point's edit is unanswered
+ * under the same row number.
  *
  * `on` hears, each optional: `pick(n)` a point is put in hand, or `null` for none (a theme lights
  * its row and dot and scrolls the table; the core also says it when a remove took the point out of
@@ -154,14 +155,15 @@ export function pointDrag({
     finish(s);
   }
 
-  /** Start the gesture `gesture` of the session's point from `start` (its raw steps), pressed at
+  /** Start the gesture `gesture` of the session's point from `point` (its values now), pressed at
    * `press`; a drag it replaces must have been let go of by the caller. */
-  function launch(s, gesture, press, start) {
+  function launch(s, gesture, press, point) {
     const rect = rectOf(s.plot);
     const drag = createDrag({
       band: s.n,
       gesture,
-      start,
+      start: startOf(steps, point),
+      q0: point.q,
       press,
       plot: { width: rect.width, height: rect.height },
       steps,
@@ -221,7 +223,7 @@ export function pointDrag({
     computer.pick(n);
     on.pick?.(n);
     on.begin?.(s);
-    launch(s, gesture, press, startOf(steps, point));
+    launch(s, gesture, press, point);
     on.held?.(s);
     return s;
   }
@@ -239,10 +241,10 @@ export function pointDrag({
     if (!options.plot) return null;
     if (busy()) return null;
     if (!usable()) return null;
-    const away = refused();
-    if (away) return 'refused';
+    if (refused()) return 'refused';
     if (!pointOf(options.n)) return null;
     finishBurst(); // a burst under way ends first
+    if (refused(options.n)) return 'refused';
     return begin(options);
   }
 
@@ -274,8 +276,11 @@ export function pointDrag({
     }) !== null;
   }
 
-  /** A press that cannot write is turned away with the words that say why; `true` when it was. */
-  const refused = () => actions.refuse() !== null;
+  /** A press that cannot write is turned away with the words that say why; `true` when it was. A
+   * press on point `n` is so too while another point's edit is unanswered under its number; the
+   * burst of `param` under way on it goes on. */
+  const refused = (n = null, param = null) => actions.refuse() !== null
+    || (n !== null && !(burst?.n === n && burst.param === param) && !act.free(n));
 
   /**
    * A pointer press on `plot`. On a point it starts a drag (`wide`: a right press, which sets the Q
@@ -301,7 +306,7 @@ export function pointDrag({
       return 'tap';
     }
     event.preventDefault?.();
-    if (refused()) return 'refused';
+    if (refused(n)) return 'refused';
     try {
       plot.setPointerCapture?.(event.pointerId);
     } catch {
@@ -405,7 +410,7 @@ export function pointDrag({
       if (!first || !second || !point) return null;
       const old = s.drag;
       s.touchIds = [first.identifier, second.identifier];
-      launch(s, 'pinch', { distance: spacing(first, second) }, startOf(steps, point));
+      launch(s, 'pinch', { distance: spacing(first, second) }, point);
       old.release();
       return 'pinch';
     }
@@ -416,7 +421,7 @@ export function pointDrag({
       const n = grab(marks, within(touch, box), { reach: REACH.touch, picked: computer.picked() });
       if (n === null) return null;
       event.preventDefault?.();
-      if (refused()) return 'refused';
+      if (refused(n)) return 'refused';
       begin({
         n, plot, gesture: 'move', press: within(touch, box), touchIds: [touch.identifier],
       });
@@ -432,7 +437,7 @@ export function pointDrag({
         : grab(marks, middle, { reach: REACH.touch, wide: true });
       if (n === null) return null;
       event.preventDefault?.();
-      if (refused()) return 'refused';
+      if (refused(n)) return 'refused';
       tap = null;
       begin({
         n,
@@ -469,25 +474,48 @@ export function pointDrag({
 
   // --------------------------------------------------------------------------- the wheel and keys
 
+  /** A burst that was dropped and whose end the actions have not been told: its `row`, and
+   * whether a stepper is still `held` over it. */
+  let orphan = null;
+  /** The point (`ref`) the arrow key that is down was pressed on. */
+  let keyRef;
+
+  /** Tell the actions that the dropped burst is over, so the next edit of its row is a new one:
+   * nothing is written for it. */
+  function endOrphan() {
+    if (orphan === null) return;
+    const { row } = orphan;
+    orphan = null;
+    act.setPoint(row, {}, { done: true });
+  }
+
   /** A burst ends: the value it reached is written as the final one. */
   function finishBurst() {
     const b = burst;
     burst = null;
-    if (!b) return;
+    if (!b) {
+      endOrphan();
+      return;
+    }
+    orphan = null;
     time.cancel(b.timer);
     b.forget();
     on.burst?.(b, false);
     act.setPoint(b.writes, {}, { done: true });
   }
 
-  /** A burst ends with nothing more written: its point is gone. */
+  /** A burst ends with nothing more written: its point is gone. A held stepper's ends with its
+   * hold (`finishBurst`), and what it repeats until then is not sent; the wheel's and the keys'
+   * ends here, once every listener of the removal has heard it. */
   function dropBurst() {
     const b = burst;
     burst = null;
     if (!b) return;
+    orphan = { row: b.writes, held: b.held };
     time.cancel(b.timer);
     b.forget();
     on.burst?.(b, false);
+    if (!b.held) queueMicrotask(endOrphan);
   }
 
   /** A burst of `param` on point `n` is under way (a new one ends the old). */
@@ -498,7 +526,6 @@ export function pointDrag({
       n,
       writes: n,
       param,
-      idx: 0,
       rest: 0,
       point: null,
       timer: 0,
@@ -531,21 +558,21 @@ export function pointDrag({
       : grab(marks, within(event, box), { reach: REACH.wheel, wide, picked: computer.picked() });
     if (n === null) return false;
     event.preventDefault?.();
-    if (refused()) return 'refused';
-    const point = pointOf(n);
-    if (!point) return false;
-    const fresh = !burst || burst.n !== n || burst.param !== 'q';
+    if (refused(n, 'q')) return 'refused';
+    if (!pointOf(n)) return false;
     const b = burstOf(n, 'q');
-    if (fresh) b.idx = startOf(steps, point).q;
+    b.point ??= { ...act.current(b.writes) };
     const got = wheelSteps(b.rest, event.deltaY, event.deltaMode);
     b.rest = got.rest;
-    const idx = clamp(b.idx + got.steps, 0, steps.q.length - 1);
     rearm(b);
-    if (idx === b.idx) return true;
-    b.idx = idx;
+    const before = b.point.q;
+    for (let left = Math.abs(got.steps); left > 0; left--) {
+      b.point.q = stepAgainst(steps, b.point, 'q', Math.sign(got.steps)) ?? b.point.q;
+    }
+    if (b.point.q === before) return true;
     computer.pick(n);
     on.pick?.(n);
-    act.setPoint(b.writes, { q: steps.q[idx] }, { done: false });
+    act.setPoint(b.writes, { q: b.point.q }, { done: false });
     return true;
   }
 
@@ -559,8 +586,13 @@ export function pointDrag({
     const mapped = POINT_KEYS[event.key];
     if (!mapped || event.altKey || event.ctrlKey || event.metaKey || !usable()) return false;
     event.preventDefault?.();
+    // a held key goes on with the point it was pressed on only: once another point is listed
+    // under the focus, its repeats step nothing
+    const ref = tone()?.points[n - 1]?.ref;
+    if (!event.repeat) keyRef = ref;
+    else if (keyRef !== undefined && ref !== keyRef) return true;
     if (busy()) return true;
-    if (refused()) return 'refused';
+    if (refused(n, mapped[0])) return 'refused';
     stepBurst(n, ...mapped, false);
     return true;
   }
@@ -572,11 +604,12 @@ export function pointDrag({
     computer.pick(n);
     on.pick?.(n);
     const b = burstOf(n, param);
+    b.held = hold;
     // a hold ends the burst itself (`finishBurst`): no timer runs between its repeats
     if (hold) time.cancel(b.timer);
     else rearm(b);
-    // a step never goes against its key: a point beyond the hand range stays where it is
-    // from the burst's own value, which a re-sort by another front end cannot change
+    // from the burst's own value, which a re-sort by another front end cannot change; a step never
+    // goes against its key
     b.point ??= { ...act.current(b.writes) };
     const next = stepAgainst(steps, b.point, param, delta);
     if (next !== null) {
@@ -592,19 +625,25 @@ export function pointDrag({
    * burst's last value is written once as the final one, `WHEEL_END_MS` after the last step or at
    * once by `finishBurst()`. A held stepper passes `{ hold: true }` for each repeat: the burst has
    * no timer then (the pause before a hold's first repeat is longer than `WHEEL_END_MS`) and ends
-   * at `finishBurst()`, which the hold calls when it ends. A step against the direction (a point
-   * beyond the hand range) writes nothing. Answers `true`, `'refused'` when this page may not
-   * write, `false` for a step that is none, a point that is not there or a page not usable now.
+   * at `finishBurst()`, which the hold calls when it ends. A step the point cannot take (it is at
+   * the end of the hand range, or beyond it) writes nothing. Answers `true`, `'refused'` when this
+   * page may not write, `false` for a step that is none, a point that is not there or a page not usable now.
+   * `ref` names the point of the row the stepper was drawn in (`toneOf`'s `ref`): a press steps
+   * that point where it is listed now, and nothing once it is gone. The repeats of a hold go on
+   * with the hold's burst, and step nothing once its point is removed.
    */
-  function step(n, param, delta, { hold = false } = {}) {
+  function step(n, param, delta, { hold = false, ref } = {}) {
     if (!STEP_PARAMS.includes(param)) return false;
     if (delta !== 1 && delta !== -1) return false;
     if (!usable()) return false;
     const dragging = busy();
     if (dragging) return true;
-    const turned = refused();
-    if (turned) return 'refused';
-    return stepBurst(n, param, delta, hold);
+    if (refused()) return 'refused';
+    if (hold && orphan?.held) return true;
+    if (hold && burst?.held && burst.param === param) return stepBurst(burst.n, param, delta, hold);
+    const at = act.follow(n, ref);
+    if (at === null) return false;
+    return refused(at, param) ? 'refused' : stepBurst(at, param, delta, hold);
   }
 
   // ------------------------------------------------------------------------------------- the ends
@@ -648,16 +687,13 @@ export function pointDrag({
     get burst() { return burst; },
     /** Stop listening to the core. A drag under way ends as on a lost stream: once its writes are
      * answered, the value it held is written once as the final one and `on.finished` runs, so a
-     * theme's `finished` must cope with a page already taken down. A burst under way writes
-     * nothing more. */
+     * theme's `finished` must cope with a page already taken down. A burst under way ends as
+     * `finishBurst()` ends it. */
     destroy() {
       stopHearing();
       watching.stop();
       if (session && !session.over) session.drag.cancel('lost');
-      if (burst) {
-        time.cancel(burst.timer);
-        burst.forget();
-      }
+      finishBurst();
       session = null;
       tap = null;
       burst = null;

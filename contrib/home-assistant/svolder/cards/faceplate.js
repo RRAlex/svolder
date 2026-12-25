@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // `svolder-faceplate-card`: one DAC or amplifier. A header (name, firmware and rate, link), the
 // volume dial beside the Mute and Phase invert keys and three readouts, the input and preset chips,
-// and a one-line link strip. The dial writes ONE `number.set_value` when a gesture ends.
+// and a one-line link strip. The dial turns from its ring with a mouse, from its dot with a finger,
+// and writes ONE `number.set_value` when a gesture ends; a cancelled one writes nothing.
 import {
   SvolderCard, esc, fmt, snap, numberOf, selectOf, switchOf, ageWord, firstId, register,
 } from './shared.js';
@@ -17,19 +18,64 @@ const arc = (a0, a1, r) => {
 };
 const wrap = (d) => ((((d + 180) % 360) + 360) % 360) - 180;
 
-/** The raw step (0 to 127) a dB value is: the daemon's own linear map over the entity's range. */
-export const rawOf = (v, min, max) => Math.round(((v - min) / (max - min)) * 127);
+/** How long what the dial wrote counts, while Home Assistant has not caught up with it. */
+const MEMORY_MS = 3000;
+/** How far above the state arrow presses may build: the device's steps are at most 3 dB apart. */
+const AHEAD_DB = 3;
+/** How close to what was written a new state is to count as showing it: just under half a key press. */
+const SHOWN_DB = 0.37;
+/** How near the dot a finger starts a turn, in pixels. */
+const REACH_PX = 24;
+/** The ring, as parts of the arc's radius: a mouse turns from here, and the middle adds no turn. */
+const INNER = 0.6;
+const OUTER = 1.2;
+
+/** A point as seen from the dial's centre, in arc radii (the arc's 40 of the viewBox's 100). */
+function offset(dial, x, y) {
+  const r = dial.getBoundingClientRect();
+  const unit = Math.min(r.width, r.height) * 0.4;
+  return [(x - (r.left + r.width / 2)) / unit, (y - (r.top + r.height / 2)) / unit];
+}
+const reach = (dial, x, y) => Math.hypot(...offset(dial, x, y));
+
+/** The angle of such a point, in degrees clockwise from east. */
+const degrees = ([x, y]) => (Math.atan2(y, x) * 180) / Math.PI;
+
+/** Whether the straight way from `a` to `b` (both seen from the centre) passes through the middle. */
+function crosses([ax, ay], [bx, by]) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const t = Math.min(1, Math.max(0, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+  return Math.hypot(ax + t * dx, ay + t * dy) < INNER;
+}
+
+/**
+ * Whether a press starts a turn: a mouse anywhere on the ring; a finger or a pen only by the dot, so
+ * a page swipe over the rest of the dial scrolls.
+ */
+function grabs(dial, x, y, touch) {
+  if (!touch) {
+    const d = reach(dial, x, y);
+    return d >= INNER && d <= OUTER;
+  }
+  const r = dial.getBoundingClientRect();
+  const dot = dial.querySelector('.dot');
+  const unit = Math.min(r.width, r.height) / 100;
+  const at = (name, mid) => mid + (Number(dot.getAttribute(name)) - 50) * unit;
+  return Math.hypot(x - at('cx', r.left + r.width / 2), y - at('cy', r.top + r.height / 2)) <= REACH_PX;
+}
 
 const CSS = `
 .fp { display: grid; grid-template-columns: minmax(0, 170px) minmax(0, 1fr); gap: 10px; align-items: center; margin: 0 0 10px; }
-.dial { touch-action: none; cursor: grab; display: block; width: 100%; height: auto; }
+.dial { touch-action: manipulation; display: block; width: 100%; height: auto; }
+.dial .ring, .dial .trk, .dial .val, .dial .dot { cursor: grab; }
+.dial .ring { fill: none; stroke: transparent; stroke-width: 24; }
 .dial:focus-visible { outline: 2px solid var(--sv-on); border-radius: 50%; }
-.dial.ro { cursor: default; }
+.dial.ro * { cursor: default; }
 .dial .trk { fill: none; stroke: var(--sv-line); stroke-width: 6; stroke-linecap: round; }
 .dial .val { fill: none; stroke: var(--sv-on); stroke-width: 6; stroke-linecap: round; }
 .dial .dot { fill: var(--sv-text); }
 .dial .db { fill: var(--sv-text); font: 500 12.5px var(--sv-font); text-anchor: middle; }
-.dial .raw { fill: var(--sv-dim); font: 8.5px var(--sv-font); text-anchor: middle; }
 .ctl { display: grid; gap: 7px; align-content: center; }
 .keys { display: flex; flex-wrap: wrap; gap: 6px; }
 .rw b.bad { color: var(--sv-warn); }
@@ -128,17 +174,16 @@ export class SvolderFaceplateCard extends SvolderCard {
 
   dialSvg(v) {
     const have = v.value !== null;
-    // a volume sensor that names no range gets no arc and no raw step: the range would be a guess
+    // a volume sensor that names no range gets no arc: the range would be a guess
     const frac = have && v.bounded ? (v.value - v.min) / (v.max - v.min) : 0;
     const a1 = A0 + SWEEP * Math.min(1, Math.max(0, frac));
     const [dx, dy] = polar(a1, 40);
     const label = have ? `${fmt(v.value)} dB` : '—';
     return `<svg class="dial${v.writable && have ? '' : ' ro'}" viewBox="0 0 100 100" role="slider" aria-label="Volume" tabindex="0"
       aria-valuemin="${v.min}" aria-valuemax="${v.max}" aria-valuenow="${have ? v.value : ''}" aria-valuetext="${esc(label)}"${
-  v.writable ? '' : ' aria-readonly="true"'}><path class="trk" d="${arc(A0, A0 + SWEEP, 40)}"/><path class="val" d="${
+  v.writable ? '' : ' aria-readonly="true"'}><circle class="ring" cx="50" cy="50" r="36"/><path class="trk" d="${arc(A0, A0 + SWEEP, 40)}"/><path class="val" d="${
   have && frac > 0 ? arc(A0, a1, 40) : ''}"/><circle class="dot" cx="${dx.toFixed(2)}" cy="${dy.toFixed(2)}" r="${have && v.bounded ? 3.2 : 0}"/>
-      <text class="db" x="50" y="53">${esc(label)}</text><text class="raw" x="50" y="66">${
-  have && v.bounded ? `raw ${rawOf(v.value, v.min, v.max)}/127` : ''}</text></svg>`;
+      <text class="db" x="50" y="53">${esc(label)}</text></svg>`;
   }
 
   bind(root, m) {
@@ -181,7 +226,35 @@ export class SvolderFaceplateCard extends SvolderCard {
     for (const type of ['pointerup', 'pointercancel', 'keyup', 'blur']) input.addEventListener(type, end);
   }
 
-  /** Drag turns the dial relative to where the pointer went down (a tap changes nothing); the one write comes on release. */
+  /** A new state at what was written ends the memory of it: what follows is another hand's. */
+  refresh() {
+    const w = this._wrote;
+    const read = w && this._hass && numberOf(this._hass, w.id);
+    if (read && read.value !== w.before && Math.abs(read.value - w.value) <= SHOWN_DB) this._wrote = null;
+    super.refresh();
+  }
+
+  /**
+   * What a gesture starts from: the state, or what this card wrote and Home Assistant has not shown
+   * yet. A drag, a Page key and a key down start from the lower of the two (`low`). An arrow up
+   * (`high`) goes on from what earlier arrows wrote while the state is still the one they were
+   * written over, so presses add up where one is finer than the device's step; never more than
+   * `AHEAD_DB` above the state.
+   */
+  levels(vol) {
+    const read = numberOf(this._hass, vol.id);
+    const state = read && Number.isFinite(read.value) ? read.value : vol.value;
+    const w = this._wrote;
+    if (!w || w.id !== vol.id || Date.now() - w.at >= MEMORY_MS) return { low: state, high: state };
+    const low = Math.min(state, w.value);
+    const unseen = w.arrows && w.over === this._hass.states[vol.id];
+    return { low, high: unseen ? Math.min(w.value, state + AHEAD_DB) : low };
+  }
+
+  /**
+   * A drag turns the dial relative to where the pointer went down (a tap changes nothing); the one
+   * write comes on release. A press that does not grab the dial is left to the page.
+   */
   bindDial(dial, vol) {
     const rawStep = (vol.max - vol.min) / 127;
     const step = Math.max(vol.step, rawStep > 0 ? Math.min(rawStep, vol.step * 4) : vol.step);
@@ -195,53 +268,105 @@ export class SvolderFaceplateCard extends SvolderCard {
       dial.querySelector('.dot').setAttribute('cx', dx.toFixed(2));
       dial.querySelector('.dot').setAttribute('cy', dy.toFixed(2));
       dial.querySelector('.db').textContent = `${fmt(now)} dB`;
-      dial.querySelector('.raw').textContent = `raw ${rawOf(now, vol.min, vol.max)}/127`;
       dial.setAttribute('aria-valuenow', now);
       dial.setAttribute('aria-valuetext', `${fmt(now)} dB`);
     };
-    const angle = (e) => {
-      const r = dial.getBoundingClientRect();
-      return (Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI;
+    /** `from` turned by `by` dB: on the dial's grid, but never past what was asked upward, nor the other way. */
+    const land = (from, by) => {
+      const near = snap(from + by, vol.min, vol.max, step);
+      return by < 0 ? Math.min(from, near) : Math.min(Math.max(from, near), snap(from + by, vol.min, vol.max, 0));
     };
+    /**
+     * Turns by the step from the pointer's last place to this one. A step through the middle swings
+     * the angle half round and adds nothing. From ring to ring it can also be a quick turn of which
+     * only the ends arrived: one that went down counts, one that seems to go up may have come down
+     * the long way. What went down without counting is owed: a turn up pays it back before it adds.
+     */
+    const follow = (e) => {
+      const was = start.at;
+      const here = offset(dial, e.clientX, e.clientY);
+      const by = wrap(degrees(here) - degrees(was));
+      const ends = Math.hypot(...was) >= INNER && Math.hypot(...here) >= INNER;
+      start.at = here;
+      if (crosses(was, here) && !(ends && by < 0)) {
+        if (by < 0) start.owed -= by;
+        else if (ends) start.owed += 360 - by;
+        return;
+      }
+      const paid = Math.min(start.owed, Math.max(0, by));
+      start.owed -= paid;
+      start.turned += by - paid;
+    };
+    const begin = () => {
+      this.hold();
+      start = { ...this.levels(vol), over: this._hass.states[vol.id] };
+    };
+    const other = (e) => start && start.pointer !== undefined && e.pointerId !== start.pointer;
     const finish = () => {
       if (!start) return;
-      const moved = now !== start.value;
+      const { from, over, arrows } = start;
+      const delta = from === undefined ? 0 : now - from;
       start = null;
-      if (moved) {
-        this.stale();
-        this.call('number', 'set_value', { entity_id: vol.id, value: now });
+      this.stale();
+      if (delta) {
+        const state = this._hass.states[vol.id];
+        const read = numberOf(this._hass, vol.id);
+        // another hand may have turned it down during the hold: the turn applies to where it is now
+        const base = state !== over && read && read.value < from ? read.value : from;
+        const value = base === from ? now : land(base, delta);
+        if (value !== base) {
+          this._wrote = { id: vol.id, value, over: state, before: read && read.value, arrows: !!arrows, at: Date.now() };
+          this.call('number', 'set_value', { entity_id: vol.id, value });
+        }
       }
       this.release();
     };
+    const abandon = () => {
+      start = null;
+      this.stale();
+      this.release();
+      this.refresh();
+    };
+    // the page scrolls from anywhere but the dot
+    dial.addEventListener('touchstart', (e) => {
+      const t = e.changedTouches[0];
+      if (grabs(dial, t.clientX, t.clientY, true)) e.preventDefault();
+    }, { passive: false });
     dial.addEventListener('pointerdown', (e) => {
-      if (start) return;
-      this.hold();
-      now = vol.value;
-      start = { a: angle(e), value: vol.value, last: angle(e), turned: 0 };
+      const touch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      if (start || !grabs(dial, e.clientX, e.clientY, touch)) return;
+      begin();
+      Object.assign(start, { pointer: e.pointerId ?? null, at: offset(dial, e.clientX, e.clientY), turned: 0, owed: 0 });
       if (dial.setPointerCapture && e.pointerId !== undefined) { try { dial.setPointerCapture(e.pointerId); } catch { /* none */ } }
       e.preventDefault();
     });
     dial.addEventListener('pointermove', (e) => {
-      if (!start) return;
-      const a = angle(e);
-      start.turned += wrap(a - start.last);
-      start.last = a;
-      now = snap(start.value + (start.turned / SWEEP) * (vol.max - vol.min), vol.min, vol.max, step);
+      if (!start || !start.at || other(e)) return;
+      // a busy page gets many steps as one event; the list of them is there only on a secure (https) page
+      for (const p of [...(e.getCoalescedEvents ? e.getCoalescedEvents() : []), e]) follow(p);
+      start.from = start.low;
+      now = land(start.from, (start.turned / SWEEP) * (vol.max - vol.min));
       show();
     });
-    dial.addEventListener('pointerup', finish);
-    dial.addEventListener('pointercancel', finish);
+    dial.addEventListener('pointerup', (e) => { if (!other(e)) finish(); });
+    dial.addEventListener('pointercancel', (e) => { if (start && !other(e)) abandon(); });
     dial.addEventListener('keydown', (e) => {
       // End (the loudest value) is left out on purpose: no single key press should write 0 dB
       const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10, Home: -1e6 }[e.key];
       if (!d) return;
-      if (!start) { this.hold(); now = vol.value; start = { value: vol.value }; }
+      if (!start) { begin(); start.arrows = e.key.startsWith('Arrow'); }
+      if (start.from === undefined) { start.from = d < 0 || !start.arrows ? start.low : start.high; now = start.from; }
       now = snap(now + d * step, vol.min, vol.max, step);
       show();
       e.preventDefault();
     });
     dial.addEventListener('keyup', (e) => { if (/^(Arrow|Page|Home)/.test(e.key)) finish(); });
-    dial.addEventListener('blur', finish);
+    // a key held as the focus leaves is written; a pointer still down was not let go
+    dial.addEventListener('blur', () => {
+      if (!start) return;
+      if (start.pointer === undefined) finish();
+      else abandon();
+    });
   }
 
   getCardSize() { return 6; }

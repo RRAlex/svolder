@@ -79,6 +79,11 @@ for f in svolder svolderd THIRD-PARTY-LICENSES; do
 done
 finish
 
+begin "1b the source tarball holds every locked crate and the cargo settings"
+sh "$root/packaging/check-source.sh" "$dist/svolder-$version-source.tar.gz" \
+    || fail "the source tarball lacks what an offline build needs"
+finish
+
 # 2. The .deb installed in a clean container; its binaries answer.
 begin "2 install the amd64 .deb"
 docker run -d --platform linux/amd64 --name "$tag-deb" "$DEB_IMAGE" sleep 900 >/dev/null

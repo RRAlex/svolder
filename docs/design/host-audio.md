@@ -55,11 +55,11 @@ address as published (`mpris:artUrl`), track id (`mpris:trackid`), length in mic
 (`mpris:length`), and its process id (the bus's `GetConnectionUnixProcessID` on the player's unique
 name, asked again twice if it fails). `Progress` is the player's `Position` (microseconds) and
 `Rate` (thousandths, 1000 when the player gives none or a rate that is not positive) with the Unix
-millisecond stamp of the read, so a reader works the position out as position plus elapsed time
-times the rate while the status is `Playing`. The position is read when the player is followed and
-again on every signal that moves it: a status change, a new track, a rate change, and the `Seeked`
-signal, and once more 500 ms after a new track. A player that does not answer `Position` has no
-progress. Lengths and positions stay integers so `NowPlaying` keeps `Eq`.
+millisecond stamp of the read, so a reader adds the elapsed time times the rate to it while the
+status is `Playing`. The position is read when the player is followed and again on every signal that
+moves it: a new status, track or rate and `Seeked`, and once more 500 ms after a new track. One that
+does not answer `Position` has no progress. Lengths and positions stay integers so `NowPlaying`
+keeps `Eq`. A text is cut at 4096 characters, and a cover address over 16 KiB is none.
 
 ## The covers
 

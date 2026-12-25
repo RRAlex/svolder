@@ -582,6 +582,24 @@ async fn a_configured_host_name_is_accepted() {
     server.stop().await;
 }
 
+/// A client leaves port 80 out of `Host`, so a name `[mcp] hosts` lists with it is accepted
+/// without it too.
+#[tokio::test]
+async fn a_configured_host_on_port_80_is_accepted_with_no_port() {
+    let config = McpConfig {
+        hosts: vec!["mcp.home.lan:80".to_string()],
+        ..config()
+    };
+    let (server, addr) = serve(&config);
+    for host in ["mcp.home.lan", "mcp.home.lan:80"] {
+        let reply = list(addr, Some(TOKEN), &[("Host", host)]).await;
+        assert_eq!(reply.status, 200, "Host {host}: {}", reply.body);
+    }
+    let other = list(addr, Some(TOKEN), &[("Host", "evil.example")]).await;
+    assert_eq!(other.status, 403);
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn stopping_closes_the_port() {
     let (server, addr) = serve(&config());
@@ -643,5 +661,29 @@ async fn a_server_with_no_token_counts_every_connection() {
     };
     assert_eq!(list(listen, None, &[]).await.status, 200);
     assert_eq!(activity.snapshot().day, 1);
+    server.stop().await;
+}
+
+/// A request whose body never comes is given up on after the time a request's head gets, so it
+/// does not hold one of the connections.
+#[tokio::test]
+async fn a_body_that_never_comes_is_given_up_on() {
+    let (server, addr) = serve(&config());
+    let mut head = format!("POST {PATH} HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 100\r\n");
+    for (name, value) in rpc_headers(Some(TOKEN)) {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut stream = TcpStream::connect(addr).await.expect("connect");
+    stream.write_all(head.as_bytes()).await.expect("the head");
+    let mut raw = Vec::new();
+    tokio::time::timeout(
+        crate::http::HEADER_TIMEOUT * 2,
+        stream.read_to_end(&mut raw),
+    )
+    .await
+    .expect("the server ends the exchange")
+    .expect("read");
+    assert_eq!(parse(&raw).status, 408);
     server.stop().await;
 }

@@ -19,6 +19,8 @@ use std::time::Duration;
 use futures::StreamExt;
 
 use crate::commands::interrupts::Presses;
+use crate::reach::daemon_going;
+use crate::recovery::{DAEMON_STOPPED, Kind};
 use svolder_ipc::socket::daemon_version::{RESTART_COMMAND, is_unknown_request};
 use svolder_ipc::{
     AutoEqOp, AutoEqSaved, AutoEqSearch, AutoEqTarget, AutoEqVariant, Client, Event, IpcError,
@@ -53,6 +55,9 @@ pub(crate) struct Refused {
     pub too_old: bool,
     /// Whether the caller's interrupt ended the wait and the job was cancelled.
     pub interrupted: bool,
+    /// The kind of failure where the conversation with the daemon is what failed: it is not
+    /// there, or it is and answers badly or not at all.
+    pub connection: Option<Kind>,
 }
 
 impl Refused {
@@ -62,6 +67,23 @@ impl Refused {
             reason: None,
             too_old: false,
             interrupted: false,
+            connection: None,
+        }
+    }
+
+    /// The daemon is there and the conversation with it failed.
+    fn broken(message: impl Into<String>) -> Refused {
+        Refused {
+            connection: Some(Kind::DaemonError),
+            ..Refused::words(message)
+        }
+    }
+
+    /// The daemon stopped under the call.
+    fn stopped(message: impl Into<String>) -> Refused {
+        Refused {
+            connection: Some(Kind::DaemonStopped),
+            ..Refused::words(message)
         }
     }
 
@@ -86,8 +108,9 @@ impl Refused {
                 message,
                 reason,
             }) => Refused::from_error(code, message, reason),
-            Ok(other) => Refused::words(format!("the daemon answered {other:?}")),
-            Err(e) => Refused::words(e.to_string()),
+            Ok(other) => Refused::broken(format!("the daemon answered {other:?}")),
+            Err(e) if e.daemon_gone() => Refused::stopped(e.to_string()),
+            Err(e) => Refused::broken(e.to_string()),
         }
     }
 
@@ -103,6 +126,7 @@ impl Refused {
                 reason,
                 too_old: false,
                 interrupted: false,
+                connection: None,
             },
         }
     }
@@ -160,7 +184,7 @@ pub(crate) async fn import(
     };
     let payload = job(socket, op, interrupt).await?;
     serde_json::from_value(payload)
-        .map_err(|e| Refused::words(format!("the daemon's answer is not a saved preset: {e}")))
+        .map_err(|e| Refused::broken(format!("the daemon's answer is not a saved preset: {e}")))
 }
 
 /// Send `op` on a connection of its own.
@@ -287,7 +311,7 @@ async fn job(
         }
         Err(_) => {
             cancel_here(&mut guard, socket, job).await;
-            return Err(Refused::words("the daemon did not open the AutoEq stream"));
+            return Err(Refused::broken("the daemon did not open the AutoEq stream"));
         }
     };
     let waiting = tokio::time::timeout(JOB_WAIT, async {
@@ -301,7 +325,7 @@ async fn job(
         }
         None
     });
-    tokio::pin!(waiting);
+    let mut waiting = Box::pin(waiting);
     // The job's own end wins when both are ready: a job that finished just before the press has
     // saved its preset.
     let ended = tokio::select! {
@@ -335,24 +359,27 @@ async fn job(
                 reason: Some(reason),
                 too_old: false,
                 interrupted: false,
+                connection: None,
             })
         }
         Ok(Some(_)) => {
             guard.armed = false;
-            Err(Refused::words(
-                "the job was cancelled: another client stopped it, or the daemon is stopping",
-            ))
+            drop(waiting);
+            Err(match daemon_going(&mut events, socket).await {
+                true => Refused::stopped(DAEMON_STOPPED),
+                false => Refused::words("the job was cancelled: another client stopped it"),
+            })
         }
         Ok(None) => {
             guard.armed = false;
-            Err(Refused::words("the daemon's AutoEq stream ended"))
+            Err(Refused::stopped("the daemon's AutoEq stream ended"))
         }
         Err(_) => {
             // Cancelled before this returns: a CLI's runtime ends at once, and a cancel left to a
             // spawned task would not go.
             guard.armed = false;
             let _ = request(socket, AutoEqOp::Cancel { job }, CANCEL_WAIT).await;
-            Err(Refused::words(
+            Err(Refused::broken(
                 "the AutoEq job took too long and was cancelled",
             ))
         }

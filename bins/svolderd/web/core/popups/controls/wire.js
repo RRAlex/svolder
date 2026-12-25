@@ -13,10 +13,13 @@
 // mode that has a strength). While an ask stands in a section, or a point's field holds what was
 // typed, or a stepper is held, the model's changes wait: they are drawn once the hand is away. A
 // volume or a level stepped again before the model has answered the last step goes on from the step
-// asked, not from the stale reading. The wire attaches no key listener: the stack hands the keys to
-// `onKey`.
+// asked, not from the stale reading: the volume by the core's asker (core/volume-ask.js), as the
+// themes do, a slider until a reading says otherwise, the stream changes or `ASK_MS` pass. A held
+// raise ends when the stream is not open. The wire attaches no key listener: the stack hands the
+// keys to `onKey`.
 
 import { askForm, askQuestion } from '../../inline-ask.js';
+import { ASK_MS, createVolumeAsker, noteReading } from '../../volume-ask.js';
 import { SOUND } from '../listed.js';
 import {
   IDS, WORDS, pageHtml, sayHtml, sectionsOf, sideHtml,
@@ -41,8 +44,13 @@ export function wire({ core, frame }) {
   let stale = false;
   /** The ids of the sections drawn, and the side they were drawn for. */
   let drawn = [];
-  /** The step asked of a control before the model has shown it: `{ from, raw }` by control. */
+  /** The step asked of a slider before the model has shown it: `{ raw, at, last }` by control,
+   * `last` the reading last heard on the way to it. */
   const asked = new Map();
+  /** The volume's ask, the asker that holds it (one per opening) and the reading last noted. */
+  const volumeView = { asked: null };
+  let asker = null;
+  let noted = null;
 
   /** Everything a draw needs, read from the model now. */
   function modelOf() {
@@ -149,37 +157,57 @@ export function wire({ core, frame }) {
     return answer;
   }
 
-  /** The value a step starts from: the one asked of `key` while the model has not moved since, else
-   * the model's. */
-  function base(key, current) {
-    const held = asked.get(key);
-    return held && held.from === current ? held.raw : current;
+  const sliderOf = (key) => (store.device(store.shown())?.controls ?? []).find((one) => one.key === key);
+
+  /** Something was read: the volume's asker hears a reading that differs, and a slider's ask ends
+   * when its reading arrives or is not one on the way to it. */
+  function readings() {
+    const raw = store.device(store.shown())?.volume?.raw;
+    if (raw !== noted) {
+      noted = raw;
+      noteReading(volumeView, raw, store.device(store.shown())?.volume?.target);
+    }
+    for (const [key, held] of asked) {
+      const now = sliderOf(key)?.raw;
+      if (now === held.last) continue;
+      if (now === held.raw || !(Math.abs(now - held.raw) < Math.abs(held.last - held.raw))) {
+        asked.delete(key);
+      } else {
+        held.last = now;
+      }
+    }
+  }
+
+  /** A lost or waking stream: no slider ask stands over it. */
+  function streamChanged() {
+    asked.clear();
   }
 
   /** One step of the shown device's volume. */
   function stepVolume(dir) {
+    asker.nudge(dir, store.shown());
+  }
+
+  /** One step of the slider `key` of the shown device. A raise goes on from the step asked, a
+   * lowering never starts above the reading. */
+  function stepSlider(key, dir) {
     const device = store.shown();
-    const volume = store.device(device)?.volume;
-    if (!volume || typeof volume.raw !== 'number') return;
-    let next = Math.max(volume.lo, Math.min(volume.hi, base('volume', volume.raw) + dir));
-    if (typeof volume.cap === 'number') next = Math.min(next, volume.cap);
-    asked.set('volume', { from: volume.raw, raw: next });
-    write(core.actions.setVolume(next, { device })).then((answer) => {
-      if (answer?.ok === false && !answer.dropped) asked.delete('volume');
+    const control = sliderOf(key);
+    if (!control || typeof control.raw !== 'number') return;
+    const held = asked.get(key);
+    let from = control.raw;
+    if (held && Date.now() - held.at < ASK_MS) {
+      from = dir < 0 ? Math.min(held.raw, control.raw) : held.raw;
+    }
+    const next = Math.max(control.lo, Math.min(control.hi, from + dir));
+    asked.set(key, { raw: next, at: Date.now(), last: control.raw });
+    write(core.actions.setControl(key, { raw: next }, { device })).then((answer) => {
+      if (answer?.ok !== true) asked.delete(key);
     });
   }
 
-  /** One step of the slider `key` of the shown device. */
-  function stepSlider(key, dir) {
-    const device = store.shown();
-    const control = (store.device(device)?.controls ?? []).find((one) => one.key === key);
-    if (!control || typeof control.raw !== 'number') return;
-    const next = Math.max(control.lo, Math.min(control.hi, base(key, control.raw) + dir));
-    asked.set(key, { from: control.raw, raw: next });
-    write(core.actions.setControl(key, { raw: next }, { device })).then((answer) => {
-      if (answer?.ok === false) asked.delete(key);
-    });
-  }
+  /** The point the row of `el` was drawn for, as `setPoint` takes it. */
+  const refOf = (el) => (el.dataset.pointRef === undefined ? {} : { ref: el.dataset.pointRef });
 
   /** The body a control of the model sends (a toggle's or an option's `json`), or null. */
   function bodyOf(json) {
@@ -351,7 +379,8 @@ export function wire({ core, frame }) {
         write(core.actions.computer.addNext());
         break;
       case 'c-remove':
-        write(core.actions.computer.removePoint(Number(el.dataset.n)));
+        write(core.actions.computer.removePoint(Number(el.dataset.n),
+          ...(el.dataset.pointRef === undefined ? [] : [refOf(el)])));
         break;
       case 'c-preset':
         write(core.actions.computer.recallPreset(el.dataset.name, { device }));
@@ -373,12 +402,12 @@ export function wire({ core, frame }) {
         n: Number(field.dataset.n),
         param: field.dataset.param,
         shown,
-        cell: async (n, param, typed, was) => {
+        cell: async (n, param, typed, was, ...ref) => {
           if (!core.actions.canWrite()) {
             refuseTap();
             return;
           }
-          await write(core.actions.computer.cell(n, param, typed, was));
+          await write(core.actions.computer.cell(n, param, typed, was, ...ref));
         },
         restore: () => { field.value = shown; },
         after: () => {
@@ -396,10 +425,11 @@ export function wire({ core, frame }) {
     if (!open || !el || !frame.el.contains(el)) return;
     if (el.getAttribute('aria-disabled') === 'true') return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
+    const raise = el.dataset.step !== '-1';
     core.repeat(event, {
       root: frame.el,
       step: (button) => stepOf(button),
-      live: () => open && core.actions.canWrite(),
+      live: () => open && core.actions.canWrite() && (!raise || store.state() === 'open'),
       signal: aborter.signal,
       onStart: () => { holding += 1; },
       onEnd: () => {
@@ -428,7 +458,8 @@ export function wire({ core, frame }) {
       refuseTap();
       return;
     }
-    write(core.actions.computer.setPoint(Number(el.dataset.n), { type: el.value }, { done: true }));
+    write(core.actions.computer.setPoint(Number(el.dataset.n), { type: el.value },
+      { done: true, ...refOf(el) }));
   });
 
   // a flow is made when the field takes the focus, so leaving it puts back what was not sent
@@ -448,7 +479,21 @@ export function wire({ core, frame }) {
         holding = 0;
         stale = false;
         asked.clear();
+        volumeView.asked = null;
+        noted = store.device(store.shown())?.volume?.raw;
+        asker = createVolumeAsker({
+          view: volumeView,
+          signal: aborter.signal,
+          volume: () => store.device(store.shown())?.volume ?? null,
+          inert: () => !core.actions.canWrite() || Boolean(store.device(store.shown())?.inert),
+          refuse: refuseTap,
+          write: (step, device, from) => write(core.actions.setVolume(step, { device, from })),
+          now: () => Date.now(),
+          shown: () => store.shown(),
+        });
         offs = [
+          ...['model', 'device', 'part', 'volume', 'level'].map((name) => store.on(name, readings)),
+          store.on('state', streamChanged),
           store.on('model', refresh), store.on('device', refresh), store.on('part', refresh),
           store.on('volume', refresh), store.on('host', refresh), store.on('state', refresh),
           core.computer.on(refresh),

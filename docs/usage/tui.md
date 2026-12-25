@@ -125,7 +125,8 @@ that cannot be parsed do. Where it lands depends on what the open came to:
 - The daemon holds the device and has not found it yet (the open is answered with code 3 and the
   daemon's own device list has the device, not connected): the device screen shows the waiting panel
   (see "Device screen" below), and opens the device in full by itself the moment the daemon finds
-  it.
+  it. When a daemon that restarted on the tone-control screen is still looking for the device, that
+  screen comes back with the device, unless another was picked meanwhile.
 - Anything else (no daemon with `--transport daemon`, nothing in range for a direct session, a
   refused connect): the Devices screen, listing the configured devices, with a panel above them that
   gives the failure's own words and the step that follows. `r` tries the whole start again, `Enter`
@@ -141,7 +142,10 @@ stale`, then `stale`, where the row is too narrow; the pointer resting on the co
 it in full); the daemon stopping does the same, and the TUI then says `The svolder daemon stopped.`
 with `svolder daemon restart` under `a`, looks for the daemon again every 2 seconds and picks it up
 by itself when it answers. The screen wakes back up on the first status the device sends after it
-reconnects, and the spinner and the words with it.
+reconnects, and the spinner and the words with it. Until the device has reported a gain, an input, a
+band or the loudness again, a key that steps it writes nothing and the notice says so (`the device
+has not reported this since it reconnected`, or `device not connected`): the value shown may no
+longer be the one the device is at.
 
 The terminal is claimed and the Svolder wordmark intro begins (see "Palette and the wordmark" below)
 before the device is even opened, so the seconds a connect takes are spent on the mark rather than
@@ -166,10 +170,10 @@ The rule under the header is the tab strip: `Controls`, `EQ`, `Telemetry`, `Devi
 showing between `┤ ├` with its name bold in the accent. Each other tab carries the key that shows it
 as its first letter, bold (`c`, `e`, `t`, `d`, `v`); `Controls` is the device screen, which `Esc` leads
 back to as well. A device with no tone control draws `EQ` faint, and the tab does nothing there, as
-`e` does nothing. At the right end the strip names two keys, `? help` and `esc menu` on the device
-screen, where `Esc` opens the menu, or `esc back` on the others, where it goes back to the device
-screen. Every tab and both marks are clickable, and none is a `Tab` stop. The setup wizard keeps a
-plain rule.
+`e` does nothing, unless the computer's side is shown (`C`): both then open the computer's EQ. At
+the right end the strip names two keys, `? help` and `esc menu` on the device screen, where `Esc`
+opens the menu, or `esc back` on the others, where it goes back to the device screen. Every tab and
+both marks are clickable, and none is a `Tab` stop. The setup wizard keeps a plain rule.
 
 These keys work on every screen:
 
@@ -180,7 +184,7 @@ These keys work on every screen:
   `q quit` rather than `q quit…`
 - Ctrl-C quit at once, from anywhere — over the help overlay, the device editor, the preset list, a
   band's edit line or the quit question included — without asking; it is the one Ctrl or Alt chord
-  the TUI answers
+  the TUI answers. A signal (`kill`, or a closed terminal window) ends the TUI the same way
 - `r` refresh — read every value again
 - `b` identify — ask the unit to show itself (function 200), on the Devices list the one under the
   cursor, and in the device editor the device being edited. The toast says `identify sent to NAME`,
@@ -192,7 +196,7 @@ These keys work on every screen:
 - `i` flip phase, on a device whose profile has a phase toggle
 - `o` flip NOS, on a device whose profile has a NOS toggle
 - `c` open the Controls screen, from every other screen
-- `e` open the tone-control screen, on a device whose profile has one
+- `e` open the tone-control screen, on a device whose profile has one and on the computer's side
 - `t` open the telemetry screen
 - `d` open the device list — where a device is added, changed and removed as well as switched to, so
   it is worth reaching whatever is configured
@@ -349,7 +353,8 @@ a click or drag that raises it above 75 % of its range writes 75 % at once and t
 the target at a tenth of the range a second, so the top quarter takes about 2.5 s on a responsive
 device, longer on a slow one, and the target's cell is drawn dim on the bar while it does. Any key
 stops the glide where it is; `m` mutes at once, and a click or drag that lowers the volume is
-instant.
+instant. A volume changed anywhere else (the web page, Home Assistant, the knob) ends the glide, and
+so does a device that is muted or switched off: there a raise stops at 75 %.
 
 While the tone control's curve boosts in EQ mode, the volume bar marks where clipping becomes
 possible, the way Schiit's app marks its volume wedge red: the device does no headroom management of
@@ -517,8 +522,8 @@ neither draws its bare number.
   even split (see "The divider" above); they move nothing at 80 columns, where the bar is fixed
 - `p` open the preset list over the device screen: on a device that has a Tone pane the same list
   as the tone-control screen's (see "The preset list" below), on a Loki Max its own list of device
-  slots and built-in settings (see "The Loki Max's preset list" below); dimmed on a device with
-  neither
+  slots and built-in settings (see "The Loki Max's preset list" below), and on the computer's side
+  the tone-control screen's list on every device; dimmed on a device with neither
 - `Tab` cycle the focused pane between Controls and Tone control, on a device that has one;
   Shift-Tab (`⇧Tab`) cycles the other way. The Status pane has no rows for a key to move through and
   is never focused: its `a` works from any pane
@@ -1135,7 +1140,9 @@ The keys, from the header (Mode) down:
   (the DAC's side keeps `f` for the flat mode): see "Bypass" below. `L`, `X` and `T` open the
   Loudness, the Space and the Tube panels from anywhere (pressed again in the panel they go back to
   the strip), `S`
-  opens the virtual speakers' set list and `p` the preset list.
+  opens the virtual speakers' set list and `p` the preset list. They do so on a device with no tone
+  control too, whose tone-control screen is the computer's alone: flipping back to the device's side
+  there shows the device screen.
 - A click on a stop opens its panel; a click on a row focuses it, on a `‹` or `›` steps it, and the
   wheel over a value steps it.
 - `?` opens with a **This screen** group first: the keys that act where the keys are now.
@@ -1155,11 +1162,13 @@ nothing in another stage's panel. A click on a Type cell cycles it. In the prese
 the chain's state could not be looked at, the mode reads as the state file says with `not verified`
 after it. A drag on the curve moves a point as it does a band: left for the frequency and gain,
 right for the Q, sent as it moves (at most 20 times a second) and at the release. Hand values stay
-inside 20 Hz to 20 kHz, plus or minus 12 dB and Q 0.1 to 10. The Correction pane, in the wide tier,
-says that on the computer nothing is fitted: every filter plays as written. Under the preamp it says
-`level held until the music pauses` while a preset loaded during playback plays at the earlier
-curve's lower level, only for a chain svolder did not start (see ["Presets"](eq.md#presets) in the
-presets reference).
+inside 20 Hz to 20 kHz, plus or minus 12 dB and Q 0.1 to 10; a preset's point beyond them moves back
+toward them by as much as is asked, and never further out. A point beyond the chart is drawn on its
+edge, and a drag leaves it at its own value until the pointer is brought more than a cell into the
+chart. The Correction pane, in the wide tier, says that on the computer nothing is fitted: every
+filter plays as written. Under the preamp it says `level held until the music pauses` while a preset
+loaded during playback plays at the earlier curve's lower level, only for a chain svolder did not
+start (see ["Presets"](eq.md#presets) in the presets reference).
 
 **Loudness**, for [the computer's loudness](eq.md#loudness): four rows. `Loudness ‹ on ›`,
 `Strength ‹ 60 % › ██████░░░░`, `Reference ‹ 97 % ›` with `the volume you mixed at · r: the volume
@@ -2351,11 +2360,12 @@ started.
 
 When one answers, the TUI opens the device it had open by connecting to that socket and nothing else
 (no daemon is started and no direct session stands in for it) and says `reconnected to the daemon`
-in a toast. If nothing answers within the 30 seconds, or the daemon is gone again by the time the
-TUI connects, it says `device did not come back`, and `r` reopens the device through the usual
-launcher chain whenever a daemon is back. Where systemd restarts the service and the socket unit
-keeps listening, the socket answers at once, and the reopen waits in its own "opening" wait until
-the new service accepts.
+in a toast. While a box is open (Settings, a preset's name, a value being typed) that waits for the
+box to close, so nothing half typed is lost. If nothing answers within the 30 seconds, or the daemon
+is gone again by the time the TUI connects, it says `device did not come back`, and `r` reopens the
+device through the usual launcher chain whenever a daemon is back. Where systemd restarts the
+service and the socket unit keeps listening, the socket answers at once, and the reopen waits in its
+own "opening" wait until the new service accepts.
 
 The first letter of each entry is bold in the key-hint accent, and the entry under the cursor is
 drawn selected. `↑↓` move the cursor, stopping at the ends, and `Enter` takes the entry under it.
@@ -2561,7 +2571,8 @@ screen sweep for it. The new text goes to a uniquely named `config.toml.<pid>.<n
 file, is fsynced and is renamed over it, so an interrupted save leaves the old file whole rather
 than a truncated one, and a `config.toml` that is a symbolic link is replaced by the regular file
 the rename leaves there; a config made for the first time is created at mode 0600, and a file
-already there keeps its own mode.
+already there keeps its own mode, unless others can read it and a passphrase or the broker's
+password is written into it: it is then narrowed to 0600.
 
 Every writer of `config.toml` — the TUI, `svolder eq save` and the other verbs that change it —
 holds an exclusive lock on `config.toml.lock` beside it (mode 0600, left in place) from its read to
@@ -2687,7 +2698,8 @@ rows, top to bottom:
   file holds (with none it says so). A toast says what would keep a
   saved password from being used: no username, or `SVOLDER_MQTT_PASSWORD` set here. The row
   reflects this session's environment and config file; the daemon's own environment may differ.
-  `config.toml` is made readable by its owner alone; a file that already exists keeps its mode.
+  `config.toml` is made readable by its owner alone; one that others can read is narrowed to that
+  when a password is saved into it, and a toast says so.
 
 A change writes only its own key of `[web]`, `[mcp]` or `[mqtt]` into `config.toml`, as the `[tui]`
 writer does for its keys (comments and every other byte stay; a value the file would refuse, such as
@@ -3122,14 +3134,21 @@ the tone-control screen, which has no clock. With capture on:
   and then climbs a tenth of the range a second toward the click or drag's target, which is drawn
   dim on the bar, each step one raw step above the lower of the last volume the device reported and
   the last one sent to it, so the glide waits for the device: a slow or silent device slows it, and
-  a late answer resumes it from the answered value rather than catching up.
+  a late answer resumes it from the answered value rather than catching up. After a lowering the
+  device never confirmed, a click above it goes to that lower value first and climbs from there.
 
   A raise above 75 % is never held for later, it only moves the target. Lowering, and raising to 75
   % or below, is instant; a click or drag below where the glide has reached lowers at once and ends
   it, one above sets a new target and the glide goes on; any key stops it where it is, and `m` stops
   it and mutes; so does a mouse press anywhere but on the Volume bar, a wheel step anywhere (over a
-  level it then steps one notch), a change of screen, and a box opening over the screen. Balance and
-  Loudness have no glide
+  level it then steps one notch), a change of screen, and a box opening over the screen. A volume
+  changed elsewhere ends the glide, and a device that is muted or off, or is just being muted or
+  switched off from another front end, is not raised above 75 %. Balance and Loudness have no glide.
+
+  Right after a lost link comes back, the bar shows the volume from before it until the device
+  reports again. A click or drag to 75 % or below still goes out at once; one above it writes 75 %,
+  and glides on only when it is above the volume shown. `←→` on a gain or another select, a band and
+  the loudness do nothing until the device has reported them
 - on the device screen's Tone control pane, click a band row to select it, or its frequency, gain or
   Q to select that value's band as on the tone-control screen; a double-click there only selects,
   the edit line being drawn over the tone-control screen alone (`e` shows that screen), and the

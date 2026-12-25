@@ -494,6 +494,7 @@ pub(super) fn key(c: char) -> io::Result<crossterm::event::Event> {
 pub(super) fn absent_reading() -> svolder_ipc::ValueObject {
     svolder_ipc::ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: ABSENT.to_string(),
         key: None,
         label: "?".into(),

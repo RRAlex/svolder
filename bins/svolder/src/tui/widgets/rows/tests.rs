@@ -26,6 +26,7 @@ fn volume_at(raw: i64) -> Reading {
     Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),
@@ -347,6 +348,7 @@ fn bar_value_does_not_panic_on_a_centre_and_raw_at_opposite_extremes() {
     let reading = Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "1".into(),
             key: Some("k".into()),
             label: "K".into(),
@@ -433,6 +435,7 @@ fn a_level_beside_its_bar_reads_with_a_space_before_its_unit() {
     let reading = Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),
@@ -457,6 +460,7 @@ fn volume_carrying(raw: i64, value: Option<f64>) -> Reading {
     Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "10".into(),
             key: Some("volume".into()),
             label: "Volume".into(),

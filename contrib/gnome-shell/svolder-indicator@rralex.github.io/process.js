@@ -38,6 +38,32 @@ export function muteArgs(actions, muted) {
     return muted ? actions.mute_off : actions.mute_on;
 }
 
+// What the mute button has asked for while the stream still shows the state first clicked on:
+// each click flips it, so a quick second click undoes the first.
+export class MuteWish {
+    constructor() {
+        this._wish = null;
+    }
+
+    // The state to ask for, for a click while `shown` is on screen.
+    click(shown) {
+        this._wish ??= {shownAs: shown, wanted: shown};
+        this._wish.wanted = !this._wish.wanted;
+        return this._wish.wanted;
+    }
+
+    // The state a stream line shows. Any other than the one clicked on settles the wish, so a
+    // change made elsewhere afterwards is what the next click starts from.
+    seen(muted) {
+        if (this._wish && muted !== this._wish.shownAs)
+            this._wish = null;
+    }
+
+    forget() {
+        this._wish = null;
+    }
+}
+
 // The arguments that flip the Computer EQ row's switch: the ones svolder sends in the row's
 // `switch` (built in Rust: the bypass, or the EQ's own on), else, from an older svolder, `host eq
 // on|off` from the state shown.

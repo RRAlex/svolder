@@ -19,6 +19,7 @@ use svolder_profiles::tone::preset::same_name;
 use crate::backend::{Failure, Globals};
 use crate::cli::HopsCommand;
 use crate::commands::device::{config_failure, refuse_if_daemon_misses, reload_daemon_for_presets};
+use crate::output::printable;
 use crate::reach::guarded;
 use crate::recovery::Kind;
 
@@ -183,10 +184,10 @@ fn text_line(position: usize, row: &Row<'_>, linked: bool) -> String {
     };
     let mut line = format!("{position}. {} ({what})", row.id);
     if let Some(after) = row.after {
-        line.push_str(&format!(" after {after}"));
+        line.push_str(&format!(" after {}", printable(after)));
     }
     if let Some(note) = row.note {
-        line.push_str(&format!(": {note}"));
+        line.push_str(&format!(": {}", printable(note)));
     }
     line
 }

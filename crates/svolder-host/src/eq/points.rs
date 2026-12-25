@@ -33,6 +33,13 @@ pub const HAND: HandRanges = HandRanges {
     q: (0.1, 10.0),
 };
 
+/// A hand's `value` for a field that reads `present`, held to its range. A value a preset wrote
+/// outside the range stretches it as far as itself, so an edit brings it back by as much as was
+/// asked for, never to the range's nearer end, and never takes it further out.
+pub fn hold(value: f64, (low, high): (f64, f64), present: f64) -> f64 {
+    value.max(low.min(present)).min(high.max(present))
+}
+
 /// What an edit changed, which says how it is sent: a change of values goes to the slot's
 /// parameters at once, a change of type is the same message (every slot takes any type) but is
 /// worth telling apart to a screen that redraws the row.
@@ -138,8 +145,9 @@ impl Points {
         Ok(self.slots.remove(index))
     }
 
-    /// Set the fields that are given on the point at `index`, each held to [`HAND`]; a field
-    /// that is not given keeps its value as written, even one outside the ranges. A value that
+    /// Set the fields that are given on the point at `index`, each held to [`HAND`] and to where
+    /// it is now ([`hold`]); a field that is not given keeps its value as written, even one
+    /// outside the ranges. A value that
     /// is not a number is refused.
     pub fn set(
         &mut self,
@@ -156,7 +164,6 @@ impl Points {
         if [f, g, q].iter().flatten().any(|value| !value.is_finite()) {
             return Err("a point's values are numbers".to_string());
         }
-        let held = |value: f64, (low, high): (f64, f64)| value.clamp(low, high);
         let mut change = Change::Values;
         if let Some(kind) = kind {
             if kind != filter.kind {
@@ -165,13 +172,13 @@ impl Points {
             filter.kind = kind;
         }
         if let Some(f) = f {
-            filter.f = held(f, HAND.f);
+            filter.f = hold(f, HAND.f, filter.f);
         }
         if let Some(g) = g {
-            filter.g = held(g, HAND.g);
+            filter.g = hold(g, HAND.g, filter.g);
         }
         if let Some(q) = q {
-            filter.q = held(q, HAND.q);
+            filter.q = hold(q, HAND.q, filter.q);
         }
         Ok(change)
     }

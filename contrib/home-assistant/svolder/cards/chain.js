@@ -152,8 +152,13 @@ export class SvolderChainCard extends SvolderCard {
     for (const r of root.querySelectorAll('input[type=range]')) {
       const n = { pre: m.eq.pre, strength: m.loud.n, amount: m.tube.n }[r.dataset.range];
       let holding = false;
-      const hold = () => { if (!holding) { holding = true; this.hold(); } };
-      const drop = () => { if (holding) { holding = false; this.release(); } };
+      let ending = 0;
+      const hold = () => { clearTimeout(ending); if (!holding) { holding = true; this.hold(); } };
+      // the hold ends one tick after the gesture does, so the `change` that follows pointerup still writes first
+      const drop = () => {
+        clearTimeout(ending);
+        ending = setTimeout(() => { if (holding) { holding = false; this.release(); } }, 0);
+      };
       r.addEventListener('pointerdown', hold);
       r.addEventListener('pointerup', drop);
       r.addEventListener('lostpointercapture', drop);

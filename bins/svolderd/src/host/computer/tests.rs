@@ -417,6 +417,98 @@ async fn in_a_container_the_chain_is_applied_again_only_when_it_was_on() {
     assert!(fresh.params.sent().is_empty());
 }
 
+/// The log says a start that failed is tried again only when it is: with nothing here to run a
+/// chain, nothing is.
+#[tokio::test(start_paused = true)]
+async fn in_a_container_the_log_promises_another_try_only_when_one_comes() {
+    for (can_run, promised) in [(true, true), (false, false)] {
+        let dir = Dir::new();
+        save(&dir, true);
+        let chain = FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap());
+        chain.die();
+        let failure = Some(svolder_host::eq::EqFailure {
+            what: "PipeWire is not there".into(),
+            next: "Install it".into(),
+        });
+        match can_run {
+            true => chain.fails_to_start(failure),
+            false => chain.refuse(failure),
+        }
+        let sink = FakeSink::new(Some(sink_state(0.42)));
+        let computer = computer_over(&sink, &chain, &FakeParams::new(), Keep::File(dir.state()));
+        let service = HostService::idle();
+        crate::log::hold_lines();
+        service.run_with_in(parts(computer), true);
+        settle().await;
+        pass(Duration::from_millis(200)).await;
+        let said = crate::log::held_lines();
+        let said = said.iter().map(|(_, line)| line.as_str());
+        let said: Vec<&str> = said.filter(|line| line.contains("not applied")).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("PipeWire is not there"), "{said:?}");
+        assert_eq!(said[0].contains("trying again"), promised, "{said:?}");
+        assert_eq!(service.view().eq.unwrap().on, promised);
+    }
+}
+
+/// The container came up before its sound did: the start's apply fails, and the EQ the state says
+/// is on comes back by itself once a try takes, unless it is turned off meanwhile.
+#[tokio::test(start_paused = true)]
+async fn in_a_container_a_start_whose_apply_fails_is_tried_again_until_it_takes() {
+    for turned_off in [false, true] {
+        let dir = Dir::new();
+        save(&dir, true);
+        let (sink, chain, params) = (
+            FakeSink::new(Some(sink_state(0.42))),
+            FakeChain::with_state(HostEqState::load(&dir.state()).unwrap().unwrap()),
+            FakeParams::new(),
+        );
+        // The container's chain ended with the last one.
+        chain.die();
+        chain.fails_to_start(Some(svolder_host::eq::EqFailure {
+            what: "the sink did not appear".into(),
+            next: "Check that PipeWire is running".into(),
+        }));
+        let service = HostService::idle();
+        let computer = computer_over(&sink, &chain, &params, Keep::File(dir.state()));
+        service.run_with_in(parts(computer), true);
+        let rig = Rig {
+            service,
+            sink,
+            chain,
+            params,
+        };
+        settle().await;
+        pass(Duration::from_millis(200)).await;
+        let eq = rig.service.view().eq.unwrap();
+        assert!(eq.on && !eq.live, "{:?}", eq.note);
+        let note = eq.note.unwrap_or_default();
+        assert!(note.contains("trying again in 1 s"), "{note}");
+        if turned_off {
+            rig.eq(HostEqOp::Mode { on: false }).await.expect("off");
+        }
+        rig.chain.fails_to_start(None);
+        // Two seconds of the controller's own ticks.
+        for _ in 0..40 {
+            pass(Duration::from_millis(50)).await;
+        }
+        let eq = rig.service.view().eq.unwrap();
+        assert_eq!(
+            (eq.on, eq.live),
+            (!turned_off, !turned_off),
+            "{:?}",
+            eq.note
+        );
+        assert!(!eq.note.is_some_and(|note| note.contains("trying again")));
+        let applies = (rig.chain.calls().iter())
+            .filter(|call| matches!(call, svolder_host::fake::ChainCall::Apply(_)))
+            .count();
+        assert_eq!(applies, if turned_off { 1 } else { 2 });
+        let saved = HostEqState::load(&dir.state()).unwrap().unwrap();
+        assert_eq!(saved.on, !turned_off);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn outside_a_container_the_same_toggle_applies_nothing_and_the_view_says_off() {
     let on = Dir::new();
@@ -714,6 +806,42 @@ async fn the_newest_volume_is_written_though_its_requester_goes_away() {
     asking.abort();
     pass(Duration::from_millis(300)).await;
     assert_eq!(rig.sink.writes().last(), Some(&SinkWrite::Volume(0.70)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_mute_is_written_though_its_requester_goes_away() {
+    let rig = rig();
+    let service = Arc::new(rig.service);
+    settle().await;
+    rig.sink.hold_mutes(true);
+    let asking = {
+        let service = Arc::clone(&service);
+        tokio::spawn(async move { service.host_mute(true).await })
+    };
+    settle().await;
+    asking.abort();
+    settle().await;
+    rig.sink.hold_mutes(false);
+    settle().await;
+    assert_eq!(rig.sink.writes().last(), Some(&SinkWrite::Mute(true)));
+    assert!(rig.sink.state().unwrap().muted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_by_the_eq_switch_is_made_whole_though_its_session_ends() {
+    let rig = rig();
+    settle().await;
+    let switch = rig.service.eq_switch();
+    rig.chain.hold_applies(true);
+    let asking = tokio::spawn(async move { switch.set_on(true).await });
+    settle().await;
+    assert_eq!(rig.chain.calls().len(), 1, "the apply is under way");
+    asking.abort();
+    settle().await;
+    rig.chain.hold_applies(false);
+    settle().await;
+    assert!(rig.service.eq_now().unwrap().on);
+    assert!(svolder_host::eq::Chain::state(&rig.chain).is_some_and(|state| state.on));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1089,7 +1217,7 @@ async fn the_door_takes_the_computer_part_and_puts_it_back() {
         "the moved point is not the saved part"
     );
 
-    let recalled = rig.service.scene_recall(saved.clone()).await;
+    let recalled = rig.service.scene_recall(saved.clone(), None).await;
     assert_eq!(recalled.map(|r| r.notes).ok(), Some(Vec::new()));
     let view = rig.service.scene_eq().expect("the computer is there");
     assert!(saved.matches(&view), "recalled: {view:?}");
@@ -1116,7 +1244,7 @@ async fn the_door_says_why_there_is_no_computer() {
         tube_on: false,
         tube: None,
     };
-    let refusal = service.scene_recall(part).await.unwrap_err();
+    let refusal = service.scene_recall(part, None).await.unwrap_err();
     assert!(
         crate::host::is_unavailable(&refusal.words),
         "{}",
@@ -1142,8 +1270,105 @@ async fn the_door_says_a_refused_part_changed_nothing() {
         };
         17
     ];
-    let refusal = rig.service.scene_recall(part).await.unwrap_err();
+    let refusal = rig.service.scene_recall(part, None).await.unwrap_err();
     assert!(refusal.words.contains("16"), "{}", refusal.words);
     assert!(!refusal.changed, "refused before anything changed");
     assert!(!rig.service.scene_eq().expect("the computer").on);
+}
+
+/// Ask for `work` now, so that it takes its place in the controller's line, and carry it on in a
+/// task.
+async fn in_line<T: Send + 'static>(
+    work: impl std::future::Future<Output = T> + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let mut work = Box::pin(work);
+    assert!(futures::poll!(work.as_mut()).is_pending());
+    tokio::spawn(work)
+}
+
+fn tube(change: TubeChange) -> HostEqOp {
+    HostEqOp::Tube { change }
+}
+
+fn amount(db: f64) -> HostEqOp {
+    tube(TubeChange::Knobs {
+        values: [("amount".to_string(), db)].into(),
+    })
+}
+
+/// A rig whose tube stage is being turned on, which holds the controller's line until the chain's
+/// apply is let go.
+async fn line_held() -> Arc<Rig> {
+    let rig = Arc::new(rig());
+    rig.params.with_tube_ports();
+    rig.chain.hold_applies(true);
+    settle().await;
+    let asking = Arc::clone(&rig);
+    in_line(async move { asking.eq(tube(TubeChange::On)).await }).await;
+    settle().await;
+    rig
+}
+
+/// A judged change is looked at when its turn comes, under the lock it is made under: an off that
+/// stood before it in the line is seen, and what is not what was judged is not made.
+#[tokio::test(start_paused = true)]
+async fn a_judged_change_is_made_only_on_what_was_judged() {
+    let rig = line_held().await;
+    let asking = Arc::clone(&rig);
+    let off = in_line(async move { asking.eq(tube(TubeChange::Off)).await }).await;
+    let asking = Arc::clone(&rig);
+    let louder = in_line(async move {
+        let still: Still = Arc::new(|now| now.view.tube.on && now.quieted == 0);
+        asking.service.host_eq_if(amount(6.0), still).await
+    })
+    .await;
+    rig.chain.hold_applies(false);
+    settle().await;
+    off.await.expect("the off ended").expect("the off");
+    let found = louder.await.expect("the change ended").unwrap_err();
+    assert!(!found.view.tube.on, "the off is seen");
+    assert_eq!(found.quieted, 1);
+    let amount_db = |view: EqView| view.tube.settings.knobs().amount_db;
+    assert_eq!(amount_db(rig.service.eq_now().unwrap()), 0.0);
+    // the same change on what it was judged on
+    let still: Still = Arc::new(|now| !now.view.tube.on && now.quieted == 1);
+    let made = rig.service.host_eq_if(amount(6.0), still).await;
+    assert!(matches!(made, Ok(Ok(()))), "{made:?}");
+    assert_eq!(amount_db(rig.service.eq_now().unwrap()), 6.0);
+}
+
+/// What asks for less is counted, also when it finds nothing left to turn off; what asks for more
+/// is not.
+#[tokio::test(start_paused = true)]
+async fn what_asks_for_less_is_counted() {
+    let rig = rig();
+    rig.params.with_tube_ports();
+    settle().await;
+    let bypass = |on| HostEqOp::Bypass { on };
+    for (op, count) in [
+        (tube(TubeChange::Off), 1),
+        (tube(TubeChange::On), 1),
+        (amount(6.0), 1),
+        (amount(6.0), 1),
+        (amount(3.0), 2),
+        (bypass(true), 3),
+        (bypass(true), 4),
+        (bypass(false), 4),
+        (tube(TubeChange::Off), 5),
+    ] {
+        let what = format!("{op:?}");
+        assert_eq!(rig.eq(op).await, Ok(()), "{what}");
+        let now = rig.service.eq_in_turn().await.expect("a computer");
+        assert_eq!(now.quieted, count, "{what}");
+    }
+    // a scene that turns the stage off counts too
+    let calm = rig.service.scene_part().await.expect("the computer's part");
+    assert_eq!(rig.eq(tube(TubeChange::On)).await, Ok(()));
+    rig.service
+        .scene_recall(calm, None)
+        .await
+        .expect("recalled");
+    let now = rig.service.eq_in_turn().await.expect("a computer");
+    assert!(!now.view.tube.on);
+    assert_eq!(now.quieted, 6);
 }

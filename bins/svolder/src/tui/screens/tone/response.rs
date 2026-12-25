@@ -293,7 +293,7 @@ pub(super) fn draw_response(
 /// out: one the device has not reported in full, one whose gain is off the chart, and every band
 /// in Loudness mode, which draws no curve.
 pub(crate) fn points(app: &App, curve: Rect) -> Vec<(usize, (u16, u16))> {
-    let Some(eq) = app.profile.eq.as_ref() else {
+    let Some(eq) = app.tone_spec() else {
         return Vec::new();
     };
     if Graph::of(app, eq) == Graph::Loudness {
@@ -314,7 +314,7 @@ pub(crate) fn points(app: &App, curve: Rect) -> Vec<(usize, (u16, u16))> {
 /// The band whose centre is nearest column `x` of `curve` in log frequency, among the bands the
 /// curve is drawn from — the lower band where two are as near — or `None` where none is drawn.
 pub(crate) fn nearest_centre(app: &App, curve: Rect, x: u16) -> Option<usize> {
-    let eq = app.profile.eq.as_ref()?;
+    let eq = app.tone_spec()?;
     if Graph::of(app, eq) == Graph::Loudness {
         return None;
     }

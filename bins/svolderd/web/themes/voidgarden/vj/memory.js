@@ -43,6 +43,7 @@ export function createMemory({ store = null } = {}) {
       if (!items.size) cats.delete(cat);
     }
     if (lastRare !== null && nowMs - lastRare > TUNING.rareKeepMs) lastRare = null;
+    else if (lastRare !== null && lastRare > nowMs) lastRare = nowMs;
   };
   const seenAt = (cat, item) => cats.get(cat)?.get(item);
   const isFresh = (cat, item, nowMs) => {
@@ -80,6 +81,8 @@ export function createMemory({ store = null } = {}) {
     rareOk(cat, item, nowMs, roll) {
       if (!isRare(cat, item)) return true;
       started ??= nowMs;
+      // a time saved while the clock was ahead counts as now
+      prune(nowMs);
       const at = seenAt(cat, item);
       if (at !== undefined && nowMs - at <= TUNING.rareKeepMs) return false;
       if (nowMs - (lastRare ?? started) < TUNING.rareAfterMs) return false;

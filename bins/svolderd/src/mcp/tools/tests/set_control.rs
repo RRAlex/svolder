@@ -45,6 +45,27 @@ async fn a_level_that_cannot_be_read_or_is_silent_counts_as_the_largest_rise() {
     }
 }
 
+/// A reading kept from before the link that is up is no level to measure from: a volume just below
+/// it may be a large rise, so it asks like one the device has not reported.
+#[tokio::test]
+async fn a_level_just_below_a_reading_kept_from_before_the_link_asks() {
+    let fleet = scripted("gungnir2-v2", &[("volume", 100)]);
+    let profile = fleet.profile.clone();
+    let volume = profile.control_by_key("volume").expect("a volume").id;
+    fleet.feed.send_modify(|feed| {
+        feed.connected = true;
+        feed.kept.insert(volume);
+    });
+    let below = set("volume", json!(db(&profile, 98)), false);
+    let answer = run(&fleet, None, below.clone(), true).await;
+    assert!(asks(&answer), "{answer:?}");
+    assert!(fleet.glides.lock().unwrap().is_empty());
+    // Reported on this link, it is a lowering again.
+    fleet.feed.send_modify(|feed| feed.kept.clear());
+    let answer = run(&fleet, None, below, true).await;
+    assert!(went(&answer), "{answer:?}");
+}
+
 #[tokio::test]
 async fn setting_the_same_level_or_lower_never_asks() {
     let fleet = scripted("gungnir2-v2", &[("volume", 100)]);
@@ -210,6 +231,56 @@ async fn a_declined_answer_is_final_and_an_accepted_one_must_match_the_question(
     assert!(fleet.sets.lock().unwrap().is_empty());
     let accepted = run(&fleet, None, retry(yes, &state), true).await;
     assert!(went(&accepted), "{accepted:?}");
+}
+
+/// The low level the question was asked about leaves the last minute while the form is open, so
+/// the same call would no longer ask: the no still ends it.
+#[tokio::test(start_paused = true)]
+async fn a_no_is_final_once_the_question_no_longer_arises() {
+    let fleet = scripted("gungnir2-v2", &[("volume", 20)]);
+    let profile = fleet.profile.clone();
+    let tools = server(&fleet, None);
+    let asker = Caller { can_ask: true };
+    let own = set("volume", json!(db(&profile, 20)), false);
+    assert!(went(&tools.call(own, asker).await.unwrap()));
+    // The user turns the knob up; the model then asks for a little more.
+    fleet.readings.lock().unwrap().insert("volume".into(), 97);
+    let louder = json!(db(&profile, step_above(&profile, 97, 3.0, false)));
+    let state = state_of(
+        tools
+            .call(set("volume", louder.clone(), false), asker)
+            .await
+            .unwrap(),
+    );
+    fleet.sets.lock().unwrap().clear();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    for no in noes() {
+        let retry = answered(set("volume", louder.clone(), false), &state, no.clone());
+        let answer = tools.call(retry, asker).await.unwrap();
+        assert!(
+            is_error(&answer) && error_words(&answer).contains("declined"),
+            "{no}: {answer:?}"
+        );
+        assert!(fleet.sets.lock().unwrap().is_empty(), "{no}");
+    }
+}
+
+/// The reading moves while the form is open, so the question is another one by the retry: the no
+/// is not asked about again.
+#[tokio::test]
+async fn a_no_is_final_when_the_question_has_changed() {
+    let fleet = scripted("gungnir2-v2", &[("volume", 20)]);
+    let state = state_of(run(&fleet, None, set("volume", json!(-5), false), true).await);
+    fleet.readings.lock().unwrap().insert("volume".into(), 21);
+    for no in noes() {
+        let retry = answered(set("volume", json!(-5), false), &state, no.clone());
+        let answer = run(&fleet, None, retry, true).await;
+        assert!(
+            is_error(&answer) && error_words(&answer).contains("declined"),
+            "{no}: {answer:?}"
+        );
+    }
+    assert!(fleet.sets.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -449,6 +520,147 @@ async fn a_devices_own_reading_lowers_the_floor() {
     watching.await.unwrap();
 }
 
+/// A daemon with no device yet, whose events the floors follow as the server's do.
+struct FloorRig {
+    dir: std::path::PathBuf,
+    daemon: Arc<crate::handler::Daemon>,
+    floors: Arc<Floors>,
+    stop: CancellationToken,
+    watching: tokio::task::JoinHandle<()>,
+}
+
+impl FloorRig {
+    fn new(folder: &str) -> FloorRig {
+        use crate::writer::{Mode, Origin};
+
+        let dir = std::env::temp_dir().join(format!("svolderd-{folder}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        std::fs::write(&config, "schema = 1\n").unwrap();
+        let registry = Arc::new(Registry::builtin().unwrap());
+        let transport = svolder_ble::FakeTransport::from_profile(
+            registry.get("gungnir2-v2").unwrap(),
+            "0102030405060708".parse().unwrap(),
+            3,
+            svolder_proto::Passphrase::from_text("1234").unwrap(),
+        );
+        let daemon = crate::handler::Daemon::new(
+            Arc::new(transport),
+            Arc::clone(&registry),
+            config.clone(),
+            dir.join("profiles"),
+            dir.join("s.sock"),
+            svolder_ipc::Config::load_from(&config).unwrap(),
+        )
+        .shared();
+        let floors = Arc::new(Floors::default());
+        let stop = CancellationToken::new();
+        let fleet =
+            crate::fleet::DaemonFleet::new(Arc::downgrade(&daemon), Origin::Mcp, Mode::Ordered);
+        let watching = tokio::spawn(Arc::clone(&floors).watch(Arc::new(fleet), stop.clone()));
+        FloorRig {
+            dir,
+            daemon,
+            floors,
+            stop,
+            watching,
+        }
+    }
+
+    /// Reload with the one device configured as `name`.
+    async fn configure(&self, name: &str) {
+        std::fs::write(
+            self.dir.join("config.toml"),
+            format!(
+                "schema = 1\n[[device]]\nname = \"{name}\"\nudid = \"0102030405060708\"\n\
+                 passphrase = \"1234\"\n"
+            ),
+        )
+        .unwrap();
+        self.daemon.reload_all().await.unwrap();
+    }
+
+    /// What `request`, sent through another front end, answers with once the device is there.
+    async fn asked(&self, request: Request) -> Option<f64> {
+        let mut last = Response::Ack;
+        for _ in 0..500 {
+            last = self
+                .daemon
+                .handle_from(crate::writer::Origin::Socket, request.clone())
+                .await;
+            if let Response::Value(value) = last {
+                return value.value;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{last:?}")
+    }
+
+    /// The volume's floor on `device`, waited for.
+    async fn floor(&self, device: &str) -> Option<f64> {
+        for _ in 0..200 {
+            if self.floors.floor(device, "volume").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.floors.floor(device, "volume")
+    }
+
+    async fn end(self) {
+        self.stop.cancel();
+        self.watching.await.unwrap();
+        self.daemon.shutdown().await;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A device added while the server runs lowers the floor with its own readings as one that was
+/// there from the start does.
+#[tokio::test]
+async fn a_device_added_later_lowers_the_floor() {
+    let rig = FloorRig::new("floor");
+    rig.configure("amp").await;
+    // By hand, through another front end.
+    let low = rig
+        .asked(Request::Set {
+            device: Some("amp".into()),
+            key: "volume".into(),
+            value: "10".into(),
+            step: 1,
+            no_wait: false,
+        })
+        .await;
+    for _ in 0..200 {
+        if rig.floors.floor("amp", "volume") == low {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(rig.floors.floor("amp", "volume"), low);
+    rig.end().await;
+}
+
+/// The level a device has as it connects is a level the daemon saw: it holds the floor with no
+/// reading sent since, under the name the device has now.
+#[tokio::test]
+async fn the_level_at_a_connect_holds_the_floor() {
+    let rig = FloorRig::new("floor-connect");
+    for name in ["amp", "den"] {
+        rig.configure(name).await;
+        let level = rig
+            .asked(Request::Get {
+                device: Some(name.into()),
+                key: "volume".into(),
+            })
+            .await;
+        assert!(level.is_some(), "{name} reads no level");
+        assert_eq!(rig.floor(name).await, level, "{name}");
+    }
+    rig.end().await;
+}
+
 fn power(on: bool) -> CallToolRequestParams {
     set("power", json!(on), false)
 }
@@ -560,6 +772,31 @@ async fn an_unreported_volume_is_not_silence() {
         asks(&asked) && text.contains("has not reported yet") && !text.contains("silence"),
         "{text}"
     );
+}
+
+/// A volume kept from before the link that is up is one the device has not reported yet: an unmute
+/// and a power-on say so rather than name it, and a cap below it is no ground to refuse them.
+#[tokio::test]
+async fn an_unmute_does_not_name_a_volume_kept_from_before_the_link() {
+    for (profile, request) in [
+        ("gungnir2-v2", call("mute", json!({"on": false}))),
+        ("freya2", power(true)),
+    ] {
+        for cap in [None, Some(-60.0)] {
+            let fleet = scripted(profile, &[("volume", 100)]);
+            let volume = fleet.profile.control_by_key("volume").expect("a volume").id;
+            fleet.feed.send_modify(|feed| {
+                feed.connected = true;
+                feed.kept.insert(volume);
+            });
+            let asked = run(&fleet, cap, request.clone(), true).await;
+            let text = format!("{asked:?}");
+            assert!(
+                asks(&asked) && text.contains("a volume the device has not reported yet"),
+                "{profile} {cap:?}: {text}"
+            );
+        }
+    }
 }
 
 /// An unreported volume is never a reason to refuse: with a cap set, a target at or below it, an

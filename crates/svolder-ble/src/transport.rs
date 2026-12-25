@@ -135,6 +135,13 @@ pub trait Link: Send + Sync {
     async fn write(&self, frame: &[u8]) -> Result<(), BleError>;
     /// The notification stream. Call once; a second call may yield an empty stream.
     fn notifications(&self) -> Notifications;
+    /// What the very device this link is open on advertised, as the transport last read it before
+    /// it opened the link. It can differ from the advertisement a caller set out from, since
+    /// [`Transport::connect`] looks a unit id up again and anything on the air can send one.
+    /// `None` from a transport that read nothing of the device.
+    fn advertisement(&self) -> Option<&Advertisement> {
+        None
+    }
     /// Close the link.
     async fn disconnect(&self) -> Result<(), BleError>;
 }

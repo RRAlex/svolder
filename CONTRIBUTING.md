@@ -84,7 +84,7 @@ variable needs `make docs-env`, which regenerates that file's table from the bui
 | `make web-checks-quick` | after a change to the web page, its styles or templates that leaves the smoke alone | node, chromium, firefox and geckodriver, about 38 minutes (much longer with `WEB_CHECKS_JOBS=1`; `WEB_CHECKS_JOBS` sets how many checks run at once) |
 | `make web-checks` | before merging any change to the web page, and whenever a smoke file changed | node, both browsers, over an hour cold (six checks at a time, `WEB_CHECKS_JOBS` sets it); a check whose inputs did not change is reused (`cached`) |
 | `make web-checks-cold` | before a version is tagged for a release build | the same with nothing reused |
-| `make gate` | the slow checks (tests, preamp lab, TUI harness, computer EQ end to end, web checks) in one run, reusing what cannot have changed | what each check needs; ends with a table of seconds |
+| `make gate` | the slow checks in one run, reusing what cannot have changed: `test`, `preamp-lab`, `tube-release`, `tui-harness`, `host-e2e` (computer EQ end to end), `gnome-extension`, `web-checks` | what each check needs (`gnome-extension` fails without `gjs`, and loads the indicator only with `gnome-shell-test-tool`); ends with a table of seconds |
 | `make tube-release-check` | after a change to the tube stage (`make gate` runs it) | a build, over 3 minutes |
 | `make e2e` | after a change to the transport, the session, the scanner, the daemon's reconnect or the simulator | two Bluetooth controllers; not part of `make check` |
 | `make docs-check-merge` | before a merge to main | `python3` |

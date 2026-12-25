@@ -137,6 +137,7 @@ function edit(cell) {
   input.setAttribute('aria-label', cell.getAttribute('aria-label'));
   const shown = cell.textContent;
   input.value = shown.replace(/\s*(Hz|dB)$/, '');
+  if (cell.dataset.pointRef !== undefined) input.dataset.pointRef = cell.dataset.pointRef;
   cell.replaceChildren(input);
   input.focus();
   input.select();
@@ -222,7 +223,7 @@ function clicked(event) {
       act().addNext();
       break;
     case 'remove':
-      act().removePoint(n);
+      act().removePoint(n, { ref: control.dataset.pointRef });
       break;
     case 'cell':
       table.pick(n, { scroll: false });
@@ -244,7 +245,7 @@ function chosen(event) {
   const { value } = select;
   select.blur();
   table.pick(n, { scroll: false });
-  act().setPoint(n, { type: value }, { done: true });
+  act().setPoint(n, { type: value }, { done: true, ref: select.dataset.pointRef });
 }
 
 /** Listen for the presses on the computer's controls and the mouse and the finger on its curve;

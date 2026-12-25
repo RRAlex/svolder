@@ -368,7 +368,7 @@ fn host_parts(cx: &Context) -> Option<(Playing, Option<RouteModel>)> {
 
 /// The computer's controls for the page's shown device.
 async fn host_computer(cx: &Context) -> Option<ComputerModel> {
-    model::host_computer(&cx.web, cx.shown.as_ref()).await
+    model::host_computer(&cx.web, cx.access, cx.shown.as_ref()).await
 }
 
 /// When the computer EQ's state file last changed; `None` while there is none.

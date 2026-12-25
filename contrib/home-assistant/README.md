@@ -209,8 +209,8 @@ computer, or to a last page, "Devices", when there are several.
 by hand (the card picker lists them; each has a stub config):
 
 - `custom:svolder-faceplate-card`: one DAC or amplifier. The name, firmware and rate, the link; the
-  volume dial in dB with its step out of 127 beside the Mute and Phase invert keys and the sample
-  rate, S/PDIF and USB readouts; the input and preset chips; a one-line link strip with the signal
+  volume dial in dB beside the Mute and Phase invert keys and the sample rate, S/PDIF and USB
+  readouts; the input and preset chips; a one-line link strip with the signal
   and its age.
 - `custom:svolder-eq-card`: the EQ curve as a short plot, a one-line header (name, preset, Flat,
   Preset...), the band boxes on one line (frequency over gain) and the selected band's Q in the
@@ -242,7 +242,14 @@ How the cards write: only through Home Assistant's own services on the entities 
 and only for something you did. Turning the volume dial, or dragging an EQ point, previews the value
 and sends it ONCE when you let go (an EQ point sends its frequency and its gain, each only if you
 moved it); a tap on the dial, or a hold with no move, sends nothing, because the dial turns by how
-far you drag, not to where you press. From the keyboard the dial takes the arrow, Page and Home
+far you drag, not to where you press. A mouse turns the dial from anywhere on its ring; a finger or a
+pen only from the dot, so a swipe over the rest of the dial scrolls the page, as one on the EQ plot
+away from its points does. A drag through the middle of the dial adds nothing to the turn; where a busy
+page sees only the two ends of a quick one, it may turn the volume down, never up. A touch the system
+takes away (a notification, an app switch) sends nothing. A further turn or Page key press made before
+Home Assistant shows the new level never starts above it; arrow presses add up, to about 3 dB
+over the level shown, and a level lowered elsewhere while you hold the dial is where your turn lands.
+From the keyboard the dial takes the arrow, Page and Home
 keys, and a band box in the EQ card takes the arrows (left and right the frequency, up and down the
 gain); the write goes when the key is released. The daemon judges and climbs the volume as it does
 for any write. With `commands` off every control is a sensor: the cards then show the same values,

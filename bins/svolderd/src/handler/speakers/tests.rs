@@ -425,6 +425,42 @@ async fn a_download_reports_its_progress_and_a_changed_source_keeps_nothing() {
 }
 
 #[tokio::test]
+async fn a_download_over_before_the_job_looks_still_tells_all_its_progress() {
+    let dir = Dir::new("over");
+    let bytes = svolder_speakers::find("mit-normal").unwrap().bytes as usize;
+    let server = Server::start(move |_| Reply::Flood(bytes));
+    let daemon = daemon_with(&dir, Some(server.url.clone()));
+    let mut events = follow(&daemon).await;
+    let job = job_of(
+        daemon
+            .handle(ask(SpeakersOp::Fetch {
+                id: "mit-normal".into(),
+            }))
+            .await,
+    );
+    let mut first = None;
+    while first.is_none() {
+        first = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("an event in time");
+    }
+    // This runtime has one thread: held here, the job looks again only once the download is over.
+    std::thread::sleep(Duration::from_millis(700));
+    let received = events_of(&mut events, job)
+        .await
+        .iter()
+        .filter_map(|state| match state {
+            JobState::Progress { payload } => {
+                serde_json::from_value::<SpeakersProgress>(payload.clone()).ok()
+            }
+            _ => None,
+        })
+        .map(|progress| progress.received)
+        .max();
+    assert_eq!(received, Some(bytes as u64));
+}
+
+#[tokio::test]
 async fn a_cancelled_fetch_ends_at_once_keeps_nothing_and_the_next_start_is_not_refused() {
     let dir = Dir::new("cancel");
     // The source takes the request and never answers.
@@ -966,4 +1002,62 @@ async fn the_set_a_running_chain_holds_is_pinned_from_the_state_with_no_controll
     store.forget(&ids[2]).unwrap();
     pin_from_state(&store, None);
     store.forget(&ids[1]).unwrap();
+}
+
+/// A stored set whose sidecar holds numbers that are not finite does not take the list from its
+/// readers: the answer decodes with every set in it, that one included, and it can be forgotten.
+#[tokio::test]
+async fn a_set_stored_with_odd_numbers_lists_and_is_forgotten() {
+    let dir = Dir::new("odd");
+    let daemon = daemon_with(&dir, None);
+    let mut events = follow(&daemon).await;
+    let file = dir.0.join("odd.wav");
+    std::fs::write(&file, set_wav(10)).unwrap();
+    let id = import_file(&daemon, &mut events, &file).await;
+    let sidecar = dir.store().join(format!("{id}.toml"));
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    let odd: String = text
+        .lines()
+        .map(|line| match line.starts_with("loudness_db") {
+            true => "loudness_db = -inf\n".to_string(),
+            false => format!("{line}\n"),
+        })
+        .collect();
+    std::fs::write(
+        &sidecar,
+        format!(
+            "{odd}\n[angles.left]\naz_deg = 30.0\nel_deg = 0.0\ndistance_m = nan\n\
+             [angles.right]\naz_deg = 330.0\nel_deg = 0.0\ndistance_m = inf\n"
+        ),
+    )
+    .unwrap();
+    let answer = daemon.handle(ask(SpeakersOp::Catalogue)).await;
+    let line = serde_json::to_string(&answer).unwrap();
+    let Response::SpeakersCatalogue(read) = serde_json::from_str(&line).expect("it decodes") else {
+        panic!("{line}");
+    };
+    let set = find(&read, &id);
+    assert!(set.fetched, "{set:?}");
+    assert_eq!(set.loudness_db, svolder_speakers::SILENT_DB);
+    assert_eq!(set.angles, None);
+    assert!(matches!(
+        daemon.handle(ask(SpeakersOp::Forget { id })).await,
+        Response::Ack
+    ));
+}
+
+/// The sets are listed one request at a time, however many ask; one that goes away while it waits
+/// leaves the others their turn.
+#[tokio::test]
+async fn the_sets_are_listed_one_request_at_a_time() {
+    let dir = Dir::new("listing");
+    let daemon = daemon_with(&dir, None);
+    let listing = Arc::clone(&daemon.speakers.core().ok().unwrap().listing);
+    let running = listing.acquire_owned().await.unwrap();
+    for _ in 0..3 {
+        let waits = tokio::time::timeout(Duration::from_millis(50), catalogue(&daemon)).await;
+        assert!(waits.is_err(), "a second listing ran beside the first");
+    }
+    drop(running);
+    assert!(!catalogue(&daemon).await.sets.is_empty());
 }

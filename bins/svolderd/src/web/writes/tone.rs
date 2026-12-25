@@ -69,16 +69,6 @@ pub(super) fn eq_of(device: &Loaded) -> Result<(Arc<Profile>, EqSpec), Response>
     Ok((profile, eq))
 }
 
-/// Function `id`'s raw reading on `device`.
-pub(super) fn raw_of(device: &Loaded, id: FunctionId) -> Option<i64> {
-    device
-        .feed
-        .readings
-        .iter()
-        .find(|m| m.id == id)
-        .and_then(|m| m.value.as_i64())
-}
-
 /// What `eq/mode` takes.
 #[derive(Deserialize)]
 struct ModeWrite {
@@ -172,7 +162,7 @@ async fn band(
     };
     let value = match (asked.step, &asked.value, asked.raw) {
         (Some(step), None, None) => {
-            let Some(now) = raw_of(&device, id) else {
+            let Some(now) = device.feed.current(id) else {
                 return error(
                     StatusCode::CONFLICT,
                     "the tone control has not been read yet",
@@ -202,7 +192,7 @@ async fn band(
             );
         }
     };
-    let flat = raw_of(&device, eq.mode_id()) == Some(EqMode::Flat as i64);
+    let flat = device.feed.current(eq.mode_id()) == Some(EqMode::Flat as i64);
     let command = Command::EqSet {
         band,
         param: param.word().to_string(),
@@ -375,7 +365,7 @@ async fn loudness(
         Err(refused) => return refused,
     };
     let id = eq.loudness_id();
-    let target = match loudness_target(raw_of(&device, id), &asked) {
+    let target = match loudness_target(device.feed.current(id), &asked) {
         Ok(target) => target,
         Err(refused) => return refused,
     };

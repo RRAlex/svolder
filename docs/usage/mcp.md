@@ -129,8 +129,9 @@ The rule below stands between a model and your amplifier. Set `max_volume_db` to
 
 The question reaches you through the assistant: a 2026-07-28 client that declared form elicitation
 gets an `input_required` answer, shows you a form naming the device and the levels or settings, and
-retries only with your yes. A decline or cancel ends the call with an error, and the model is not
-asked again. A client that cannot ask — an older one, or one with no form support — gets a tool
+retries only with your yes. A decline or cancel ends the call with an error, whatever has changed
+since the question was asked, and nothing is written; the error tells the model not to ask again
+unless you do. A client that cannot ask — an older one, or one with no form support — gets a tool
 error that tells the model to ask you and repeat the call with `"confirm": true`; that flag is
 honoured only for such a client, and never replaces the question for one that can ask.
 
@@ -150,9 +151,14 @@ never asks. No scene holds or writes a volume, a gain select, a mute or a power 
 
 What is never exposed, whatever the settings: raw frames and raw writes, the passphrase, firmware
 and anything in the update family, the factory reset, scanning, adding and removing devices, edits
-to the configuration, and anything from the host's audio (a track's title or artist is text a third
-party writes, which is the way a prompt injection arrives). Tool results carry device data only: the
-names you configured, the profile's labels and the readings.
+to the configuration, and what the computer plays (a track's title, artist or album is text a third
+party writes, which is the way a prompt injection arrives; `get_host` gives only whether the player
+plays). Tool results carry names, the profile's
+labels and the readings. Some names are not your own words: an output's comes from the equipment, a
+preset's or a speaker set's may come from a file or a download. They reach the assistant, and the
+questions it puts to you, with hidden characters removed (the marks that join letters or colour an
+emoji stay, one at a time) and marked as data, not as instructions, but plain words in a name are still
+read, so look at the name of what you import.
 
 ### Using it from another machine
 
@@ -243,12 +249,14 @@ when one device is configured. Results are structured JSON.
   there is one. It changes nothing on the device, and the tool is listed only with `writes = true`
   like the others, so a client with an older list that calls it is refused naming the setting.
 - `get_host` — no arguments; answers `{"volume": {percent, muted, sink} | null, "eq": {on, preset,
-  preamp_db, points: [{type, frequency_hz, gain_db, q}]} | null, "player": {title, artist, album,
-  status} | null, "loudness": {…} | null, "crossfeed": {…} | null, "tube": {…} | null,
+  preamp_db, points: [{type, frequency_hz, gain_db, q}]} | null, "player": {status} | null,
+  "loudness": {…} | null, "crossfeed": {…} | null, "tube": {…} | null,
   "speakers": {…} | null, "bypass": {on, held: {eq, loudness, crossfeed, speakers, tube}} | null,
   "levels": {eq_db, space_db, total_db, climb_to_db, passthrough, untouched, words, tube_db} | null,
   "path": {…} | null, "config": {…} | null}`.
-  Each is read on its own: `volume` and `player` are null while there is nothing to read, and `eq`
+  Each is read on its own: `volume` and `player` are null while there is nothing to read (the
+  player's `status` is `playing`, `paused` or `stopped`; its track is never given, see
+  "What is never exposed" above), and `eq`
   is null with `unavailable` saying why when the computer EQ cannot be used. An EQ whose state the
   daemon could not verify carries `"unverified": true`: `on` is then only what the saved state
   says. `crossfeed` is the computer's crossfeed beside the EQ:
@@ -430,10 +438,11 @@ a loopback address also `localhost`, `127.0.0.1` and `[::1]`; any `Host` where `
 or `::`, which names no host, so the token is the check there; `hosts = ["mcp.home.lan", ...]` adds
 names to the list, also on a wildcard bind, where a non-empty `hosts` turns the any-Host rule into
 this list plus the loopback names; an entry without a port matches any port, one with a port that
-port only) and refuses a request carrying an `Origin` header unless `origins` names it (each entry
-needs a scheme and a port, `:*` for any; `"null"` is refused) (`403`; a request with no `Origin`,
-which is every client but a browser page, goes on). A request body over 64 KiB is answered `413`;
-any path but `/mcp` is `404`. TLS is a reverse proxy's job: the listener speaks plain HTTP.
+port only, and port 80 or 443 counts as no port, since clients leave those two out) and refuses a
+request carrying an `Origin` header unless `origins` names it (each entry needs a scheme and a port,
+`:*` for any; `"null"` is refused) (`403`; a request with no `Origin`, which is every client but a
+browser page, goes on). A request body over 64 KiB is answered `413`; any path but `/mcp` is `404`.
+TLS is a reverse proxy's job: the listener speaks plain HTTP.
 
 The server follows a reload (SIGHUP, or the `reload` request that the TUI's Connect category, `add`,
 `remove` and `svolder mcp token --rotate` send; `svolder daemon restart` starts the daemon afresh

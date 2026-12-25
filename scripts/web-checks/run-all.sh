@@ -233,55 +233,6 @@ cached=()
 declare -A fps=()
 CFP= CCFP= CFP_SCRIPT= CFP_ENGINE=
 
-if ! "$cargo" build -q --manifest-path "$root/Cargo.toml" -p svolderd -p svolder; then
-    echo "web-checks: the svolderd/svolder build failed; no check ran against a stale binary" >&2
-    exit 1
-fi
-
-fp_base=$("${fpy[@]}" base) || fp_base=
-[ -z "$fp_base" ] && cache_read=0
-if [ "$cache_read" -eq 1 ]; then
-    echo "web-checks: result cache on (a check unchanged since its last pass is reported cached;" \
-        "--cold or WEB_CHECKS_NO_CACHE=1 runs every check)" >&2
-fi
-
-# leftovers of earlier runs (profiles, daemon homes, web copies) go, then the old outputs; this
-# runs before any check starts, never while one runs
-mkdir -p "$out"
-find "$root/target/web-checks" -mindepth 1 -maxdepth 1 ! -name out ! -name cache ! -name deps -exec rm -rf {} +
-printf 'check\tengine\tlane\tverdict\twall_s\tcpu_s\trss_mb\n' >"$timing"
-find "$out" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-# A full gate rewrites the load records (touched.py) from nothing, so a file a check stopped loading
-# drops out of the map it writes at the end.
-full_gate=0
-[ "$quick" -eq 0 ] && [ -z "${WEB_CHECKS_ONLY:-}" ] && full_gate=1
-[ "$full_gate" -eq 1 ] && rm -rf "$root/target/web-checks/deps"
-
-# A TERM or INT (or an early exit) stops every check that is running. Each check runs in a process
-# group of its own (setsid) whose id is kept in $out/LABEL.pgid, so the kill reaches the check's
-# children too, even when its wrapper was itself killed; the Python checks close their browsers and
-# daemons on a TERM.
-stop_children() {
-    local f pg pid
-    trap - EXIT TERM INT
-    for pid in $(jobs -rp); do kill -TERM "$pid" 2>/dev/null; done
-    for f in "$out"/*.pgid; do
-        [ -e "$f" ] || continue
-        read -r pg <"$f" && [ -n "$pg" ] || continue
-        kill -0 -- "-$pg" 2>/dev/null && kill -TERM -- "-$pg" 2>/dev/null
-    done
-    wait 2>/dev/null
-    for f in "$out"/*.pgid; do
-        [ -e "$f" ] || continue
-        read -r pg <"$f" && [ -n "$pg" ] || continue
-        kill -0 -- "-$pg" 2>/dev/null && kill -KILL -- "-$pg" 2>/dev/null
-    done
-    return 0
-}
-trap stop_children EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
 # The per-check measurements: one tab-separated row per run of a check (label, engine, lane, verdict,
 # wall seconds, CPU seconds = user+sys of its waited-for descendants, peak RSS in MB of its largest
 # process) into $timing, from GNU time; the top 15 by wall are printed at the end.
@@ -471,7 +422,7 @@ by_weight() {
 node_entries=()
 for name in effects facts model sources notes director keep tone-curve plot tone-drag playing viz vu \
     voidgarden-budget voidgarden-scene voidgarden-pointer \
-    core-store core-api core-stream core-actions core-device-config core-device-settings core-device-readings core-device-facts core-device-wire core-device-walk core-computer core-words core-table core-point-drag core-prefs core-registry core-climb core-loop core-title core-old-readings core-repeat core-freeze core-names core-html core-inline-ask core-list core-driver core-clock core-volume-ask core-mounted core-menu-rows core-menu core-popups core-stay core-devices core-eq-library core-loudness core-crossfeed core-tube core-speakers core-scenes core-help core-setup dom-skip core-keys theme-keys ember-parts ember-keys \
+    core-boot core-store core-api core-stream core-actions core-device-config core-device-settings core-device-readings core-device-facts core-device-wire core-device-walk core-computer core-words core-table core-point-drag core-prefs core-registry core-climb core-loop core-title core-old-readings core-repeat core-freeze core-names core-html core-inline-ask core-list core-driver core-clock core-volume-ask core-volume-press theme-row-refs core-mounted core-menu-rows core-menu core-popups core-stay core-devices core-eq-library core-loudness core-crossfeed core-tube core-speakers core-scenes core-help core-setup dom-skip core-keys theme-keys ember-parts ember-keys \
     voidgarden-mount \
     core-popups-controls core-path-words \
     level-write toast frame-keys core-modal core-router switch ember-order contract \
@@ -534,8 +485,11 @@ serial_entries=()
 # the presets, the rows): another engine adds little to them, so the task gate runs them in Chromium
 # only; the quick and the full gate run them in both engines.
 logic_only=(space_key device_presets core_rows)
+# smoke_quick is the quick gate's: a full run takes it only when WEB_CHECKS_ONLY may name it
+by_name=()
+[ "$quick" -eq 0 ] && [ -n "${WEB_CHECKS_ONLY:-}" ] && by_name=(smoke_quick)
 for browser in chromium firefox; do
-    for name in "${browser_checks[@]}"; do
+    for name in "${browser_checks[@]}" "${by_name[@]}"; do
         if [ "$task" -eq 1 ] && [ "$browser" = firefox ] &&
             [[ " ${logic_only[*]} " == *" $name "* ]]; then
             continue
@@ -558,10 +512,21 @@ fi
 entries+=("firefox_preload|firefox_preload.py|")
 
 # WEB_CHECKS_ONLY="label label ...": run only those entries (a debugging aid for the gate itself).
+# The labels stand between any white space; a name that is no entry's label, or a list with no name,
+# ends the run with exit 2.
 if [ -n "${WEB_CHECKS_ONLY:-}" ]; then
+    read -r -d '' -a wanted <<<"$WEB_CHECKS_ONLY"
+    known=' '
+    for e in "${node_entries[@]}" "${entries[@]}" "${serial_entries[@]}"; do known+="${e%%|*} "; done
+    unknown=()
+    for e in "${wanted[@]}"; do [[ $known == *" $e "* ]] || unknown+=("$e"); done
+    if [ ${#wanted[@]} -eq 0 ] || [ ${#unknown[@]} -gt 0 ]; then
+        echo "web-checks: WEB_CHECKS_ONLY names no check of this gate: ${unknown[*]:-(it is blank)}" >&2
+        exit 2
+    fi
     only() {
         local e kept=()
-        for e in "$@"; do [[ " $WEB_CHECKS_ONLY " == *" ${e%%|*} "* ]] && kept+=("$e"); done
+        for e in "$@"; do [[ " ${wanted[*]} " == *" ${e%%|*} "* ]] && kept+=("$e"); done
         printf '%s\n' "${kept[@]}"
     }
     mapfile -t node_entries < <(only "${node_entries[@]}")
@@ -573,6 +538,56 @@ if [ -n "${WEB_CHECKS_ONLY:-}" ]; then
 fi
 
 total=$(( ${#node_entries[@]} + ${#entries[@]} + ${#serial_entries[@]} ))
+
+# the names are checked above: a refused run has built nothing and kept the last run's outputs
+if ! "$cargo" build -q --manifest-path "$root/Cargo.toml" -p svolderd -p svolder; then
+    echo "web-checks: the svolderd/svolder build failed; no check ran against a stale binary" >&2
+    exit 1
+fi
+
+fp_base=$("${fpy[@]}" base) || fp_base=
+[ -z "$fp_base" ] && cache_read=0
+if [ "$cache_read" -eq 1 ]; then
+    echo "web-checks: result cache on (a check unchanged since its last pass is reported cached;" \
+        "--cold or WEB_CHECKS_NO_CACHE=1 runs every check)" >&2
+fi
+
+# leftovers of earlier runs (profiles, daemon homes, web copies) go, then the old outputs; this
+# runs before any check starts, never while one runs
+mkdir -p "$out"
+find "$root/target/web-checks" -mindepth 1 -maxdepth 1 ! -name out ! -name cache ! -name deps -exec rm -rf {} +
+printf 'check\tengine\tlane\tverdict\twall_s\tcpu_s\trss_mb\n' >"$timing"
+find "$out" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+# A full gate rewrites the load records (touched.py) from nothing, so a file a check stopped loading
+# drops out of the map it writes at the end.
+full_gate=0
+[ "$quick" -eq 0 ] && [ -z "${WEB_CHECKS_ONLY:-}" ] && full_gate=1
+[ "$full_gate" -eq 1 ] && rm -rf "$root/target/web-checks/deps"
+
+# A TERM or INT (or an early exit) stops every check that is running. Each check runs in a process
+# group of its own (setsid) whose id is kept in $out/LABEL.pgid, so the kill reaches the check's
+# children too, even when its wrapper was itself killed; the Python checks close their browsers and
+# daemons on a TERM.
+stop_children() {
+    local f pg pid
+    trap - EXIT TERM INT
+    for pid in $(jobs -rp); do kill -TERM "$pid" 2>/dev/null; done
+    for f in "$out"/*.pgid; do
+        [ -e "$f" ] || continue
+        read -r pg <"$f" && [ -n "$pg" ] || continue
+        kill -0 -- "-$pg" 2>/dev/null && kill -TERM -- "-$pg" 2>/dev/null
+    done
+    wait 2>/dev/null
+    for f in "$out"/*.pgid; do
+        [ -e "$f" ] || continue
+        read -r pg <"$f" && [ -n "$pg" ] || continue
+        kill -0 -- "-$pg" 2>/dev/null && kill -KILL -- "-$pg" 2>/dev/null
+    done
+    return 0
+}
+trap stop_children EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The node harnesses and the gate's own refusal check: a second or two, one at a time.
 pool_fail=FAIL

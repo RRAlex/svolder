@@ -39,6 +39,9 @@ pub struct Queued<T> {
     /// The functions whose awaited echo ([`Slots::await_echo`]) a barrier write waits for: the
     /// controls it changes.
     pub echoes: Vec<FunctionId>,
+    /// Whether it is one pick among several functions of which only the newest matters: it
+    /// replaces a waiting [`Mode::Latest`] one of them, whatever function that is on.
+    pub pick: bool,
     /// The caller's own.
     pub item: T,
 }
@@ -265,13 +268,23 @@ impl<T, R> Slots<T, R> {
             || self.queue.iter().any(|(_, queued)| queued.held)
     }
 
-    /// Hold a write behind a recall. A [`Mode::Latest`] one takes the place of the
+    /// Hold a write behind a recall. A pick replaces every held [`Mode::Latest`] pick, whatever
+    /// function that is on, and goes to the back. Another [`Mode::Latest`] one takes the place of the
     /// one held last for its function when that is [`Mode::Latest`] too, keeping its place in
     /// the order; a [`Mode::Ordered`] one drops the [`Mode::Latest`] ones held for its function
     /// before it.
     fn hold(&mut self, id: FunctionId, queued: Queued<T>) -> Vec<Action<T, R>> {
         let mut actions = Vec::new();
         match queued.mode {
+            Mode::Latest if queued.pick => {
+                // The newest goes to the back, behind whatever was asked before it.
+                for (held, waiting, older) in std::mem::take(&mut self.held) {
+                    match waiting.pick && waiting.mode == Mode::Latest {
+                        true => actions.push(Action::Supersede(waiting.item)),
+                        false => self.held.push((held, waiting, older)),
+                    }
+                }
+            }
             Mode::Latest => {
                 if let Some(slot) = self.held.iter_mut().rev().find(|(held, _, _)| *held == id)
                     && slot.1.mode == Mode::Latest
@@ -298,6 +311,15 @@ impl<T, R> Slots<T, R> {
     fn wait(&mut self, id: FunctionId, queued: Queued<T>) -> Vec<Action<T, R>> {
         let mut actions = Vec::new();
         match queued.mode {
+            Mode::Latest if queued.pick => {
+                // The newest goes to the back, behind whatever was asked before it.
+                for (waiting, write) in std::mem::take(&mut self.queue) {
+                    match write.pick && write.mode == Mode::Latest {
+                        true => actions.push(Action::Supersede(write.item)),
+                        false => self.queue.push_back((waiting, write)),
+                    }
+                }
+            }
             Mode::Latest => {
                 if let Some(slot) = self
                     .queue

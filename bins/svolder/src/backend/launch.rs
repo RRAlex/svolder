@@ -13,6 +13,7 @@
 //! `svolderd` would be spawned, where its output goes and what environment it is started with.
 
 use std::ffi::OsString;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -396,7 +397,8 @@ async fn end(child: &mut std::process::Child) {
 /// The log file, open for appending, with its directory made if it was not there.
 ///
 /// Appending is what keeps one daemon's last words when the next one is started: the file is
-/// this machine's record of every daemon nobody started by hand.
+/// this machine's record of every daemon nobody started by hand. A new file is its owner's only;
+/// one that is there keeps its mode.
 fn open_log(log: &Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir)?;
@@ -404,6 +406,7 @@ fn open_log(log: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(log)
 }
 

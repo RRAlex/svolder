@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use svolder_profiles::{EqParam, Profile};
-use svolder_proto::function::{FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY};
+use svolder_proto::function::{FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY, PASSPHRASE_REJECTED};
 use svolder_proto::{
     FunctionId, Message, Notification, Passphrase, Value, decode_notification, encode_command,
 };
@@ -107,6 +107,23 @@ impl Default for SessionConfig {
 /// first. No ordinary burst of notifications comes near it.
 pub const PENDING_CAP: usize = 1024;
 
+/// How many functions the profile does not name a session keeps the readings of. A real device
+/// has a few; one that reports ever new ones would otherwise grow the state, and everything
+/// built from it, without end.
+pub const UNNAMED_CAP: usize = 256;
+
+/// What a device has said of the code the session holds: see [`Session::code_verdict`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeVerdict {
+    /// It answered the session, or it has spoken and not refused the code for as long as it was
+    /// waited for.
+    Accepted,
+    /// It refused the code.
+    Refused,
+    /// It has said nothing at all on this link.
+    Silent,
+}
+
 /// A refresh burst the session has asked for and is still waiting to hear, the reply to a
 /// function 1 it wrote on its own account.
 struct Burst {
@@ -122,6 +139,9 @@ struct Burst {
     /// The code the refresh that set the burst off was written under: the burst's answers
     /// prove that code, and no other.
     code: Passphrase,
+    /// Whether only a caller's ask ([`Session::ask_again`]) set it off: a [`Session::set`] does
+    /// not wait for it to end.
+    asked: bool,
 }
 
 /// A refresh the session will ask for if the device does not report what an action changed in
@@ -138,6 +158,9 @@ pub struct Session {
     transport: Arc<dyn Transport>,
     advert: Advertisement,
     profile: Profile,
+    /// The product and firmware the profile was chosen for: those of the advertisement the session
+    /// held then, which a listen may have replaced since. See [`Session::connect_as`].
+    read_for: (u16, u16),
     passphrase: Passphrase,
     config: SessionConfig,
     link: Option<Box<dyn Link>>,
@@ -146,8 +169,8 @@ pub struct Session {
     /// Messages already folded into state but not yet handed to a caller: the ones a frame
     /// carried beyond its first, and the ones `set` read while waiting for its echo.
     pending: VecDeque<Message>,
-    /// The `auto_off` replies that `fold` queued and no write has sent yet. They are encoded
-    /// when written, with the passphrase the session holds then.
+    /// The `auto_off` replies that `fold` queued and no write has sent yet, one per readout at
+    /// most. They are encoded when written, with the passphrase the session holds then.
     replies: VecDeque<Message>,
     /// When the last write the link took went out. The next write waits until `write_spacing`
     /// after it, whatever became of the call that made that write.
@@ -158,12 +181,20 @@ pub struct Session {
     /// A refresh the session owes the device and has not written: the device came back on, or a
     /// corrected passphrase lifted a refusal. Written by the next `recv`, `set` or `refresh`.
     refresh_due: bool,
+    /// A refresh a caller asked for ([`Session::ask_again`]) and the session has not written.
+    /// Written by the next `recv` or `refresh`, or with one owed for another reason, so it holds
+    /// no command up.
+    ask_due: bool,
     /// The burst the last such refresh set off, until it is complete, or has gone quiet, or has
     /// run past its bound.
     burst: Option<Burst>,
     /// True from the first message `pending` dropped at its cap until `pending` empties, so
     /// one run of overflow is reported once.
     overflowing: bool,
+    /// The functions the profile does not name whose readings are kept, [`UNNAMED_CAP`] at most.
+    strangers: BTreeSet<FunctionId>,
+    /// Whether the log has said that further such functions are ignored.
+    strangers_told: bool,
     /// Whether the device has answered one of this session's own frames without refusing it,
     /// under the code the session holds now. See [`Session::code_accepted`].
     accepted: bool,
@@ -222,6 +253,7 @@ impl Session {
         let reads_aliases = has_reads(&profile);
         Self {
             transport,
+            read_for: identity(&advert),
             advert,
             profile,
             passphrase,
@@ -233,9 +265,12 @@ impl Session {
             replies: VecDeque::new(),
             power: PowerWatch::default(),
             refresh_due: false,
+            ask_due: false,
             burst: None,
             last_write: None,
             overflowing: false,
+            strangers: BTreeSet::new(),
+            strangers_told: false,
             accepted: false,
             last_identify: None,
             firmware_asked: None,
@@ -283,10 +318,11 @@ impl Session {
         &self.profile
     }
 
-    /// Hand the session a reloaded profile. Its controls and tone control are what the next
-    /// refresh burst waits to hear and what incoming statuses are looked up in; the link and
-    /// the readings gathered so far are untouched.
+    /// Hand the session a reloaded profile, chosen for the advertisement the session holds. Its
+    /// controls and tone control are what the next refresh burst waits to hear and what incoming
+    /// statuses are looked up in; the link and the readings gathered so far are untouched.
     pub fn set_profile(&mut self, profile: Profile) {
+        self.read_for = identity(&self.advert);
         self.reads_aliases = has_reads(&profile);
         self.profile = profile;
     }
@@ -352,6 +388,49 @@ impl Session {
         self.accepted && !self.state.passphrase_rejected()
     }
 
+    /// What the device says of the code the session holds, for a caller that is testing one: read
+    /// until it has refused the code or shown that it works ([`Session::code_accepted`]), and until
+    /// `deadline` at most.
+    ///
+    /// A status proves nothing before then, since a device sends some on its own whatever the code
+    /// is. At `deadline` a device that has reported anything on this link without a refusal has
+    /// taken the code, and one that has said nothing is [`CodeVerdict::Silent`]. A link that is
+    /// lost first is the error.
+    ///
+    /// What is read meanwhile is folded into state and queued for [`Session::recv`], and what the
+    /// session owes the device is written as `recv` writes it. Cancel-safe as `recv` is.
+    pub async fn code_verdict(&mut self, deadline: Instant) -> Result<CodeVerdict, BleError> {
+        loop {
+            if self.refused() {
+                return Ok(CodeVerdict::Refused);
+            }
+            if self.code_accepted() {
+                return Ok(CodeVerdict::Accepted);
+            }
+            if Instant::now() >= deadline {
+                return Ok(match self.state.heard_since_stale().next() {
+                    Some(_) => CodeVerdict::Accepted,
+                    None => CodeVerdict::Silent,
+                });
+            }
+            self.flush_replies().await?;
+            self.flush_refresh().await?;
+            let wake = self.next_wake().map_or(deadline, |at| at.min(deadline));
+            let Some(notes) = self.notifications.as_mut() else {
+                return Err(self.drop_link());
+            };
+            match tokio::time::timeout_at(wake, notes.next()).await {
+                Ok(Some(bytes)) => {
+                    if let Some(n) = self.fold(&bytes) {
+                        self.queue_pending(n.messages);
+                    }
+                }
+                Ok(None) => return Err(self.drop_link()),
+                Err(_) => {}
+            }
+        }
+    }
+
     /// The next status on the link the session already holds, folded into state.
     ///
     /// Every message the device sends comes out of here exactly once, one per call and in
@@ -372,7 +451,8 @@ impl Session {
     /// A status that brings a device with a power state back on, or a corrected passphrase that
     /// lifted a refusal, owes the device a refresh, and this writes it in the same place, after
     /// the replies. The statuses it brings come out of here like any other, and a [`Session::set`]
-    /// made meanwhile waits for them first.
+    /// made meanwhile waits for them first. A refresh [`Session::ask_again`] asked for is written
+    /// here too, and no `set` waits for it.
     ///
     /// Cancel-safe: no notification is lost when a caller drops this future in a `select!`. The
     /// notification stream's own `next` holds nothing once dropped. A reply leaves the queue as
@@ -394,6 +474,7 @@ impl Session {
     /// due during the dropped wait is written by the next call.
     pub async fn recv(&mut self) -> Option<Message> {
         loop {
+            self.read_arrived();
             if self.flush_replies().await.is_err() || self.flush_refresh().await.is_err() {
                 return None;
             }
@@ -437,6 +518,35 @@ impl Session {
         }
     }
 
+    /// Read what has arrived by now while a write the device earned itself is owed: an `auto_off`
+    /// reply, or the refresh that follows a wake. Each waits out the write spacing, so a device
+    /// that earns one with every notification would otherwise be read slower than it talks, and
+    /// what it said would wait in the transport's stream, which has no bound. Here it waits in
+    /// `pending`, which has one, and what is owed for all of it is written once.
+    fn read_arrived(&mut self) {
+        if self.replies.is_empty() && !self.refresh_due {
+            return;
+        }
+        for _ in 0..PENDING_CAP {
+            let Some(notes) = self.notifications.as_mut() else {
+                return;
+            };
+            match notes.next().now_or_never() {
+                Some(Some(bytes)) => {
+                    if let Some(n) = self.fold(&bytes) {
+                        self.queue_pending(n.messages);
+                    }
+                }
+                // The end is found again by whoever reads next, after what is queued.
+                Some(None) => {
+                    self.notifications = Some(futures::stream::empty().boxed());
+                    return;
+                }
+                None => return,
+            }
+        }
+    }
+
     /// Connect (retrying with backoff), subscribe, take a first full refresh, and ask the
     /// device for its firmware versions.
     ///
@@ -460,6 +570,64 @@ impl Session {
     /// nothing; the ask follows the refresh that a corrected code owes, once that code is
     /// proven.
     pub async fn connect(&mut self) -> Result<(), BleError> {
+        self.open_link().await?;
+        self.refresh().await?;
+        self.ask_firmware().await
+    }
+
+    /// [`Session::connect`] for a caller that picked the profile from the advertisement: the
+    /// device the link is open on decides which one it is. When that device advertised another
+    /// product or firmware than the advertisement the session holds ([`Link::advertisement`]),
+    /// the session takes the device's own in its place. When that, or a listen since the profile
+    /// was chosen, leaves the session with an advertisement of another product or firmware than
+    /// the profile is for, it takes the profile and the code `choose` answers for it (`None` keeps
+    /// the code). All of it comes before the session writes anything to the device.
+    pub async fn connect_as(
+        &mut self,
+        choose: impl FnOnce(&Advertisement) -> (Profile, Option<Passphrase>),
+    ) -> Result<(), BleError> {
+        self.open_link().await?;
+        let own = self
+            .link
+            .as_ref()
+            .and_then(|link| link.advertisement())
+            .filter(|own| {
+                own.unit_id() == self.advert.unit_id() && identity(own) != identity(&self.advert)
+            })
+            .cloned();
+        let another = own.is_some();
+        if let Some(own) = own {
+            self.advert = own;
+        }
+        let (was, now) = (self.read_for, identity(&self.advert));
+        if now != was {
+            crate::log::line(
+                crate::log::LogLevel::Warn,
+                &format!(
+                    "the device {} the link is open on advertises product {} and firmware {}, not \
+                     the product {} and firmware {} it was read as; it is read as its own",
+                    self.advert.unit_id(),
+                    now.0,
+                    now.1,
+                    was.0,
+                    was.1,
+                ),
+            );
+        }
+        if another || now != was {
+            let (profile, passphrase) = choose(&self.advert);
+            self.set_profile(profile);
+            if let Some(passphrase) = passphrase {
+                self.set_passphrase(passphrase);
+            }
+        }
+        self.refresh().await?;
+        self.ask_firmware().await
+    }
+
+    /// The first part of [`Session::connect`]: tear down the link there was and open a new one,
+    /// with nothing written on it yet.
+    async fn open_link(&mut self) -> Result<(), BleError> {
         if self.advert.manufacturer.in_bootloader() {
             return Err(BleError::Bootloader);
         }
@@ -505,8 +673,7 @@ impl Session {
 
         self.notifications = Some(link.notifications());
         self.link = Some(link);
-        self.refresh().await?;
-        self.ask_firmware().await
+        Ok(())
     }
 
     /// Send function 1 and fold every status the device sends in reply.
@@ -523,6 +690,7 @@ impl Session {
         self.settle_burst().await?;
         let frame = encode_command(&refresh_message(), self.passphrase)?;
         self.refresh_due = false;
+        self.ask_due = false;
         self.guard = None;
         self.write(&frame).await?;
         let stream_ended = self.drain().await;
@@ -535,6 +703,20 @@ impl Session {
             self.state.set_stale(false);
         }
         Ok(())
+    }
+
+    /// Owe the device a refresh, for a caller that needs a reading the device has not reported on
+    /// this link: the next `recv` or `refresh` writes it. A [`Session::set`] made meanwhile goes
+    /// out first and does not wait for its answer. Nothing is owed without a link, or while a burst
+    /// the session asked for is still arriving, which may yet bring the reading.
+    pub fn ask_again(&mut self) {
+        let arriving = self
+            .burst
+            .as_ref()
+            .is_some_and(|burst| burst.bound > Instant::now());
+        if self.link.is_some() && !arriving {
+            self.ask_due = true;
+        }
     }
 
     /// Send a command and resolve when its echo status arrives or the timeout elapses.
@@ -554,7 +736,9 @@ impl Session {
     /// A refresh the session owes the device is written first, and the burst it brings, or any
     /// burst of its own still arriving, is read before the command goes out, so that no value in
     /// it can be taken for the echo. That wait ends with the burst, on a quiet gap, or at the
-    /// burst's bound, and the timeout of the command itself starts after it.
+    /// burst's bound, and the timeout of the command itself starts after it. A refresh a caller
+    /// asked for ([`Session::ask_again`]) holds nothing up: the command goes out before it or
+    /// during its burst, whose reports of another value are only held, like any other's.
     ///
     /// The echo of a command on an id some control reads as its own is the report of that
     /// control, whichever of its ids the device reports it on. A command on an action of the
@@ -621,7 +805,12 @@ impl Session {
         let target = self.read_as(message.id);
         let frame = encode_command(&message, self.passphrase)?;
         self.write_owed_refresh().await?;
-        self.settle_burst().await?;
+        // The echo of a command read back under its own id is known by its value, so a report in
+        // the burst of a refresh a caller asked for is not taken for it.
+        let told_by_value = target == message.id && self.profile.reports_back(target);
+        if !(told_by_value && self.burst.as_ref().is_some_and(|burst| burst.asked)) {
+            self.settle_burst().await?;
+        }
         // The deadline starts here, so the wait for the write spacing counts against it, and
         // the wait for a burst before it does not.
         let deadline = Instant::now() + self.config.set_timeout;
@@ -767,10 +956,10 @@ impl Session {
     ///
     /// [`Session::recv`] does the reading, so every message of every frame comes out of here
     /// too. If the stream ends, this reconnects with backoff — `connect` tears down the dead
-    /// link, marks state stale, and refreshes on success, so state is never left stale while
-    /// the link is up. Returns `Ok(None)` only when the reconnect itself fails within
-    /// `connect_deadline`, so a caller looping on this can end cleanly instead of spinning
-    /// forever.
+    /// link, marks state stale, and refreshes on success. A device that says nothing to that
+    /// refresh leaves the state stale on the new link until its first report. Returns `Ok(None)`
+    /// only when the reconnect itself fails within `connect_deadline`, so a caller looping on this
+    /// can end cleanly instead of spinning forever.
     pub async fn next_status(&mut self) -> Result<Option<Message>, BleError> {
         loop {
             if self.notifications.is_none() {
@@ -993,6 +1182,7 @@ impl Session {
                         m.id = self.profile.read_as(m.id);
                     }
                 }
+                self.leave_out_strangers(&mut n);
                 self.cancel_guard(&n);
                 self.state.apply_notification(&n);
                 self.queue_auto_off_replies(&n);
@@ -1008,10 +1198,48 @@ impl Session {
         }
     }
 
+    /// Take out of `n` the messages of functions the profile does not name once
+    /// [`UNNAMED_CAP`] others are kept, counting them as dropped: nothing downstream (the state,
+    /// a caller of [`Session::recv`]) ever sees them. The first one is said in the log.
+    fn leave_out_strangers(&mut self, n: &mut Notification) {
+        let profile = &self.profile;
+        let strangers = &mut self.strangers;
+        let before = n.messages.len();
+        n.messages.retain(|m| {
+            if m.id == PASSPHRASE_REJECTED
+                || profile.reports_back(m.id)
+                || m.id
+                    .as_slice()
+                    .starts_with(&[FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY])
+                || strangers.contains(&m.id)
+            {
+                return true;
+            }
+            strangers.len() < UNNAMED_CAP && strangers.insert(m.id)
+        });
+        let left_out = before - n.messages.len();
+        if left_out == 0 {
+            return;
+        }
+        self.state.note_dropped(left_out);
+        if !self.strangers_told {
+            self.strangers_told = true;
+            crate::log::line(
+                crate::log::LogLevel::Warn,
+                &format!(
+                    "the device reports more than {UNNAMED_CAP} functions its profile does not \
+                     name; the rest are ignored"
+                ),
+            );
+        }
+    }
+
     /// Queue the write that turns each `auto_off` readout this notification reports on back
     /// off. The app does the same with the amplifiers' temperature reporting: a device that
-    /// sends it on expects to be told to stop. One report earns one reply, so a device that
-    /// reports it on again is answered again and one that reports it off is left alone.
+    /// sends it on expects to be told to stop. A device that reports it on again once it was
+    /// answered is answered again, and one that reports it off is left alone. A readout has one
+    /// reply waiting at most, which answers every report read before it goes out: a device cannot
+    /// make the queue longer than the profile has such readouts.
     fn queue_auto_off_replies(&mut self, n: &Notification) {
         if self.state.passphrase_rejected() {
             return;
@@ -1020,7 +1248,10 @@ impl Session {
             let Some(control) = self.profile.control_by_id(m.id) else {
                 continue;
             };
-            if !control.auto_off || !control.reads_true(&m.value) {
+            if !control.auto_off
+                || !control.reads_true(&m.value)
+                || self.replies.iter().any(|reply| reply.id == control.id)
+            {
                 continue;
             }
             self.replies
@@ -1050,6 +1281,7 @@ impl Session {
     fn follow_power(&mut self, n: &Notification) {
         if self.state.passphrase_rejected() {
             self.refresh_due = false;
+            self.ask_due = false;
             self.burst = None;
         }
         let Some(rule) = PowerRule::of(&self.profile) else {
@@ -1097,29 +1329,35 @@ impl Session {
     /// come.
     async fn flush_refresh(&mut self) -> Result<(), BleError> {
         self.write_owed_refresh().await?;
+        if self.ask_due {
+            self.write_refresh(true).await?;
+        }
         self.ask_firmware().await
     }
 
-    /// The refresh half of [`Session::flush_refresh`], for a caller that must not hold its own
-    /// work up for a firmware ask: a [`Session::set`] leaves the ask to the next read.
+    /// The part of [`Session::flush_refresh`] a command waits for: a [`Session::set`] leaves the
+    /// refresh a caller asked for, and the firmware ask, to the next read.
     async fn write_owed_refresh(&mut self) -> Result<(), BleError> {
         self.fire_guard();
-        if !self.refresh_due {
-            return Ok(());
+        match self.refresh_due {
+            true => self.write_refresh(false).await,
+            false => Ok(()),
         }
-        if self.state.passphrase_rejected() || self.link.is_none() {
-            self.refresh_due = false;
-            return Ok(());
+    }
+
+    /// Write one refresh, which answers whatever the session owes; `asked` says that only a
+    /// caller's ask set it off.
+    async fn write_refresh(&mut self, asked: bool) -> Result<(), BleError> {
+        let sendable = !self.state.passphrase_rejected() && self.link.is_some();
+        let frame = encode_command(&refresh_message(), self.passphrase);
+        if let (true, Ok(frame)) = (sendable, frame) {
+            self.wait_spacing().await;
+            self.expect_burst(asked);
+            self.guard = None;
+            self.write(&frame).await?;
         }
-        let Ok(frame) = encode_command(&refresh_message(), self.passphrase) else {
-            self.refresh_due = false;
-            return Ok(());
-        };
-        self.wait_spacing().await;
-        self.expect_burst();
-        self.guard = None;
-        self.write(&frame).await?;
         self.refresh_due = false;
+        self.ask_due = false;
         Ok(())
     }
 
@@ -1272,8 +1510,9 @@ impl Session {
 
     /// Start, or add to, the burst the session is waiting for: every function the profile
     /// names owes one more report, and the bound runs from now. A burst whose bound has already
-    /// passed is over, and a fresh one starts in its place.
-    fn expect_burst(&mut self) {
+    /// passed is over, and a fresh one starts in its place. A burst counts as `asked` only while
+    /// every refresh in it was.
+    fn expect_burst(&mut self, asked: bool) {
         let awaited = self.awaited();
         let now = Instant::now();
         let bound = now + self.config.drain_bound;
@@ -1285,7 +1524,9 @@ impl Session {
             ends_when_complete: !awaited.is_empty(),
             bound,
             code: self.passphrase,
+            asked,
         });
+        burst.asked &= asked;
         burst.bound = bound;
         burst.code = self.passphrase;
         for id in awaited {
@@ -1342,6 +1583,7 @@ impl Session {
         self.overflowing = false;
         self.replies.clear();
         self.refresh_due = false;
+        self.ask_due = false;
         self.burst = None;
         self.last_identify = None;
         self.firmware_asked = None;
@@ -1351,6 +1593,11 @@ impl Session {
         self.state.set_stale(true);
         BleError::Connection("link closed".into())
     }
+}
+
+/// What a profile is chosen by: the product id and the firmware build `advert` carries.
+fn identity(advert: &Advertisement) -> (u16, u16) {
+    (advert.manufacturer.product_id, advert.firmware_build())
 }
 
 /// Whether any control of `profile` reads ids besides its own.

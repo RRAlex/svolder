@@ -101,7 +101,9 @@ speaker's.
    signal in dB ("about 7 dB quieter", from a 1/48-octave grid, 20 Hz to 20 kHz), the length, and
    the curve: the four paths' magnitudes in dB at 61 points, 20 per decade from 20 Hz to 20 kHz.
 
-A non-finite sample, a silent set, a rate outside 8 to 384 kHz or a source over 64 MiB is refused.
+A non-finite sample, a silent set, two speakers that cancel each other (a centred signal would be
+silent), a chosen measurement whose position is not a number, a rate outside 8 to 384 kHz or a source
+over 64 MiB is refused.
 A panic inside the SOFA parser is caught and becomes a refusal. The parser inflates chunked data
 without a total cap, which is why an import runs as a job (see known-issues).
 
@@ -124,6 +126,9 @@ the state home's speakers folder next to `host-eq.toml`: they are state the chai
 cache. The source download is deleted after conversion. A free-field set is about 4 to 9 KB, the
 room set about 0.23 MB, and an own file at 192 or 384 kHz 1.5 to 3 MB.
 
+A sidecar is read with finite numbers only, since JSON has no word for the others: a loudness that is
+none reads as -120 dB, and angles that are none are left out.
+
 The store holds at most 32 sets; past that the oldest unused one goes (a fetch's answer says which).
 An id is 1 to 48 of lower-case letters, digits and dashes. Writes go through a temporary file and a
 rename under one gate, so a fetch and an import never share a file. `Store::check(id)` reads the
@@ -133,8 +138,10 @@ was started with (and the one about to replace it), and `forget` and the evictio
 those, because a convolver whose file cannot be opened does not stop the chain: it stays alive with
 its graph never started, so all sound stops, dry included, with no exit code. A sink rate change
 re-opens the file, which is why the pin lasts as long as the chain. Own sets are named `own-<8 hex
-of the source's SHA-256>`. `list_sidecars` lists without reading the WAVs (the controller's
-once-in-10-s refresh); `list` checks them all.
+of the source's SHA-256>`; a file that shares those 8 with a set of another file is kept beside it
+as `own-<32 hex>`, and a file imported again renews the set it has. `list_sidecars` lists without reading the WAVs (the controller's
+once-in-10-s refresh); `list` checks them all, and does not read again one that was whole and whose
+file has not changed since (its inode, size and times). The daemon lists for one request at a time.
 
 ## The catalogue and the fetch
 

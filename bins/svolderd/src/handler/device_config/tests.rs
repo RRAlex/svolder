@@ -74,10 +74,9 @@ async fn the_listed_profiles_are_the_ones_a_pin_takes() {
     let base = before.iter().find(|c| c.name == "dac-common").unwrap();
     assert_eq!((base.display.as_deref(), base.base), (None, true));
     for choice in &before {
-        assert!(super::known_profile(&folder, Some(&choice.name)).is_ok());
+        assert!(super::known_profile(&folder, &choice.name).is_ok());
     }
-    assert!(super::known_profile(&folder, Some("desk-dac")).is_err());
-    assert!(super::known_profile(&folder, None).is_ok());
+    assert!(super::known_profile(&folder, "desk-dac").is_err());
 
     std::fs::write(
         folder.join("desk-dac.toml"),
@@ -87,7 +86,7 @@ async fn the_listed_profiles_are_the_ones_a_pin_takes() {
     let after = offered(ask(&daemon, DeviceConfigOp::List).await);
     assert_eq!(after.len(), before.len() + 1);
     assert!(after.iter().any(|c| c.name == "desk-dac" && !c.base));
-    assert!(super::known_profile(&folder, Some("desk-dac")).is_ok());
+    assert!(super::known_profile(&folder, "desk-dac").is_ok());
 
     // Profiles that cannot be read: nothing is offered and no pin is taken, while the devices
     // are still listed.
@@ -95,9 +94,8 @@ async fn the_listed_profiles_are_the_ones_a_pin_takes() {
     let answer = ask(&daemon, DeviceConfigOp::List).await;
     assert!(matches!(&answer, Response::DeviceConfig { profiles, .. } if profiles.is_empty()));
     for name in ["bifrost3", "desk-dac"] {
-        assert!(super::known_profile(&folder, Some(name)).is_err(), "{name}");
+        assert!(super::known_profile(&folder, name).is_err(), "{name}");
     }
-    assert!(super::known_profile(&folder, None).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

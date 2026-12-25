@@ -96,6 +96,7 @@ async fn the_meters_carry_the_glow_onto_the_pane_contours() {
     app.apply(
         Update::Status(ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "20.1".into(),
             key: Some("meter_1".into()),
             label: "Meter L".into(),
@@ -394,6 +395,7 @@ fn a_standing_fault_pulses_the_header_and_the_fault_line() {
     let t0 = Instant::now();
     let fault = |active: bool| ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "230.1".into(),
         key: Some("fault_overcurrent".into()),
         label: "Over-current".into(),

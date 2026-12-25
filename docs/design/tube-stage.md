@@ -111,7 +111,7 @@ OTL and a push-pull point evaluate the chain twice (the mirror below).
 
 | Knob | Time |
 |---|---|
-| Amount | 16 ms |
+| Amount | 16 ms (its makeup after the curve is delayed by the latency) |
 | Warmth, sag | 40 ms |
 | Offset | 25 ms (its inverse after the curve is delayed by the latency) |
 | Zout, rating, resonance, peak | 80 ms (log domain) |
@@ -122,7 +122,10 @@ Proofs (`tests/glides.rs`): every knob from minimum to maximum mid-sine at 100 H
 dragged Amount (a change every 64 samples), every voicing pair, and on-off-on keep the largest step
 within 1.2 times the steady signal's; worst measured 1.13 times (Amount down at 100 Hz); the offset
 runs the port's whole range (-60 to +40; the stage reads it at 0 or more). The fade RMS is within
-0.13 dB of both ends.
+0.13 dB of both ends. A jump of Amount (30 to -20, 30 to 0 and 0 to 30) on a 997 Hz sine at
+-`RESERVE_DB` peaks within 0.5 dB of the louder end at 44.1 and 48 kHz on every voicing (0.33 dB
+measured, SET): a sample leaves the oversampler under the makeup of the drive it went in with, or a
+drop of 50 dB would play it up to 7 dB louder than either end.
 
 ## Voicings and knobs
 

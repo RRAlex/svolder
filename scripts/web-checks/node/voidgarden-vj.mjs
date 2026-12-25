@@ -1055,6 +1055,17 @@ ok('memory_survives_a_reload', () => {
   assert.ok(JSON.parse(db.get(KEY)).cats.moment, 'a rare is kept 2 h');
 });
 
+ok('a_rare_special_saved_with_the_clock_ahead_blocks_no_longer_than_one_just_shown', () => {
+  const DAY = 24 * 3600 * 1000;
+  const now = 10 * DAY;
+  const raw = JSON.stringify({ v: 1, cats: { moment: { planet: now + DAY } }, rare: now + DAY });
+  const mem = createMemory({ store: { getItem: () => raw, setItem() {} } });
+  mem.load();
+  assert.equal(mem.rareOk('moment', 'screens', now, 0), false, 'as if shown just now');
+  assert.equal(mem.rareOk('moment', 'screens', now + TUNING.rareAfterMs + 1, 0), true);
+  assert.equal(mem.rareOk('moment', 'planet', now + TUNING.rareKeepMs + 1, 0), true, 'and the one seen ages');
+});
+
 // ---- the whole-release review's fixes (0.43.0 R.2a fix 1) ------------------------------------------------
 
 /** A director by hand whose set alternates the ground and `abstract` (world 0 the ground; `only`: every world

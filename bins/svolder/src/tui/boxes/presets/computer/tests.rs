@@ -216,7 +216,8 @@ fn the_preset_on_the_computer_asks_before_it_moves_to_the_dac() {
         app.presets.loaded_preset.is_none(),
         "nothing is loaded before the computer EQ is off"
     );
-    // Once the computer says it is off, the DAC's load goes out.
+    // Once the computer says it is off, as the loop asked it, the DAC's load goes out.
+    app.presets.moving_to_dac = Some("Phones".into());
     let loads = moved(&mut app, "Phones");
     assert!(!band_params(&loads).is_empty(), "{loads:?}");
     assert_eq!(app.presets.loaded_preset.as_deref(), Some("Phones"));
@@ -408,4 +409,48 @@ fn p_on_the_computer_side_of_a_loki_max_opens_the_shared_list() {
             "{key}: {sent:?}"
         );
     }
+}
+
+/// A Loki Max on the computer's side with the list open, `Phones` saved.
+fn lokimax_listing() -> App {
+    let mut app =
+        crate::tui::test_support::app_showing_on("lokimax", crate::tui::app::Screen::Device);
+    app.host.computer.eq = Some(computer_eq(false, &[("PK", 1000.0, 0.0, 1.0)]));
+    app.presets.saved = vec![imported("Phones")];
+    app.flip_side();
+    press(&mut app, KeyCode::Char('p'));
+    assert!(app.presets.preset_list.is_some());
+    app
+}
+
+/// The list that takes the keys there is the list on the screen, and its key is not dimmed.
+#[test]
+fn the_shared_list_of_a_loki_max_is_drawn() {
+    let app = lokimax_listing();
+    let rows = crate::tui::test_support::text(&crate::tui::test_support::frame(&app, 100, 40));
+    assert!(
+        rows.iter().any(|row| row.contains("Presets · computer")),
+        "{rows:?}"
+    );
+    assert!(rows.iter().any(|row| row.contains("Phones")), "{rows:?}");
+}
+
+/// A preset read from a file there is saved, as it is on a device with a tone control.
+#[test]
+fn an_import_on_the_computer_side_of_a_loki_max_is_saved() {
+    let mut app = lokimax_listing();
+    let correction = imported("Cans").source.expect("a correction");
+    let intents = super::super::import::ready(&mut app, "Cans".into(), correction, 0);
+    assert!(
+        matches!(&intents[..], [Intent::SavePreset(preset)] if preset.name == "Cans"),
+        "{intents:?}"
+    );
+}
+
+/// The computer's word that a preset has left it loads that preset on the device it was moved to
+/// alone: an app that asked for no move, another device's opened meanwhile, loads nothing.
+#[test]
+fn a_move_that_ends_after_another_device_was_opened_loads_nothing_there() {
+    let mut app = listing();
+    assert!(moved(&mut app, "Phones").is_empty());
 }

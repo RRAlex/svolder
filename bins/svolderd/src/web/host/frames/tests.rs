@@ -12,8 +12,10 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::host::CaptureState;
+use crate::web::auth;
 use crate::web::router::router;
-use crate::web::test_support::{events_until, fake_daemon_playing, get, web_over};
+use crate::web::test_support::{events_until, fake_daemon_playing, get, web_over, web_with};
+use svolder_ipc::config::{WebConfig, WebGuest};
 
 /// The test vectors of RFC 4648 (section 10), and what a byte string of every length mod 3 pads to.
 #[test]
@@ -419,4 +421,57 @@ async fn with_wave_streams_frames_that_carry_w() {
             "{query}: a moving wave exactly when asked"
         );
     }
+}
+
+/// With guest read on, no query gets a guest the wave, the sound's own samples; a signed-in
+/// viewer of the same page has it.
+#[tokio::test]
+async fn a_guest_never_gets_the_wave() {
+    const TOKEN: &str = "a-test-token-0123456789abcdefghijklmn";
+    let dac = fake_daemon_playing("gungnir2-v2", "dac").await;
+    let web = web_with(
+        WebConfig {
+            enabled: true,
+            guest: WebGuest::Read,
+            ..WebConfig::default()
+        },
+        Arc::clone(&dac.fleet),
+        Some(TOKEN),
+    );
+    let cookie = format!(
+        "{}={}",
+        auth::cookie_name(8738),
+        auth::mint(TOKEN, auth::now_secs())
+    );
+    for query in [
+        "?with=wave",
+        "?only=levels&with=wave",
+        "?with=wave&with=wave",
+        "?x=1&with=wave",
+    ] {
+        for signed in [false, true] {
+            let mut request = get(&format!("/api/v1/host/frames{query}"));
+            if signed {
+                request
+                    .headers_mut()
+                    .insert("cookie", cookie.parse().unwrap());
+            }
+            let response = router(web.clone()).oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200);
+            let seen = events_until(response.into_body(), |seen| {
+                seen.iter().filter(|(name, _)| name == "frame").count() >= 3
+            })
+            .await;
+            for (_, data) in seen.iter().filter(|(name, _)| name == "frame") {
+                let frame: serde_json::Value = serde_json::from_str(data).unwrap();
+                assert_eq!(
+                    frame.get("w").is_some(),
+                    signed,
+                    "{query}, signed in: {signed}: {frame}"
+                );
+                assert!(frame.get("lv").is_some(), "{frame}");
+            }
+        }
+    }
+    dac.stop().await;
 }

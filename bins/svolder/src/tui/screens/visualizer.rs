@@ -315,7 +315,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, hits: &mut 
         line,
         &Rule::Tabs {
             current: Screen::Visualizer,
-            has_eq: app.profile.eq.is_some(),
+            has_tone: app.tone_spec().is_some(),
         },
         hits,
     );

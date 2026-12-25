@@ -104,7 +104,7 @@ pub fn draw(
     hits: &mut HitMap,
 ) -> Option<Rect> {
     let list = app.presets.preset_list.as_ref()?;
-    let eq = app.profile.eq.as_ref()?;
+    let eq = app.tone_spec()?;
     Some(match &list.step {
         Step::Choosing => draw_list(frame, area, app, (eq, list), (theme, hits)),
         Step::Naming(line) => draw_prompt(frame, area, app, line, theme),

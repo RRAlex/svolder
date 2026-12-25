@@ -116,7 +116,8 @@ pub struct McpConfig {
     pub origins: Vec<String>,
     /// Host names a client may reach the server by, such as `mcp.home.lan`, added to the
     /// address the server listens on and the loopback names. An entry without a port matches
-    /// any port; one with a port matches that port only. Empty adds none.
+    /// any port; one with a port matches that port only, and port 80 or 443 counts as no port.
+    /// Empty adds none.
     pub hosts: Vec<String>,
     /// A file holding the token, in place of the generated one. `SVOLDER_MCP_TOKEN` outranks it.
     pub token_file: Option<String>,

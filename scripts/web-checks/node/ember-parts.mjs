@@ -1214,8 +1214,8 @@ ok('the_pill_names_the_device_and_this_computer', () => {
   // the pill is a part of its own, swapped out of band
   assert.match(html(c, 'switch', true), /^<span id="part-switch" class="sideseg" hx-swap-oob="true">/);
   // where the computer cannot be used the switch says why, in its own place
-  const gone = viewOf('dac', { computer: computerModel(SEVEN, { unavailable: 'pw-dump is missing' }) });
-  assert.match(html(gone, 'switch'), /computer controls unavailable: pw-dump is missing<\/span><\/span>$/);
+  const gone = viewOf('dac', { computer: computerModel(SEVEN, { unavailable: 'computer controls unavailable: pw-dump is missing' }) });
+  assert.match(html(gone, 'switch'), /role="status">computer controls unavailable: pw-dump is missing<\/span><\/span>$/);
   assert.equal(gone.view.side, 'dac');
 });
 

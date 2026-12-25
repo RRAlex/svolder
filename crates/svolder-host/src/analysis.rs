@@ -157,8 +157,9 @@ pub struct Frame {
     /// oscilloscope: [`WAVE_HALF`] bytes of the left channel, then [`WAVE_HALF`] of the right,
     /// each a signed byte (`i8`) of the samples taken in fours (their mean, a box low-pass) at
     /// a fixed gain of 127 for full scale, clamped, with no automatic gain: quiet music is a
-    /// small trace. It is a picture and not a copy: not an exact one, the audio cannot be rebuilt
-    /// from it, and its rate is a quarter of the capture's.
+    /// small trace. A frame's window is longer than the step between two frames, so successive
+    /// windows join into the sound itself at a quarter of the capture's rate and 8 bits, enough to
+    /// follow speech: it goes only to those who may hear what the computer plays.
     pub wave: [i8; WAVE_LEN],
 }
 

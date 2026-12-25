@@ -28,6 +28,7 @@ use serde_json::{Value as Json, json};
 use svolder_ipc::Response;
 use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, SceneOp, ScenesView};
 use svolder_mqtt::computer::scenes;
+use svolder_profiles::tone::preset::NAME_MAX;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -191,7 +192,8 @@ impl BridgeTask {
                 }
                 Some(scenes::Choice::Scene(name)) => name,
             };
-            self.writes.spawn(async move {
+            let key = format!("recall {name}");
+            self.scene_line.push(&mut self.writes, key, async move {
                 let op = SceneOp::Recall {
                     name: name.clone(),
                     confirm: false,
@@ -204,7 +206,9 @@ impl BridgeTask {
         let Some(name) = scenes::parse_save(text) else {
             return drop("a scene needs a name");
         };
-        self.writes.spawn(async move {
+        let key = format!("save {name}");
+        let line = &mut self.scene_line;
+        line.push_keeping_order(&mut self.writes, key, async move {
             let op = SceneOp::Save {
                 name: name.clone(),
                 force: false,
@@ -254,6 +258,8 @@ impl BridgeTask {
                 });
             }
             SceneAnswer::Save { name, answer } => {
+                // A name the daemon refused for its length is not published back whole.
+                let name: String = name.chars().take(NAME_MAX).collect();
                 published.saved = Some(match answer {
                     Response::Scene { name, .. } => json!({ "name": name, "seq": seq }),
                     Response::Error { message, .. } => {

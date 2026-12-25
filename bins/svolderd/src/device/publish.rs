@@ -29,6 +29,7 @@ impl Actor {
         let ring = Arc::clone(&locked(&self.info).ring);
         locked(&ring).record(&self.profile, m, std::time::Instant::now());
         self.hear(m.id);
+        locked(&self.info).stale = self.state_of().is_stale();
         let mut shown = ValueObject::from_reading(&reading, m);
         shown.heard_at_ms = self.heard_at(m.id);
         self.publish(Event::Status {
@@ -84,7 +85,8 @@ impl Actor {
 
     /// One message described through this device's profile. A readout an `only_while` gates
     /// reads `true` only while its gate reads true in the device's state too
-    /// ([`units::shows_true`]); its raw value stays as the device sent it.
+    /// ([`units::shows_true`]); its raw value stays as the device sent it. A reading the device has
+    /// not reported on the link that is up says it is kept.
     pub(super) fn value_object(&self, m: &Message) -> ValueObject {
         let mut vo = ValueObject::from_reading(&describe(&self.profile, m), m);
         if let Some(control) = self.profile.control_by_id(m.id)
@@ -104,6 +106,7 @@ impl Actor {
             vo.display = shown.to_string();
         }
         vo.heard_at_ms = self.heard_at(m.id);
+        vo.kept = !self.state_of().heard(m.id);
         vo
     }
 
@@ -129,16 +132,23 @@ impl Actor {
         self.refresh_feed();
     }
 
-    /// Bring the bridge's feed up to date with the name, the link and every confirmed
-    /// reading. The profile and the firmware change only with a sighting, and
-    /// [`Actor::publish_profile`] and [`Actor::update_identity`] carry them.
+    /// Bring the bridge's feed up to date with the name, the link, every confirmed reading and
+    /// which of them are kept from before the link. The profile and the firmware change only with
+    /// a sighting, and [`Actor::publish_profile`] and [`Actor::update_identity`] carry them.
     pub(super) fn refresh_feed(&self) {
         let connected = locked(&self.info).connected;
-        let readings: Vec<Message> = self.state_of().messages().cloned().collect();
+        let state = self.state_of();
+        let readings: Vec<Message> = state.messages().cloned().collect();
+        let kept = readings
+            .iter()
+            .map(|m| m.id)
+            .filter(|id| !state.heard(*id))
+            .collect();
         self.feed.send_modify(|feed| {
             feed.name.clone_from(&self.name);
             feed.connected = connected;
             feed.readings = readings;
+            feed.kept = kept;
         });
     }
 

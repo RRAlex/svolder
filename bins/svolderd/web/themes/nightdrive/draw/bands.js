@@ -48,22 +48,24 @@ export function bandTable(device, inert = false) {
 /** One row of the points' table: its type, its three values as fields, and the `×` that removes it. */
 function pointRow(point, inert) {
   const n = point.n;
+  // the point the row is drawn for: what is typed or chosen here goes to it
+  const slot = point.ref === undefined ? '' : ` data-point-ref="${esc(point.ref)}"`;
   const options = POINT_TYPES.map((t) => `<option${t === point.type ? ' selected' : ''}>${t}</option>`).join('');
-  const type = `<select id="nd-p${n}t" class="nd-ptype" data-act="point-type" data-point="${n}" aria-label="${esc(SHEET.pointType(n))}"`
+  const type = `<select id="nd-p${n}t" class="nd-ptype" data-act="point-type" data-point="${n}"${slot} aria-label="${esc(SHEET.pointType(n))}"`
     + `${inert ? ' disabled aria-disabled="true"' : ''}>${options}</select>`;
   const value = (param) => {
     const at = `data-point="${n}" data-param="${param}"`;
     const id = `nd-p${n}${param}`;
     const step = (delta, sign, words) => button('point-step', sign, inert,
-      ` id="${id}${delta < 0 ? 'm' : 'p'}" data-step="${delta}" ${at} aria-label="${esc(words)}"`, 'nd-st');
+      ` id="${id}${delta < 0 ? 'm' : 'p'}" data-step="${delta}" ${at}${slot} aria-label="${esc(words)}"`, 'nd-st');
     return `<td data-head="${esc(SHEET.pointHeads[2 + PARAMS.indexOf(param)])}"><span class="nd-stepper">`
       + `${step(-1, SHEET.minus, SHEET.lowerPoint(n, param))}`
       + `<input id="${id}" class="nd-v nd-pv${inert ? ' quiet' : ''}" type="text" inputmode="decimal" autocomplete="off" `
-      + `data-act="point-field" ${at} value="${esc(WORDS[param](point[param]))}" `
+      + `data-act="point-field" ${at}${slot} value="${esc(WORDS[param](point[param]))}" `
       + `aria-label="${esc(SHEET.pointField(n, param))}"${inert ? ' readonly aria-disabled="true"' : ''}>`
       + `${step(1, SHEET.plus, SHEET.raisePoint(n, param))}</span></td>`;
   };
-  const remove = button('point-remove', '×', inert, ` id="nd-px-${n}" data-point="${n}" aria-label="${esc(SHEET.removePoint(n))}"`, 'nd-px');
+  const remove = button('point-remove', '×', inert, ` id="nd-px-${n}" data-point="${n}"${slot} aria-label="${esc(SHEET.removePoint(n))}"`, 'nd-px');
   return `<tr data-point="${n}"><th scope="row">${n}</th><td data-head="${esc(SHEET.pointHeads[1])}">${type}</td>`
     + `${value('f')}${value('g')}${value('q')}<td class="nd-pxc">${remove}</td></tr>`;
 }

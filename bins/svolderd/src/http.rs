@@ -3,8 +3,9 @@
 
 //! The hardened HTTP/1 accept loop svolderd's two HTTP servers share, the MCP server and the web
 //! UI, with its limits: [`MAX_CONNECTIONS`] connections at once, [`HEADER_TIMEOUT`] to send a
-//! request head (and, on a connection kept alive, the next one), a [`MAX_HEAD_BYTES`] head, and
-//! [`SETUP_TIMEOUT`] for the token and the bind; and the `Host` allow-list both check against.
+//! request head (and, on a connection kept alive, the next one), a [`MAX_HEAD_BYTES`] head,
+//! [`WRITE_TIMEOUT`] for a client to take more of its answer, and [`SETUP_TIMEOUT`] for the token
+//! and the bind; and the `Host` allow-list both check against.
 
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
@@ -16,17 +17,19 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use crate::activity::Activity;
+use crate::activity::{Activity, Counted};
 use crate::log;
 
 /// How many connections are served at once; one more is closed as soon as it is accepted.
-/// Idle connections count until the header timeout closes them, so a client that opens this many
-/// and sends nothing keeps the server from answering for up to [`HEADER_TIMEOUT`] at a time;
-/// that is accepted, since the daemon's socket and devices are not affected.
+/// Idle connections count until the header timeout closes them, and ones that do not take their
+/// answer until the write timeout does, so a client that opens this many keeps the server from
+/// answering for up to [`HEADER_TIMEOUT`] at a time by sending nothing and [`WRITE_TIMEOUT`] by not
+/// reading; that is accepted, since the daemon's socket and devices are not affected.
 pub const MAX_CONNECTIONS: usize = 64;
 
 /// The most of a request's head hyper buffers per connection, before the request is looked at.
@@ -42,6 +45,11 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// A cap per peer address is not needed on top: a connection that sends nothing costs a slot for
 /// this long and nothing else, and the daemon's socket and devices do not share it.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a client may take nothing of an answer that waits for it; the connection is closed
+/// then ([`stalling`]). A slow client that keeps reading is not held to it, however long its answer
+/// takes, nor is an answer with nothing to send (the web UI's events).
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Run `work`, which may block, off the runtime's workers, giving up after [`SETUP_TIMEOUT`].
 pub async fn blocking<T: Send + 'static>(
@@ -87,6 +95,7 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
 /// The `Host` values a request may carry: the address the server is bound to, with its port,
 /// on a loopback address also `localhost` and both loopback literals, and the `hosts`
 /// names of `[mcp]` or `[web]` (an entry without a port matches any port, as rmcp reads it).
+/// A port a client leaves out of `Host` is left out here too ([`without_default_port`]).
 ///
 /// An unspecified address (`0.0.0.0`, `::`) names no host a client would use, so with no
 /// `hosts` every `Host` is let through there; the token, which the config requires off
@@ -100,6 +109,7 @@ pub fn allowed_hosts(bound: SocketAddr, hosts: &[String]) -> Vec<String> {
     }
     let mut allowed = Vec::new();
     let mut add = |host: String| {
+        let host = without_default_port(&host).to_string();
         if !allowed.contains(&host) {
             allowed.push(host);
         }
@@ -126,6 +136,17 @@ fn authority(ip: IpAddr, port: u16) -> String {
     }
 }
 
+/// `host` without a port that is its scheme's own, which a client leaves out of the `Host` it
+/// sends: 80, and 443 where a proxy in front does the TLS. An IPv6 address with no brackets
+/// carries no port.
+fn without_default_port(host: &str) -> &str {
+    [":80", ":443"]
+        .iter()
+        .find_map(|port| host.strip_suffix(port))
+        .filter(|name| !name.contains(':') || name.ends_with(']'))
+        .unwrap_or(host)
+}
+
 /// What answers one request.
 pub type Answer<B> = Pin<Box<dyn Future<Output = Response<B>> + Send>>;
 
@@ -136,7 +157,7 @@ pub type Serve<B> = Arc<dyn Fn(Request<Incoming>) -> Answer<B> + Send + Sync>;
 /// [`MAX_CONNECTIONS`] is closed as soon as it is accepted; on the way out every connection still open
 /// is aborted and waited for. `name` heads the log line of a failed accept.
 ///
-/// Each request carries its connection's [`Counted`](crate::activity::Counted) in its extensions.
+/// Each request carries its connection's [`Counted`] in its extensions.
 /// The server takes it out and calls `pass` once a request passes its check, so no handler holds
 /// it past the connection and a connection that never passes is never counted. The peer's address
 /// goes no further than the hash `activity` keeps.
@@ -171,29 +192,41 @@ pub async fn accept_loop<B>(
             continue;
         }
         let counted = activity.accepted(peer.ip());
-        let serve = Arc::clone(&serve);
-        connections.spawn(async move {
-            let served = hyper::server::conn::http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT)
-                .max_buf_size(MAX_HEAD_BYTES)
-                .serve_connection(
-                    TokioIo::new(stream),
-                    service_fn(move |mut request| {
-                        request.extensions_mut().insert(counted.clone());
-                        let answer = serve(request);
-                        async move { Ok::<_, Infallible>(answer.await) }
-                    }),
-                )
-                .await;
-            // A client that hung up mid-request is not worth a line.
-            let _ = served;
-        });
+        connections.spawn(connection(stream, counted, Arc::clone(&serve)));
     }
     // Abort every connection still open and wait until each task has ended, so nothing is still
     // writing to a socket when the caller goes on.
     connections.shutdown().await;
 }
+
+/// Serve the requests of one connection on `stream` until either side closes it or it outlasts a
+/// limit; each carries `counted`.
+async fn connection<S, B>(stream: S, counted: Counted, serve: Serve<B>)
+where
+    S: AsyncRead + AsyncWrite + Untaken + Unpin,
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let served = hyper::server::conn::http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(MAX_HEAD_BYTES)
+        .serve_connection(
+            TokioIo::new(Stalling::new(stream, WRITE_TIMEOUT)),
+            service_fn(move |mut request| {
+                request.extensions_mut().insert(counted.clone());
+                let answer = serve(request);
+                async move { Ok::<_, Infallible>(answer.await) }
+            }),
+        )
+        .await;
+    // A client that hung up mid-request is not worth a line.
+    let _ = served;
+}
+
+mod stalling;
+use stalling::{Stalling, Untaken};
 
 #[cfg(test)]
 mod tests;

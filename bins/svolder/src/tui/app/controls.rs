@@ -14,6 +14,7 @@ use svolder_ipc::host::{
 };
 use svolder_profiles::roles;
 use svolder_profiles::{Control, ControlKind, Family, Profile, Registry};
+use svolder_proto::FunctionId;
 
 use crate::tui::boxes::{device_presets, presets};
 use crate::tui::host::{self, HostRow};
@@ -401,13 +402,16 @@ impl App {
         }
     }
 
-    /// The value next to the one a select reads now, or nothing at either end.
+    /// The value next to the one a select reads now ([`App::current_raw`]), or nothing at either
+    /// end. Before the device has reported one on this link the step is not made
+    /// ([`App::unreported`]): a gain shown at high may stand at low by now, and the step below what
+    /// is shown would raise it.
     fn step_select(&self, control: &Control, dir: i64) -> Vec<Intent> {
         if control.kind != ControlKind::Select {
             return Vec::new();
         }
-        let Some(current) = self.raw_of(control.id) else {
-            return Vec::new();
+        let Some(current) = self.current_raw(control.id) else {
+            return self.unreported(control.id);
         };
         let mut values = control.values.iter();
         let next = if dir > 0 {
@@ -417,6 +421,13 @@ impl App {
         };
         next.map(|(raw, _)| vec![set(&control.key, raw.to_string())])
             .unwrap_or_default()
+    }
+
+    /// What a step of `id` with nothing to go from asks for: to say why, while the reading shown is
+    /// kept from before the link, and nothing where there is none.
+    pub(super) fn unreported(&self, id: FunctionId) -> Vec<Intent> {
+        let kept = self.kept_raw(id).map(|_| Intent::Unreported);
+        kept.into_iter().collect()
     }
 
     /// Turn a toggle the other way from the value it reads now.
@@ -464,8 +475,8 @@ impl App {
     }
 
     /// Nudge control row `i`'s level one step, the way the wheel over its bar does, or the
-    /// computer's volume for the volume row while the computer's side is shown. Asks for nothing for a row that is not
-    /// a level — which a balance control is too.
+    /// computer's volume for the volume row while the computer's side is shown. Asks for nothing
+    /// for a row that is not a level — which a balance control is too.
     pub(crate) fn nudge_row(&self, i: usize, dir: i64) -> Vec<Intent> {
         let rows = self.rows();
         match rows.get(i) {

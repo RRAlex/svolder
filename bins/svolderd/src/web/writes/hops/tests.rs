@@ -365,3 +365,34 @@ async fn the_answer_after_a_failed_reload_shows_the_file() {
     assert_eq!(file_hops(&dac), ["Amp"]);
     dac.stop().await;
 }
+
+/// A note or an `after` with a terminal's escape sequence in it is refused in words, added or
+/// edited, and the file stays as it was.
+#[tokio::test]
+async fn a_hops_words_with_control_characters_are_refused() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let added = r#"{"name":"Amp","kind":"amp","note":"warm"}"#;
+    assert_eq!(
+        call(&web, post("/api/v1/hops", added)).await.status,
+        Code::OK
+    );
+    let before = config(&dac);
+    for (path, body) in [
+        (
+            "/api/v1/hops",
+            r#"{"name":"Cans","kind":"headphones","note":"\u001b]52;c;eA==\u0007"}"#,
+        ),
+        (
+            "/api/v1/hops",
+            r#"{"name":"Cans","kind":"headphones","after":"dac\u001b[2J"}"#,
+        ),
+        ("/api/v1/hops/edit", r#"{"id":"Amp","note":"\u009b2J"}"#),
+    ] {
+        let reply = call(&web, post(path, body)).await;
+        assert_eq!(reply.status, Code::UNPROCESSABLE_ENTITY, "{}", reply.body);
+        assert!(reply.body.contains("control character"), "{}", reply.body);
+    }
+    assert_eq!(config(&dac), before);
+    dac.stop().await;
+}

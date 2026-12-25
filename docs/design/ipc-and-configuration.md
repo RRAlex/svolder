@@ -86,8 +86,8 @@ A reading always travels as a `ValueObject`: the function id, the profile's key 
 type and raw value, a display string, and the converted number and unit when the control has one. A
 front end therefore never converts a value itself, and a TUI on the socket and a session of its own
 hand the same object to the same screen. It carries `heard_at_ms`, when the daemon last heard that
-reading from the device, when it knows: it is on the wire, rather than kept by a front end, so an
-age survives a page or a TUI that reconnects. `DeviceInfo.signal` is a `Signal`: the device's
+reading, when it knows, so an age survives a page or a TUI that reconnects, and `kept: true` for one
+from before the link that is up, which a client shows and never steps from. `DeviceInfo.signal` is a `Signal`: the device's
 strength in dBm, whether it came from an advertisement or the live link, and when it was heard;
 `Signal::describe` (`crates/svolder-ipc/src/socket/signal.rs`) is the one way the CLI, the TUI and
 the web word it, and `SignalSource::word` the one word for a source. A source a newer daemon adds
@@ -100,7 +100,7 @@ directory, refuses to start if a live daemon answers on the path, clears a stale
 leaves the file at mode 0600. `serve_bound` removes the file at the end only when its inode is still
 the one it bound; `serve_on` serves a listener a service manager handed over and never removes the
 file. `Client` (`socket/client.rs`) is the other half: `connect`, one `request` at a time,
-`subscribe` and `stream`. `is_running` is a connect and nothing more.
+`subscribe` and `stream`. `is_running` is `may_connect` and a connect, and sends nothing.
 
 Both ends read lines through `LineReader` (`socket/lines.rs`), which holds at most `MAX_LINE` (1
 MiB) of one. A longer line is answered as a bad request and read no further, and a line that is not
@@ -111,10 +111,10 @@ text is the handler's to answer, not an I/O error that ends the connection.
 `socket::path::resolve` (`crates/svolder-ipc/src/socket/path.rs`) picks the path the same way in the
 daemon and every client: `--socket`, then `SVOLDER_SOCKET`, then `socket` in the configuration, then
 `svolder.sock` in `$XDG_RUNTIME_DIR`, then in `/run/user/<uid>` if that directory exists, and last
-in a private `/tmp/svolder-<uid>` that `ensure_parent` creates at mode 0700. A blank override is no
-override: an empty string falls through, because an empty path would bind an anonymous abstract
-socket no client can reach. Only the `/tmp` fallback directory is ever created; any other parent is
-the user's to provide.
+in a private `/tmp/svolder-<uid>`, the only parent `ensure_parent` ever creates (mode 0700). Anyone
+can make it first, so both ends refuse one that this user does not own or that others can write to
+(`may_connect`). A blank override is no override, nor is a blank `$XDG_RUNTIME_DIR`: an empty path
+would bind an anonymous abstract socket no client can reach.
 
 ### Versions that differ
 
@@ -165,14 +165,14 @@ for one release and go after 0.33.x.
 An `Error` may also carry a `reason`, a word for why it happened that a front end matches instead of
 the message's text: `not_found_yet`, `not_connected`, `no_such_job`, `busy`, `internal`, and for a
 refused write of the configuration file `taken`, `missing`, `read_only`, `file_busy`, `bad_name` and
-`invalid`, `stopping` for a start or a configuration write while the daemon stops, and
-`nothing_to_save` for a scene save, today. One mapping in the daemon turns every refusal of a
-configuration write into its reason (`ConfigError::reason`, `ConfigWriteError::reason`), and every
-socket answer built from one carries it. The field is left out when there is none, a front end that
-does not know it ignores it, and a reason this build does not know decodes as `Unknown`
-(`#[serde(other)]`). A daemon lists `reasons` in its features. `Response::error` and `.with_reason`
-build the answers, so a new field does not touch every site. The older families of requests answer
-without a reason.
+`invalid`, `other_product` for a web page's pin to another device's profile, `stopping` for a start
+or a configuration write while the daemon stops, and `nothing_to_save` for a scene save, today. One
+mapping in the daemon turns every refusal of a configuration write into its reason
+(`ConfigError::reason`, `ConfigWriteError::reason`), and every socket answer built from one carries
+it. The field is left out when there is none, a front end that does not know it ignores it, and a
+reason this build does not know decodes as `Unknown` (`#[serde(other)]`). A daemon lists `reasons`
+in its features. `Response::error` and `.with_reason` build the answers, so a new field does not
+touch every site. The older families of requests answer without a reason.
 
 ### The request timeout
 
@@ -285,12 +285,12 @@ Every writer goes through `edit_file` (`config/edit.rs`):
 
 A file whose edited text equals what was read is not written, so its mtime stays and a symbolic link
 stays one. A new file is created at 0600 whatever the umask, and one that exists keeps its mode (the
-temporary file is opened with it), so a configuration locked down because it holds a passphrase is
-never briefly world-readable. A file its owner cannot write is refused (`ConfigError::ReadOnly`),
-because a configuration made read-only is read-only on purpose; `Config::writable` says so in words
-before a screen offers to save. A lock file that cannot be opened means no lock, and the write goes
-on. The connection writers (`config/connections.rs`) name the keys they write one by one and never
-write the broker password or the token file.
+temporary file is opened with it), so a locked-down configuration is never briefly world-readable.
+Writing a passphrase or the broker's password narrows a file others can read to 0600. A file its
+owner cannot write is refused (`ConfigError::ReadOnly`), since it was made read-only on purpose;
+`Config::writable` says so in words before a screen offers to save. A lock file that cannot be
+opened means no lock, and the write goes on. The connection writers (`config/connections.rs`) name
+the keys they write one by one and never write the broker password or the token file.
 
 ## Starting a daemon: the launcher chain
 

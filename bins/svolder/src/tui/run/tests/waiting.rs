@@ -488,6 +488,52 @@ async fn the_device_found_after_a_daemon_restart_opens_in_full() {
     drop(kept);
 }
 
+/// A wait has nothing to draw on the tone-control screen and shows its panel on the device screen;
+/// the device opens on the tone-control screen the user was on, through a daemon's restart too.
+/// A screen picked during the wait is the one it opens on instead.
+#[tokio::test]
+async fn the_tone_screen_a_wait_left_is_shown_again_when_the_device_opens() {
+    use crate::test_support::stub_daemon::stub_daemon_at;
+
+    for (picked, screen) in [(None, Screen::Tone), (Some('t'), Screen::Telemetry)] {
+        let (daemon, opener) = unfound_start().await;
+        let socket = daemon.socket.clone();
+        let opener = opener.waiting_for_the_daemon(Duration::from_secs(60));
+        let (keys, input) = keyed();
+        let kept = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let restarting = |frames: Frames| {
+            let kept = std::rc::Rc::clone(&kept);
+            async move {
+                shown(&frames, "fake not found yet").await;
+                daemon.stop().await;
+                let again = stub_daemon_at(socket).await;
+                again.unfound(true);
+                shown(&frames, "reconnected to the daemon").await;
+                if let Some(picked) = picked {
+                    keys.unbounded_send(key(picked))
+                        .expect("the loop reads keys");
+                    shown(&frames, "┤ Telemetry ├").await;
+                }
+                again.finds_it();
+                *kept.borrow_mut() = Some(again);
+                // The product of the open device, which no wait can name.
+                shown(&frames, "Gungnir 2").await;
+                quit(&keys);
+            }
+        };
+        let on_tone = |watching: &mut Watching| watching.app.show(Screen::Tone);
+        let (end, frames) =
+            waiting_through_seeing(&opener, Box::pin(input), on_tone, restarting).await;
+        let panel =
+            |frame: &String| frame.contains("┤ Controls ├") && frame.contains("fake not found yet");
+        assert!(frames.iter().any(panel), "the wait is on the device screen");
+        assert_eq!(end.watching.app.screen, screen);
+        assert!(end.watching.app.session.holding.is_none());
+        end.watching.close().await;
+        drop(kept);
+    }
+}
+
 /// Esc as a terminal reports it.
 fn escape() -> io::Result<Event> {
     Ok(Event::Key(crossterm::event::KeyEvent::new(
@@ -549,6 +595,52 @@ async fn finding_the_device_waits_for_an_open_box_to_close() {
         assert!(!frame.contains("Mute"), "{frame}");
     }
     assert!(end.watching.app.session.holding.is_none());
+    end.watching.close().await;
+}
+
+/// A daemon that stops and comes back while a box is open does not close it: the half-typed host
+/// stays and takes the keys typed after, `q` among them. The device is opened on the new daemon on
+/// the first turn after the box has closed.
+#[tokio::test]
+async fn a_daemon_that_is_back_waits_for_an_open_box_to_close() {
+    use crate::test_support::stub_daemon::{stub_daemon, stub_daemon_at};
+
+    let first = stub_daemon().await;
+    let socket = first.socket.clone();
+    let opener = Opener::new(
+        globals(false),
+        TuiConfig::default(),
+        config_with_fake(),
+        Stubbed(socket.clone()),
+    )
+    .waiting_for_the_daemon(Duration::from_secs(60));
+    let mut watching = opener.reopen(None, None).await.expect("the daemon opens");
+    typing_a_host(&mut watching);
+    let (keys, input) = keyed();
+    let send = |event: io::Result<Event>| keys.unbounded_send(event).expect("the loop reads keys");
+    let restarting = |frames: Frames| async move {
+        shown(&frames, "MQTT broker host").await;
+        first.stop().await;
+        let second = stub_daemon_at(socket).await;
+        // The wait looks at the socket within a second at most: long past it, the daemon has
+        // been seen. A least time, so a slow machine only makes it longer.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        send(key('m'));
+        shown(&frames, "broker.exam").await;
+        send(key('q'));
+        shown(&frames, "broker.examq").await;
+        send(escape());
+        send(escape());
+        shown(&frames, "reconnected to the daemon").await;
+        assert!(!second.asked_for().is_empty(), "the new daemon was unused");
+        send(key('q'));
+        send(key('q'));
+    };
+    let (end, frames) = loop_over(&opener, watching, Box::pin(input), restarting).await;
+    assert_eq!(end.code, 0);
+    let typed = first_frame(&frames, "broker.examq");
+    let back = first_frame(&frames, "reconnected to the daemon");
+    assert!(typed < back, "the device opens after the box closed");
     end.watching.close().await;
 }
 

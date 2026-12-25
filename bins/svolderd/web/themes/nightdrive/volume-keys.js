@@ -16,13 +16,13 @@ const KEYS = { ArrowUp: 1, ArrowDown: -1 };
 
 /**
  * Wire the wheel and the arrow keys of `page` (`#nightdrive`) to `nudge(delta)` until `signal` aborts. `writable()` says
- * whether a held key may repeat; `wheelSteps` is the core's (`core.eq.bands`: the rolled notch, up positive); `covered()` is
+ * whether a held key may repeat and `side()` whose volume is stepped (a held key ends when it changes); `wheelSteps` is the core's (`core.eq.bands`: the rolled notch, up positive); `covered()` is
  * the frame's (`core.frame.covered`: something stands over the page). Returns `{ end(), key(event) }`: `end` ends a
  * key held down, and `key` is what a press of `↑` or `↓` does, which the theme's key table binds as the page's key
  * (key-table.js, nightdrive.js).
  */
 export function wireVolumeKeys({
-  page, nudge, writable, wheelSteps, covered, signal,
+  page, nudge, writable, side = () => null, wheelSteps, covered, signal,
 }) {
   const doc = page.ownerDocument;
   const win = doc.defaultView;
@@ -55,10 +55,11 @@ export function wireVolumeKeys({
     if (event.repeat || held === event.key) return;
     end();
     held = event.key;
+    const at = side();
     nudge(delta);
     first = setTimeout(() => {
       every = setInterval(() => {
-        if (!writable() || doc.hidden || busy()) end();
+        if (!writable() || side() !== at || doc.hidden || busy()) end();
         else nudge(delta);
       }, REPEAT_EVERY_MS);
     }, REPEAT_AFTER_MS);

@@ -750,4 +750,22 @@ await ok('a_hold_opens_the_union_once_when_it_ends', () => {
   assert.equal(FakeSource.all.length, count + 1, 'a batch that changed nothing opens nothing');
 });
 
+await ok('a_page_whose_device_was_renamed_while_its_stream_was_down_moves_to_a_listed_one', async () => {
+  const fleet = { devices: [{ url: 'New', name: 'New' }], hops: [] };
+  const r = rig({
+    sessionFetch: async (path) => ({
+      status: 200,
+      json: async () => (path === 'api/v1/fleet' ? fleet : { signed_in: true, guest: false }),
+    }),
+    read: () => ({ device: dac({ name: 'New', url: 'New' }) }),
+  });
+  r.stream.open();
+  // the daemon refuses the old name's address, so the stream errors every time
+  FakeSource.all.at(-1).send('error');
+  for (let i = 0; i < 4; i++) await flush();
+  advance(REOPEN_MS);
+  assert.equal(r.store.shown(), 'New');
+  assert.match(FakeSource.all.at(-1).url, /device=New/);
+});
+
 console.log(`${n} core-stream checks passed`);

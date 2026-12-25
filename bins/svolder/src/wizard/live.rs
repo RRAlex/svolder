@@ -181,7 +181,9 @@ impl Files for LiveEffects {
     /// is in the file, so a daemon that holds the device does not hold it through the adapter
     /// grading. The file is the record either way, and the last step says what was written.
     async fn write_device(&self, device: &DeviceConfig) -> Result<(), String> {
-        Config::add_device(&self.path, device).map_err(|e| e.to_string())
+        Config::add_device(&self.path, device)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 
     /// Tell a daemon that is running to re-read the file, exactly as `svolder add` does; no

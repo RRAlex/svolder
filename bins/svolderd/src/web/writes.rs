@@ -79,6 +79,11 @@ pub(crate) fn routes() -> Router<Web> {
         .merge(walk::routes())
 }
 
+/// What a page is told that asks for a press or a touch before the device has reported its volume on
+/// the link that is up.
+const UNREPORTED: &str =
+    "the device has not reported its volume since it connected; try again in a moment";
+
 /// What a page with `[web] writes` off says to a viewer who may read but not write.
 pub(crate) const READ_ONLY: &str = "Read-only: [web] writes is off";
 
@@ -149,7 +154,7 @@ async fn control(
             Ok(raw) => raw,
             Err(refused) => return refused,
         };
-        return glide(&web, &device, &control, raw).await;
+        return glide(&web, &device, &control, raw, None).await;
     }
     let value = match text_of(&control, &asked) {
         Ok(value) => value,
@@ -258,13 +263,17 @@ fn in_range(control: &Control, raw: i64) -> Result<i64, Response> {
     }
 }
 
-/// What `volume` takes.
+/// What `volume` takes: the raw step asked for and, for a press, the step it was counted from: the
+/// one the page showed, a climb's target or the step it had asked for last. `raw - from` is the size
+/// of the press.
 #[derive(Deserialize)]
 struct VolumeWrite {
     raw: i64,
+    from: Option<i64>,
 }
 
-/// Set the volume, by the shared rule.
+/// Set the volume, by the shared rule: to the level asked for, or a press on from where the device
+/// is or climbs to ([`safety::pressed`]).
 async fn volume(
     State(web): State<Web>,
     headers: HeaderMap,
@@ -283,10 +292,59 @@ async fn volume(
         Ok(control) => control,
         Err(refused) => return refused,
     };
-    match in_range(control, asked.raw) {
-        Ok(raw) => glide(&web, &device, control, raw).await,
-        Err(refused) => refused,
+    let raw = match in_range(control, asked.raw) {
+        Ok(raw) => raw,
+        Err(refused) => return refused,
+    };
+    let Some(from) = asked.from else {
+        return glide(&web, &device, control, raw, None).await;
+    };
+    let by = raw.saturating_sub(from);
+    match device.feed.current(control.id) {
+        Some(now) => {
+            let lowest = control.range.map_or(raw, |(lo, _)| lo);
+            let climb = device.climb.as_ref();
+            let climb = climb.filter(|climb| climb.key == control.key);
+            let level = safety::pressed_from(by, climb.map(|climb| climb.target), now);
+            let raw = safety::pressed(raw, by, level).max(lowest);
+            glide(&web, &device, control, raw, Some(by)).await
+        }
+        None => ask_reading(&web, &device, control, by).await,
     }
+}
+
+/// A press of `delta` steps on a volume the device has not reported on this link: handed to the
+/// device's actor as the relative step it is, which refuses it for want of a reading and asks the
+/// device for one: the page is told so ([`UNREPORTED`]). Should the reading have come by then, a
+/// lowering goes from it; a raise is sent as no step at all, since the cap and the glide have not
+/// judged it.
+async fn ask_reading(web: &Web, device: &Loaded, control: &Control, delta: i64) -> Response {
+    let command = Command::Set {
+        key: control.key.clone(),
+        value: "down".to_string(),
+        step: delta.saturating_neg().max(0),
+        no_wait: false,
+    };
+    let options = Options::from(Mode::Latest);
+    match web.fleet.submit(&device.info, command, options).await {
+        Outcome::Superseded => bare(StatusCode::NO_CONTENT),
+        Outcome::Cancelled(why) => error(StatusCode::CONFLICT, why),
+        Outcome::Done(Answer::Value(value)) => {
+            landed(control, value.raw.as_i64().unwrap_or_default())
+        }
+        Outcome::Done(other) => match load_live(web, &device.info.name) {
+            Ok(now) if now.feed.connected && now.feed.current(control.id).is_none() => {
+                error(StatusCode::CONFLICT, UNREPORTED)
+            }
+            _ => refused(other),
+        },
+    }
+}
+
+/// The answer to a volume write the device confirmed at step `raw`.
+fn landed(control: &Control, raw: i64) -> Response {
+    let text = minus(&units::text(control, raw).unwrap_or_else(|| raw.to_string()));
+    axum::Json(serde_json::json!({ "landed": { "raw": raw, "text": text } })).into_response()
 }
 
 /// The device's volume control: 409 while the device has not been found, 404 for a profile
@@ -310,23 +368,22 @@ fn volume_of(device: &Loaded) -> Result<&Control, Response> {
     })
 }
 
-/// The volume's last reading, in raw steps.
-fn reading(device: &Loaded, control: &Control) -> Option<i64> {
-    device
-        .feed
-        .readings
-        .iter()
-        .find(|m| m.id == control.id)
-        .and_then(|m| m.value.as_i64())
-}
-
 /// Judge setting the volume to `raw` by the web's rules (the cap clamps) and glide the
 /// capped step through the writer: `{"landed": {"raw","text"}}`, `{"climbing": {"target",
-/// "text"}}`, 204 when a newer write took its place, 409 with the words of a refusal.
-async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64) -> Response {
-    let reading = reading(device, control);
+/// "text"}}`, 204 when a newer write took its place, 409 with the words of a refusal. With `by`,
+/// `raw` is what a press of that many steps came to, which the writer holds to where the volume is
+/// heading ([`Fleet::press`](crate::fleet::Fleet::press)): a page reads no write on its way.
+async fn glide(
+    web: &Web,
+    device: &Loaded,
+    control: &Control,
+    raw: i64,
+    by: Option<i64>,
+) -> Response {
+    let reading = device.feed.current(control.id);
     let situation = Situation {
         reading,
+        kept: device.feed.kept_reading(control.id),
         base: reading,
         floor_db: None,
         asked_db: None,
@@ -347,15 +404,14 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64) -> Respo
         );
     }
     let words = |raw: i64| minus(&units::text(control, raw).unwrap_or_else(|| raw.to_string()));
-    match web
-        .fleet
-        .glide(&device.info, &control.key, judged.target)
-        .await
-    {
+    let (key, target) = (&control.key, judged.target);
+    let glided = match by {
+        Some(by) => web.fleet.press(&device.info, key, target, by).await,
+        None => web.fleet.glide(&device.info, key, target).await,
+    };
+    match glided {
         Glided::Landed(Answer::Value(value)) => {
-            let raw = value.raw.as_i64().unwrap_or(judged.target);
-            axum::Json(serde_json::json!({ "landed": { "raw": raw, "text": words(raw) } }))
-                .into_response()
+            landed(control, value.raw.as_i64().unwrap_or(judged.target))
         }
         Glided::Climbing { target, .. } => axum::Json(serde_json::json!({
             "climbing": { "target": target, "text": words(target) }
@@ -366,7 +422,9 @@ async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64) -> Respo
     }
 }
 
-/// A touch on the dial: glide to the live reading, which ends the climb on, whoever owns it.
+/// A touch on the dial: glide to the live reading, which ends the climb on, whoever owns it, and is
+/// held to a lowering on its way as a press of no steps is. 409 while the device has not reported
+/// its volume on this link: nothing is written, since the one kept from before may be a raise.
 async fn stop(State(web): State<Web>, headers: HeaderMap, Path(name): Path<String>) -> Response {
     let device = match writable(&web, &headers, &name) {
         Ok(device) => device,
@@ -376,10 +434,14 @@ async fn stop(State(web): State<Web>, headers: HeaderMap, Path(name): Path<Strin
         Ok(control) => control,
         Err(refused) => return refused,
     };
-    let Some(reading) = reading(&device, control) else {
-        return error(StatusCode::CONFLICT, "the volume has not been read yet");
+    let Some(reading) = device.feed.current(control.id) else {
+        let why = match device.feed.connected {
+            true => UNREPORTED,
+            false => svolder_ipc::NOT_CONNECTED,
+        };
+        return error(StatusCode::CONFLICT, why);
     };
-    glide(&web, &device, control, reading).await
+    glide(&web, &device, control, reading, Some(0)).await
 }
 
 /// Try now: end the device's wait between connect attempts.

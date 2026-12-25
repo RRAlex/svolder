@@ -319,7 +319,7 @@ impl App {
             .band_raw(eq, self.tone.band, EqParam::Frequency)
             .and_then(|raw| eq.frequency(self.tone.band, raw))
         else {
-            return Vec::new();
+            return self.unread_band(eq, self.tone.band, EqParam::Frequency);
         };
         let target = hz * 2f64.powf(octaves);
         if eq.frequency_raw(self.tone.band, target)
@@ -333,7 +333,7 @@ impl App {
     /// Multiply the focused band's Q by `factor`.
     fn step_q(&self, eq: &EqSpec, factor: f64) -> Vec<Intent> {
         let Some(raw) = self.band_raw(eq, self.tone.band, EqParam::Q) else {
-            return Vec::new();
+            return self.unread_band(eq, self.tone.band, EqParam::Q);
         };
         let target = eq.q(raw) * factor;
         if eq.q_raw(target) == raw {
@@ -375,7 +375,7 @@ impl App {
             return Vec::new();
         };
         let Some(raw) = self.band_raw(eq, band, param) else {
-            return Vec::new();
+            return self.unread_band(eq, band, param);
         };
         let Some(next) = i64::from(raw)
             .checked_add(dir.signum())
@@ -408,6 +408,12 @@ impl App {
         u8::try_from(self.planned_raw(eq.band_id(band, param)?)?).ok()
     }
 
+    /// What a step of `param` of `band` with nothing to go from asks for ([`App::unreported`]).
+    fn unread_band(&self, eq: &EqSpec, band: usize, param: EqParam) -> Vec<Intent> {
+        eq.band_id(band, param)
+            .map_or_else(Vec::new, |id| self.unreported(id))
+    }
+
     /// The mode next to the one the tone control is on its way to, or nothing at either end:
     /// the mode row is a select, and it is stepped the way the Controls pane's selects are
     /// rather than spun round a ring. With no reading yet, the first press names a mode rather
@@ -417,7 +423,7 @@ impl App {
     /// device.
     fn step_mode(&mut self, mode_id: FunctionId, dir: i64) -> Vec<Intent> {
         let current = self
-            .planned_raw(mode_id)
+            .shown_raw(mode_id)
             .and_then(|raw| u8::try_from(raw).ok())
             .and_then(EqMode::from_raw);
         let next = match (current, dir > 0) {
@@ -439,18 +445,28 @@ impl App {
     /// profile that names a control on that function is set by its key; otherwise the function
     /// is set directly. Asks for nothing without a tone control at all.
     pub(crate) fn step_loudness(&self, delta: i64) -> Vec<Intent> {
-        let (Some(eq), Some(value)) = (self.profile.eq.as_ref(), self.loudness_target(delta))
-        else {
+        let Some(eq) = self.profile.eq.as_ref() else {
             return Vec::new();
         };
-        vec![self.loudness_intent(eq, value)]
+        match self.loudness_target(delta) {
+            Some(value) => vec![self.loudness_intent(eq, value)],
+            None if self.planned_raw(eq.loudness_id()).is_none() => {
+                self.unreported(eq.loudness_id())
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The strength a `delta` step of the loudness moves to, from the one it is on its way to
-    /// ([`App::planned_raw`]): nothing without a tone control or at either end of the range.
+    /// ([`App::planned_raw`]): nothing without a tone control, at either end of the range, or
+    /// from a reading kept from before the link. A strength never read counts as none.
     fn loudness_target(&self, delta: i64) -> Option<i64> {
-        let eq = self.profile.eq.as_ref()?;
-        let current = self.planned_raw(eq.loudness_id()).unwrap_or(0);
+        let id = self.profile.eq.as_ref()?.loudness_id();
+        let current = match self.planned_raw(id) {
+            Some(current) => current,
+            None if self.kept_raw(id).is_some() => return None,
+            None => 0,
+        };
         let value = current.saturating_add(delta).clamp(0, LOUDNESS_MAX);
         (value != current).then_some(value)
     }

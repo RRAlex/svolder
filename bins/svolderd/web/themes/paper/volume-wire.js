@@ -46,8 +46,8 @@ export function wireVolume({ root, core, live, act, view, signal }) {
     volume: () => (flipped() ? null : volume()),
     inert,
     refuse: (step, device) => core.actions.setVolume(step, { device }),
-    write: (step, device) => act.act('volume', step,
-      (actions) => actions.setVolume(step, { device })),
+    write: (step, device, from) => act.act('volume', step,
+      (actions) => actions.setVolume(step, { device, from })),
     show,
     expiry,
     now: Date.now,
@@ -56,7 +56,7 @@ export function wireVolume({ root, core, live, act, view, signal }) {
   const { ask, nudge } = asker;
 
   live.onReading('volume', () => {
-    if (noteReading(view, volume()?.raw)) show();
+    if (noteReading(view, volume()?.raw, volume()?.target)) show();
   });
 
   // A drag along the ruler, from the needle or from a press elsewhere on it.

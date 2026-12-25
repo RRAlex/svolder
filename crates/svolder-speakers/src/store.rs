@@ -4,9 +4,10 @@
 //! The converted sets on disk: `<id>.wav` (what the convolvers play) and `<id>.toml` (what the
 //! screens show and the checksum the WAV is checked against), in one directory.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +16,10 @@ use crate::ir::Angles;
 
 /// The most sets kept; the oldest unused one goes when another is saved.
 pub const MAX_SETS: usize = 32;
+
+/// The loudness a set is read with when its sidecar holds none that is a number, in dB: the level
+/// of a centred signal nothing is left of.
+pub const SILENT_DB: f64 = -120.0;
 
 /// What is known about a stored set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +64,26 @@ pub struct SetMeta {
     /// When it was last used, in Unix seconds.
     pub used: u64,
 }
+
+impl SetMeta {
+    /// The set with every number that is sent to a screen finite, since JSON has no word for one
+    /// that is not: a loudness that is none is [`SILENT_DB`], the length is worked out again and
+    /// angles that are none are left out.
+    fn in_finite_numbers(mut self) -> SetMeta {
+        if !self.loudness_db.is_finite() {
+            self.loudness_db = SILENT_DB;
+        }
+        if !self.taps_ms.is_finite() {
+            self.taps_ms = self.taps as f64 * 1000.0 / f64::from(self.rate.max(1));
+        }
+        self.angles = self.angles.filter(Angles::are_numbers);
+        self
+    }
+}
+
+/// How long a WAV must have been left alone for its times to stand for what is in it: they tick
+/// in steps, and two writes within one step look like one.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// Whether a stored set can be played.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +148,46 @@ pub struct Store {
     dir: PathBuf,
     /// The sets a running chain holds, or is about to hold, shared by every clone of the store.
     in_use: Arc<Mutex<BTreeSet<String>>>,
+    /// The WAVs [`Store::list`] found whole, by set, so that it does not read them again. Shared by
+    /// every clone of the store.
+    whole: Arc<Mutex<BTreeMap<String, Whole>>>,
+}
+
+/// A WAV that was found whole: the file it was, and what the sidecar said of it.
+#[derive(Debug, Clone, PartialEq)]
+struct Whole {
+    stamp: Stamp,
+    wav_sha256: String,
+    rate: u32,
+    taps: usize,
+}
+
+/// What tells one state of a file from another without reading it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Stamp {
+    file: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    /// The stamp of the file at `path`, or `None` when there is none or it was changed less than
+    /// [`SETTLED`] ago.
+    fn settled(path: &Path) -> Option<Stamp> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).ok()?;
+        let changed = u64::try_from(meta.ctime()).ok()?;
+        let changed_at = SystemTime::UNIX_EPOCH
+            + Duration::new(changed, u32::try_from(meta.ctime_nsec()).unwrap_or(0));
+        let left_alone = SystemTime::now().duration_since(changed_at).ok()?;
+        (left_alone >= SETTLED).then(|| Stamp {
+            file: (meta.dev(), meta.ino()),
+            len: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        })
+    }
 }
 
 impl Store {
@@ -131,6 +196,7 @@ impl Store {
         Store {
             dir: std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
             in_use: Arc::default(),
+            whole: Arc::default(),
         }
     }
 
@@ -236,7 +302,8 @@ impl Store {
         Ok(gone)
     }
 
-    /// Every set in the directory, by id, each with its health.
+    /// Every set in the directory, by id, each with its health. A WAV is read when it is new or
+    /// has changed since it was found whole; [`Store::check`] reads it every time.
     pub fn list(&self) -> Vec<SetStatus> {
         let mut ids = std::collections::BTreeSet::new();
         if let Ok(entries) = std::fs::read_dir(&self.dir) {
@@ -249,8 +316,9 @@ impl Store {
                 }
             }
         }
+        self.found_whole().retain(|id, _| ids.contains(id));
         ids.into_iter()
-            .map(|id| match self.check(&id) {
+            .map(|id| match self.check_unless_known(&id) {
                 Ok(meta) => SetStatus {
                     id,
                     meta: Some(meta),
@@ -270,6 +338,38 @@ impl Store {
             .collect()
     }
 
+    fn found_whole(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Whole>> {
+        self.whole
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// [`Store::check`], without reading a WAV that was found whole and has not changed since.
+    fn check_unless_known(&self, id: &str) -> Result<SetMeta, StoreError> {
+        let path = self.wav_path(id)?;
+        let whole = |meta: &SetMeta, stamp: Stamp| Whole {
+            stamp,
+            wav_sha256: meta.wav_sha256.clone(),
+            rate: meta.rate,
+            taps: meta.taps,
+        };
+        let stamp = Stamp::settled(&path);
+        if let (Some(meta), Some(stamp)) = (self.sidecar(id), stamp)
+            && self.found_whole().get(id) == Some(&whole(&meta, stamp))
+        {
+            return Ok(meta);
+        }
+        let checked = self.check(id);
+        // Kept only when the file was the same one before the read and after it.
+        if let (Ok(meta), Some(stamp)) = (&checked, stamp)
+            && Stamp::settled(&path) == Some(stamp)
+        {
+            self.found_whole()
+                .insert(id.to_string(), whole(meta, stamp));
+        }
+        checked
+    }
+
     /// The sidecars of the sets whose sidecar reads, names its set, and has a WAV file beside
     /// it, by id, without reading the WAVs: a quick look for a list that is read again often.
     /// A WAV damaged in place is listed here; [`Store::check`] (and [`Store::list`]) finds it.
@@ -285,7 +385,7 @@ impl Store {
         }
         ids.into_iter()
             .filter_map(|id| {
-                let meta = self.read_sidecar(&id).ok().filter(|meta| meta.id == id)?;
+                let meta = self.sidecar(&id)?;
                 self.wav_path(&id).ok()?.is_file().then_some(meta)
             })
             .collect()
@@ -305,6 +405,8 @@ impl Store {
         if meta.id != id {
             return Err(damaged("its sidecar names another set"));
         }
+        #[cfg(test)]
+        tests::wav_read();
         let bytes = std::fs::read(self.wav_path(id)?).map_err(|_| damaged("its WAV is missing"))?;
         if crate::sha256_hex(&bytes) != meta.wav_sha256 {
             return Err(damaged("its WAV does not match its checksum"));
@@ -332,10 +434,17 @@ impl Store {
         Ok(meta)
     }
 
+    /// The set's sidecar when it reads and names its set, whatever its WAV is.
+    pub(crate) fn sidecar(&self, id: &str) -> Option<SetMeta> {
+        self.read_sidecar(id).ok().filter(|meta| meta.id == id)
+    }
+
     fn read_sidecar(&self, id: &str) -> Result<SetMeta, StoreError> {
         let text = std::fs::read_to_string(self.sidecar_path(id)?)
             .map_err(|error| io("reading the sidecar", error))?;
-        toml::from_str(&text).map_err(|error| io("parsing the sidecar", error))
+        toml::from_str::<SetMeta>(&text)
+            .map(SetMeta::in_finite_numbers)
+            .map_err(|error| io("parsing the sidecar", error))
     }
 
     /// Mark the set as used at `now` (Unix seconds), so it is the last to be evicted. A set

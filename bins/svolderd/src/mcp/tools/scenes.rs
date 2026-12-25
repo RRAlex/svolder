@@ -28,10 +28,12 @@ use svolder_ipc::{PartOutcome, Reason, Request, Response, SceneOp};
 use svolder_profiles::safety;
 use svolder_profiles::tone::preset::same_name;
 
-use super::host::{Cause, Played, measure_rise, rise_question};
+use super::host::{Cause, Played, Stage, measure_rise, rise_question};
 use super::{
-    ASK, Args, Ask, Caller, Done, Guard, MAX_RISE_DB, Stop, Tools, answer_error, permission,
+    Args, Ask, Caller, Done, Guard, MAX_RISE_DB, OVERTAKEN, Stop, Tools, answer_error, answered,
+    permission,
 };
+use crate::host::EqNow;
 use svolder_host::eq::tube::TubeView;
 
 /// One built-in band a recall sets, judged.
@@ -59,6 +61,9 @@ impl Tools {
     /// question is put when it asks it. Answers with the outcome of every part.
     pub(super) async fn load_scene(&self, request: &CallToolRequestParams, caller: Caller) -> Done {
         let args = Args::new(request, &["name", "confirm", "confirm_both_sides"])?;
+        let arrived = self.fleet.computer_eq().await;
+        let _turn = self.turn().await;
+        let now = self.fleet.computer_eq().await;
         let name = args.required_text("name")?;
         let confirmed = args.flag("confirm")?.unwrap_or(false);
         let both_confirmed = args.flag("confirm_both_sides")?.unwrap_or(false);
@@ -67,8 +72,12 @@ impl Tools {
             .config()?
             .scene(name)
             .map_or_else(|| name.trim().to_string(), |scene| scene.name.clone());
+        // A scene must not bring back what was turned off or down since the call arrived.
+        let judged_on = arrived
+            .zip(now.as_ref())
+            .map(|(arrived, now)| Stage::of(now, &arrived));
         let bands = self.scene_bands(&label).await?;
-        let tube = self.scene_tube(&label).await?;
+        let tube = self.scene_tube(&label, now.as_ref()).await?;
         let judged = [
             judged_state(&bands),
             tube.as_ref().map_or_else(String::new, |t| t.state.clone()),
@@ -80,11 +89,7 @@ impl Tools {
         let both_state = format!("scene|{label}|both|{judged}");
         // The daemon's question comes only after the bands were agreed to, and carries what was
         // judged, so a retry that answers it needs no second yes to the bands.
-        let carried = request.request_state.as_deref() == Some(both_state.as_str())
-            && request
-                .input_responses
-                .as_ref()
-                .is_some_and(|answers| answers.contains_key(ASK));
+        let carried = answered(request, &both_state);
         let questions: Vec<&str> = bands
             .iter()
             .filter_map(|band| band.guard.ask.as_ref())
@@ -97,15 +102,11 @@ impl Tools {
                 title: format!("Recall {label}"),
                 state: format!("scene|{label}|bands|{judged}"),
             };
-            permission(
-                &ask,
-                request,
-                caller,
-                confirmed,
-                "no scene is recalled and the bands and the tube stage stay as they are",
-            )?;
+            permission(&ask, request, caller, confirmed)?;
         }
-        let mut answer = self.scene_request(recall_op(name, false)).await;
+        let mut answer = self
+            .recall_judged(recall_op(name, false), judged_on)
+            .await?;
         if let Response::Ask { message, .. } = answer {
             // A client that cannot ask answers this question with its own flag: the `confirm` that
             // agreed to a band is no answer to it.
@@ -125,14 +126,8 @@ impl Tools {
                 title: format!("Recall {label}"),
                 state: both_state,
             };
-            permission(
-                &ask,
-                request,
-                caller,
-                both_confirmed,
-                "no scene is recalled",
-            )?;
-            answer = self.scene_request(recall_op(name, true)).await;
+            permission(&ask, request, caller, both_confirmed)?;
+            answer = self.recall_judged(recall_op(name, true), judged_on).await?;
         }
         let Response::Scene { name, outcome } = answer else {
             return Err(answer_error(answer).into());
@@ -145,6 +140,7 @@ impl Tools {
     /// `replace` is true, which asks once.
     pub(super) async fn save_scene(&self, request: &CallToolRequestParams, caller: Caller) -> Done {
         let args = Args::new(request, &["name", "replace", "confirm"])?;
+        let _turn = self.turn().await;
         let name = args.required_text("name")?;
         let replace = args.flag("replace")?.unwrap_or(false);
         let confirmed = args.flag("confirm")?.unwrap_or(false);
@@ -163,13 +159,7 @@ impl Tools {
                     title: format!("Replace {own}"),
                     state: format!("scene_save|{own}"),
                 };
-                permission(
-                    &ask,
-                    request,
-                    caller,
-                    confirmed,
-                    &format!("{own} stays as it is"),
-                )?;
+                permission(&ask, request, caller, confirmed)?;
                 true
             }
             _ => false,
@@ -196,6 +186,7 @@ impl Tools {
     /// Rename a scene, leaving what it holds as it is.
     pub(super) async fn rename_scene(&self, request: &CallToolRequestParams) -> Done {
         let args = Args::new(request, &["from", "to"])?;
+        let _turn = self.turn().await;
         let op = SceneOp::Rename {
             from: args.required_text("from")?.to_string(),
             to: args.required_text("to")?.to_string(),
@@ -214,6 +205,7 @@ impl Tools {
         caller: Caller,
     ) -> Done {
         let args = Args::new(request, &["name", "confirm"])?;
+        let _turn = self.turn().await;
         let name = args.required_text("name")?;
         let confirmed = args.flag("confirm")?.unwrap_or(false);
         if let Some(own) = self
@@ -229,7 +221,7 @@ impl Tools {
                 title: format!("Delete {own}"),
                 state: format!("scene_delete|{own}"),
             };
-            permission(&ask, request, caller, confirmed, &format!("{own} is kept"))?;
+            permission(&ask, request, caller, confirmed)?;
         }
         let op = SceneOp::Delete {
             name: name.to_string(),
@@ -242,6 +234,18 @@ impl Tools {
 
     async fn scene_request(&self, op: SceneOp) -> Response {
         self.fleet.request(Request::Scene { op }).await
+    }
+
+    /// Send the recall `op`, which the daemon carries out only while the computer is as `judged` on,
+    /// when the scene has a part for it.
+    async fn recall_judged(&self, op: SceneOp, judged: Option<Stage>) -> Result<Response, Stop> {
+        let Some(judged) = judged else {
+            return Ok(self.scene_request(op).await);
+        };
+        self.fleet
+            .request_if(Request::Scene { op }, judged.still())
+            .await
+            .map_err(|_| OVERTAKEN.to_string().into())
     }
 
     /// Every built-in band the scene `label` sets on a connected device, judged as a band set by
@@ -293,8 +297,8 @@ impl Tools {
 
     /// The question the scene's tube stage raises: the scene leaves it on with settings whose
     /// quiet passages rise more than the step, and more than what plays now. A scene that says
-    /// nothing of the tube or leaves it off asks nothing.
-    async fn scene_tube(&self, label: &str) -> Result<Option<Ask>, Stop> {
+    /// nothing of the tube or leaves it off asks nothing. `now` is what plays.
+    async fn scene_tube(&self, label: &str, now: Option<&EqNow>) -> Result<Option<Ask>, Stop> {
         let config = self.fleet.config()?;
         let Some(part) = config
             .scene(label)
@@ -305,11 +309,7 @@ impl Tools {
         let (true, Some(settings)) = (part.tube_on, part.tube) else {
             return Ok(None);
         };
-        let view = self.host_view().await?;
-        let before = view
-            .eq
-            .as_ref()
-            .map_or_else(TubeView::default, |eq| eq.tube.clone());
+        let before = now.map_or_else(TubeView::default, |now| now.view.tube.clone());
         let after = Played { settings, on: true };
         Ok(rise_question(&before, &after, Cause::Scene, measure_rise).await)
     }

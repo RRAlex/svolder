@@ -10,6 +10,8 @@
 //! [`WriteOutcome`]. The loop in [`super::connection`] calls [`BridgeTask::message`] for each
 //! arrival and [`BridgeTask::take_outcome`] for each end.
 
+use std::collections::BTreeSet;
+
 use svolder_ipc::Response;
 use svolder_mqtt::discovery;
 use svolder_profiles::tone::preset;
@@ -25,6 +27,17 @@ use crate::recall::{self, Recalled};
 use crate::writer::{Glided, Mode, Options, Origin, Outcome, Planned, Recalling, not_running};
 use svolder_ipc::CODE_LINK;
 
+/// The longest command payload read, in bytes. The longest real ones are a scene's or a
+/// preset's name (40 characters) and a fetched set's, some hundred bytes.
+pub(super) const COMMAND_MAX: usize = 4096;
+
+/// How many topics of other publishers are remembered, of each kind: discovery configs to clear,
+/// and retained commands said. A device has some tens of either. Past it they are passed over.
+pub(super) const REMEMBERED_MAX: usize = 1024;
+
+/// The longest such topic remembered, in bytes; the bridge's own are under a hundred.
+const TOPIC_MAX: usize = 512;
+
 impl BridgeTask {
     /// Act on one message from a subscription: a command for one of the devices, or a
     /// discovery config found under one of them.
@@ -36,12 +49,18 @@ impl BridgeTask {
     pub(super) fn message(&mut self, topic: &str, body: &[u8], retained: bool) {
         match command_target(&self.config.base_topic, topic) {
             Some(_) if self.config.commands && retained => {
-                if self.retained_commands.insert(topic.to_string()) {
+                if remember(&mut self.retained_commands, topic) {
                     log::warn(&format!(
                         "mqtt: ignored a retained command on {topic}; a command is acted on only \
                          as it is published"
                     ));
                 }
+            }
+            Some((_, _)) if self.config.commands && body.len() > COMMAND_MAX => {
+                log::warn(&format!(
+                    "mqtt: a command of {} bytes dropped, none is that long",
+                    body.len()
+                ));
             }
             Some((unit, key)) if self.config.commands => {
                 let (unit, key) = (unit.to_string(), key.to_string());
@@ -228,6 +247,11 @@ impl BridgeTask {
         let Some(published) = self.devices.get(&control.0) else {
             return;
         };
+        // An extra press while one is out would not be sent anyway.
+        if matches!(request, WriteRequest::Identify) && !self.identifying.insert(control.0.clone())
+        {
+            return;
+        }
         let writer = published.writer.clone();
         let device = published.feed.borrow().name.clone();
         let batch = match &request {
@@ -278,9 +302,8 @@ impl BridgeTask {
                 mode: Mode::Latest,
                 flat_to_eq: true,
             },
-            // A cue is no setting: every press is its own, and the session decides which send.
-            // A slot's recall is the same: each pick is a press, and none replaces another.
-            WriteRequest::Identify | WriteRequest::Slot { .. } => Options::from(Mode::Ordered),
+            // A slot's recall replaces the one waiting too, so a flood of picks never queues
+            // up.
             _ => Options::from(Mode::Latest),
         };
         let answer = writer.submit(Origin::Mqtt, command(request), options);
@@ -317,8 +340,23 @@ impl BridgeTask {
                 ));
             }
             WriteOutcome::Replaced => {}
-            WriteOutcome::Computer(what, result) => self.computer_written(&what, result),
-            WriteOutcome::Scene(answer) => self.scene_answered(answer),
+            WriteOutcome::Computer(what, result) => {
+                self.computer_line.done(&mut self.writes);
+                self.computer_written(&what, result);
+            }
+            WriteOutcome::Number(what, result) => self.computer_written(&what, result),
+            WriteOutcome::Lost => {
+                self.computer_line.done(&mut self.writes);
+                self.scene_line.done(&mut self.writes);
+                log::warn(&format!(
+                    "mqtt: {}: a command broke off inside the daemon",
+                    self.me.name()
+                ));
+            }
+            WriteOutcome::Scene(answer) => {
+                self.scene_line.done(&mut self.writes);
+                self.scene_answered(answer);
+            }
             WriteOutcome::Written(control, outcome) => self.written(&control, outcome),
         }
     }
@@ -336,7 +374,10 @@ impl BridgeTask {
     }
 
     /// One write ended: say so when the device or the actor refused it.
-    fn written(&self, control: &Control, outcome: Outcome) {
+    fn written(&mut self, control: &Control, outcome: Outcome) {
+        if control.1 == discovery::IDENTIFY_KEY {
+            self.identifying.remove(&control.0);
+        }
         let name = self.name_of(&control.0);
         let response = match outcome {
             Outcome::Done(response) => response,
@@ -375,16 +416,34 @@ impl BridgeTask {
         if published.configs.contains_key(topic) {
             return;
         }
+        let new = remember(&mut self.foreign, topic);
+        if !new && !self.foreign.contains(topic) {
+            return;
+        }
         if published.configs_from.is_none() {
             published.leftovers.insert(topic.to_string());
             return;
         }
-        log::info(&format!(
-            "mqtt: clearing {topic}, which no control of {} announces now",
-            published.feed.borrow().name
-        ));
+        if new {
+            log::info(&format!(
+                "mqtt: clearing {topic}, which no control of {} announces now",
+                published.feed.borrow().name
+            ));
+        }
         self.client.clear(topic.to_string());
     }
+}
+
+/// Add `topic` to `seen` if it is new there and both bounds allow: whether it was added. Said
+/// once when the set fills.
+fn remember(seen: &mut BTreeSet<String>, topic: &str) -> bool {
+    if topic.len() > TOPIC_MAX || seen.len() >= REMEMBERED_MAX || !seen.insert(topic.to_string()) {
+        return false;
+    }
+    if seen.len() == REMEMBERED_MAX {
+        log::warn("mqtt: too many topics from another publisher; further ones are passed over");
+    }
+    true
 }
 
 /// The unit id and the key a command topic, `<base>/<unit>/<key>/set`, is for, or `None` for

@@ -29,10 +29,13 @@ homepage=https://github.com/RRAlex/svolder
 rm -rf "$work"
 mkdir -p "$work"
 
-# Sorted entries owned by root, every time the commit's: a tarball two builds agree on.
+# Sorted entries owned by root, every time the commit's: a tarball two builds agree on. The tar
+# goes by a file first: in a pipe, `set -e` would not see it fail.
 pack() { # <directory under $work> <output>
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" \
-    -C "$work" -cf - "$1" | gzip -n > "$2"
+    -C "$work" -cf "$work/pack.tar" "$1"
+  gzip -n < "$work/pack.tar" > "$2"
+  rm -f "$work/pack.tar"
 }
 
 # The installed tree every package carries: the binaries, the user units filled in for
@@ -49,9 +52,10 @@ for unit in svolderd.service svolderd.socket; do
     "systemd/$unit" > "$root/usr/lib/systemd/user/$unit"
   chmod 644 "$root/usr/lib/systemd/user/$unit"
 done
-(cd "contrib/gnome-shell/$ext" && find . -type f) | while read -r file; do
+(cd "contrib/gnome-shell/$ext" && find . -type f) > "$work/ext.files"
+while read -r file; do
   install -Dm644 "contrib/gnome-shell/$ext/$file" "$root/usr/share/gnome-shell/extensions/$ext/$file"
-done
+done < "$work/ext.files"
 doc=$root/usr/share/doc/$name
 install -Dm644 README.md "$doc/README.md"
 for page in docs/usage/*.md; do
@@ -79,7 +83,9 @@ install -Dm644 "$dist/THIRD-PARTY-LICENSES" "$debroot/usr/share/doc/$name/THIRD-
   sed -e 's/^$/./' -e 's/^/ /' LICENSE
 } > "$debroot/usr/share/doc/$name/copyright"
 mkdir -p "$debroot/DEBIAN"
-(cd "$debroot" && find usr -type f | LC_ALL=C sort | xargs md5sum) > "$debroot/DEBIAN/md5sums"
+(cd "$debroot" && find usr -type f) > "$work/deb.files"
+LC_ALL=C sort -o "$work/deb.files" "$work/deb.files"
+(cd "$debroot" && xargs md5sum) < "$work/deb.files" > "$debroot/DEBIAN/md5sums"
 size=$(du -sk --apparent-size "$debroot/usr" | cut -f1)
 cat > "$debroot/DEBIAN/control" <<EOF
 Package: $name
@@ -186,13 +192,16 @@ cp "$rpmtop/RPMS/x86_64/$name-$version-1.x86_64.rpm" "$dist/"
 # The source tarball (once, from the x86_64 run): the commit as `git archive` wrote it, with every
 # crate the build uses vendored beside it (libdbus's source inside libdbus-sys), so it is the
 # complete corresponding source of the binaries and builds offline (`cargo build --offline`).
+# cargo's vendoring settings are added to the repository's own .cargo/config.toml. They go by a
+# file first: in a pipe, `set -e` would not see `cargo vendor` fail.
 srcname=$name-$version
 srcdir=$work/$srcname
 mkdir -p "$srcdir/.cargo"
 tar -xf "$archive" -C "$work"
 cargo vendor --locked --offline --manifest-path "$srcdir/Cargo.toml" \
   --sync "$srcdir/crates/svolder-tube-ladspa/Cargo.toml" "$srcdir/vendor" \
-  | sed -e "s|$(pwd)/||" -e "s|$srcdir/||" > "$srcdir/.cargo/config.toml"
+  > "$work/vendor.toml"
+{ echo; sed -e "s|$(pwd)/||" -e "s|$srcdir/||" "$work/vendor.toml"; } >> "$srcdir/.cargo/config.toml"
 pack "$srcname" "$dist/$srcname-source.tar.gz"
 
 ls -l "$dist"

@@ -7,7 +7,8 @@
 
 use serde::Serialize;
 use svolder_host::eq::{
-    BypassView, ChainLevels, CrossfeedView, EqView, LoudnessView, SpeakersView,
+    BypassView, ChainLevels, CrossfeedView, EqView, LEGACY_NOTE, LEVEL_HELD_NOTE, LIVE_NOTE,
+    LoudnessView, PASSTHROUGH_NOTE, SpeakersView,
 };
 use svolder_ipc::{DeviceInfo, HostView};
 use svolder_profiles::tone::apo::{Correction, SourceFilter};
@@ -15,6 +16,7 @@ use svolder_profiles::tone::preset::{self, Preset};
 use svolder_profiles::tone::response;
 
 use crate::web::Web;
+use crate::web::view::Access;
 
 mod tube;
 pub(crate) use tube::TubeModel;
@@ -165,6 +167,49 @@ fn eq_model(view: &EqView) -> EqModel {
     }
 }
 
+/// `view` as a guest reads it. What the EQ and its stages say of a failure can name a file or a
+/// command of the user's, so a guest is told that there is a note and not what it says, and of what
+/// cannot be used only that it cannot. The EQ's fixed notes name nothing and stay.
+fn for_guest(view: &EqView) -> EqView {
+    const WHY: &str = "sign in to see why";
+    const FIXED: [&str; 4] = [LIVE_NOTE, LEGACY_NOTE, PASSTHROUGH_NOTE, LEVEL_HELD_NOTE];
+    let kept_back = |note: &mut Option<String>, whose: &str| {
+        if let Some(note) = note {
+            *note = format!("{whose} a note; sign in to read it");
+        }
+    };
+    let stage = |note: &mut Option<String>, unavailable: &mut Option<String>, whose: &str| {
+        kept_back(note, whose);
+        *unavailable = unavailable.take().map(|_| format!("unavailable: {WHY}"));
+    };
+    let mut view = view.clone();
+    if !view
+        .note
+        .as_deref()
+        .is_some_and(|note| FIXED.contains(&note))
+    {
+        kept_back(&mut view.note, "the computer EQ has");
+    }
+    view.unavailable = view
+        .unavailable
+        .map(|_| format!("computer controls unavailable: {WHY}"));
+    kept_back(&mut view.tube.note, "the tube has");
+    if let Some(xf) = &mut view.crossfeed {
+        stage(&mut xf.note, &mut xf.unavailable, "crossfeed has");
+    }
+    if let Some(sp) = &mut view.speakers {
+        stage(
+            &mut sp.note,
+            &mut sp.unavailable,
+            "the virtual speakers have",
+        );
+    }
+    if let Some(ld) = &mut view.loudness {
+        stage(&mut ld.note, &mut ld.unavailable, "loudness has");
+    }
+    view
+}
+
 /// The presets the computer lists, `saved` and the built-ins of `shown`'s tone control among
 /// them, each with whether the computer plays it.
 fn presets_model(
@@ -203,17 +248,21 @@ fn saved_presets(web: &Web) -> Vec<Preset> {
         .unwrap_or_default()
 }
 
-/// The computer's controls for a page showing `shown`, from `view`; `None` while the daemon
-/// does not serve them (the host is off).
+/// The computer's controls for a page showing `shown` to a viewer with `access`, from `view`;
+/// `None` while the daemon does not serve them (the host is off).
 pub(crate) async fn computer_model(
     web: &Web,
+    access: Access,
     view: &HostView,
     shown: Option<&DeviceInfo>,
 ) -> Option<ComputerModel> {
     if !view.available {
         return None;
     }
-    let eq = view.eq.as_ref()?;
+    let eq = match view.eq.as_ref()? {
+        eq if access.guest => &for_guest(eq),
+        eq => eq,
+    };
     let saved = saved_presets(web);
     let on = eq.on.then_some(eq.preset.as_deref()).flatten();
     Some(ComputerModel {

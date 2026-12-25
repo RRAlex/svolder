@@ -186,7 +186,8 @@ sys.path.insert(0, here)
 import fingerprint as f
 neutral = {'PATH', 'HOME', 'SMOKE_WEB', 'SMOKE_EMBEDDED', 'SVOLDERD', 'SVOLDER', 'SVOLDER_AUTOEQ_URL', 'SVOLDER_SPEAKERS_URL',
            'SVOLDER_WEB_ASSETS', 'SVOLDER_TMP_BASE', 'BASELINE_COMMIT', 'WEB_CHECKS_BASE', 'WEB_CHECKS_BROWSER_VERSION',
-           'WEB_CHECKS_CACHE', 'WEB_CHECKS_ROOT', 'VG_PROBE_HOST', 'TMPDIR', 'VG_GRADE_OUT'}
+           'WEB_CHECKS_CACHE', 'WEB_CHECKS_ROOT', 'VG_PROBE_HOST', 'TMPDIR', 'VG_GRADE_OUT',
+           'WAYLAND_DISPLAY', 'XDG_SESSION_TYPE'}
 bad = set()
 for n in os.listdir(here):
     if not n.endswith('.py') or n.startswith('mutate_') or n in ('fingerprint.py', 'touched.py'):
@@ -257,6 +258,46 @@ fp hit a.py-chromium "$(fp check a.py chromium "$(fp base)")" && bad "a changed 
 fp store a.py-chromium "$f"
 fp forget a.py-chromium
 fp hit a.py-chromium "$f" && bad "a forgotten record is a miss" || ok "a forgotten record is a miss"
+
+# WEB_CHECKS_ONLY: run run-all.sh's own selection on stub lists
+pick=$(sed -n '/^# WEB_CHECKS_ONLY=/,/^total=/p' "$here/run-all.sh")
+picked() { # VALUE: prints how many entries it keeps
+    (
+        set -uo pipefail
+        node_entries=("n1|x|")
+        entries=("a-chromium|a.py|chromium" "b-firefox|b.py|firefox")
+        serial_entries=()
+        WEB_CHECKS_ONLY=$1
+        eval "$pick"
+        echo "$total"
+    ) 2>"$tmp/pick.err"
+}
+[ "$(picked 'a-chromium n1')" = 2 ] && ok "WEB_CHECKS_ONLY keeps the named entries" || bad "WEB_CHECKS_ONLY keeps the named entries"
+[ "$(picked $'a-chromium\nb-firefox\n\tn1')" = 3 ] && ok "WEB_CHECKS_ONLY takes a list over lines and tabs" || bad "WEB_CHECKS_ONLY takes a list over lines and tabs"
+got=$(picked 'a-chromium a') && bad "an unknown label fails the run (kept $got)" || ok "an unknown label fails the run"
+grep -qw 'a' "$tmp/pick.err" && ! grep -q 'a-chromium' "$tmp/pick.err" && ok "and only the unknown label is named" || bad "and only the unknown label is named"
+got=$(picked $' \n ') && bad "a blank list fails the run (kept $got)" || ok "a blank list fails the run"
+
+# the quick gate's own short smoke check can be named on its own (touched.py lists it), and only then
+# joins a full run's entries
+lists=$(sed -n '/^entries=()/,/^# WEB_CHECKS_ONLY=/p' "$here/run-all.sh")
+listed() { # VALUE
+    (
+        set -uo pipefail
+        quick=0 task=0 browser_checks=(a) split_scripts=(smoke_quick) serial_scripts=() WEB_CHECKS_ONLY=$1
+        eval "$lists"
+        printf '%s\n' "${entries[@]%%|*}" "${serial_entries[@]%%|*}"
+    )
+}
+[ "$(listed smoke_quick-chromium | grep -cx -e smoke_quick-chromium -e smoke_quick_timing-chromium)" = 2 ] \
+    && ok "a full run can be asked for smoke_quick by name" || bad "a full run can be asked for smoke_quick by name"
+listed '' | grep -q smoke_quick && bad "a full gate leaves smoke_quick out" || ok "a full gate leaves smoke_quick out"
+
+# an unknown name ends the run before the daemon build and before the last run's outputs go
+at() { grep -n -m1 -- "$1" "$here/run-all.sh" | cut -d: -f1; }
+refused=$(at 'WEB_CHECKS_ONLY names no check') first=$(at '"$cargo" build') cleared=$(at 'find "$out" -mindepth')
+[ "${refused:-0}" -gt 0 ] && [ "$refused" -lt "${first:-0}" ] && [ "$refused" -lt "${cleared:-0}" ] \
+    && ok "names are checked before the build and the clean-up" || bad "names are checked before the build and the clean-up"
 
 [ "$failed" -eq 0 ] && echo "gate_cache: all cases as expected"
 exit "$failed"

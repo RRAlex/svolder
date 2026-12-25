@@ -205,6 +205,7 @@ impl Fixture {
             dump: Some(PwDump::new(self.dir.join("pw-dump"))),
             tube_note: Mutex::new(None),
             kept_without_tube: std::sync::atomic::AtomicBool::new(false),
+            apply_ended_chain: std::sync::atomic::AtomicBool::new(false),
             child: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             epoch: tokio::sync::watch::Sender::new(0),

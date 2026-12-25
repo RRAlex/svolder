@@ -69,6 +69,7 @@ fn reading(id: &str, raw: serde_json::Value) -> ValueObject {
         value: None,
         unit: None,
         heard_at_ms: None,
+        kept: false,
     }
 }
 

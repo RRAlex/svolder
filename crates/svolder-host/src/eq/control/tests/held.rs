@@ -492,3 +492,44 @@ async fn a_graph_this_controller_did_not_apply_bounds_even_at_the_configs_own_pr
     assert_eq!(control.view().note.as_deref(), Some(LEVEL_HELD_NOTE));
     assert_eq!(applies(&chain).len(), 1);
 }
+
+#[tokio::test]
+async fn a_lift_whose_apply_takes_the_chain_down_is_tried_again_and_the_eq_stays_on() {
+    let dir = Dir::new();
+    let (mut control, chain, params, _) = hot_playing(Keep::File(dir.state())).await;
+    recall(&mut control, "Gentle", gentle()).await;
+    // The music pauses, and the chain the lift applies does not start.
+    chain.fails_to_start(Some(EqFailure {
+        what: "the unit did not start".into(),
+        next: "Try again".into(),
+    }));
+    params.set_playing(false);
+    let before = applies(&chain).len();
+    for _ in 0..IDLE_KEEP + 2 * WATCH_EVERY {
+        control.tick().await;
+        if applies(&chain).len() > before {
+            break;
+        }
+    }
+    let mut state = HostEqState::load(&dir.state()).unwrap().unwrap();
+    assert!(state.on, "the state goes on saying on");
+    assert_eq!(applies(&chain).len(), before + 1);
+    let view = control.view();
+    assert!(view.on && !view.live, "{:?}", view.note);
+    let note = view.note.unwrap_or_default();
+    assert!(note.contains("trying again in 1 s"), "{note}");
+    chain.fails_to_start(None);
+    for _ in 0..2 {
+        ticks(&mut control, WATCH_EVERY).await;
+        control.reload_if_changed();
+    }
+    let view = control.view();
+    assert!(view.on && view.live, "{:?}", view.note);
+    assert_eq!(applies(&chain).len(), before + 2);
+    // Another svolder's turn-off is one still.
+    state.on = false;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    state.save(&dir.state()).unwrap();
+    assert!(control.reload_if_changed());
+    assert!(!control.view().on);
+}

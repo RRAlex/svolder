@@ -373,8 +373,27 @@ async function runOk(indicator, fixtureLine) {
     }
     if (fixtureLine.computer_eq)
         await eqChecks(indicator, fixtureLine);
+    if (device?.present && device.volume?.muted === false)
+        await muteChecks(indicator, fixtureLine);
     indicator.menu.close();
     await shots(indicator);
+}
+
+// Mute, the DAC unmuted from somewhere else, mute again: both clicks mute.
+async function muteChecks(indicator, fixtureLine) {
+    const {device} = fixtureLine;
+    const line = muted => JSON.stringify({...fixtureLine, device: {...device, volume: {...device.volume, muted}}});
+    const calls = () => readText(env('SVOLDER_FAKE_LOG')).split('\n').filter(l => l.split('\t').includes('mute'));
+    const before = calls().length;
+    indicator._onMute();
+    await until(() => calls().length === before + 1, 'the mute click reaches the CLI');
+    indicator._onLine(line(true));
+    indicator._onLine(line(false));
+    indicator._onMute();
+    await until(() => calls().length === before + 2, 'the second mute click reaches the CLI');
+    const made = calls().slice(before);
+    record(made.every(l => l.includes('mute\ton')), 'after an unmute made elsewhere the next click mutes', made.join(' | '));
+    indicator._onLine(line(false));
 }
 
 // Puts the one monitor at `scale` (a temporary configuration, in this headless shell only).

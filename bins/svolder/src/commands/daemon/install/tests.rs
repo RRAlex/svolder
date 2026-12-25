@@ -778,3 +778,33 @@ async fn install_over_units_that_are_starting_stops_nothing_itself() {
     let _ = client.request(Request::Stop).await;
     let _ = served.await;
 }
+
+/// The stop jobs `install` and `uninstall` ask for are waited for as long as a daemon's stop
+/// may take, not only as long as a `systemctl` is otherwise given to answer.
+#[tokio::test]
+async fn install_and_uninstall_wait_for_a_slow_stop() {
+    let tools = Tools::new(&installed_units("/run/user/1000/elsewhere.sock"));
+    tools.slow("stop", 6);
+    tools.slow("disable", 6);
+    let home = short_dir("daemon-install-slow");
+    let socket = home.0.join("svolder.sock");
+    let target = target(&home.0, &socket, Some(&home.0));
+
+    let installed = install_into(&tools.ctl(), &target, false).await;
+    assert_eq!(
+        installed.done.expect("the stop is waited for"),
+        Installed::Units
+    );
+    uninstall_from(&tools.ctl(), &target).expect("uninstalled");
+    let disabled: Vec<_> = tools
+        .calls()
+        .into_iter()
+        .filter(|call| call == "finished disable")
+        .collect();
+    assert_eq!(
+        disabled.len(),
+        2,
+        "both ran to their end: {:?}",
+        tools.calls()
+    );
+}

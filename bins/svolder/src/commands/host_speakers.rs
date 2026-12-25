@@ -29,7 +29,7 @@ use crate::backend::{Globals, asks_a_daemon, launch};
 use crate::cli::{HostSpeakersCommand, RoomArg};
 use crate::commands::interrupts::Presses;
 use crate::recovery::{Failure, Kind};
-use crate::speakers::{self, Refused};
+use crate::speakers::{self, Refused, size_text};
 
 /// Why `show` has only the saved state when a daemon answers with no computer EQ.
 const HOST_IS_OFF: &str = "the daemon's host audio is off";
@@ -361,6 +361,9 @@ fn refusal(refused: Refused) -> Failure {
             ..Failure::of(Kind::DaemonTooOld, refused.message)
         };
     }
+    if let Some(kind) = refused.connection {
+        return Failure::of(kind, refused.message);
+    }
     // A busy refusal's own words say what to do (turn them off, or wait for the job).
     let next = match refused.reason {
         Some(Reason::NotListed) => "See the ids with `svolder host speakers list`",
@@ -430,14 +433,6 @@ impl Steps {
             }
         }
         lines
-    }
-}
-
-/// A download's size: whole kilobytes below a megabyte, else megabytes with a decimal.
-fn size_text(bytes: u64) -> String {
-    match bytes >= 1 << 20 {
-        true => format!("{:.1} MB", bytes as f64 / (1 << 20) as f64),
-        false => format!("{} kB", bytes.div_ceil(1 << 10)),
     }
 }
 

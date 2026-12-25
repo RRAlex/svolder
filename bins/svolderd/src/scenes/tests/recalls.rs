@@ -64,6 +64,36 @@ async fn a_recall_changes_the_computer_and_the_device_and_answers_each_part() {
     rig.daemon.shutdown().await;
 }
 
+/// A device that came back and has not reported yet is written what the scene holds: that its
+/// readings from before the link show it already says nothing of what it plays now.
+#[tokio::test]
+async fn a_part_only_readings_from_before_the_link_show_is_written() {
+    let desk = stand("bifrost3", "Desk DAC", BIFROST, &[]);
+    let rig = Rig::new(vec![desk], false, "").await;
+    let desk = &rig.stands[0];
+    let bass = Some(tone_of(&desk.profile, "Bass"));
+    let held = [("input", desk.other("input"))];
+    rig.add(&[scene("Desk", None, vec![part(desk, bass, &held)])])
+        .await;
+    rig.recall("Desk").await;
+    let first = desk.log().len();
+    assert!(first > 0);
+    rig.recall("Desk").await;
+    assert_eq!(desk.log().len(), first, "it plays the scene already");
+
+    desk.feed.send_modify(|feed| {
+        feed.kept = feed.readings.iter().map(|m| m.id).collect();
+    });
+    rig.recall("Desk").await;
+    let log = desk.log().split_off(first);
+    assert!(
+        log.iter().any(|line| line.starts_with("set input ")),
+        "{log:?}"
+    );
+    assert!(log.iter().any(|line| line.starts_with("eq ")), "{log:?}");
+    rig.daemon.shutdown().await;
+}
+
 /// A part of a device that is not connected is left as it is, in words naming it, and the rest of
 /// the scene is recalled.
 #[tokio::test]

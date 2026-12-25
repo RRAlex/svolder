@@ -820,3 +820,62 @@ async fn a_quit_finishes_the_running_change_and_keeps_the_users_queued_edit() {
         "the user's last edit was kept: {calls:?}"
     );
 }
+
+/// A daemon may take longer over a change of the computer EQ than over a quick request (it waits
+/// for the sound server): one that lands late is no failure, and one refused late says the
+/// daemon's own words.
+#[tokio::test]
+async fn a_slow_change_of_the_computer_is_waited_for() {
+    let (daemon, _path, mut watching) = on_a_daemon().await;
+    tokio::time::pause();
+    daemon.delays_eq(Duration::from_secs(5));
+    eq(&mut watching, HostEqOp::Mode { on: true });
+    let early = tokio::time::timeout(
+        Duration::from_secs(6),
+        answered(&mut watching.computer.answers),
+    )
+    .await;
+    assert!(early.is_err(), "the change landed, and it said {early:?}");
+
+    daemon.refuses_eq("the sink did not appear");
+    eq(&mut watching, HostEqOp::Mode { on: true });
+    let said = tokio::time::timeout(WITHIN, answered(&mut watching.computer.answers))
+        .await
+        .expect("a refusal comes back");
+    assert_eq!(*said, Answer::Said("the sink did not appear".to_string()));
+    tokio::time::resume();
+    watching.close().await;
+}
+
+/// A change of the computer EQ the daemon is slow over holds the computer's volume and mute back
+/// no longer than a quick request is waited for, however long its own answer takes.
+#[tokio::test]
+async fn a_slow_change_of_the_eq_holds_the_volume_back_no_longer_than_a_quick_request() {
+    let (daemon, _path, mut watching) = on_a_daemon().await;
+    watching.app.host.fold_daemon(
+        svolder_ipc::host::HostView {
+            available: true,
+            volume: Some(svolder_ipc::host::HostVolume {
+                pct: 60,
+                muted: false,
+                sink: "Simulated sink".into(),
+            }),
+            ..Default::default()
+        },
+        std::time::Instant::now(),
+    );
+    tokio::time::pause();
+    daemon.delays_eq(Duration::from_secs(12));
+    eq(&mut watching, HostEqOp::Mode { on: true });
+    volume(&mut watching, 30);
+    volume(&mut watching, 20);
+    mute(&mut watching);
+    tokio::time::sleep(svolder_ipc::socket::daemon_version::VERSION_WAIT).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        daemon.host_volume_ops(),
+        ["volume 30", "volume 20", "muted true"]
+    );
+    tokio::time::resume();
+    watching.close().await;
+}

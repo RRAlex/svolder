@@ -26,6 +26,7 @@ use crate::tui::test_support::{press_from as press, profile_named};
 fn reading(id: FunctionId, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.to_string(),
         key: None,
         label: "?".into(),

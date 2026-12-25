@@ -195,11 +195,10 @@ pub fn check_tube_knob(voicing: TubeVoicing, name: &str, value: f64) -> Result<(
         _ => (port.min, port.max, String::new()),
     };
     let whole = if port.integer { ", a whole number" } else { "" };
-    if !value.is_finite()
-        || value < f64::from(low)
-        || value > f64::from(high)
-        || (port.integer && value.fract() != 0.0)
-    {
+    // Judged in single precision, as the knob keeps it and the range is given: a range's 0.1 in
+    // double precision is a little more than the 0.1 it is printed as.
+    let kept = value as f32;
+    if !value.is_finite() || kept < low || kept > high || (port.integer && value.fract() != 0.0) {
         return Err(EqFailure {
             what: format!("{name}={value} is not in {low} to {high}{what}{whole}"),
             next: format!("Give {name} from {low} to {high}{what}{whole}"),
@@ -496,6 +495,31 @@ mod tests {
             // Upper-case names are read too.
             let upper = name.to_ascii_uppercase();
             assert!(check_tube_knob(now.voicing, &upper, at).is_ok(), "{upper}");
+        }
+    }
+
+    /// Both ends of every knob's range, typed as the refusal prints them, are taken for every
+    /// voicing, and a step past either end is not.
+    #[test]
+    fn both_ends_of_a_range_are_taken_as_they_are_printed() {
+        for at in 0..4 {
+            let voicing = TubeVoicing::from_index(at);
+            for name in tube_knob_names() {
+                let port = tube_knob(name).expect(name);
+                let (low, high) = match name {
+                    "zout" => zout_range(voicing),
+                    _ => (port.min, port.max),
+                };
+                for end in [low, high] {
+                    let typed: f64 = end.to_string().parse().expect("a number");
+                    let taken = check_tube_knob(voicing, name, typed);
+                    assert!(taken.is_ok(), "{voicing:?} {name}={typed}: {taken:?}");
+                }
+                for past in [f64::from(low) - 0.01, f64::from(high) + 0.01] {
+                    let taken = check_tube_knob(voicing, name, past);
+                    assert!(taken.is_err(), "{voicing:?} {name}={past} is out of range");
+                }
+            }
         }
     }
 

@@ -256,15 +256,14 @@ pub async fn host_status(g: &Globals<'_>, json: bool) -> ExitCode {
                 || eq.note.as_deref() == Some(svolder_host::eq::PASSTHROUGH_NOTE),
         );
     }
-    // The daemon's levels and bypass are the live ones; with none, the bypass the state holds.
+    // The daemon's levels and bypass are the live ones; with none, the bypass the state holds,
+    // by the same reading `host bypass` makes of it.
     let levels = daemon.as_ref().and_then(|(_, eq)| eq.levels.clone());
     let bypass = match daemon.as_ref().and_then(|(_, eq)| eq.bypass.clone()) {
         Some(bypass) => Some(bypass),
-        None => status
-            .state
-            .as_ref()
-            .and_then(|state| state.bypass)
-            .map(|held| svolder_host::eq::BypassView { on: true, held }),
+        None => {
+            Some(host_bypass::bypass_of_state(status.state.as_ref())).filter(|bypass| bypass.on)
+        }
     };
     match json {
         true => {
@@ -302,7 +301,7 @@ pub async fn host_status(g: &Globals<'_>, json: bool) -> ExitCode {
 /// the computer EQ is removed so the preset can go to the DAC. `Ok(true)` goes on loading,
 /// `Ok(false)` is a no, and `Err` carries the exit code of a refusal or a failed removal.
 pub async fn move_to_dac(g: &Globals<'_>, preset: &Preset, yes: bool) -> Result<bool, ExitCode> {
-    let Some(state) = state().filter(|s| s.on) else {
+    let Some(state) = state().filter(|s| s.on && !s.flat) else {
         return Ok(true);
     };
     if preset::both_sides(preset, Some(&state.name)) == BothSides::Free {

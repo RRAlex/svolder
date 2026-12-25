@@ -18,9 +18,16 @@ served from the worktree by a loopback server on a free port. Numbers, not pixel
                                   typing a value and pressing Enter writes that entity once; commands off shows no fields
   scenes_column                   the common chips start at one x in every row; the extra chip is under its row, in that column
   one_write_per_gesture           a dial drag is one number.set_value; an EQ point drag is one per moved value
+  dial_touch                      (Chromium, emulated touch) a swipe from the dial's middle or ring scrolls the page and writes nothing;
+                                  one from its dot turns it, the page stays, one write; one on an EQ point moves the band
+  dial_busy                       (Chromium) a quick turn down round the ring while the page is busy is written, and the way back up ends
+                                  below the start; over 127.0.0.1 (a secure page, which gets the points between) and plain http (which does not)
+  slider_after_update             a chain slider let go after another state came during the drag writes its value
   commands_off                    the same cards over sensors: no write controls move anything, 0 calls
 Usage: python3 ha_cards.py chromium|firefox   (WEB_CHECK_SHOTS=<dir> also writes a screenshot per mode and width)"""
+import asyncio
 import http.server
+import math
 import os
 import sys
 import threading
@@ -147,8 +154,8 @@ def contrast(fg, bg):
     return (hi + 0.05) / (lo + 0.05)
 
 
-def load(b, mode, extra=''):
-    b.goto(f'{BASE}?mode={mode}{extra}', settle=0.6)
+def load(b, mode, extra='', base=BASE):
+    b.goto(f'{base}?mode={mode}{extra}', settle=0.6)
     for _ in range(60):
         if b.page('window.__ready === true'):
             break
@@ -244,7 +251,8 @@ for width in (400, 800):
         dial = b.page("(() => { const r = document.getElementById('svolder-faceplate-card').shadowRoot.querySelector('.dial')"
                       ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width / 2]; })()")
         cx, cy, rad = dial
-        b.drag(cx - rad * 0.7, cy + rad * 0.7, cx, cy - rad * 0.8)
+        # from the ring's left point to its top, close enough to the ring that the way does not count as through the middle
+        b.drag(cx - rad * 0.8, cy, cx, cy - rad * 0.8)
         calls = b.page('window.__calls')
         check(f'one_write_per_gesture: {width} px: a dial drag is exactly one number.set_value',
               len(calls) == 1 and calls[0][1] == 'set_value' and calls[0][2]['entity_id'] == 'number.desk_volume'
@@ -289,6 +297,21 @@ for width in (400, 800):
         check(f'chain_bypass: {width} px: each press of the Bypass key is one switch call (the entity, turn_on twice: the state is the daemon\'s)',
               [(c[0], c[1], c[2]['entity_id']) for c in calls] == [('switch', 'turn_on', 'switch.pc_bypass')] * 2, calls)
         b.page('window.__calls.length = 0')
+        # a mouse drag of a chain slider with a new chain level arriving under it
+        sl = b.page("(() => { const root = document.getElementById('svolder-chain-card').shadowRoot;"
+                    " const r = root.querySelector('input[data-range=strength]'); r.scrollIntoView({ block: 'center' });"
+                    " r.addEventListener('input', () => { const h = window.__hass;"
+                    " h.states['sensor.pc_chain_level'] = { ...h.states['sensor.pc_chain_level'], attributes: { words: 'plays \\u221220.0 dB in all' } };"
+                    " document.getElementById('svolder-chain-card').hass = h; }, { once: true });"
+                    " const b = r.getBoundingClientRect(); return [b.left, b.top + b.height / 2, b.width]; })()")
+        b.drag(sl[0] + sl[2] * 0.5, sl[1], sl[0] + sl[2] * 0.15, sl[1])
+        b.sleep(0.2)
+        calls = b.page('window.__calls')
+        check(f'slider_after_update: {width} px: the slider writes once although the card had a repaint waiting',
+              len(calls) == 1 and calls[0][2]['entity_id'] == 'number.pc_loudness_strength' and calls[0][2]['value'] < 40
+              and '20.0' in b.page("document.getElementById('svolder-chain-card').shadowRoot.querySelector('.total').textContent"), calls)
+        b.page('window.scrollTo(0, 0)')
+        b.page('window.__calls.length = 0')
         b.click(cx, cy)
         check('  a click on the dial writes nothing', b.page('window.__calls.length') == 0, b.page('window.__calls'))
         errs = b.errors if browser == 'chromium' else b.collect_errors()
@@ -323,6 +346,90 @@ for width in (400, 800):
             "document.getElementById('svolder-eq-card').shadowRoot.querySelectorAll('.read input').length") == 0)
         check('  no text field and no switch to press', b.page(
             "document.getElementById('svolder-scenes-card').shadowRoot.querySelectorAll('.saver, button').length") == 0)
+    finally:
+        b.close()
+# a finger on the dial of a page that scrolls (CDP's touch; WebDriver has none that scrolls)
+if browser == 'chromium':
+    b = common.Chromium(size=(400, 500), touch=True)
+    try:
+        # start points in half widths from the dial's centre; `ring` is (45,145) of a 170 px dial, swiped to (45,25)
+        for part, frm in (('middle', (-0.15, 0.2)), ('ring', (-40 / 85, 60 / 85)), ('dot', None)):
+            load(b, 'dark')
+            cx, cy, rad = b.page("(() => { const d = document.getElementById('svolder-faceplate-card').shadowRoot.querySelector('.dial');"
+                                 " d.scrollIntoView({ block: 'center' }); const r = d.getBoundingClientRect();"
+                                 " return [r.left + r.width / 2, r.top + r.height / 2, r.width / 2]; })()")
+            y0 = b.page('window.scrollY')
+            if frm:
+                x, y = cx + rad * frm[0], cy + rad * frm[1]
+            else:
+                x, y = b.page("(() => { const r = document.getElementById('svolder-faceplate-card').shadowRoot.querySelector('.dial .dot')"
+                              ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+            touch = lambda kind, pts: b.send('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': pts})
+            touch('touchStart', [{'x': x, 'y': y}])
+            # up the page, or along the ring from the dot
+            step = (-10, 0) if part == 'dot' else (0, -10)
+            for i in range(1, 13 if part != 'dot' else 6):
+                touch('touchMove', [{'x': x + step[0] * i, 'y': y + step[1] * i}])
+                b.sleep(0.03)
+            touch('touchEnd', [])
+            b.sleep(0.8)
+            moved, calls = b.page('window.scrollY') - y0, b.page('window.__calls')
+            if part != 'dot':
+                check(f'dial_touch: a swipe from the {part} of the dial, away from the dot, scrolls the page and writes nothing',
+                      moved > 40 and calls == [], [moved, calls])
+            else:
+                check('dial_touch: a swipe from the dot turns the dial: one write, the page stays',
+                      abs(moved) < 2 and len(calls) == 1 and calls[0][2]['entity_id'] == 'number.desk_volume', [moved, calls])
+        load(b, 'dark')
+        x, y = b.page("(() => { const d = document.getElementById('svolder-eq-card').shadowRoot.querySelectorAll('.hit')[1];"
+                      " d.scrollIntoView({ block: 'center' }); const r = d.getBoundingClientRect();"
+                      " return [r.left + r.width / 2, r.top + r.height / 2]; })()")
+        y0 = b.page('window.scrollY')
+        touch('touchStart', [{'x': x, 'y': y}])
+        for i in range(1, 9):
+            touch('touchMove', [{'x': x, 'y': y - 3 * i}])
+            b.sleep(0.03)
+        touch('touchEnd', [])
+        b.sleep(0.5)
+        moved, calls = b.page('window.scrollY') - y0, b.page('window.__calls')
+        check('  a swipe from an EQ point moves the band: its gain is written, the page stays',
+              abs(moved) < 2 and [c[2]['entity_id'] for c in calls] == ['number.desk_band_2_gain'], [moved, calls])
+    finally:
+        b.close()
+    # a mouse on a page that is busy as it turns: the browser hands the whole turn over as one move
+    b = common.Chromium(size=(400, 900), args=('--host-resolver-rules=MAP ha.test 127.0.0.1',))
+    try:
+        for host, secure in (('127.0.0.1', True), ('ha.test', False)):
+            for back, want in ((0, -40 - 80 / 270 * 96.33), (70, -40 - 10 / 270 * 96.33)):
+                load(b, 'dark', base=BASE.replace('127.0.0.1', host))
+                cx, cy, rad = b.page("(() => { const r = document.getElementById('svolder-faceplate-card').shadowRoot.querySelector('.dial')"
+                                     ".getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width * 0.4 * 0.7]; })()")
+
+                def mouse(kind, deg, **more):
+                    x, y = cx + rad * math.cos(math.radians(deg)), cy + rad * math.sin(math.radians(deg))
+                    return b._send('Input.dispatchMouseEvent', {'type': kind, 'x': x, 'y': y, 'button': 'left', **more})
+
+                async def busy_turn():
+                    sent = []
+                    for deg in range(170, 99, -10):
+                        sent.append(asyncio.ensure_future(mouse('mouseMoved', deg, buttons=1)))
+                        await asyncio.sleep(0.008)
+                    await asyncio.gather(*sent)
+
+                run = b.loop.run_until_complete
+                run(mouse('mouseMoved', 180, button='none'))
+                run(mouse('mousePressed', 180, buttons=1, clickCount=1))
+                b.page("window.__moves = 0; document.addEventListener('pointermove', () => { window.__moves += 1; }, true);"
+                       " setTimeout(() => { const t = performance.now(); while (performance.now() - t < 400); }, 0); 1")
+                run(busy_turn())
+                moves = b.page('window.__moves')
+                for deg in range(105, 101 + back, 5):
+                    run(mouse('mouseMoved', deg, buttons=1))
+                run(mouse('mouseReleased', 100 + back, clickCount=1))
+                b.sleep(0.2)
+                got = [b.page('window.isSecureContext'), moves, [c[2]['value'] for c in b.page('window.__calls')]]
+                check(f'dial_busy: {host}: 80 degrees down as one move{f", then {back} back up" if back else ""}: one write, {want:.1f} dB',
+                      got[0] == secure and moves <= 3 and len(got[2]) == 1 and abs(got[2][0] - want) < 0.4, got)
     finally:
         b.close()
 # a wide card: five modules across with the tube, four filling the row without it

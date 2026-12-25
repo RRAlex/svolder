@@ -356,7 +356,7 @@ async fn install_into(ctl: &Ctl, target: &Target, on_demand: bool) -> Install {
     }
 
     let ask = |args: &[&str]| -> Result<(), Failure> {
-        ctl.systemctl(args)
+        ctl.job(args)
             .map_err(|why| trouble(why, "Run `svolder daemon status`"))
     };
     let mut asked = vec![vec!["daemon-reload"]];
@@ -423,7 +423,7 @@ fn uninstall_from(ctl: &Ctl, target: &Target) -> Result<(), Failure> {
     // Root has no user session: it removes the files and leaves each user to disable the units.
     if !target.root {
         for unit in [SERVICE_UNIT, SOCKET_UNIT] {
-            if let Err(why) = ctl.systemctl(&["disable", "--now", unit]) {
+            if let Err(why) = ctl.job(&["disable", "--now", unit]) {
                 eprintln!("svolder: {why}");
             }
         }

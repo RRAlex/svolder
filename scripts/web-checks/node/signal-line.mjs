@@ -309,7 +309,7 @@ ok('the_computer_hop_is_called_this_computer', () => {
   assert.deepEqual(chosen.words, ['PipeWire · 96 kHz', 'controls below']);
   assert.equal(computerOf(hopsOf(page(), DAC.url, 'open', shownHopId(DAC.url))).words.length, 1);
   // where the computer cannot be used, its hop says why and does not say its controls are below
-  const gone = host({ computer: { unavailable: 'pw-dump is missing' } });
+  const gone = host({ computer: { unavailable: 'computer controls unavailable: pw-dump is missing' } });
   const why = computerOf(hopsOf(page({ withHost: gone }), DAC.url, 'open', 'computer'));
   assert.deepEqual(why.words, ['PipeWire · 96 kHz', 'computer controls unavailable: pw-dump is missing']);
   // a host EQ that changes the sound is still said while the hop is not chosen
@@ -323,7 +323,7 @@ ok('the_computer_hop_is_called_this_computer', () => {
   const noRoute = host({ route: null });
   assert.deepEqual(ampPage(noRoute, 'computer').words, ['controls below']);
   assert.deepEqual(ampPage(noRoute, null).words, []);
-  const down = host({ route: null, computer: { unavailable: 'pw-dump is missing' } });
+  const down = host({ route: null, computer: { unavailable: 'computer controls unavailable: pw-dump is missing' } });
   assert.deepEqual(ampPage(down, 'computer').words, ['computer controls unavailable: pw-dump is missing']);
 });
 

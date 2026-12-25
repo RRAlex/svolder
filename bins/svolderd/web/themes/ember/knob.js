@@ -5,7 +5,9 @@
 // arc and target tick, the readout and its notes — by the geometry the page's drawing uses
 // (draw/dial.js): view box -30 -16 260 220, centre (100, 100), 270° from -135°, 0° up.
 
-import { askExpiry, createVolumeAsker, noteReading, shownRaw } from '../../core/volume-ask.js';
+import {
+  askExpiry, createVolumeAsker, mayClimb, noteReading, shownRaw,
+} from '../../core/volume-ask.js';
 import { ember } from './bind.js';
 import {
   angle as dialAngle, arc, fraction, point, SWEEP, spoke as spokeAt, tickClass as classOf,
@@ -68,11 +70,13 @@ class Knob extends HTMLElement {
       }),
       inert: () => false,
       refuse: () => {},
-      write: (step) => (this.computer ? ember.core.actions.computer.setVolume(step)
-        : ember.core.actions.setVolume(step)),
+      write: (step, _device, from) => (this.computer
+        ? ember.core.actions.computer.setVolume(step)
+        : ember.core.actions.setVolume(step, { from })),
       show: () => this.show(),
       expiry: this.expiry,
       now: Date.now,
+      counted: !this.computer,
     });
     // The climb target a touch cancelled, ignored in readings until the stream drops it.
     this.cancelled = null;
@@ -87,7 +91,9 @@ class Knob extends HTMLElement {
 
   /** The volume as `core/volume-ask.js` takes it. */
   reading() {
-    return { raw: this.raw, target: this.target };
+    return {
+      raw: this.raw, target: this.target, lo: this.lo, hi: this.hi,
+    };
   }
 
   /** Whether a climb is shown: its target is above the level. */
@@ -119,12 +125,18 @@ class Knob extends HTMLElement {
         this.travel = 0;
         return;
       }
-      this.asker.ask(from + dir);
+      this.asker.ask(from + dir, undefined, from);
     }
   }
 
-  /** A touch on the dial: a climb that is shown ends before anything else is written. */
+  /** A touch on the dial: a climb that is shown ends before anything else is written. A step asked
+   * that may be a climb's target is not gone on from, nor is one of the computer's volume, whose
+   * writes name no step they were counted from; any other is. */
   touch() {
+    const { asked } = this.view;
+    if (this.computer || this.climbing() || (asked && mayClimb(this.reading(), asked.raw))) {
+      this.view.asked = null;
+    }
     if (this.climbing()) {
       // The stream's next reading says the same; until then no step starts from the target,
       // and a climb step's reading already on its way does not bring it back.
@@ -146,7 +158,6 @@ class Knob extends HTMLElement {
         })
         .catch(() => {});
     }
-    this.view.asked = null;
     this.travel = 0;
   }
 
@@ -469,7 +480,7 @@ class Knob extends HTMLElement {
     this.words = data.text;
     // The asked step stands until a reading reflects it or, if none does, a while after it was
     // asked (core/volume-ask.js).
-    noteReading(this.view, data.raw);
+    noteReading(this.view, data.raw, this.target);
     this.classList.toggle('muted', data.muted);
     const level = data.raw === null || (this.silence && data.raw === this.lo) ? null : data.raw;
     for (const label of this.svg.querySelectorAll('.ltick, .lbl')) {

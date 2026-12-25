@@ -915,7 +915,13 @@ drawn. Each is proved in node, on fakes for the stream, the clock, storage and t
   Ember part swap and Signal's bar and hop redraws are in `node/playing.mjs` and `node/signal-draw.mjs`).
   The volume ask Signal, Paper and Night drive share (`core/volume-ask.js`): the step shown until the device
   answers or the ask is old, the step a change starts from, the expiry timer, and Night drive's dash over the real
-  store in both orders of the write's answer and the stream's reading (`node/core-volume-ask.mjs`, 5 cases). That the Devices popup's `stamp`, `ages` and `signal` selectors match what it draws: `core-device-wire.mjs`
+  store in both orders of the write's answer and the stream's reading (`node/core-volume-ask.mjs`). That a press is
+  never louder than itself after another hand's lowering, in random orders of the writes, answers and readings, that
+  quick presses down add up under one, and that a drag ends where it was asked to and its number goes only its way,
+  below three quarters and in the climb above, with the readings up to 300 ms late and in their order:
+  `node/core-volume-press.mjs`, over a model of the daemon (its writes 15 to 250 ms). That the step asked stays shown
+  through a climb: both. That a late reading of the page's own step, or of its climb, costs no press in any theme, and
+  that every theme's press names the step it was counted from: `node/core-volume-wires.mjs`, `node/voidgarden-dash.mjs` and `node/core-popups-controls.mjs`. That the Devices popup's `stamp`, `ages` and `signal` selectors match what it draws: `core-device-wire.mjs`
   (`the_ages_are_kept_by_the_cores_ticker_with_the_selectors_of_the_page`, `the_readings_ages_are_kept_by_the_same_ticker_as_the_signals`)
   and `completeness.py`, "the ages step" (the popup's facts and readings, once per theme, Chromium).
 

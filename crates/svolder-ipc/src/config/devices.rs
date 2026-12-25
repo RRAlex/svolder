@@ -10,8 +10,8 @@ use svolder_profiles::tone::preset::{NAME_MAX, NameError, checked_name};
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 
 use super::edit::{
-    blocks_mut, clear_key_at, detached, edit_file, hand_on, prefix_of, push_block, set_key,
-    set_key_at,
+    blocks_mut, clear_key_at, detached, edit_file, edit_file_private, hand_on, prefix_of,
+    push_block, set_key, set_key_at,
 };
 use super::template::UNSET;
 use super::{Config, ConfigError, DeviceConfig, missing, vanished};
@@ -42,9 +42,13 @@ impl Config {
     /// (the writer's strict parse names both devices): a second block for one unit would be a second
     /// actor on the same device. A name that is none (blank, too long, holding a control
     /// character) is refused, and one that is a name is written without the blanks round it.
-    pub fn add_device(path: &Path, device: &DeviceConfig) -> Result<(), ConfigError> {
+    ///
+    /// Four digits written into a file that group or others can read narrow it to 0600, as the
+    /// broker's password does ([`Config::update_mqtt_noting`]); the answer says whether they did.
+    /// `auto` and `none` are no secret and leave the mode as it is.
+    pub fn add_device(path: &Path, device: &DeviceConfig) -> Result<bool, ConfigError> {
         let device = &named_as_written(device)?;
-        edit_file(path, |doc| {
+        edit_file_private(path, |doc| {
             refuse_a_unit_twice(doc)?;
             if let Some((_, clash)) = named(doc, &device.name) {
                 return Err(taken(&clash));
@@ -52,7 +56,8 @@ impl Config {
             let mut table = Table::new();
             write_device(&mut table, device);
             push_block(doc, DEVICE, table)?;
-            Config::parse_strict(&doc.to_string()).map(drop)
+            Config::parse_strict(&doc.to_string())?;
+            Ok(holds_a_code(&device.passphrase))
         })
     }
 
@@ -77,13 +82,13 @@ impl Config {
     ///
     /// The selector is a configured name or a whole unit id, neither case-sensitive; one that
     /// names nothing is refused as missing, and what `patch` refuses is handed back with nothing
-    /// written.
+    /// written. The answer is [`Config::update_device`]'s.
     pub fn patch_device(
         path: &Path,
         selector: &str,
         patch: impl FnOnce(&DeviceConfig) -> Result<DeviceConfig, ConfigError>,
-    ) -> Result<(), ConfigError> {
-        edit_file(path, |doc| {
+    ) -> Result<bool, ConfigError> {
+        edit_file_private(path, |doc| {
             let current = selected(doc, selector)?;
             let next = patch(&current)?;
             update_in(doc, &current.name, &next)
@@ -135,12 +140,16 @@ impl Config {
     /// A `default_device` naming this very device is renamed with it, in the same edit —
     /// otherwise the file would name a default it no longer configures, which
     /// [`Config::parse`] refuses to load.
+    ///
+    /// Four digits the block did not hold before narrow a file that others can read, as in
+    /// [`Config::add_device`], and the answer says whether they did; an edit of another key
+    /// leaves the mode as it is.
     pub fn update_device(
         path: &Path,
         name: &str,
         device: &DeviceConfig,
-    ) -> Result<(), ConfigError> {
-        edit_file(path, |doc| update_in(doc, name, device))
+    ) -> Result<bool, ConfigError> {
+        edit_file_private(path, |doc| update_in(doc, name, device))
     }
 
     /// Set the `default_device` key of the file at `path`, or take it out for `None`.
@@ -226,8 +235,18 @@ fn remove_in(doc: &mut DocumentMut, name: &str) -> Result<(), ConfigError> {
     Ok(())
 }
 
-/// Write `device` over the block named `name` in `doc` ([`Config::update_device`]).
-fn update_in(doc: &mut DocumentMut, name: &str, device: &DeviceConfig) -> Result<(), ConfigError> {
+/// Whether the `passphrase` value `text` is a code rather than a word (`auto`, `none`) or nothing.
+fn holds_a_code(text: &str) -> bool {
+    !matches!(text, "" | "auto" | "none")
+}
+
+/// Write `device` over the block named `name` in `doc` ([`Config::update_device`]); whether that
+/// put a code in the file that the block did not hold.
+fn update_in(
+    doc: &mut DocumentMut,
+    name: &str,
+    device: &DeviceConfig,
+) -> Result<bool, ConfigError> {
     let renamed;
     let device = match device.name.eq_ignore_ascii_case(name) {
         true => device,
@@ -247,6 +266,8 @@ fn update_in(doc: &mut DocumentMut, name: &str, device: &DeviceConfig) -> Result
     let table = devices_mut(doc)?
         .get_mut(at)
         .ok_or_else(|| vanished("device", name))?;
+    let held = table.get("passphrase").and_then(Item::as_str);
+    let new_code = holds_a_code(&device.passphrase) && held != Some(device.passphrase.as_str());
     write_device(table, device);
     // On a file that had a unit twice, refuse with the pair the edit leaves, if any.
     if before.is_err() {
@@ -260,7 +281,8 @@ fn update_in(doc: &mut DocumentMut, name: &str, device: &DeviceConfig) -> Result
             Value::from(device.name.as_str()),
         )?;
     }
-    Config::parse_strict(&doc.to_string()).map(drop)
+    Config::parse_strict(&doc.to_string())?;
+    Ok(new_code)
 }
 
 /// Which `[[device]]` block of `doc` is named `name`, or the error that names none is.

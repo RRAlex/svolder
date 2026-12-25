@@ -427,7 +427,7 @@ impl App {
                 Vec::new()
             }
             KeyCode::Char('c') => self.go(Screen::Device),
-            KeyCode::Char('e') if self.profile.eq.is_some() => self.go(Screen::Tone),
+            KeyCode::Char('e') if self.tone_spec().is_some() => self.go(Screen::Tone),
             KeyCode::Char('t') => self.go(Screen::Telemetry),
             KeyCode::Char('d') => self.go(Screen::Devices),
             KeyCode::Char('v') => self.go(Screen::Visualizer),
@@ -538,6 +538,7 @@ impl App {
             }
             self.tone.xf_line = None;
             self.screen = screen;
+            self.tone_left = false;
             // A moment raised while the tab was away would jump Auto the moment it opens.
             if screen == Screen::Visualizer {
                 self.pending_moment = None;

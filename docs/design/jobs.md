@@ -84,6 +84,15 @@ were (`request_on_own_connection`; `daemon_long_request` and `daemon_stream` on 
 the connection every read and write goes over is never held behind it. Each server connection is
 its own task, so a long request holds up none on another (a test pins it).
 
+## A request whose asker goes away
+
+A web request is dropped where it waits when its page is closed, and so is an MQTT command when the
+bridge's session ends. A change of the computer's sound (volume, mute, any `host_eq`) takes several
+steps, so it runs on a task of its own (`carry_out` in `bins/svolderd/src/whole.rs`, and
+`host_volume`) and is made whole whoever is still there for the answer. `carry_out` begins the work
+before the task exists, so two changes stand in the controller's line in the order they were asked
+for.
+
 ## Shutdown
 
 `Daemon::shutdown` runs in this order: the walk's and AutoEq's jobs (up to `JOB_STOP_BOUND`, 3 s;

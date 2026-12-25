@@ -384,6 +384,40 @@ impl RemoteBackend {
         }
     }
 
+    /// Ask the daemon to write the step `raw` of the level `key`, a raise only while the level
+    /// still heads for `from`: the reading of one it did not write, nothing for one it sent. A
+    /// daemon that does not know the request is sent the step as a plain no-wait set.
+    pub(super) async fn set_from(
+        &mut self,
+        key: &str,
+        raw: i64,
+        from: i64,
+    ) -> Result<Option<ValueObject>, WriteError> {
+        let request = Request::SetFrom {
+            device: self.device.clone(),
+            key: key.to_string(),
+            raw,
+            from,
+        };
+        match self.client.request(request).await {
+            Ok(Response::Value(vo)) => Ok(Some(vo)),
+            Ok(Response::Ack) => Ok(None),
+            Ok(Response::Error { code, message, .. })
+                if is_unknown_request(None, code, &message, "set_from") =>
+            {
+                self.write(Request::Set {
+                    device: self.device.clone(),
+                    key: key.to_string(),
+                    value: raw.to_string(),
+                    step: 1,
+                    no_wait: true,
+                })
+                .await
+            }
+            failed => Err(write_failure(failed)),
+        }
+    }
+
     /// Ask the daemon to have the device show itself.
     ///
     /// A device the daemon has no link to is refused as any write is, with the wait until its
@@ -859,9 +893,10 @@ async fn request_within(
 }
 
 /// Whether an event about `device` is this backend's to report: every event for a backend
-/// that names no device of its own, and only that device's for one that does.
+/// that names no device of its own, and only that device's for one that does. Letter case does
+/// not tell names apart: a reload that changes only that goes on publishing the same device.
 fn mine(selected: Option<&str>, device: &str) -> bool {
-    selected.is_none_or(|name| name == device)
+    selected.is_none_or(|name| name.eq_ignore_ascii_case(device))
 }
 
 /// A reply that does not answer the request that was sent.

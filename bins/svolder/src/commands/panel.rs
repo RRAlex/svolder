@@ -6,10 +6,10 @@
 //! The first line comes as soon as the snapshot is assembled (the device's readings, its row of
 //! the daemon's `devices` list, the host view and the scenes), then one line per change: at most
 //! four a second, never the same line twice in a row. The signal is not pushed by the daemon, so
-//! the `devices` list is asked again every 15 seconds, and a line is also printed when a
-//! signal reading turns old. The verb talks to a running daemon: it only looks at the socket,
-//! never runs the launcher chain, and never opens a session of its own, whatever `--transport`
-//! says.
+//! the `devices` list is asked again every 15 seconds and each time the link goes or comes back,
+//! and a line is also printed when a signal reading turns old. The verb talks to a running daemon:
+//! it only looks at the socket, never runs the launcher chain, and never opens a session of its
+//! own, whatever `--transport` says.
 //!
 //! [`stream`] is the loop over a [`Feed`], so the tests run it on tokio's paused clock against a
 //! scripted feed; [`run`] is the feed of a real daemon.
@@ -108,7 +108,7 @@ impl Model {
                 let Some(link) = self.link.as_mut() else {
                     return;
                 };
-                if let Some(own) = devices.iter().find(|d| d.name == link.name) {
+                if let Some(own) = own_row(&devices, link) {
                     link.connected = own.connected;
                     link.signal = own.signal;
                 }
@@ -137,6 +137,13 @@ impl Model {
         });
         serde_json::to_string(&view).unwrap_or_default()
     }
+}
+
+/// The row of the device `link` is for, whose name letter case does not tell apart.
+fn own_row<'a>(devices: &'a [DeviceInfo], link: &PanelLink) -> Option<&'a DeviceInfo> {
+    devices
+        .iter()
+        .find(|device| device.name.eq_ignore_ascii_case(&link.name))
 }
 
 /// The wall clock the model's ages are read by. Readings are stamped with wall time, so it is
@@ -200,7 +207,8 @@ fn old_at(model: &Model, clock: &Clock) -> Option<Instant> {
 pub(crate) enum Ended {
     /// The reader of the lines went away.
     ReaderGone,
-    /// The daemon now holds a device the stream began without: ending is the way to show it.
+    /// The daemon now holds a device the stream began without, or no longer holds the one it is
+    /// for: ending is the way to begin again on what is there.
     Restart,
     /// The feed failed; its exit code is the stream's.
     Failed(Failure),
@@ -237,9 +245,13 @@ pub(crate) async fn stream<F: Feed>(
             biased;
             input = feed.next() => match input {
                 Ok(input) => {
-                    if input == Input::Connection(true) {
-                        readings = Some(feed.readings());
+                    if let Input::Connection(connected) = input {
+                        // A link that is gone may be a device that is: one renamed or taken out
+                        // is no longer in the list.
                         devices = Some(feed.devices());
+                        if connected {
+                            readings = Some(feed.readings());
+                        }
                     }
                     model.apply(input);
                     dirty = true;
@@ -250,8 +262,13 @@ pub(crate) async fn stream<F: Feed>(
                 devices = None;
                 if let Some(found) = found {
                     // A stream that began with no device shows one that was added since only
-                    // by beginning again.
-                    if model.link.is_none() && !found.is_empty() {
+                    // by beginning again, and so does one whose device was renamed or taken
+                    // out.
+                    let begin_again = match &model.link {
+                        Some(link) => own_row(&found, link).is_none(),
+                        None => !found.is_empty(),
+                    };
+                    if begin_again {
                         return Ended::Restart;
                     }
                     model.apply(Input::Devices(found));

@@ -494,9 +494,13 @@ async fn editing_one_field_leaves_the_others_as_written() {
         (point.kind.as_str(), point.f, point.g, point.q),
         ("LSC", 200.0, 14.0, 15.0)
     );
-    control.edit(gain(0, 20.0, true)).await.unwrap();
-    let point = &control.view().points[0];
-    assert_eq!((point.f, point.g, point.q), (200.0, 12.0, 15.0));
+    // Asked for more than the preset wrote beyond the range, the gain rises no further; asked
+    // for less, it goes there.
+    for (asked, plays) in [(20.0, 14.0), (13.0, 13.0), (14.0, 13.0), (-3.0, -3.0)] {
+        control.edit(gain(0, asked, true)).await.unwrap();
+        let point = &control.view().points[0];
+        assert_eq!((point.f, point.g, point.q), (200.0, plays, 15.0));
+    }
 }
 
 #[tokio::test]

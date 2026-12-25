@@ -15,8 +15,9 @@
 // last beat). Peak byte 255 is an over (a sample peak of 32767/32768 of full scale or more), never
 // a peak below it; the VU meter's model (`vu-model.js`) reads the levels, and `?only=levels`
 // sends them alone. With `?with=wave` a frame also has `w`: the base64 of 1024 bytes, the left
-// channel's 512 signed bytes then the right's (two's complement, 127 is full scale, a picture of
-// the frame's last ~42.7 ms, the capture averaged in fours, and not a copy); `decode` gives it as `wave`.
+// channel's 512 signed bytes then the right's (two's complement, 127 is full scale, the frame's last
+// ~42.7 ms, the capture averaged in fours); only a signed-in viewer is sent it. `decode` gives it as
+// `wave`, null without it.
 //
 //   decode(wire)         the frame as `{ t, left, right, levels, beat, bpm, phase, wave }` (`left`,
 //                        `right` and `levels` are `Uint8Array`s, `wave` an `Int8Array(1024)`, left

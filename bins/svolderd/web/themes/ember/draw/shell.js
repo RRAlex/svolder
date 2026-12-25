@@ -32,6 +32,19 @@ function entry(d, shown, only) {
  * reader and is shown whenever the link is not up (trouble is never shown by colour alone). */
 const pill = (link) => `<span id="part-link" class="link ${esc(link.state)}" role="img"${attr('aria-label', link.word)}><i aria-hidden="true"></i><span class="lw">${esc(link.word)}</span></span>`;
 
+/** What the header's switcher holds: the devices of `page`'s fleet, the shown one's link dot and,
+ * where there is one, the computer's switch. */
+export function switcher(page, computer = null) {
+  const devices = page.fleet.devices;
+  const link = page.device ? page.device.link : null;
+  const shown = devices.some((d) => d.url === page.shown);
+  // Each device is a row of its own, so the link's dot stays with the name it follows.
+  return devices.map((d) => `<span class="devrow">${entry(d, page.shown, devices.length === 1)}`
+    + `${link && d.url === page.shown ? pill(link) : ''}</span>`).join('')
+    + (link && !shown ? pill(link) : '')
+    + (computer ? switchPill(computer.sw) : '');
+}
+
 /**
  * The body of the page of `page` around its screen. `wordmark` is the wordmark's SVG, which the
  * page holds as markup of its own. `computer` is the computer's view: its switch stands beside
@@ -39,14 +52,6 @@ const pill = (link) => `<span id="part-link" class="link ${esc(link.state)}" rol
  */
 export function shell(page, wordmark = '', computer = null) {
   const { viewer } = page;
-  const devices = page.fleet.devices;
-  const link = page.device ? page.device.link : null;
-  const shown = devices.some((d) => d.url === page.shown);
-  // Each device is a row of its own, so the link's dot stays with the name it follows.
-  const switcher = devices.map((d) => `<span class="devrow">${entry(d, page.shown, devices.length === 1)}`
-    + `${link && d.url === page.shown ? pill(link) : ''}</span>`).join('')
-    + (link && !shown ? pill(link) : '')
-    + (computer ? switchPill(computer.sw) : '');
   const side = viewer.guest ? '<a class="pill" href="./?sign-in">Sign in</a>' : '';
   const version = viewer.version ? `svolder ${esc(viewer.version)} web UI` : 'svolder web UI';
   const signOut = viewer.sign_out && viewer.version
@@ -56,5 +61,5 @@ export function shell(page, wordmark = '', computer = null) {
   const hints = viewer.writes
     ? '<p class="kh2" aria-hidden="true"><kbd>←</kbd><kbd>→</kbd> volume <kbd>m</kbd> mute <kbd>0</kbd> centre <kbd>f</kbd> Flat <kbd>p</kbd> presets <kbd>?</kbd> keys</p>'
     : '<p class="kh2" aria-hidden="true"><kbd>?</kbd> keys</p>';
-  return `<div class="fx" aria-hidden="true"><div class="glow"></div></div> <div class="app"> <header class="top"> ${wordmark} <nav class="devs" aria-label="Devices"> ${switcher} </nav> <div class="side"> ${side} </div> ${SLOT} </header> <main id="screen"></main> <canvas class="hist" id="hist" aria-hidden="true"></canvas> <footer class="foot"> <span> ${version} </span> ${signOut} ${readOnly} ${hints} </footer> </div>`;
+  return `<div class="fx" aria-hidden="true"><div class="glow"></div></div> <div class="app"> <header class="top"> ${wordmark} <nav class="devs" aria-label="Devices"> ${switcher(page, computer)} </nav> <div class="side"> ${side} </div> ${SLOT} </header> <main id="screen"></main> <canvas class="hist" id="hist" aria-hidden="true"></canvas> <footer class="foot"> <span> ${version} </span> ${signOut} ${readOnly} ${hints} </footer> </div>`;
 }

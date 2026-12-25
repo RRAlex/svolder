@@ -46,6 +46,9 @@ pub enum ConvertError {
     /// A sample that is not a finite number.
     #[error("the responses hold values that are not numbers")]
     NotNumbers,
+    /// The two speakers' responses are each other's opposite, so a centred signal is silent.
+    #[error("the two speakers cancel each other, so a voice in the middle would be silent")]
+    Cancels,
     /// Every impulse response is silent.
     #[error("the impulse responses are silent")]
     Silent,

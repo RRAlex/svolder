@@ -246,7 +246,7 @@ fn a_writer_starts_an_absent_file_from_the_template() {
         let path = dir.join(name);
         match write {
             0 => Config::update_tui(&path, |t| *t = TuiConfig::default()).unwrap(),
-            1 => Config::add_device(&path, &device("dac", "1112131415161718")).unwrap(),
+            1 => drop(Config::add_device(&path, &device("dac", "1112131415161718")).unwrap()),
             _ => Config::set_adapter(&path, Some("hci1")).unwrap(),
         }
         let text = std::fs::read_to_string(&path).unwrap();

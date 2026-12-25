@@ -142,6 +142,16 @@ generations gets two files. `Registry::product_name` is the one place a product 
 and `Registry::generic` is the profile with no controls an unknown product gets, so a new device
 still connects and shows its raw functions.
 
+The advertisement that counts is the one of the device the link is open on, not the one that was
+heard first: a connect looks the unit id up again, and anything on the air can send one. The
+transport reads it as it opens the link (`Link::advertisement`), and a session whose link is open on
+another product or firmware than its profile is for takes that device's profile, and on `auto` its
+code, before it writes anything (`Session::connect_as`). Every connect does so, in the daemon and in
+a session a verb or the TUI opened without one: the first, a reconnect, and the second one after a
+refused code. A session without the daemon then forgets the steps it had sent, which were on the
+other scale (`DirectBackend::follow_profile`), and the TUI, whose screen is made for one profile,
+opens the device afresh (`reads_another` in `bins/svolder/src/tui/run/events.rs`).
+
 A device's entry can also name its inputs (`[device.inputs]`); `apply_input_labels`
 (`crates/svolder-profiles/src/codec.rs`) lays those names over the profile's `input` control,
 replacing the label of a value it lists and adding one it does not.

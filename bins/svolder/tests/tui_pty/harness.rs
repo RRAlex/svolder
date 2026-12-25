@@ -267,6 +267,13 @@ impl Tui {
         self.pid
     }
 
+    /// Send `signal` to the program itself, as `kill` does.
+    pub fn signal(&self, signal: i32) {
+        // SAFETY: `kill` takes a pid and a signal and reads no memory of ours; the pid is this
+        // run's child, and one that has just exited is reported as an error that is ignored.
+        unsafe { libc::kill(self.pid as i32, signal) };
+    }
+
     /// The directory that is every home of the run.
     pub fn home(&self) -> &Path {
         self.home.path()
@@ -553,9 +560,9 @@ impl Tui {
 
     /// Wait for the program to exit, and prove the terminal was given back and nothing was
     /// left behind: it exited 0, the alternate screen is left, mouse reporting is off, the cursor
-    /// is shown, the main screen holds none of [`STRAY`] (an answer echoed before raw mode, or a
-    /// report after it ended, lands there), the demo's private directory is gone and no process
-    /// of the run (its daemon) is left.
+    /// is shown, raw mode is over, the main screen holds none of [`STRAY`] (an answer echoed before
+    /// raw mode, or a report after it ended, lands there), the demo's private directory is gone
+    /// and no process of the run (its daemon) is left.
     pub fn finish(mut self) {
         let status = self.wait_exit();
         assert_eq!(status.code(), Some(0), "svolder tui exited with {status:?}");
@@ -573,6 +580,11 @@ impl Tui {
             "mouse reporting was left on"
         );
         assert!(!screen.hide_cursor(), "the cursor was left hidden");
+        let cooked = self.master.lock().expect("the master's lock").is_cooked();
+        assert!(
+            cooked.expect("read the terminal's modes"),
+            "the terminal was left in raw mode"
+        );
         let main = screen.contents();
         for stray in STRAY {
             assert!(

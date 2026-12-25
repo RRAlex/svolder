@@ -105,8 +105,8 @@ export function createTable({
 
 /**
  * The flow of a value typed in a cell's `input` (point `n`'s `param`; `shown` is the cell's text
- * before it was edited): Enter writes it (`cell(n, param, typed, shown)` is
- * `actions.computer.cell`, which says what is wrong with it and writes nothing for no change),
+ * before it was edited): Enter writes it (`cell(n, param, typed, shown, ref)` is
+ * `actions.computer.cell`, `ref` the input's `data-point-ref`, the point of the row drawn; which says what is wrong with it and writes nothing for no change),
  * Escape or leaving the field puts the old text back. `restore()` puts the text back and `after()`
  * runs once the flow is over, whichever way it ended (a theme draws what waited).
  *
@@ -129,9 +129,10 @@ export function editCell(input, { n, param, shown, cell, restore = () => {}, aft
   const write = async () => {
     // read before `restore()`: a theme's restore may put the old text back in the field
     const typed = input.value;
+    const ref = input.dataset?.pointRef;
     restore();
     try {
-      await cell(n, param, typed, shown);
+      await cell(n, param, typed, shown, ...(ref === undefined ? [] : [ref]));
     } finally {
       after();
     }

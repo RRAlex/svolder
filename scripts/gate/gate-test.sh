@@ -198,5 +198,26 @@ for n in sorted(seen):
 else
     ok "cargo not installed: lab dependency check skipped"
 fi
+# every folder under contrib/ ships, so a change to it must rerun a check that loads it (`.` is make
+# test, which runs none of their code)
+unwatched=''
+listed_paths=$(grep -v '^#' "$real" | grep -v '^$' | cut -d'|' -f5)
+for d in $(git -C "$repo" ls-tree -d --name-only HEAD contrib/); do
+    seen=
+    for p in $listed_paths; do
+        case $d in "$p" | "$p"/*) seen=1 ;; esac
+    done
+    [ -n "$seen" ] || unwatched="$unwatched $d"
+done
+[ -z "$unwatched" ] && ok "every folder under contrib/ is in a check's paths" || bad "no check lists:$unwatched"
+# `make help T=gate` and CONTRIBUTING's `make gate` row name every check a plain gate runs
+mk_help=$(sed -n '/^#: The slow checks of scripts\/gate/,/^gate:/p' "$repo/Makefile")
+row=$(grep '^| `make gate` |' "$repo/CONTRIBUTING.md")
+unnamed=''
+for name in $(grep -v '^#' "$real" | grep -v '^$' | cut -d'|' -f1 | grep -v '^preamp-lab-fresh'); do
+    grep -qw -- "$name" <<<"$mk_help" || unnamed="$unnamed help:$name"
+    case $row in *"\`$name\`"*) ;; *) unnamed="$unnamed CONTRIBUTING:$name" ;; esac
+done
+[ -z "$unnamed" ] && ok "the help and CONTRIBUTING name every check of the gate" || bad "not named:$unnamed"
 [ $failed = 0 ] && echo "gate-test: all ok"
 exit $failed

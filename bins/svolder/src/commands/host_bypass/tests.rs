@@ -137,5 +137,14 @@ fn a_saved_bypass_is_ignored_while_the_saved_state_has_a_stage_on() {
     ] {
         assert_eq!(bypass_of_state(Some(&on)), BypassView::default());
     }
+    // A chain kept as a pass-through runs with the EQ off; the tube on it plays.
+    let mut through = saved(true, false, false, Some(held));
+    through.flat = true;
+    assert_eq!(
+        bypass_of_state(Some(&through)),
+        BypassView { on: true, held }
+    );
+    through.tube_on = true;
+    assert_eq!(bypass_of_state(Some(&through)), BypassView::default());
     assert_eq!(bypass_of_state(None), BypassView::default());
 }

@@ -103,7 +103,7 @@ advert reading stamped at open). The Devices list holds a row per device; the op
 is `Session::facts`, taken when a device opens, whenever the link changes (one question to the
 daemon that also judges the passphrase note, `Backend::own_facts`) and with each relist of the
 Devices screen, which is the only poll the TUI has, so the Status pane's `Device` row and its `Link`
-row's flags are as fresh as those events: they are not polled while the device screen shows. With no
+row's flags are as fresh as those events (a fresh reading ends `readings stale` at once). With no
 facts the pane has no `Device` row at all, so a frame drawn without a backend is as it was.
 
 Nothing here formats a number or a sentence of its own. The signal is `svolder_ipc::Signal`'s

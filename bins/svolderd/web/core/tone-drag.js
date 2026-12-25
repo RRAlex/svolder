@@ -118,14 +118,15 @@ const byLogDistance = (entry, value) => Math.abs(Math.log(entry / value));
 // sends one write and answers { text, refused, modeSetToEq }, and `on` hears: held(raws) when the
 // values asked change, answer(param, text) for each write's words, toast(words), and ended() once.
 // `map` ({ hzAt, dbAt, yOfDb }, in the same px as `press`) and `zeroHoldPx` are the drawing's own;
-// the defaults are the curve's plot.
+// the defaults are the curve's plot. `q0` is the Q a 'width' or a 'pinch' goes from, the start
+// step's unless the point's own is given (it may lie beyond the table).
 export function createDrag({
   band, gesture, start, press, plot, steps, write, on, map = plotMap(plot), zeroHoldPx,
+  q0 = steps.q[start.q],
 }) {
   const held = { f: start.f, g: start.g, q: start.q };
   const asked = { ...held };
   const free = { x: false, y: false };
-  const values = { q0: steps.q[start.q] };
   // The values last sent per parameter, and how many sends have not settled (with the callers
   // waiting for none).
   const sent = {};
@@ -232,14 +233,14 @@ export function createDrag({
         }
         ask(targets);
       } else if (gesture === 'width') {
-        const q = values.q0 * 2 ** (-(at.x - press.x) / Q_HALVES_PX);
+        const q = q0 * 2 ** (-(at.x - press.x) / Q_HALVES_PX);
         ask({ q: nearestStep(steps.q, q, byDistance, held.q) });
       }
     },
     // The fingers are `distance` apart: twice as far as at the press halves the Q.
     spread(distance) {
       if (ended || gesture !== 'pinch' || !(distance > 0) || !(press.distance > 0)) return;
-      const q = values.q0 * press.distance / distance;
+      const q = q0 * press.distance / distance;
       ask({ q: nearestStep(steps.q, q, byDistance, held.q) });
     },
     // The button went up or the fingers lifted: what was asked is written (or is on its way).
@@ -332,15 +333,27 @@ export function startOf(tables, point) {
   };
 }
 
+/** One step of the hand's grid from a value it does not hold, up (`delta` 1) or down (-1). */
+const PACE = {
+  f: (value, delta) => value * 2 ** (delta / 24),
+  g: (value, delta) => value + delta / 10,
+  q: (value, delta) => value * 10 ** (delta / 24),
+};
+
 /**
  * The value one step of `steps` from `point`'s `param` towards `delta` (`1` or `-1`), or `null`:
- * a step never goes against its key, so a point beyond the hand range, or at the end of the
- * table, stays where it is.
+ * a step never goes against its key, so a point at the end of the table stays where it is. One
+ * beyond the table (a preset's) goes no further out, and back by one step from where it is.
  */
 export function stepAgainst(steps, point, param, delta) {
   const table = steps[param];
+  const from = point[param];
+  if (from < table[0] || from > table.at(-1)) {
+    if (delta !== (from < table[0] ? 1 : -1)) return null;
+    return Number(PACE[param](from, delta).toPrecision(6));
+  }
   const at = Math.min(table.length - 1, Math.max(0, startOf(steps, point)[param] + delta));
-  return Math.sign(table[at] - point[param]) === delta ? table[at] : null;
+  return Math.sign(table[at] - from) === delta ? table[at] : null;
 }
 
 /**

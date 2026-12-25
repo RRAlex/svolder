@@ -3,7 +3,11 @@
 
 //! The systemd manager: the unit, its files, and `systemctl` that is slow or refuses.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::eq::control::{EqControl, Keep};
+use crate::fake::FakeParams;
 
 #[tokio::test]
 async fn systemd_apply_writes_the_conf_and_the_unit_then_reloads_enables_and_restarts() {
@@ -99,6 +103,119 @@ async fn a_failed_restart_is_said_and_leaves_nothing_behind() {
         .unwrap_err();
     assert!(failure.what.contains("unit is masked"), "{}", failure.what);
     assert_eq!(f.written(), Vec::<String>::new());
+}
+
+/// A controller over the fixture's own host that keeps its state file, as the daemon's does,
+/// with its EQ on and the unit's main process there to be waited on.
+async fn eq_on(f: &Fixture, host: Host) -> (EqControl, std::process::Child) {
+    let main = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::fs::write(f.dir.join("mainpid"), main.id().to_string()).unwrap();
+    let keep = Keep::File(f.dir.join("state/svolder/host-eq.toml"));
+    let mut control = EqControl::new(Arc::new(host), Box::new(FakeParams::new()), keep);
+    control.set_on(true).await.unwrap();
+    daemon_ticks(&mut control, 5).await;
+    assert!(control.view().on && control.view().live);
+    (control, main)
+}
+
+/// `count` ticks as the daemon makes them: the state file is read again on every twentieth.
+async fn daemon_ticks(control: &mut EqControl, count: u64) {
+    for tick in 1..=count {
+        control.tick().await;
+        if tick % 20 == 0 {
+            control.reload_if_changed();
+        }
+    }
+}
+
+/// The unit's process ends and systemd says the unit is stopped; ticks until the controller has
+/// answered it.
+async fn unit_dies(f: &Fixture, control: &mut EqControl, main: &mut std::process::Child) {
+    std::fs::write(f.dir.join("unit-stopped"), "").unwrap();
+    main.kill().unwrap();
+    let _ = main.wait();
+    let tries = restarts(f);
+    for _ in 0..200 {
+        control.tick().await;
+        if restarts(f) > tries {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the death was not answered: {:?}", control.view().note);
+}
+
+/// How many times the unit was asked to restart.
+fn restarts(f: &Fixture) -> usize {
+    f.systemctl_writes()
+        .iter()
+        .filter(|line| line.contains(" restart "))
+        .count()
+}
+
+#[tokio::test]
+async fn a_restart_that_fails_after_it_began_is_tried_again_and_the_eq_stays_on() {
+    let f = Fixture::new();
+    let (mut control, mut main) = eq_on(&f, f.host(Manager::Systemd)).await;
+    std::fs::write(f.dir.join("restart-fails"), "").unwrap();
+    unit_dies(&f, &mut control, &mut main).await;
+    let note = control.view().note.unwrap_or_default();
+    assert!(note.contains("trying again in 1 s"), "{note}");
+    // Half a second on the EQ is on still, and so says the state a start would read.
+    daemon_ticks(&mut control, 10).await;
+    control.reload_if_changed();
+    let view = control.view();
+    assert!(view.on && !view.live, "{:?}", view.note);
+    let state = HostEqState::load(&f.dir.join("state/svolder/host-eq.toml"));
+    assert!(state.unwrap().unwrap().on);
+    // systemd takes the restart again.
+    std::fs::remove_file(f.dir.join("restart-fails")).unwrap();
+    std::fs::remove_file(f.dir.join("unit-stopped")).unwrap();
+    let tries = restarts(&f);
+    daemon_ticks(&mut control, 40).await;
+    let view = control.view();
+    assert!(view.on && view.live, "{:?}", view.note);
+    assert_eq!(restarts(&f), tries + 1);
+    assert!(f.dir.join("units/svolder-host-eq.service").exists());
+}
+
+/// A `systemctl` whose `restart` is refused after another svolder turned the EQ off meanwhile.
+const OFF_MEANWHILE: &str = r#"#!/bin/sh
+D=$(dirname "$0")
+[ "$2" = restart ] && sed -i 's/^on = true$/on = false/; s/^name = .*/name = "Theirs"/' "$D/state/svolder/host-eq.toml"
+exec "$D/systemctl" "$@"
+"#;
+
+#[tokio::test]
+async fn an_eq_another_svolder_turned_off_during_a_failed_restart_stays_off() {
+    let f = Fixture::new();
+    let wrapper = f.dir.join("systemctl-off-meanwhile");
+    script::install_script(
+        &wrapper,
+        "#!/bin/sh\nexec \"$(dirname \"$0\")/systemctl\" \"$@\"\n",
+    );
+    let mut host = f.host(Manager::Systemd);
+    host.ctl = UserSystemd::with_program(&wrapper);
+    let (mut control, mut main) = eq_on(&f, host).await;
+    script::install_script(&wrapper, OFF_MEANWHILE);
+    std::fs::write(f.dir.join("restart-fails"), "").unwrap();
+    unit_dies(&f, &mut control, &mut main).await;
+    std::fs::remove_file(f.dir.join("restart-fails")).unwrap();
+    std::fs::remove_file(f.dir.join("unit-stopped")).unwrap();
+    let tries = restarts(&f);
+    daemon_ticks(&mut control, 60).await;
+    let view = control.view();
+    assert!(!view.on, "{:?}", view.note);
+    assert_eq!(view.note, None, "nothing is tried again");
+    assert_eq!(restarts(&f), tries);
+    let state = HostEqState::load(&f.dir.join("state/svolder/host-eq.toml"));
+    let state = state.unwrap().unwrap();
+    assert!(!state.on);
+    assert_eq!(state.name, "Theirs", "what it wrote is not replaced");
 }
 
 #[tokio::test]

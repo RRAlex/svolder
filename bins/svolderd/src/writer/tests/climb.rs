@@ -320,6 +320,93 @@ async fn a_climb_that_starts_while_a_write_is_in_flight_goes_on_from_it() {
     assert_eq!(volume_steps(&stand), (105..=127).collect::<Vec<_>>());
 }
 
+/// A glide to a level under a louder write still on its way lands at its own level once that
+/// write is through: it is answered as landed, and the volume does not stay at the louder one.
+/// The same holds on a device that reads its output muted.
+#[tokio::test(start_paused = true)]
+async fn a_glide_under_a_louder_write_in_flight_lands_at_its_own_level() {
+    for (waiting, mode) in [(Mode::Ordered, Mode::Latest), (Mode::Latest, Mode::Ordered)] {
+        for muted in [0, 1] {
+            let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100), ("mute", muted)]);
+            stand.gate.forget_permits(1000);
+            let louder = writer.submit(Origin::Socket, set("volume", "127"), waiting);
+            let glided = writer.glide(Origin::Mqtt, "volume".into(), 110, mode);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            stand.gate.add_permits(1000);
+            louder.await.expect("an answer");
+            let glided = glided.await.expect("an answer");
+            assert!(
+                matches!(glided, Glided::Landed(Response::Value(_))),
+                "muted {muted}: {glided:?}"
+            );
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert_eq!(volume(&stand), Some(110), "muted {muted}");
+            assert_eq!(volume_steps(&stand), [127, 110], "muted {muted}");
+        }
+    }
+}
+
+/// A slider moved down under a louder write and up again before anything is answered ends at its
+/// last place: the climb from the level written behind that write is not broken off by the louder
+/// one's own echo.
+#[tokio::test(start_paused = true)]
+async fn a_glide_moved_up_again_under_a_louder_write_climbs_to_its_last_place() {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+    stand.gate.forget_permits(1000);
+    let louder = writer.submit(Origin::Socket, set("volume", "127"), Mode::Ordered);
+    let under = writer.glide(Origin::Web, "volume".into(), 110, Mode::Latest);
+    let glided = glide(&writer, Origin::Web, 115).await;
+    assert!(
+        matches!(glided, Glided::Climbing { target: 115, .. }),
+        "{glided:?}"
+    );
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stand.gate.add_permits(1);
+    }
+    louder.await.expect("an answer");
+    under.await.expect("an answer");
+    assert_eq!(volume(&stand), Some(115));
+    let expected: Vec<i64> = std::iter::once(127).chain(110..=115).collect();
+    assert_eq!(volume_steps(&stand), expected);
+}
+
+/// The knob turned while such a climb waits for the writes before it still ends the climb.
+#[tokio::test(start_paused = true)]
+async fn a_knob_turned_under_a_louder_write_ends_the_climb_behind_it() {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+    stand.gate.forget_permits(1000);
+    let _louder = writer.submit(Origin::Socket, set("volume", "127"), Mode::Ordered);
+    let _under = writer.glide(Origin::Web, "volume".into(), 110, Mode::Latest);
+    glide(&writer, Origin::Web, 115).await;
+    turn(&stand, 60);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stand.gate.add_permits(1000);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let steps = volume_steps(&stand);
+    assert!(steps.iter().skip(1).all(|step| *step <= 110), "{steps:?}");
+}
+
+/// A louder write that was never confirmed gives a glide under it nothing to be a lowering of:
+/// the glide goes out no higher than the reading, not as a jump to its own level.
+#[tokio::test(start_paused = true)]
+async fn a_glide_under_a_louder_write_that_failed_does_not_jump() {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+    stand.gate.forget_permits(1000);
+    stand
+        .times_out
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let louder = writer.submit(Origin::Socket, set("volume", "127"), Mode::Ordered);
+    let glided = writer.glide(Origin::Mqtt, "volume".into(), 110, Mode::Latest);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stand.gate.add_permits(1000);
+    louder.await.expect("an answer");
+    glided.await.expect("an answer");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(volume_steps(&stand), [127, 100]);
+    assert_eq!(volume(&stand), Some(100));
+}
+
 /// A device that reads its output muted is not climbed on, even from above three quarters, where
 /// there is no first step to be echoed: nothing is written.
 #[tokio::test(start_paused = true)]
@@ -594,4 +681,178 @@ async fn two_relative_steps_before_the_echo_move_two_steps() {
         }
     }
     assert_eq!(volume_steps(&stand), [64, 65, 64, 63]);
+}
+
+/// A Gungnir 2 at 100 pressed to 101 by the web page, whose climb's one step waits at the gate: on its
+/// way, and not answered.
+async fn last_step_on_its_way() -> (Writer, Stand) {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+    stand.gate.forget_permits(1000);
+    let pressed = press(&writer, 101, 1).await;
+    assert!(
+        matches!(pressed, Glided::Climbing { target: 101, .. }),
+        "{pressed:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    (writer, stand)
+}
+
+/// A press of `by` steps of the web page that came to `raw`, answered.
+async fn press(writer: &Writer, raw: i64, by: i64) -> Glided {
+    writer
+        .press(Origin::Web, "volume".into(), raw, by, Mode::Latest)
+        .await
+        .expect("an answer")
+}
+
+/// Whether the writer shows a climb.
+fn shows_a_climb(writer: &Writer) -> bool {
+    writer.climb().borrow().is_some()
+}
+
+/// A press that comes while the climb's last step is on its way goes on from that step: none is lost,
+/// however many come one by one, and the climb is over once its last step is answered.
+#[tokio::test(start_paused = true)]
+async fn a_press_while_the_last_step_is_on_its_way_goes_on_from_it() {
+    let (writer, stand) = last_step_on_its_way().await;
+    for raw in 102..=104 {
+        let pressed = press(&writer, raw, 1).await;
+        assert!(
+            matches!(pressed, Glided::Climbing { target, .. } if target == raw),
+            "{pressed:?}"
+        );
+        stand.gate.add_permits(1);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(shows_a_climb(&writer), "its last step waits");
+    }
+    stand.gate.add_permits(1000);
+    writer.view().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(volume_steps(&stand), [101, 102, 103, 104]);
+    assert!(!shows_a_climb(&writer), "over with the answer");
+}
+
+/// Presses that come while the last step is on its way climb no faster than the glide: what a silent
+/// device was not asked for is not caught up on.
+#[tokio::test(start_paused = true)]
+async fn presses_while_the_last_step_is_on_its_way_keep_the_climbs_pace() {
+    let (writer, stand) = last_step_on_its_way().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for raw in 102..=120 {
+        press(&writer, raw, 1).await;
+    }
+    stand.gate.add_permits(1000);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // the step that waited, one and a half paid for meanwhile, and 12.7 steps a second
+    let steps = volume_steps(&stand);
+    assert!((7..=9).contains(&steps.len()), "{steps:?}");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(volume_steps(&stand), (101..=120).collect::<Vec<_>>());
+}
+
+/// A lowering from another front end while the climb's last step is on its way ends the climb at once:
+/// the press after it goes one step from the lowering.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_while_the_last_step_is_on_its_way_ends_the_climb() {
+    let (writer, stand) = last_step_on_its_way().await;
+    let lowered = writer.submit(Origin::Socket, set("volume", "50"), Mode::Ordered);
+    writer.view().await;
+    assert!(!shows_a_climb(&writer));
+    let pressed = writer.press(Origin::Web, "volume".into(), 102, 1, Mode::Latest);
+    stand.gate.add_permits(1000);
+    assert!(matches!(lowered.await, Ok(Outcome::Done(_))));
+    let pressed = pressed.await;
+    assert!(matches!(pressed, Ok(Glided::Landed(_))), "{pressed:?}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(volume_steps(&stand), [101, 50, 51]);
+}
+
+/// A mute from another front end while the climb's last step is on its way ends the climb: a press
+/// after it writes nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_mute_while_the_last_step_is_on_its_way_ends_the_climb() {
+    let (writer, stand) = last_step_on_its_way().await;
+    let muted = writer.submit(Origin::Mqtt, set("mute", "on"), Mode::Latest);
+    writer.view().await;
+    assert!(!shows_a_climb(&writer));
+    stand.gate.add_permits(1000);
+    assert!(matches!(muted.await, Ok(Outcome::Done(_))));
+    let pressed = press(&writer, 102, 1).await;
+    assert!(matches!(pressed, Glided::Landed(_)), "{pressed:?}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(volume_steps(&stand), [101]);
+}
+
+/// A link lost, or a knob turned, while the climb's last step is on its way ends the climb, though
+/// presses had moved its target on.
+#[tokio::test(start_paused = true)]
+async fn a_lost_link_or_a_knob_while_the_last_step_is_on_its_way_ends_the_climb() {
+    for (what, change) in [
+        (
+            "the link",
+            Box::new(|stand: &Stand| stand.feed.send_modify(|feed| feed.connected = false))
+                as Box<dyn Fn(&Stand)>,
+        ),
+        ("the knob", Box::new(|stand: &Stand| turn(stand, 60))),
+    ] {
+        let (writer, stand) = last_step_on_its_way().await;
+        press(&writer, 105, 4).await;
+        change(&stand);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!shows_a_climb(&writer), "{what}");
+        stand.gate.add_permits(1000);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(volume_steps(&stand), [101], "{what}");
+    }
+}
+
+/// A last step whose answer is lost, refused or another value ends the climb, though presses had moved
+/// its target on: nothing goes on from a step the device has not confirmed.
+#[tokio::test(start_paused = true)]
+async fn a_last_step_not_confirmed_ends_the_climb() {
+    for answer in ["lost", "refused", "another value"] {
+        let (writer, stand) = last_step_on_its_way().await;
+        press(&writer, 105, 4).await;
+        match answer {
+            "lost" => stand
+                .times_out
+                .store(true, std::sync::atomic::Ordering::SeqCst),
+            "refused" => stand
+                .refuses
+                .lock()
+                .expect("the refusals")
+                .push("volume".into()),
+            _ => *stand.knob.lock().expect("the knob") = Some(80),
+        }
+        stand.gate.add_permits(1000);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!shows_a_climb(&writer), "{answer}");
+        assert_eq!(volume_steps(&stand), [101], "{answer}");
+    }
+}
+
+/// A climb's last step that waits behind writes to another control is not sent once a lowering has
+/// ended the climb, and the lowering goes out as it came.
+#[tokio::test(start_paused = true)]
+async fn a_last_step_that_waits_is_not_sent_after_a_lowering() {
+    let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100), ("input", 1)]);
+    stand.gate.forget_permits(1000);
+    let held: Vec<_> = ["2", "3"]
+        .into_iter()
+        .map(|input| writer.submit(Origin::Socket, set("input", input), Mode::Ordered))
+        .collect();
+    press(&writer, 101, 1).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let lowered = glide(&writer, Origin::Mqtt, 40);
+    let opened = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        stand.gate.add_permits(1000);
+    };
+    let (lowered, ()) = tokio::join!(lowered, opened);
+    assert!(matches!(lowered, Glided::Landed(_)), "{lowered:?}");
+    for answer in held {
+        answer.await.expect("an answer");
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(volume_steps(&stand), [40]);
 }

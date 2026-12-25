@@ -8,7 +8,10 @@ use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{Request, Response};
 
 use crate::fleet::{DaemonFleet, Fleet};
-use crate::web::test_support::{Code, FakeDaemon, call, fake_daemon, open, post, web, web_with};
+use crate::web::test_support::{
+    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, open, post, relinked, web,
+    web_with,
+};
 use crate::writer::{Mode, Origin};
 use svolder_ipc::CODE_LINK;
 
@@ -68,6 +71,366 @@ async fn the_web_knob_at_the_top_climbs_instead_of_jumping() {
     assert!(after_one <= 95 + 14, "{after_one}");
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(volume(&dac).await, 127);
+    dac.stop().await;
+}
+
+/// The volume's function on the Gungnir 2.
+const VOLUME: svolder_proto::FunctionId = svolder_proto::FunctionId::one(10);
+
+/// The volume the fake device `transport` is at.
+fn knob(transport: &svolder_ble::FakeTransport) -> i64 {
+    let device = transport.device();
+    let device = device.lock().unwrap();
+    device.reading(VOLUME).unwrap().as_i64().unwrap()
+}
+
+/// A daemon whose Gungnir 2 `dac` read a volume of 100, lost its link and is linked again without
+/// having said a word yet: its knob was turned to 40 meanwhile, and it answers 400 ms after the
+/// link came up. The pages still show 100.
+async fn back_with_a_kept_volume() -> (FakeDaemon, Arc<svolder_ble::FakeTransport>) {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    set_volume(&dac, 100).await;
+    relinked(&dac, &transport, |device| {
+        device.set_raw(VOLUME, svolder_proto::Value::U8(40));
+    })
+    .await;
+    (dac, transport)
+}
+
+/// What a page is told while the device has not reported its volume on the link that is up.
+const UNREPORTED: &str =
+    "the device has not reported its volume since it connected; try again in a moment";
+
+/// One step on a page that still shows the volume from before a lost link moves nothing until the
+/// device has reported again, and the page is told so in plain words. From then on a step goes from
+/// where the device is, whatever the page still shows.
+#[tokio::test(start_paused = true)]
+async fn a_step_from_a_volume_kept_from_before_the_link_is_refused() {
+    for (asked, landed) in [
+        (r#"{"raw":99,"from":100}"#, 39),
+        (r#"{"raw":101,"from":100}"#, 41),
+        (r#"{"raw":92,"from":100}"#, 32),
+    ] {
+        let (dac, transport) = back_with_a_kept_volume().await;
+        let web = web(open(), Arc::clone(&dac.fleet));
+        let reply = call(&web, post("/api/v1/devices/dac/volume", asked)).await;
+        assert_eq!(knob(&transport), 40, "{asked}: {}", reply.body);
+        assert_eq!(reply.status, Code::CONFLICT, "{asked}: {}", reply.body);
+        assert!(reply.body.contains(UNREPORTED), "{asked}: {}", reply.body);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let reply = call(&web, post("/api/v1/devices/dac/volume", asked)).await;
+        assert_eq!(reply.status, Code::OK, "{asked}: {}", reply.body);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(knob(&transport), landed, "{asked}: {}", reply.body);
+        dac.stop().await;
+    }
+}
+
+/// A step goes from the level its page saw: presses sent one after another add up while the page
+/// still shows the level of the first, and a step never goes past the step it asked for.
+#[tokio::test(start_paused = true)]
+async fn a_step_goes_from_the_level_its_page_saw() {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    for (at, asked, landed) in [
+        (50, r#"{"raw":49,"from":50}"#, 49),
+        (49, r#"{"raw":48,"from":50}"#, 48),
+        (50, r#"{"raw":51,"from":50}"#, 51),
+        (51, r#"{"raw":52,"from":50}"#, 52),
+        (50, r#"{"raw":55,"from":50}"#, 55),
+        (20, r#"{"raw":51,"from":50}"#, 21),
+        (1, r#"{"raw":42,"from":50}"#, 0),
+    ] {
+        set_volume(&dac, at).await;
+        let reply = call(&web, post("/api/v1/devices/dac/volume", asked)).await;
+        assert_eq!(reply.status, Code::OK, "{at} {asked}: {}", reply.body);
+        assert_eq!(volume(&dac).await, landed, "{at} {asked}");
+    }
+    dac.stop().await;
+}
+
+/// Post `asked` to `path` while another front end's lowering from 103 to 40 is on its way, which the
+/// page and the daemon's reading do not show yet, and answer the volume 6 s later: it was at 103 or
+/// below 42 all the while.
+async fn beside_a_lowering(path: &str, asked: &'static str) -> i64 {
+    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    set_volume(&dac, 103).await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let mqtt = DaemonFleet::new(Arc::downgrade(&dac.daemon), Origin::Mqtt, Mode::Latest);
+    let info = dac.fleet.resolve(Some("dac")).unwrap();
+    let lowered = mqtt.glide(&info, "volume", 40);
+    let asking = post(&format!("/api/v1/devices/dac/{path}"), asked);
+    let (_, reply) = tokio::join!(biased; lowered, call(&web, asking));
+    assert!(reply.status.is_success(), "{path} {asked}: {}", reply.body);
+    for _ in 0..60 {
+        let now = volume(&dac).await;
+        assert!(now == 103 || now < 42, "{path} {asked}: {now}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let landed = volume(&dac).await;
+    dac.stop().await;
+    landed
+}
+
+/// A press made on the louder level while another front end's lowering is on its way goes no further
+/// than itself from where the volume is heading.
+#[tokio::test(start_paused = true)]
+async fn a_press_never_undoes_a_lowering_on_its_way() {
+    for (asked, landed) in [
+        (r#"{"raw":104,"from":103}"#, 41),
+        (r#"{"raw":102,"from":103}"#, 39),
+        (r#"{"raw":20,"from":103}"#, 20),
+    ] {
+        assert_eq!(beside_a_lowering("volume", asked).await, landed, "{asked}");
+    }
+}
+
+/// A Gungnir 2 whose volume `climber` has climbing to 120, somewhere between 96 and 119.
+async fn climbing_to_120(climber: Origin) -> (FakeDaemon, Arc<svolder_ble::FakeTransport>) {
+    let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+    set_volume(&dac, 63).await;
+    let fleet = DaemonFleet::new(Arc::downgrade(&dac.daemon), climber, Mode::Latest);
+    let info = dac.fleet.resolve(Some("dac")).unwrap();
+    let _ = fleet.glide(&info, "volume", 120).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!((96..120).contains(&knob(&transport)));
+    (dac, transport)
+}
+
+/// A press of + during a climb, whoever's it is, is counted from the climb's target: the climb goes
+/// on one step further. So does one from a page that counts from the reading, and one that the page
+/// held to the top of the range or the cap leaves the climb on.
+#[tokio::test(start_paused = true)]
+async fn a_press_during_a_climb_goes_on_from_its_target() {
+    for (climber, asked, landed) in [
+        (Origin::Web, r#"{"raw":121,"from":120}"#, 121),
+        (Origin::Web, r#"{"raw":121,"from":101}"#, 121),
+        (Origin::Mqtt, r#"{"raw":121,"from":120}"#, 121),
+        (Origin::Web, r#"{"raw":120,"from":120}"#, 120),
+        (Origin::Mqtt, r#"{"raw":120,"from":120}"#, 120),
+    ] {
+        let (dac, transport) = climbing_to_120(climber).await;
+        let web = web(open(), Arc::clone(&dac.fleet));
+        let mut last = knob(&transport);
+        let reply = call(&web, post("/api/v1/devices/dac/volume", asked)).await;
+        assert!(reply.status.is_success(), "{asked}: {}", reply.body);
+        for _ in 0..50 {
+            let now = knob(&transport);
+            assert!((last..=last + 2).contains(&now), "{asked}: {last} to {now}");
+            last = now;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let ended = knob(&transport);
+        assert_eq!(ended, landed, "{climber:?} {asked}: {}", reply.body);
+        dac.stop().await;
+    }
+}
+
+/// A press counted from a climb's target, or from the presses held before it, is one step from
+/// another front end's lowering, which ended the climb: on its way or landed as the press comes.
+/// The knob ends the climb as well, and a lowering after the press stands.
+#[tokio::test(start_paused = true)]
+async fn a_press_during_a_climb_is_one_step_from_a_lowering_that_ended_it() {
+    for (order, asked, landed) in [
+        ("on its way", r#"{"raw":121,"from":120}"#, 41),
+        ("on its way", r#"{"raw":127,"from":126}"#, 41),
+        ("landed", r#"{"raw":121,"from":120}"#, 41),
+        ("the knob", r#"{"raw":121,"from":120}"#, 41),
+        ("the knob, another's climb", r#"{"raw":121,"from":120}"#, 41),
+        ("after", r#"{"raw":121,"from":120}"#, 40),
+    ] {
+        let climber = match order {
+            "the knob, another's climb" => Origin::Mqtt,
+            _ => Origin::Web,
+        };
+        let (dac, transport) = climbing_to_120(climber).await;
+        transport.answer_late(Duration::from_millis(30));
+        let web = web(open(), Arc::clone(&dac.fleet));
+        let mqtt = DaemonFleet::new(Arc::downgrade(&dac.daemon), Origin::Mqtt, Mode::Latest);
+        let info = dac.fleet.resolve(Some("dac")).unwrap();
+        let lowering = async { drop(mqtt.glide(&info, "volume", 40).await) };
+        let pressing = async {
+            drop(call(&web, post("/api/v1/devices/dac/volume", asked)).await);
+        };
+        let watching = loudest_after_40(&transport);
+        let (loudest, ended) = match order {
+            "on its way" => tokio::join!(biased; lowering, pressing, watching).2,
+            "after" => tokio::join!(biased; pressing, lowering, watching).2,
+            "landed" => {
+                lowering.await;
+                tokio::join!(biased; pressing, watching).1
+            }
+            _ => {
+                let turned = svolder_proto::Value::U8(40);
+                transport
+                    .device()
+                    .lock()
+                    .unwrap()
+                    .set_raw(VOLUME, turned.clone());
+                transport.push(&[svolder_proto::Message::status(VOLUME, turned)]);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::join!(biased; pressing, watching).1
+            }
+        };
+        assert!(loudest <= landed, "{order} {asked}: {loudest}");
+        assert_eq!(ended, landed, "{order} {asked}");
+        dac.stop().await;
+    }
+}
+
+/// Quick presses in both directions, each naming the step asked before it, end where they add up to,
+/// whether the device has answered the ones before or not.
+#[tokio::test(start_paused = true)]
+async fn quick_presses_both_ways_add_up() {
+    for (presses, landed) in [
+        (vec![(49, 50), (48, 49), (49, 48)], 49),
+        (vec![(49, 50), (50, 49)], 50),
+    ] {
+        for together in [false, true] {
+            let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+            set_volume(&dac, 50).await;
+            transport.answer_late(Duration::from_millis(30));
+            let web = web(open(), Arc::clone(&dac.fleet));
+            let asking = presses.iter().map(|(raw, from)| {
+                let body = format!(r#"{{"raw":{raw},"from":{from}}}"#);
+                call(&web, post("/api/v1/devices/dac/volume", &body))
+            });
+            match together {
+                true => drop(futures::future::join_all(asking).await),
+                false => {
+                    for press in asking {
+                        press.await;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(knob(&transport), landed, "{presses:?} {together}");
+            dac.stop().await;
+        }
+    }
+}
+
+/// Presses down and up which the page sends as one end a climb where the first of them was made: the
+/// press down is not lost in the sum.
+#[tokio::test(start_paused = true)]
+async fn presses_down_and_up_sent_as_one_end_a_climb() {
+    for by in [0, 1] {
+        let (dac, transport) = climbing_to_120(Origin::Web).await;
+        let web = web(open(), Arc::clone(&dac.fleet));
+        let from = knob(&transport);
+        let body = format!(r#"{{"raw":{},"from":{from}}}"#, from + by);
+        let reply = call(&web, post("/api/v1/devices/dac/volume", &body)).await;
+        assert!(reply.status.is_success(), "{body}: {}", reply.body);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(knob(&transport), from + by, "{body}: {}", reply.body);
+        dac.stop().await;
+    }
+}
+
+/// A touch on the dial, which asks for no change, leaves another front end's lowering on its way as
+/// it is.
+#[tokio::test(start_paused = true)]
+async fn a_touch_never_undoes_a_lowering_on_its_way() {
+    assert_eq!(beside_a_lowering("volume/stop", "{}").await, 40);
+}
+
+/// The highest the volume of `transport`'s device was over the next 6 s, looked at every millisecond
+/// from when it was first at 40, and where it ended.
+async fn loudest_after_40(transport: &svolder_ble::FakeTransport) -> (i64, i64) {
+    let mut loudest = None;
+    for _ in 0..6000 {
+        let now = knob(transport);
+        if loudest.is_some() || now == 40 {
+            loudest = loudest.max(Some(now));
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    (loudest.expect("the lowering lands"), knob(transport))
+}
+
+/// A press on the page or a step from the socket made right after a reconnect, while the daemon has
+/// written another front end's lowering and the device's answer to it is still on its way, never
+/// takes the volume back up: the device's older report, which the wait for another control's echo
+/// took in, is no level to step from.
+#[tokio::test(start_paused = true)]
+async fn a_step_behind_a_lowering_not_yet_read_back_never_undoes_it() {
+    for late in [30, 80] {
+        for (origin, asked, landed) in [
+            (Origin::Web, r#"{"raw":109,"from":110}"#, 39),
+            (Origin::Web, r#"{"raw":111,"from":110}"#, 40),
+            (Origin::Socket, "down", 39),
+            (Origin::Socket, "up", 41),
+        ] {
+            let (dac, transport) = fake_daemon_and_device("gungnir2-v2", "dac").await;
+            set_volume(&dac, 110).await;
+            transport.answer_late(Duration::from_millis(late));
+            relinked(&dac, &transport, |_| {}).await;
+            let web = web(open(), Arc::clone(&dac.fleet));
+            let socket = |key: &str, value: &str, no_wait| {
+                let request = Request::Set {
+                    device: None,
+                    key: key.into(),
+                    value: value.into(),
+                    step: 1,
+                    no_wait,
+                };
+                dac.daemon.handle_from(Origin::Socket, request)
+            };
+            let stepped = async {
+                match origin {
+                    Origin::Socket => drop(socket("volume", asked, true).await),
+                    _ => drop(call(&web, post("/api/v1/devices/dac/volume", asked)).await),
+                }
+            };
+            let (_, _, (), (loudest, ended)) = tokio::join!(
+                biased;
+                socket("input", "aes", false),
+                socket("volume", "40", true),
+                stepped,
+                loudest_after_40(&transport)
+            );
+            assert!(loudest <= landed.max(40), "{late} ms {asked}: {loudest}");
+            assert_eq!(ended, landed, "{late} ms {asked}");
+            dac.stop().await;
+        }
+    }
+}
+
+/// A slider let go just below a volume kept from before a lost link, or an older page's step, which
+/// names no level it goes from, never takes the volume above three quarters.
+#[tokio::test(start_paused = true)]
+async fn a_level_just_below_a_kept_volume_never_goes_above_three_quarters() {
+    let (dac, transport) = back_with_a_kept_volume().await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let reply = call(&web, post("/api/v1/devices/dac/volume", r#"{"raw":99}"#)).await;
+    assert!(reply.status.is_success(), "{}", reply.body);
+    for _ in 0..50 {
+        assert!(
+            knob(&transport) <= 95,
+            "{}: {}",
+            knob(&transport),
+            reply.body
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    dac.stop().await;
+}
+
+/// A touch on the dial writes no level kept from before a lost link: there is nothing to hold the
+/// volume at until the device reports.
+#[tokio::test(start_paused = true)]
+async fn a_touch_does_not_write_a_volume_kept_from_before_the_link() {
+    let (dac, transport) = back_with_a_kept_volume().await;
+    let web = web(open(), Arc::clone(&dac.fleet));
+    let reply = call(&web, post("/api/v1/devices/dac/volume/stop", "{}")).await;
+    assert_eq!(knob(&transport), 40, "{}", reply.body);
+    assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    assert!(reply.body.contains(UNREPORTED), "{}", reply.body);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(knob(&transport), 40);
+    let reply = call(&web, post("/api/v1/devices/dac/volume/stop", "{}")).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!(knob(&transport), 40);
     dac.stop().await;
 }
 

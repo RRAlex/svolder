@@ -145,6 +145,21 @@ fn the_p_hint_is_lit_on_a_loki_max_and_dimmed_on_a_device_with_neither() {
     let lyr = app_with_profile("lyr5");
     assert!(!available(hint, &lyr), "a Lyr 5 has neither");
 
+    let mut other = app_with_profile("lyr5");
+    other.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+        false,
+        &[("PK", 1000.0, 0.0, 1.0)],
+    ));
+    other.flip_side();
+    assert!(available(hint, &other), "its computer has the shared list");
+    let context = KeyContext::of(&other);
+    assert_eq!(hint.long_in(context), "presets (a i inside)");
+    let points = hints_for(Screen::Tone)
+        .into_iter()
+        .find(|h| h.does == "flatten")
+        .expect("the tone screen lists 0");
+    assert!(available(points, &other), "its computer has points");
+
     assert_eq!(hint.long_in(KeyContext::of(&loki)), "presets");
     assert_eq!(
         hint.long_in(KeyContext::of(&app_with_profile("gungnir2-v2"))),
@@ -498,4 +513,40 @@ fn z_is_on_every_screen_lit_only_where_scenes_are_offered() {
             .any(|hint| hint.code == KeyCode::Char('z')),
         "the Settings box takes no z"
     );
+}
+
+/// On a device with no tone control the tone-control screen is the computer's: `e`, its hint and
+/// the EQ tab open it while the computer's side is shown, and do nothing on the device's side.
+#[test]
+fn e_and_the_eq_tab_open_the_computers_eq_on_a_device_with_none() {
+    let hint = hints_for(Screen::Device)
+        .into_iter()
+        .find(|h| h.code == KeyCode::Char('e'))
+        .expect("the device screen lists e");
+    for screen in [
+        Screen::Device,
+        Screen::Telemetry,
+        Screen::Devices,
+        Screen::Visualizer,
+    ] {
+        let mut app = crate::tui::test_support::app_showing_on("lokimax", screen);
+        app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+            true,
+            &[("PK", 60.0, 1.0, 1.0)],
+        ));
+        for on_computer in [false, true] {
+            if on_computer {
+                app.flip_side();
+            }
+            assert_eq!(app.on_computer(), on_computer);
+            assert_eq!(available(hint, &app), on_computer, "the hint on {screen:?}");
+            let tab = crate::tui::test_support::drawn(&app, 126, 40)
+                .1
+                .area_of(crate::tui::mouse::Hit::Tab(Screen::Tone));
+            assert_eq!(tab.is_some(), on_computer, "the tab on {screen:?}");
+            app.key(KeyEvent::from(KeyCode::Char('e')));
+            let shown = if on_computer { Screen::Tone } else { screen };
+            assert_eq!(app.screen, shown, "e on {screen:?}");
+        }
+    }
 }

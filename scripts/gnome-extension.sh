@@ -7,6 +7,7 @@
 #   gnome-extension.sh install     pack, then install the zip for this user (never enables it)
 #   gnome-extension.sh uninstall   remove it for this user
 #   gnome-extension.sh check       the gjs tests, the zip, and a headless GNOME Shell load of it
+#                                  (skips without gjs; GNOME_EXTENSION_REQUIRE_GJS=1 fails instead)
 #   gnome-extension.sh shots DIR   the headless load again for each fixture, with screenshots in DIR
 #   gnome-extension.sh shots3 DIR  the same for two fixtures on a monitor at scale 3
 # The check never touches the running session: the shell it loads is a headless one started under
@@ -43,6 +44,10 @@ pack() {
 
 gjs_tests() {
     command -v gjs >/dev/null 2>&1 || {
+        if [ "${GNOME_EXTENSION_REQUIRE_GJS:-}" = 1 ]; then
+            echo "gnome-extension-check: gjs is not installed; the indicator cannot be checked" >&2
+            return 1
+        fi
         echo "gnome-extension-check: gjs is not installed; skipping the indicator's checks"
         return 2
     }

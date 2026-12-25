@@ -128,15 +128,17 @@ export function computerOpen(c, {
 /** One row of the points' table: its number, its type, the three values typed in their own fields
  * and the remove (the lone point is set flat). */
 function row(point, { picked, inert }) {
+  // the point the row is drawn for: what is typed or chosen here goes to it
+  const slot = point.ref === undefined ? '' : ` data-point-ref="${esc(point.ref)}"`;
   const field = (param, text) => `<input class="sg-pval${inert ? ' quiet' : ''}" id="sg-cf-${point.n}${param}" type="text"`
-    + ` inputmode="decimal" autocomplete="off" data-act="cpoint" data-n="${point.n}" data-param="${param}"`
+    + ` inputmode="decimal" autocomplete="off" data-act="cpoint" data-n="${point.n}" data-param="${param}"${slot}`
     + ` value="${esc(text)}" aria-label="${esc(POINTS.field(point.n, param))}"${inert ? ' readonly' : ''}${lock(inert)}>`;
   const types = POINTS.types.map((t) => `<option${t === point.type ? ' selected' : ''}>${t}</option>`).join('');
-  const remove = `<button type="button" class="sg-prm${inert ? ' quiet' : ''}" id="sg-crm-${point.n}" data-act="cremove" data-n="${point.n}"`
+  const remove = `<button type="button" class="sg-prm${inert ? ' quiet' : ''}" id="sg-crm-${point.n}" data-act="cremove" data-n="${point.n}"${slot}`
     + ` aria-label="${esc(POINTS.remove(point.n))}"${lock(inert)}>×</button>`;
   return `<div class="sg-prow${picked === point.n ? ' on' : ''}" role="row" data-n="${point.n}">`
     + `<span class="sg-pn" role="cell">${point.n}</span>`
-    + `<select class="sg-ptype${inert ? ' quiet' : ''}" id="sg-ct-${point.n}" data-act="ctype" data-n="${point.n}"`
+    + `<select class="sg-ptype${inert ? ' quiet' : ''}" id="sg-ct-${point.n}" data-act="ctype" data-n="${point.n}"${slot}`
     + ` aria-label="${esc(POINTS.type(point.n))}"${inert ? ' disabled' : ''}${lock(inert)}>${types}</select>`
     + `${field('f', hzText(point.f))}${field('g', gainText(point.g))}${field('q', qText(point.q))}${remove}</div>`;
 }

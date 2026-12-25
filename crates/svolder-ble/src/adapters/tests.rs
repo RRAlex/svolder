@@ -291,3 +291,117 @@ fn the_pointer_comes_off_a_failure_that_carries_it_and_only_then() {
     );
     assert_eq!(none, None);
 }
+
+/// A private `dbus-daemon` with nothing on it, ended with the test.
+struct PrivateBus {
+    daemon: std::process::Child,
+    socket: std::path::PathBuf,
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = std::fs::remove_file(&self.socket);
+    }
+}
+
+/// Whether this process is the one a test runs in with a private bus for its system bus. In the
+/// test's own process it is not: the test `name` is run again in a process that has one, and its
+/// verdict is this one's. The machine's system bus, and the Bluetooth behind it, are never
+/// reached. A host without `dbus-daemon` skips the test, saying so.
+fn on_a_private_bus(name: &str) -> bool {
+    const SOCKET: &str = "svolder-ble-bus-";
+    const SYSTEM_BUS: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+    if std::env::var(SYSTEM_BUS).is_ok_and(|address| address.contains(SOCKET)) {
+        return true;
+    }
+    // One socket a test: two tests of one process run side by side, each on its own bus.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let socket = std::env::temp_dir().join(format!("{SOCKET}{}-{nth}", std::process::id()));
+    let address = format!("unix:path={}", socket.display());
+    let daemon = std::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--nopidfile", "--address"])
+        .arg(&address)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let daemon = match daemon {
+        Ok(daemon) => daemon,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipped: dbus-daemon is not installed, so there is no private bus");
+            return false;
+        }
+        Err(e) => panic!("dbus-daemon did not start: {e}"),
+    };
+    let bus = PrivateBus { daemon, socket };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(&bus.socket).is_err() {
+        assert!(std::time::Instant::now() < deadline, "no private bus");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ran = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", name, "--nocapture"])
+        .env(SYSTEM_BUS, &address)
+        .status()
+        .expect("the test binary runs again");
+    assert!(ran.success(), "the test failed on its private bus");
+    false
+}
+
+/// How many sockets this process holds open.
+fn sockets() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .expect("this process's descriptors")
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|target| target.to_string_lossy().starts_with("socket:"))
+        .count()
+}
+
+/// Wait for the open sockets to come down to `wanted`, and say how many there are in the end.
+async fn sockets_down_to(wanted: usize) -> usize {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while sockets() > wanted && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    sockets()
+}
+
+/// Looking at the adapters, and listening on each, leaves no connection to the system bus open:
+/// the bus lets one user have only so many.
+#[tokio::test]
+async fn a_look_at_the_adapters_leaves_no_connection_open() {
+    if !on_a_private_bus("adapters::tests::a_look_at_the_adapters_leaves_no_connection_open") {
+        return;
+    }
+    let before = sockets();
+    for _ in 0..10 {
+        // Nothing answers for BlueZ on this bus; the connection is made all the same.
+        assert!(present().await.is_err());
+        for hearing in hear_all(&two(), Duration::from_millis(10)).await {
+            assert!(hearing.heard.is_err());
+        }
+    }
+    assert_eq!(sockets_down_to(before).await, before);
+}
+
+/// A connection in use stays open, however long its holder keeps it, and closes once the last one
+/// lets go.
+#[tokio::test]
+async fn a_connection_stays_open_until_its_last_holder_lets_go() {
+    if !on_a_private_bus("adapters::tests::a_connection_stays_open_until_its_last_holder_lets_go") {
+        return;
+    }
+    let before = sockets();
+    let bus = Bus::open().await.expect("a connection to the private bus");
+    let held = std::sync::Arc::clone(&bus);
+    drop(bus);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(sockets() > before, "closed under its holder");
+    // The bus still answers, with a refusal: BlueZ is not on it.
+    let answer = tokio::time::timeout(Duration::from_secs(2), held.adapters()).await;
+    assert!(matches!(answer, Ok(Err(_))), "{answer:?}");
+    drop(held);
+    assert_eq!(sockets_down_to(before).await, before);
+}

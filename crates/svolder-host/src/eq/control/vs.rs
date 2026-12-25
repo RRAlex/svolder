@@ -82,7 +82,7 @@ pub(super) struct Speakers {
     /// The tick of the last config rewrite that failed.
     pub rewrite_tried: Option<u64>,
     /// A rebuild without a set that cannot be read failed: the tick of the last try and the
-    /// set's name. It is tried again every second until an apply takes.
+    /// set's name. It is tried again until an apply takes ([`EqControl::retry_rebuild`]).
     pub rebuild_owed: Option<(u64, String)>,
     /// The fetched sets, read from the store, and the picture of the chosen one.
     pub cache: Mutex<Cache>,
@@ -148,8 +148,11 @@ fn rebuilt_note(label: &str) -> String {
 }
 
 fn not_rebuilt_note(label: &str, failure: &EqFailure) -> String {
-    format!("the computer EQ chain could not be rebuilt without {label}: {failure}; trying again")
+    format!("{NOT_REBUILT} {label}: {failure}; trying again")
 }
+
+/// What the note begins with while a rebuild without a missing set is owed.
+const NOT_REBUILT: &str = "the computer EQ chain could not be rebuilt without";
 
 /// Why a set cannot be used, as a refusal.
 pub(super) fn unusable(id: &str, error: &StoreError) -> EqFailure {
@@ -533,16 +536,19 @@ impl EqControl {
     }
 
     /// A rebuild without a set that cannot be read that failed is tried again, once a second,
-    /// until an apply takes: the chain that holds the set plays nothing.
+    /// until an apply takes: the chain that holds the set plays nothing. One that took the chain
+    /// down is left to the chain's own next try ([`EqControl::check_exit`]), which waits longer each
+    /// time and starts the chain without the set.
     pub(super) async fn retry_rebuild(&mut self) {
         let Some((at, label)) = self.sp.rebuild_owed.clone() else {
             return;
         };
         if !self.runs {
             self.sp.rebuild_owed = None;
+            self.drop_down_note();
             return;
         }
-        if self.ticks < at + WATCH_EVERY {
+        if self.exit.tries_again() || self.ticks < at + WATCH_EVERY {
             return;
         }
         match self.apply().await {
@@ -555,6 +561,13 @@ impl EqControl {
                 self.sp.rebuild_owed = Some((self.ticks, label));
             }
         }
+    }
+
+    /// Whether the note says that a rebuild without a missing set is tried again.
+    pub(super) fn waits_for_rebuild(&self) -> bool {
+        self.note
+            .as_deref()
+            .is_some_and(|note| note.starts_with(NOT_REBUILT))
     }
 
     /// The chosen set's level against Off in dB (at most 0), from the catalogue alone: 0 with none

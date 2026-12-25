@@ -60,8 +60,65 @@ land on the music instead of over it.
 - **Slow start**, a new option under Motion, off by default: a calmer first 20 minutes of music.
 - **Renderer.** Changing it restarts the scene at once, without a reload. Auto keeps WebGPU when
   the two are close.
+- **Fixed: trees close to the camera were flat.** Pines, cypresses, broadleaf trees, willows and
+  crystals lay on the ground as flat plates since 0.40.0. They stand up now, like the ones far away.
 - **Fixed: a white screen for up to two seconds.** A stutter effect that landed on a lightning
   flash held the flash.
+- **Fixed: volume steps that started from an old level.** A step up or down now counts from where
+  the volume is, or from where it is already going:
+  - After a lost connection, nothing starts from the level read before it. Until the device
+    reports again, `up` and `down` are refused, and a slider goes to three quarters at most.
+  - When someone else lowers the volume or mutes, a press of `+` goes one step up from there, and
+    a climb under way stops instead of undoing it.
+  - Presses made while the web page was reconnecting no longer add up onto the next one.
+  - A drag of the web page's dial ends where you let go. A late reading could make it end a few
+    steps short.
+  - Quick presses of `−` on the web page all count, also when someone else turns the volume down at
+    the same moment.
+  - When someone else changes the volume just as you do, the web page shows their level in less than
+    a second. It could take three.
+- **Fixed: the Home Assistant volume dial turned when you scrolled the page.** A finger now turns
+  it only from its dot, a cancelled touch writes nothing, and a turn never lands above what it
+  asked. If you use the cards, update the resource in Home Assistant too.
+- **Fixed on the web page.** A value typed in a computer EQ row no longer lands on another point
+  when the list changes meanwhile. A tab whose device was renamed or removed moves to a listed one.
+  When the browser resets its graphics, Void Garden says so and asks for a reload. A guest no
+  longer sees file paths when the computer's EQ fails.
+- **Fixed in the terminal.** A daemon restart no longer closes an open box or loses what was typed
+  in it. Devices with no tone control show the computer's EQ, loudness, space and tube. An EQ
+  point beyond the hand range moves by one step instead of jumping. `kill` or a closed window ends
+  svolder cleanly.
+- **Fixed in the computer's sound.** The EQ stays on when restarting it fails part way: svolder
+  tries again after 1, 2, 4 and 8 seconds. Turning the tube's Amount down in one jump, or recalling
+  a preset, no longer plays a short louder burst.
+- **Fixed in the daemon and the command line.**
+  - A new or renamed device reaches the MCP volume limit without a restart. Declining an MCP
+    question always ends the call.
+  - `svolder daemon reload` finds a Bluetooth dongle whose number changed, and a failing device is
+    tried on a newly picked adapter at once.
+  - Testing a passphrase no longer says a wrong one was accepted when the device is slow.
+  - `svolder daemon stop` and `restart` wait for a slow stop. Piping a command into `head` no
+    longer panics. A daemon that goes away during an AutoEq import or a speaker download gives exit
+    code 3.
+  - A client that stops reading is disconnected after 30 seconds.
+  - A profile whose volume gets quieter towards the top of its range is refused.
+- **Stricter about what comes from outside.**
+  - A guest of the web page no longer gets the computer's sound samples or a device's unit id.
+    Void Garden shows guests a ring where the stereo picture would be.
+  - The web page can pin a device only to a profile that reads its volume the same way. A profile is
+    chosen by the device that was reached, not by the first one heard.
+  - A device's passphrase is no longer written to the log, and setting one makes a config file that
+    others can read private.
+  - The names of scenes, presets and devices are cleaned before an AI app reads them. A lowering or
+    an off from an AI app never waits behind another call, and an AI app does not undo one that you
+    make elsewhere while it is at work.
+  - A flood of MQTT commands no longer piles up. An oversized Home Assistant message no longer keeps
+    the bridge offline, unless it is a retained command. A full `svolderd.log` is moved to
+    `svolderd.log.1`.
+  - A scene saved right after a recall holds what the recall leaves.
+  - Speaker files and AutoEq downloads are checked more strictly, and a player's very long title is
+    cut.
+  - A sign-in link pasted into a tab that already shows the page now signs in.
 - **Smaller.** `svolderd` is about 30 % smaller (41 to 29 MB on x86_64) and `svolder` about 18 %,
   and the web page downloads about a third of the bytes it did.
 - **For people who build it.** New `?vg-debug` words for all of this are in the Web UI guide.

@@ -258,9 +258,16 @@ fn is_ours_to_sweep(is_real_dir: bool, owner: u32, uid: u32) -> bool {
 /// `$XDG_STATE_HOME`, or `~/.local/state`: where svolder keeps what this machine learned and
 /// the secrets it generates, in a `svolder` directory of its own.
 pub fn state_home() -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().unwrap_or_default().join(".local").join("state"))
+    state_home_from(std::env::var_os("XDG_STATE_HOME"), home_dir)
+}
+
+/// [`state_home`] with the environment and the home directory as inputs. A blank variable is as
+/// good as none.
+fn state_home_from(xdg: Option<OsString>, home: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    match xdg.filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home().unwrap_or_default().join(".local").join("state"),
+    }
 }
 
 /// Where this machine's computer EQ keeps its saved state: `host-eq.toml` in svolder's state

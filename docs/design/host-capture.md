@@ -102,9 +102,10 @@ the wire's and the page's.
 the ring it already holds, taking them in fours (their mean, a box low-pass) into 512 signed
 bytes a channel at a fixed gain of 127 for full scale. It is a picture of about 42.7 ms for a
 scope (a page's scope finds a crossing in the first half and draws the half after it, so a tone
-down to about 48 Hz stands still, which bass needs); it is not an exact copy and the audio cannot be rebuilt from it. The frame carries it always (a
-fixed 1024 bytes, no allocation per frame); the joined TUI's `FrameView` has the field but the
-daemon leaves it empty, so those bytes are as they were.
+down to about 48 Hz stands still, which bass needs). The web page sends `w` to a signed-in viewer
+only, never to a guest. The frame carries it always (a fixed 1024 bytes, no allocation per frame);
+the joined TUI's `FrameView` has the field but the daemon leaves it empty, so those bytes are as
+they were.
 
 ## The levels and the over rule
 

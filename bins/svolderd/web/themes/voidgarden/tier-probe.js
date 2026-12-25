@@ -175,6 +175,14 @@ async function measure({
   host.after(probe);
   let gpu = null;
   let layers = null;
+  // a lost device draws nothing at the display's rate, or throws: not the tier's number, and
+  // nothing to keep
+  const gone = () => {
+    if (!gpu?.lost) return false;
+    state.clean = false;
+    state.lost = true;
+    return true;
+  };
   try {
     gpu = await createGpu({ canvas: probe, forceWebGL: tier === 'webgl2', load });
     if (gpu.tier !== tier) return null;
@@ -185,6 +193,7 @@ async function measure({
     const frameOf = probeFrames(seed, levels);
     layers.update(frameOf(0, 0, aspect, layers.ctx.terrain ?? undefined));
     await gpu.compile?.(layers.ctx.scene, layers.ctx.camera);
+    if (gone()) return null;
     const disturb = () => {
       if (doc.hidden) state.clean = false;
     };
@@ -199,10 +208,18 @@ async function measure({
       let k = 0;
       let t = 0;
       const tick = (ms) => {
-        if (signal?.aborted) {
+        if (signal?.aborted || gone()) {
           resolve(null);
           return;
         }
+        // a throw here would reach the window's error handler and leave this promise open for good
+        try {
+          count(ms);
+        } catch {
+          resolve(null);
+        }
+      };
+      const count = (ms) => {
         disturb();
         if (prev !== null && from !== null && gaps.length >= 3 && ms - prev > PROBE.gapMs
           && ms - prev > 3 * [...gaps].sort((x, y) => x - y)[gaps.length >> 1]) stalls++;
@@ -236,8 +253,9 @@ async function measure({
     // again (3.11: at 4K, the WebGL2 probe after it never drew)
     doc.removeEventListener?.('visibilitychange', disturb);
     for (let i = 0; i < 3; i++) await new Promise((resolve) => { win.requestAnimationFrame(resolve); });
-    return fps;
+    return gone() ? null : fps;
   } catch {
+    gone();
     return null;
   } finally {
     layers?.dispose();
@@ -257,7 +275,7 @@ async function measure({
  * (the scene's: its size is the probe's), `createGpu`, `makeLayers`, `load` (the vendored files),
  * `levels` (the budget's starting levels), `seed`,
  * `signal` (the mount's: the probe stops when it ends).
- * Returns `{ tier, why, pick }`: `why` is what the readout says on WebGL2 ('chosen', 'faster', or
+ * Returns `{ tier, why, pick }` (and `lost: true` when a tier's device was lost in the probe): `why` is what the readout says on WebGL2 ('chosen', 'faster', or
  * null for the engine's own reasons), `pick` the measurement when one was made. A tier whose count
  * was disturbed (see `measure`) is measured once more; one still disturbed, or neither tier drawing,
  * keeps nothing (the next visit measures again), and neither drawing keeps WebGPU, the engine's own
@@ -300,6 +318,8 @@ export async function pickTier({
   }
   const fps = {};
   let clean = true;
+  // said when a tier's device was lost on the way
+  let lost = {};
   for (const each of ['webgpu', 'webgl2']) {
     let state = { clean: true };
     for (let go = 0; go < 2; go++) {
@@ -319,13 +339,14 @@ export async function pickTier({
         guard: !(asked ?? '').startsWith('slow-'),
       });
       if (signal?.aborted) return { tier: 'webgpu', why: null, pick: null };
+      if (state.lost) lost = { lost: true };
       if (state.clean || fps[each] === null) break;
     }
     if (!state.clean) clean = false;
   }
   const won = fastest(fps);
-  if (won === null) return { tier: 'webgpu', why: null, pick: null };
+  if (won === null) return { tier: 'webgpu', why: null, pick: null, ...lost };
   const pick = { key, tier: won, fps };
   if (clean) prefs?.set?.('renderer-pick', keepPick(prefs?.get?.('renderer-pick', null), pick));
-  return { tier: won, why: won === 'webgl2' ? 'faster' : null, pick };
+  return { tier: won, why: won === 'webgl2' ? 'faster' : null, pick, ...lost };
 }

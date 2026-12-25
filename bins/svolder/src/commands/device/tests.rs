@@ -387,6 +387,7 @@ fn an_interrupted_autoeq_import_exits_130() {
         reason: None,
         too_old: false,
         interrupted: true,
+        connection: None,
     };
     let code = autoeq::refusal_exit(&refused, false);
     assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(130)));
@@ -406,6 +407,7 @@ fn an_autoeq_refusal_for_a_missing_file_adds_no_step() {
         reason: Some(svolder_ipc::Reason::ReadOnly),
         too_old: false,
         interrupted: false,
+        connection: None,
     };
     let failure = autoeq::refusal(&refused, false);
     assert_eq!(failure.what, refused.message);
@@ -613,4 +615,79 @@ mod preset_verbs {
             .expect("in process");
         assert_eq!(names(&path), ["one"]);
     }
+}
+
+/// A daemon that stops under an AutoEq verb is that, with its exit code and its restart
+/// command, not a mistake in the command line.
+#[tokio::test]
+async fn autoeq_says_the_daemon_stopped_under_it() {
+    let dir = crate::test_support::short_dir("autoeq-gone");
+    let socket = dir.0.join("svolder.sock");
+    crate::test_support::a_daemon_that_hangs_up(&socket);
+    let refused = crate::autoeq::search(&socket, "hd650", false)
+        .await
+        .expect_err("nothing answered");
+    let failure = super::autoeq::refusal(&refused, false);
+    assert_eq!(failure.code, crate::recovery::Kind::DaemonStopped.code());
+    assert!(
+        failure.next.contains("svolder daemon restart"),
+        "{failure:?}"
+    );
+}
+
+/// How an import ends against a daemon that does `follow`.
+async fn refused_import(follow: crate::test_support::Follow) -> crate::recovery::Failure {
+    let dir = crate::test_support::short_dir("autoeq-job");
+    let socket = dir.0.join("svolder.sock");
+    crate::test_support::a_daemon_with_a_job(&socket, follow);
+    let variant = svolder_ipc::AutoEqVariant {
+        name: "Sennheiser HD 650".into(),
+        source: "oratory1990".into(),
+        form: "over-ear".into(),
+        rig: None,
+    };
+    let refused = crate::autoeq::import(
+        &socket,
+        variant,
+        None,
+        false,
+        svolder_ipc::AutoEqTarget::Computer,
+        None,
+    )
+    .await
+    .expect_err("nothing was saved");
+    super::autoeq::refusal(&refused, false)
+}
+
+/// A daemon that goes while an import waits for its job is a stopped daemon, whether or not it
+/// says the job is cancelled first; a cancel by another client is not.
+#[tokio::test]
+async fn an_import_tells_a_stopping_daemon_from_a_cancel() {
+    use crate::recovery::Kind;
+    use crate::test_support::Follow;
+    for follow in [
+        Follow::Closes,
+        Follow::CancelsAndCloses,
+        Follow::CancelsAndGoesSilent,
+        Follow::CancelsAndStopsSlowly,
+    ] {
+        let failure = refused_import(follow).await;
+        assert_eq!(failure.code, Kind::DaemonStopped.code(), "{follow:?}");
+        assert!(
+            failure.next.contains("svolder daemon restart"),
+            "{follow:?}: {failure:?}"
+        );
+    }
+    let failure = refused_import(Follow::CancelsAndStays).await;
+    assert_eq!(failure.code, Kind::Usage.code(), "{failure:?}");
+    assert!(failure.what.contains("cancelled"), "{failure:?}");
+}
+
+/// A daemon that is there and answers badly is a daemon error, not a mistake in the command
+/// line.
+#[tokio::test]
+async fn an_import_answered_badly_is_a_daemon_error() {
+    let failure = refused_import(crate::test_support::Follow::Garbles).await;
+    assert_eq!(failure.code, crate::recovery::Kind::DaemonError.code());
+    assert!(failure.next.contains("svolder daemon logs"), "{failure:?}");
 }

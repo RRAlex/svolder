@@ -14,11 +14,13 @@ use axum::routing::post;
 use hyper::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use svolder_profiles::tone::preset;
+use svolder_proto::FunctionId;
 
 use super::config_edit::{config_for, delete_preset, rename_preset, save_preset};
-use super::tone::{eq_of, raw_of};
+use super::tone::eq_of;
 use super::{with_parts, writable};
 use crate::web::Web;
+use crate::web::api::Loaded;
 use crate::web::model::Part;
 use crate::web::router::{error, parse};
 
@@ -123,6 +125,16 @@ async fn save(
         Err(refused) => return refused,
     };
     answer(&web, &name, &wanted).await
+}
+
+/// Function `id`'s raw reading on `device`, as the page shows it.
+fn raw_of(device: &Loaded, id: FunctionId) -> Option<i64> {
+    device
+        .feed
+        .readings
+        .iter()
+        .find(|m| m.id == id)
+        .and_then(|m| m.value.as_i64())
 }
 
 /// Whether the preset called `name` may be written over with the device's bands, in the TUI's

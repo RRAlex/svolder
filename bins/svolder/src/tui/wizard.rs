@@ -30,6 +30,7 @@ use svolder_ipc::{Config, DeviceConfig};
 
 use crate::backend::{Failure, Globals};
 use crate::recovery::Kind;
+use crate::wizard::signals::Signals;
 use crate::wizard::{Effects, Prompt, Step, Takes, Wizard};
 
 use super::app::Screen;
@@ -39,9 +40,9 @@ use super::mouse::{self, Hit, HitMap};
 use super::palette::detect_depth;
 use super::run::{self, Look, Opener};
 use super::start::{Live, landed, leave_unopened, watch};
-use super::terminal::{Claim, Stdout};
+use super::terminal::{self, Claim, Stdout};
 use super::theme::{Role, Theme};
-use super::waiting::{Interrupted, WaitSignal, connecting, waiting};
+use super::waiting::{Interrupted, WaitSignal, connecting, left_by, signalled, waiting};
 use super::widgets::passphrase_row::PassphraseRow;
 use super::widgets::spinner;
 use super::{TuiOptions, render, screens};
@@ -495,8 +496,10 @@ where
         }
     };
     let end = tokio::select! {
-        end = walk(terminal, events, wizard, theme, leaving, tips) => end,
+        // The signal is a Ctrl-C on `events` too: the walk the daemon runs ends by the signal.
+        biased;
         () = pressed => WizardEnd::Signalled,
+        end = walk(terminal, events, wizard, theme, leaving, tips) => end,
     };
     // However the walk ended, a walk the daemon still runs for it is cancelled, and a device it
     // wrote is the daemon's to know of. No frame is drawn over this: a daemon that does not answer
@@ -1156,7 +1159,16 @@ async fn setup_on<E: Effects>(
         }
     };
     guard.probed = super::art::probe_for(&config.tui);
-    let mut events = super::art::filter::events();
+    // A signal ends the walk, and the wait and the loop after it, as Ctrl-C does, so the terminal is
+    // given back.
+    let signals = Signals::for_the_screen();
+    let mut events = left_by(
+        super::art::filter::events(),
+        signalled(&signals),
+        terminal::closed,
+    );
+    // Asked now: leaving the walk lets go of the presses.
+    let daemons = wizard.presses().is_some();
     let end = event_loop(
         &mut guard.terminal,
         &mut events,
@@ -1166,6 +1178,15 @@ async fn setup_on<E: Effects>(
         config.tui.tooltips && config.tui.mouse,
     )
     .await;
+    // A closed terminal ends the walk before its signal is counted when a draw fails on it, or a
+    // read finds it closed, first: it ends as the signal ends it, whichever came.
+    let end = match end {
+        WizardEnd::Quit | WizardEnd::Stopped { .. } if terminal::closed() => match daemons {
+            true => WizardEnd::Signalled,
+            false => WizardEnd::Quit,
+        },
+        end => end,
+    };
     let device = match end {
         WizardEnd::Added(device) => device,
         WizardEnd::Quit => {
@@ -1192,6 +1213,7 @@ async fn setup_on<E: Effects>(
                 },
                 opened,
                 guard,
+                signals,
                 events,
                 look,
             )
@@ -1203,7 +1225,8 @@ async fn setup_on<E: Effects>(
         }
         WizardEnd::Stopped { code, why } => {
             drop(guard);
-            eprintln!("svolder: {why}");
+            // A line that cannot be said is no reason to panic.
+            let _ = writeln!(err, "svolder: {why}");
             return Ok(ExitCode::from(code));
         }
     };
@@ -1245,6 +1268,7 @@ async fn setup_on<E: Effects>(
         },
         opened,
         guard,
+        signals,
         events,
         look,
     )

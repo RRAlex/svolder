@@ -5,7 +5,8 @@
 //! HTTP, on `/mcp`, in a task beside the device actors.
 //!
 //! Every request meets, in order: the [`McpAuth`] check (a bearer token, unless `[mcp] auth`
-//! is `none` on a loopback address), the path, and then rmcp's streamable-HTTP service, which
+//! is `none` on a loopback address), the path, the body (at most [`MAX_BODY`], within
+//! [`HEADER_TIMEOUT`]) and then rmcp's streamable-HTTP service, which
 //! checks the `Host` header against the address the server listens on and the `Origin` header
 //! against `[mcp] origins`, caps the body, and answers JSON-RPC. A request that fails the
 //! first check is answered 401 with nothing in the body, so it learns nothing, not even which
@@ -25,7 +26,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{AUTHORIZATION, HeaderMap, WWW_AUTHENTICATE};
 use hyper::{Request, Response, StatusCode};
@@ -42,7 +43,7 @@ use crate::activity::{Activity, Counted};
 use crate::fleet::Fleet;
 #[cfg(test)]
 use crate::http::bind;
-use crate::http::{self, Serve, allowed_hosts, blocking, prepare};
+use crate::http::{self, HEADER_TIMEOUT, Serve, allowed_hosts, blocking, prepare};
 use crate::http_slot::{Refresher, Server};
 use crate::locks::{read, written};
 use crate::log;
@@ -455,7 +456,7 @@ type Body = http_body_util::combinators::BoxBody<Bytes, Infallible>;
 
 /// What answers a request that passed the auth and the path check.
 type Inner = Arc<
-    dyn Fn(Request<Incoming>) -> std::pin::Pin<Box<dyn Future<Output = Response<Body>> + Send>>
+    dyn Fn(Request<Full<Bytes>>) -> std::pin::Pin<Box<dyn Future<Output = Response<Body>> + Send>>
         + Send
         + Sync,
 >;
@@ -490,7 +491,19 @@ async fn answer(shared: &Shared, mut request: Request<Incoming>) -> Response<Bod
         return refusal(StatusCode::NOT_FOUND);
     }
     request.headers_mut().remove(AUTHORIZATION);
-    (shared.inner)(request).await
+    // The head has its timeout in the loop; the body gets the same, so a request whose body does
+    // not come cannot hold its connection.
+    let (parts, body) = request.into_parts();
+    let read = Limited::new(body, MAX_BODY).collect();
+    let body = match tokio::time::timeout(HEADER_TIMEOUT, read).await {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(error)) if error.is::<LengthLimitError>() => {
+            return refusal(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        Ok(Err(_)) => return refusal(StatusCode::BAD_REQUEST),
+        Err(_) => return refusal(StatusCode::REQUEST_TIMEOUT),
+    };
+    (shared.inner)(Request::from_parts(parts, Full::new(body))).await
 }
 
 /// 401, naming the scheme and nothing else.

@@ -45,7 +45,9 @@ pub use episode::{Episode, listen_afresh};
 pub use error::BleError;
 pub use fake::{Advertised, FakeFleet, FakeTransport, drive_signal};
 pub use log::{LogLevel, set_logger};
-pub use session::{CLOSE_GRACE, FAREWELL_BOUND, IDENTIFY_GAP, Session, SessionConfig};
+pub use session::{
+    CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, IDENTIFY_GAP, Session, SessionConfig, UNNAMED_CAP,
+};
 pub use state::{Counters, DeviceState};
 pub use svolder_fake::SIGNAL_PERIOD;
 pub use switch::SwitchableTransport;

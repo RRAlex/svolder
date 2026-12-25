@@ -291,3 +291,26 @@ fn stepping_an_action_key_is_refused_in_the_actions_own_words() {
         Err(ProfileError::ActionNotSteppable(_))
     ));
 }
+
+/// A base profile reads the volume as the products made from it do; products with another
+/// scale, another function or no volume do not.
+#[test]
+fn the_same_volume_is_one_function_on_one_scale() {
+    let registry = Registry::builtin().expect("built-in profiles");
+    let of = |name: &str| registry.get(name).unwrap();
+    for (a, b, same) in [
+        ("mimir", "mesh-eq-3", true),
+        ("bifrost3", "gungnir2-v2", true),
+        ("saga2", "lyr5", true),
+        ("vidar2", "amp-common", true),
+        ("saga2", "freya", false),
+        ("saga2", "mesh-eq-3", false),
+        ("saga2", "preamp-common", false),
+        ("mimir", "bifrost3", false),
+        ("freya", "freya2", false),
+        ("vidar2", "freya", false),
+    ] {
+        assert_eq!(same_volume(of(a), of(b)), same, "{a} and {b}");
+        assert_eq!(same_volume(of(b), of(a)), same, "{b} and {a}");
+    }
+}

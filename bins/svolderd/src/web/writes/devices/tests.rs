@@ -450,3 +450,150 @@ async fn the_devices_answer_says_when_the_config_is_missing() {
     assert_eq!(said(&reply.body)["config_changed"], words.as_str());
     dac.stop().await;
 }
+
+/// Post `body` to the device `saga`'s edit route.
+fn edit_saga(body: &str) -> axum::extract::Request {
+    post("/api/v1/devices/saga/edit", body)
+}
+
+/// The page cannot pin a device to a profile that reads its volume on another scale: one that
+/// names another product, and a base profile whose volume is not the device's. The words say
+/// why, the file keeps its entry, and the device's own profile and no pin at all are taken.
+#[tokio::test]
+async fn the_page_cannot_pin_a_device_to_another_products_profile() {
+    let saga = fake_daemon("saga2", "saga").await;
+    let web = web(open(), Arc::clone(&saga.fleet));
+    for name in ["freya", "kara", "mimir", "mesh-eq-3", "preamp-common"] {
+        let reply = call(&web, edit_saga(&format!(r#"{{"profile":"{name}"}}"#))).await;
+        assert_eq!(reply.status, Code::CONFLICT, "{name}: {}", reply.body);
+        let said = said(&reply.body);
+        assert_eq!(said["reason"], "other_product", "{name}");
+        let words = said["error"].as_str().unwrap();
+        assert!(words.contains("Saga 2") && words.contains(name), "{words}");
+        assert_eq!(config(&saga).devices[0].profile, None, "{name}");
+    }
+    for body in [r#"{"profile":"saga2"}"#, r#"{"profile":null}"#] {
+        let reply = call(&web, edit_saga(body)).await;
+        assert_eq!(reply.status, Code::OK, "{body}: {}", reply.body);
+    }
+    // Taken out and put back, the device is still a Saga 2, whether it was heard again or not.
+    let reply = call(&web, post("/api/v1/devices/saga/remove", "")).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let add = r#"{"unit":"0102030405060708","name":"saga","profile":"freya"}"#;
+    let reply = call(&web, post("/api/v1/devices", add)).await;
+    assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    assert!(config(&saga).devices.is_empty());
+    saga.stop().await;
+}
+
+/// A pin the owner made from the terminal stays: the terminal takes any profile, and an edit
+/// from the page that carries the pin the device already has changes nothing of it.
+#[tokio::test]
+async fn a_pin_made_from_the_terminal_stays_when_the_page_edits_the_device() {
+    let saga = fake_daemon("saga2", "saga").await;
+    let web = web(open(), Arc::clone(&saga.fleet));
+    let op = svolder_ipc::DeviceConfigOp::Update {
+        device: "saga".into(),
+        name: None,
+        profile: Some(Some("freya".into())),
+        passphrase: None,
+    };
+    let answer = saga
+        .daemon
+        .handle_from(
+            crate::writer::Origin::Socket,
+            svolder_ipc::Request::DeviceConfig { op },
+        )
+        .await;
+    assert!(
+        matches!(answer, svolder_ipc::Response::DeviceConfig { .. }),
+        "{answer:?}"
+    );
+    let reply = call(&web, edit_saga(r#"{"name":"desk","profile":"freya"}"#)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let entry = &config(&saga).devices[0];
+    assert_eq!(
+        (entry.name.as_str(), entry.profile.as_deref()),
+        ("desk", Some("freya"))
+    );
+    saga.stop().await;
+}
+
+/// Ask the page to pin the device `selector` names to `profile`, with an answer that must refuse
+/// it as another product's.
+async fn refused_pin(web: &crate::web::Web, selector: &str, profile: &str) {
+    let body = format!(r#"{{"profile":"{profile}"}}"#);
+    let reply = call(
+        web,
+        post(&format!("/api/v1/devices/{selector}/edit"), &body),
+    )
+    .await;
+    assert_eq!(reply.status, Code::CONFLICT, "{selector}: {}", reply.body);
+    assert_eq!(
+        said(&reply.body)["reason"],
+        "other_product",
+        "{}",
+        reply.body
+    );
+}
+
+/// A pin is judged against the block it is written to, as the file holds it then: a device the file
+/// already names otherwise than the daemon last read is still the device it was, and so is one
+/// renamed by a request sent together with the pin.
+#[tokio::test]
+async fn a_pin_under_a_name_the_daemon_has_not_read_yet_is_judged_too() {
+    let saga = fake_daemon("saga2", "saga").await;
+    let web = web(open(), Arc::clone(&saga.fleet));
+    let path = saga.dir.join("config.toml");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, file.replace("\"saga\"", "\"desk\"")).unwrap();
+    refused_pin(&web, "desk", "freya").await;
+    assert_eq!(config(&saga).devices[0].profile, None);
+
+    let mut name = "desk".to_string();
+    for round in 0..20 {
+        let next = format!("name{round}");
+        let rename = format!(r#"{{"name":"{next}"}}"#);
+        let (renamed, pinned) = tokio::join!(
+            call(&web, post(&format!("/api/v1/devices/{name}/edit"), &rename)),
+            call(
+                &web,
+                post(
+                    &format!("/api/v1/devices/{next}/edit"),
+                    r#"{"profile":"freya"}"#
+                )
+            ),
+        );
+        assert_eq!(renamed.status, Code::OK, "{round}: {}", renamed.body);
+        assert_ne!(pinned.status, Code::OK, "{round}: {}", pinned.body);
+        assert_eq!(config(&saga).devices[0].profile, None, "{round}");
+        name = next;
+    }
+    saga.stop().await;
+}
+
+/// The device an add configures is the unit it gives, whatever another device is called: one named
+/// as that unit id is spelled does not stand in for it.
+#[tokio::test]
+async fn a_device_named_as_another_ones_unit_id_does_not_stand_in_for_it() {
+    const SAGA: &str = "0102030405060708";
+    let saga = fake_daemon("saga2", "saga").await;
+    let web = web(open(), Arc::clone(&saga.fleet));
+    let decoy = format!(r#"{{"unit":"a1a2a3a4a5a6a7a8","name":"{SAGA}"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &decoy)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let reply = call(&web, post("/api/v1/devices/saga/remove", "")).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    let add = format!(r#"{{"unit":"{SAGA}","name":"saga","profile":"freya"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &add)).await;
+    assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    assert_eq!(said(&reply.body)["reason"], "other_product");
+    assert_eq!(config(&saga).devices.len(), 1, "only the decoy is left");
+
+    // With no pin it is added, and its pin is judged as its own.
+    let add = format!(r#"{{"unit":"{SAGA}","name":"saga"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &add)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    refused_pin(&web, "saga", "freya").await;
+    saga.stop().await;
+}

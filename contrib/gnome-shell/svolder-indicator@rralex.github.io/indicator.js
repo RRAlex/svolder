@@ -20,7 +20,7 @@ import {
     barView, COLORS, dbFromFraction, dbText, lineCandidates, nobreak, parseLine, popupView, sliderFraction, stripLine,
 } from './model.js';
 import {
-    clickFailure, ControlQueue, eqSwitchArgs, eqSwitchSettled, muteArgs, ScrollAccumulator, scrollArgs, volumeSetArgs,
+    clickFailure, ControlQueue, eqSwitchArgs, eqSwitchSettled, muteArgs, MuteWish, ScrollAccumulator, scrollArgs, volumeSetArgs,
 } from './process.js';
 import {Runner} from './runner.js';
 
@@ -103,7 +103,7 @@ class SvolderIndicator extends PanelMenu.Button {
         this._sliderTimer = 0;
         this._guard = false;
         this._dragging = false;
-        this._muteWanted = null;
+        this._muteWish = new MuteWish();
         this._runner = null;
 
         this._buildBar();
@@ -269,6 +269,7 @@ class SvolderIndicator extends PanelMenu.Button {
         } else {
             return;
         }
+        this._muteWish.seen(this._view?.device?.volume?.muted);
         this._render();
     }
 
@@ -495,16 +496,11 @@ class SvolderIndicator extends PanelMenu.Button {
         const volume = this._view?.device?.volume;
         if (!volume || volume.muted == null)
             return;
-        // Each click flips the state last asked for, so a quick second click undoes the first.
-        if (this._muteWanted === null || this._muteWanted.shownAs !== volume.muted)
-            this._muteWanted = {shownAs: volume.muted, wanted: volume.muted};
-        this._muteWanted.wanted = !this._muteWanted.wanted;
-        const wanted = this._muteWanted.wanted;
-        const args = muteArgs(this._view.actions, !wanted);
+        const args = muteArgs(this._view.actions, !this._muteWish.click(volume.muted));
         this._queue.submit('mute', async () => {
             // A failed call leaves the state as shown: the next click starts from it.
             if (!await this._call(args))
-                this._muteWanted = null;
+                this._muteWish.forget();
         });
     }
 

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::commands::{clamp_lines, command_target, set_value};
+use super::commands::{COMMAND_MAX, REMEMBERED_MAX, clamp_lines, command_target, set_value};
+use super::connection::WRITES_MAX;
 use super::discovery::{discovery_unit, fitting_presets, subscriptions};
 use super::*;
 use crate::device::Command;
@@ -303,6 +304,10 @@ async fn published_stand_at(profile_name: &str, port: u16) -> (BridgeTask, Stand
         last_flush: None,
         last_lost: None,
         retained_commands: BTreeSet::new(),
+        foreign: BTreeSet::new(),
+        computer_line: Default::default(),
+        scene_line: Default::default(),
+        identifying: BTreeSet::new(),
         presets: Vec::new(),
         computer: None,
         scenes: None,
@@ -1427,12 +1432,57 @@ struct RecordingSwitch {
     crossfeeds: std::sync::Mutex<Vec<CrossfeedCall>>,
     speakers: std::sync::Mutex<Vec<SpeakersCall>>,
     answer: Result<(), String>,
+    /// When set, the EQ is switched in this line, as the computer's controller serves changes.
+    line: std::sync::Mutex<Option<Arc<FirstCome>>>,
+    /// The sliders' values take turns here.
+    sliding: tokio::sync::Mutex<()>,
+}
+
+/// A line that serves one request at a time, first come first served, and only as far as the
+/// test lets it: the daemon's own way of taking turns.
+struct FirstCome {
+    turn: tokio::sync::Mutex<()>,
+    open: tokio::sync::Semaphore,
+}
+
+impl FirstCome {
+    fn closed() -> Arc<FirstCome> {
+        Arc::new(FirstCome {
+            turn: tokio::sync::Mutex::new(()),
+            open: tokio::sync::Semaphore::new(0),
+        })
+    }
+
+    async fn serve<T>(&self, what: impl FnOnce() -> T) -> T {
+        let _turn = self.turn.lock().await;
+        self.open.acquire().await.expect("open").forget();
+        what()
+    }
+
+    fn open_all(&self) {
+        self.open.add_permits(10_000);
+    }
+}
+
+/// Another front end asks for `work`: it takes its place now and is carried out on a task.
+async fn ask_elsewhere(
+    work: impl std::future::Future<Output = impl Send + 'static> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let mut work = Box::pin(work);
+    assert!(futures::poll!(work.as_mut()).is_pending());
+    tokio::spawn(async move {
+        work.await;
+    })
 }
 
 #[async_trait::async_trait]
 impl crate::host::EqSwitch for RecordingSwitch {
     async fn set_on(&self, on: bool) -> Result<(), String> {
-        self.calls.lock().unwrap().push(on);
+        let line = self.line.lock().unwrap().clone();
+        match line {
+            Some(line) => line.serve(|| self.calls.lock().unwrap().push(on)).await,
+            None => self.calls.lock().unwrap().push(on),
+        }
         self.answer.clone()
     }
 
@@ -1472,6 +1522,26 @@ impl crate::host::EqSwitch for RecordingSwitch {
         }
         self.tubes.lock().unwrap().push(change);
         self.answer.clone()
+    }
+
+    async fn slide(
+        &self,
+        op: svolder_ipc::HostEqOp,
+        overtaken: crate::host::Overtaken,
+    ) -> Option<Result<(), String>> {
+        use svolder_ipc::HostEqOp;
+        let _turn = tokio::select! {
+            biased;
+            turn = self.sliding.lock() => turn,
+            () = overtaken => return None,
+        };
+        Some(match op {
+            HostEqOp::Tube { change } => self.tube(change).await,
+            HostEqOp::Loudness {
+                on, strength_pct, ..
+            } => self.loudness(on, strength_pct).await,
+            other => panic!("not a slider: {other:?}"),
+        })
     }
 }
 
@@ -1527,6 +1597,8 @@ async fn with_computer_at(
         tubes: std::sync::Mutex::new(Vec::new()),
         crossfeeds: std::sync::Mutex::new(Vec::new()),
         speakers: std::sync::Mutex::new(Vec::new()),
+        line: std::sync::Mutex::new(None),
+        sliding: tokio::sync::Mutex::new(()),
         answer,
     });
     task.follow_computer(ComputerLink {
@@ -2699,6 +2771,8 @@ async fn with_dac_computer_at(
         tubes: std::sync::Mutex::new(Vec::new()),
         crossfeeds: std::sync::Mutex::new(Vec::new()),
         speakers: std::sync::Mutex::new(Vec::new()),
+        line: std::sync::Mutex::new(None),
+        sliding: tokio::sync::Mutex::new(()),
         answer: Ok(()),
     });
     task.follow_computer(ComputerLink {
@@ -3814,4 +3888,492 @@ async fn a_level_is_published_once_per_change() {
         seen.iter().all(|s| !s.topic.contains("computer_level")),
         "{seen:#?}"
     );
+}
+
+/// A command payload far longer than any name, preset or number is dropped where it arrives:
+/// nothing is asked of the daemon and nothing of it is published back.
+#[tokio::test]
+async fn an_oversized_command_reaches_nothing() {
+    let (mut task, _tx, desk, switch) = with_scenes(true, scenes_view(&["Desk"], None, true)).await;
+    let huge = vec![0x01_u8; 50_000];
+    task.message("svolder/computer_reframe/scene_save/set", &huge, false);
+    task.message("svolder/computer_reframe/scene/set", &huge, false);
+    task.message("svolder/computer_reframe/computer_eq/set", &huge, false);
+    settle(&mut task).await;
+    assert!(scene_ops(&desk).is_empty());
+    assert!(computer_calls(&switch).is_empty());
+}
+
+/// A refused name longer than a scene's may be is published back cut, not whole.
+#[tokio::test]
+async fn a_refused_long_name_is_published_back_cut() {
+    let (mut task, _tx, desk, _switch) =
+        with_scenes(true, scenes_view(&["Desk"], None, true)).await;
+    *desk.answer.lock().unwrap() = Response::error(CODE_LINK, "too long");
+    let long = "\u{1}".repeat(COMMAND_MAX);
+    task.message(
+        "svolder/computer_reframe/scene_save/set",
+        format!("a{long}").as_bytes(),
+        false,
+    );
+    settle(&mut task).await;
+    task.message(
+        "svolder/computer_reframe/scene_save/set",
+        "n".repeat(200).as_bytes(),
+        false,
+    );
+    settle(&mut task).await;
+    task.flush();
+    let name = attributes_of(&task)["saved"]["name"]
+        .as_str()
+        .expect("a name")
+        .to_string();
+    assert_eq!(name, "n".repeat(preset::NAME_MAX));
+}
+
+/// Topics another publisher makes up are remembered only up to a bound, under discovery and
+/// among retained commands alike.
+#[tokio::test]
+async fn made_up_topics_are_not_remembered_without_end() {
+    let (mut task, _stand) = published_stand().await;
+    task.config.commands = true;
+    let device = svolder_mqtt::topics::device_id(UNIT);
+    for n in 0..3 * REMEMBERED_MAX {
+        task.message(
+            &format!("homeassistant/x/{device}/{n}/config"),
+            b"{}",
+            false,
+        );
+        task.message(&topic(&format!("{n}/set")), b"1", true);
+    }
+    assert_eq!(task.devices[UNIT].leftovers.len(), REMEMBERED_MAX);
+    assert_eq!(task.retained_commands.len(), REMEMBERED_MAX);
+    let long = "k".repeat(60_000);
+    let before = task.foreign.clone();
+    task.message(
+        &format!("homeassistant/x/{device}/{long}/config"),
+        b"{}",
+        false,
+    );
+    assert_eq!(task.foreign, before);
+}
+
+/// A flood of slot picks while the device is busy leaves the one under way and the newest: the
+/// ones between are replaced where they wait, and so are identify presses.
+#[tokio::test]
+async fn slot_picks_and_identify_presses_do_not_queue_up() {
+    let (mut task, stand) = published_loki([15; 6]).await;
+    stand
+        .gate
+        .forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    for n in 0..200 {
+        let pick: &[u8] = if n % 2 == 0 { b"Preset 1" } else { b"Preset 2" };
+        task.message(&topic("eq_preset/set"), pick, false);
+    }
+    task.message(&topic("eq_preset/set"), b"Preset 3", false);
+    for _ in 0..100 {
+        task.message(&topic("identify/set"), b"PRESS", false);
+    }
+    // The writer takes them all in while the device has answered nothing.
+    for _ in 0..2000 {
+        tokio::task::yield_now().await;
+    }
+    stand.gate.add_permits(1000);
+    settle(&mut task).await;
+    let log = stand.log.lock().expect("the log").clone();
+    let picks: Vec<&str> = log
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("set recall"))
+        .collect();
+    assert_eq!(picks, ["set recall 1", "set recall 3"], "{log:?}");
+    assert!(log.len() <= 4, "{log:?}");
+}
+
+/// A flood of switch commands leaves the one under way and the newest of each control: the ones
+/// between never wait their turn, and what the last one asked is what is applied last.
+#[tokio::test]
+async fn a_flood_of_computer_commands_keeps_the_newest_of_each() {
+    let (mut task, _tx, switch) = with_computer(computer_view(false, None, 3.0), Ok(())).await;
+    let eq = "svolder/computer_reframe/computer_eq/set";
+    for _ in 0..500 {
+        task.message(eq, b"ON", false);
+        task.message(eq, b"OFF", false);
+    }
+    assert!(
+        task.writes.len() <= super::line::OUT_MAX,
+        "{}",
+        task.writes.len()
+    );
+    settle(&mut task).await;
+    let calls = computer_calls(&switch);
+    assert!(calls.len() <= super::line::OUT_MAX + 1, "{calls:?}");
+    assert_eq!(calls.last(), Some(&false));
+}
+
+/// Scene recalls asked faster than they are carried out wait once per scene, in the order last
+/// asked.
+#[tokio::test]
+async fn a_flood_of_scene_recalls_waits_once_per_scene() {
+    let (mut task, _tx, desk, _switch) =
+        with_scenes(true, scenes_view(&["Desk", "Movie"], None, true)).await;
+    let select = "svolder/computer_reframe/scene/set";
+    for _ in 0..500 {
+        task.message(select, b"Movie", false);
+        task.message(select, b"Desk", false);
+    }
+    task.message(select, b"Movie", false);
+    assert!(
+        task.writes.len() <= super::line::OUT_MAX,
+        "{}",
+        task.writes.len()
+    );
+    settle(&mut task).await;
+    let names: Vec<String> = scene_ops(&desk)
+        .into_iter()
+        .map(|op| match op {
+            svolder_ipc::socket::protocol::SceneOp::Recall { name, .. } => name,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(names.len() <= super::line::OUT_MAX + 2, "{names:?}");
+    assert_eq!(names[names.len() - 2..], ["Desk", "Movie"]);
+}
+
+/// With as many writes out as the bridge allows, the next message is left in the client's hands.
+#[tokio::test]
+async fn no_message_is_taken_while_too_many_writes_are_out() {
+    let (mut task, _stand) = published_stand().await;
+    for _ in 0..WRITES_MAX {
+        task.writes.spawn(std::future::pending());
+    }
+    let (events, events_rx) = mpsc::channel(4);
+    let (_ops, ops_rx) = mpsc::unbounded_channel();
+    let (_changes, changes_rx) = mpsc::unbounded_channel();
+    let running = tokio::spawn(task.run(events_rx, ops_rx, changes_rx));
+    events
+        .send(svolder_mqtt::ClientEvent::Connected)
+        .await
+        .expect("the task runs");
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(events.capacity(), 3, "the message was taken");
+    running.abort();
+}
+
+/// Thousands of saved scenes make a list too long for one message: that message is left out, and
+/// the bridge stays connected and goes on publishing.
+#[cfg(feature = "broker-tests")]
+#[tokio::test]
+async fn thousands_of_scenes_leave_the_bridge_connected() {
+    let broker = broker::TestBroker::start();
+    let mut watcher = broker::Watcher::connect(broker.port, &["svolder/computer_reframe/#"]).await;
+    let (mut task, _tx, _switch) =
+        with_computer_at(broker.port, svolder_ipc::host::HostView::default(), Ok(())).await;
+    let names: Vec<String> = (0..6000).map(|n| format!("Scene number {n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (tx, rx) = watch::channel(scenes_view(&names, None, true));
+    let desk = Arc::new(RecordingDesk {
+        ops: std::sync::Mutex::new(Vec::new()),
+        answer: std::sync::Mutex::new(Response::Unknown),
+    });
+    task.follow_scenes(ScenesLink { view: rx, desk });
+    task.flush();
+    let state = "svolder/computer_reframe/scene/state";
+    watcher
+        .wait_for(state, Duration::from_secs(5), |s| s.payload == "custom")
+        .await;
+    tx.send_replace(scenes_view(&names, Some("Scene number 7"), true));
+    task.changed(super::scenes::CHANGED);
+    task.flush();
+    watcher
+        .wait_for(state, Duration::from_secs(5), |s| {
+            s.payload == "Scene number 7"
+        })
+        .await;
+    assert!(
+        matches!(task.client.link(), Link::Connected),
+        "{:?}",
+        task.client.link()
+    );
+}
+
+/// Scenes served one at a time in the order they are asked for, each held until the test lets
+/// it go, and written down as they are done.
+struct QueuedDesk {
+    line: Arc<FirstCome>,
+    done: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl SceneDesk for QueuedDesk {
+    async fn request(&self, op: svolder_ipc::socket::protocol::SceneOp) -> Response {
+        use svolder_ipc::socket::protocol::SceneOp;
+        let what = match op {
+            SceneOp::Recall { name, .. } => name,
+            SceneOp::Save { name, .. } => format!("save {name}"),
+            other => panic!("{other:?}"),
+        };
+        self.line
+            .serve(|| self.done.lock().unwrap().push(what))
+            .await;
+        Response::Unknown
+    }
+}
+
+const SELECT: &str = "svolder/computer_reframe/scene/set";
+const SAVE: &str = "svolder/computer_reframe/scene_save/set";
+
+/// A task whose scenes are served by a [`QueuedDesk`], none let go yet.
+async fn with_queued_scenes(names: &[&str]) -> (BridgeTask, Arc<QueuedDesk>) {
+    let (mut task, _switch_tx, _switch) =
+        with_computer(svolder_ipc::host::HostView::default(), Ok(())).await;
+    task.config.commands = true;
+    task.config.discovery_prefix = "homeassistant".into();
+    let (tx, rx) = watch::channel(scenes_view(names, None, true));
+    std::mem::forget(tx);
+    let desk = Arc::new(QueuedDesk {
+        line: FirstCome::closed(),
+        done: std::sync::Mutex::new(Vec::new()),
+    });
+    task.follow_scenes(ScenesLink {
+        view: rx,
+        desk: desk.clone(),
+    });
+    task.flush();
+    (task, desk)
+}
+
+fn recall(name: &str) -> svolder_ipc::socket::protocol::SceneOp {
+    svolder_ipc::socket::protocol::SceneOp::Recall {
+        name: name.into(),
+        confirm: false,
+    }
+}
+
+/// A scene asked through Home Assistant takes its place in the daemon's line at once, so one
+/// that another front end asks for later is carried out later.
+#[tokio::test]
+async fn a_recall_from_home_assistant_is_not_overtaken_by_a_later_one_from_elsewhere() {
+    let (mut task, desk) = with_queued_scenes(&["Movie", "Desk", "Night"]).await;
+    task.message(SELECT, b"Movie", false);
+    task.message(SELECT, b"Desk", false);
+    let other = {
+        let desk = desk.clone();
+        ask_elsewhere(async move { desk.request(recall("Night")).await }).await
+    };
+    desk.line.open_all();
+    settle(&mut task).await;
+    other.await.expect("the other front end");
+    assert_eq!(*desk.done.lock().unwrap(), ["Movie", "Desk", "Night"]);
+}
+
+/// The same for the computer's EQ: what another front end asks last is what stays.
+#[tokio::test]
+async fn a_computer_command_from_home_assistant_is_not_applied_after_a_later_one() {
+    let (mut task, _tx, switch) = with_computer(computer_view(false, None, 3.0), Ok(())).await;
+    let line = FirstCome::closed();
+    *switch.line.lock().unwrap() = Some(line.clone());
+    let eq = "svolder/computer_reframe/computer_eq/set";
+    task.message(eq, b"OFF", false);
+    task.message(eq, b"ON", false);
+    let other = {
+        let switch = switch.clone();
+        ask_elsewhere(async move { crate::host::EqSwitch::set_on(&*switch, false).await }).await
+    };
+    line.open_all();
+    settle(&mut task).await;
+    other.await.expect("the other front end");
+    assert_eq!(computer_calls(&switch), [false, true, false]);
+}
+
+/// The bridge asks for a save between two recalls of one scene after the first of them, also when
+/// so many commands are out that the next ones wait in the bridge.
+#[tokio::test]
+async fn a_save_is_not_left_before_the_recall_it_was_asked_after() {
+    for ahead in [1, super::line::OUT_MAX] {
+        let mut names: Vec<String> = (0..ahead).map(|n| format!("Scene {n}")).collect();
+        names.push("Movie".into());
+        let all: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (mut task, desk) = with_queued_scenes(&all).await;
+        for name in &names {
+            task.message(SELECT, name.as_bytes(), false);
+        }
+        task.message(SAVE, b"Copy", false);
+        task.message(SELECT, b"Movie", false);
+        desk.line.open_all();
+        settle(&mut task).await;
+        let mut expected = names.clone();
+        expected.push("save Copy".into());
+        expected.push("Movie".into());
+        assert_eq!(*desk.done.lock().unwrap(), expected, "{ahead} ahead");
+    }
+}
+
+/// On the daemon itself: a scene saved from Home Assistant right after a recall holds what the
+/// recall leaves, though the device is slow to take it.
+#[tokio::test]
+async fn a_scene_saved_after_a_recall_holds_what_the_recall_leaves() {
+    use crate::scenes::tests::{Rig, part, scene, stand};
+    let desk = stand("bifrost3", "Desk DAC", "0102030405060708", &[]);
+    let rig = Rig::new(vec![desk], false, "").await;
+    let desk = &rig.stands[0];
+    let input = desk.other("input");
+    let movie = part(desk, None, &[("input", input)]);
+    rig.add(&[scene("Movie", None, vec![movie])]).await;
+    let (mut task, _tx, _switch) =
+        with_computer(svolder_ipc::host::HostView::default(), Ok(())).await;
+    task.follow_scenes(rig.daemon.scenes_link().expect("the daemon's scenes"));
+    let mut arrivals = desk.handle.writer.arrivals();
+    desk.gate.forget_permits(10_000);
+    task.message(SELECT, b"Movie", false);
+    task.message(SAVE, b"Copy", false);
+    let recalled = arrivals.wait_for(|taken| *taken >= 1);
+    tokio::time::timeout(Duration::from_secs(5), recalled)
+        .await
+        .expect("the recall reached the device")
+        .expect("the writer is there");
+    // long enough for a save that does not wait to read the settings
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    desk.gate.add_permits(10_000);
+    settle(&mut task).await;
+    let config = rig.daemon.config_snapshot();
+    let copy = config.scene("Copy").expect("the scene was saved");
+    assert!(
+        copy.devices[0]
+            .controls
+            .contains(&("input".to_string(), input)),
+        "{:?}",
+        copy.devices[0].controls
+    );
+    rig.daemon.shutdown().await;
+}
+
+/// A switch whose every change panics, in its first step or, with `later`, after it.
+struct Broken {
+    later: bool,
+}
+
+impl Broken {
+    async fn change(&self) -> Result<(), String> {
+        if self.later {
+            tokio::task::yield_now().await;
+        }
+        panic!("a broken switch");
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::host::EqSwitch for Broken {
+    async fn set_on(&self, _: bool) -> Result<(), String> {
+        self.change().await
+    }
+    async fn crossfeed(&self, _: Option<bool>, _: Option<(String, String)>) -> Result<(), String> {
+        self.change().await
+    }
+    async fn speakers(&self, _: Option<bool>, _: Option<String>) -> Result<(), String> {
+        self.change().await
+    }
+    async fn loudness(&self, _: Option<bool>, _: Option<f64>) -> Result<(), String> {
+        self.change().await
+    }
+    async fn bypass(&self, _: bool) -> Result<(), String> {
+        self.change().await
+    }
+    async fn tube(&self, _: svolder_ipc::TubeChange) -> Result<(), String> {
+        self.change().await
+    }
+    async fn slide(
+        &self,
+        _: svolder_ipc::HostEqOp,
+        _: crate::host::Overtaken,
+    ) -> Option<Result<(), String>> {
+        Some(self.change().await)
+    }
+}
+
+/// A command that panics ends alone: the bridge goes on, and its line keeps room for the next,
+/// those that waited behind it among them.
+#[tokio::test]
+async fn a_command_that_panics_ends_alone() {
+    let eq = "svolder/computer_reframe/computer_eq/set";
+    let amount = "svolder/computer_reframe/computer_tube_amount/set";
+    for later in [false, true] {
+        let (mut task, _tx, switch) =
+            with_computer(computer_view(true, Some("Warm"), -3.0), Ok(())).await;
+        task.computer.as_mut().unwrap().switch = Arc::new(Broken { later });
+        for _ in 0..2 * super::line::OUT_MAX {
+            task.message(eq, b"OFF", false);
+            task.message(amount, b"3", false);
+        }
+        task.computer.as_mut().unwrap().switch = switch.clone();
+        task.message(eq, b"OFF", false);
+        settle(&mut task).await;
+        assert_eq!(computer_calls(&switch), [false], "panics later: {later}");
+    }
+}
+
+/// Commands past what the bridge holds are dropped, and the log names each one.
+#[tokio::test]
+async fn a_dropped_command_is_named_in_the_log() {
+    const SENT: usize = 80;
+    let (mut task, desk) = with_queued_scenes(&["Desk"]).await;
+    log::hold_lines();
+    for n in 0..SENT {
+        task.message(SAVE, format!("Copy {n};").as_bytes(), false);
+    }
+    desk.line.open_all();
+    settle(&mut task).await;
+    let done = desk.done.lock().unwrap().clone();
+    let said = log::held_lines();
+    let lost: Vec<usize> = (0..SENT)
+        .filter(|n| !done.contains(&format!("save Copy {n};")))
+        .collect();
+    assert!(!lost.is_empty());
+    for n in lost {
+        assert!(
+            said.iter().any(|(level, line)| *level == log::Level::Warn
+                && line.contains("dropped")
+                && line.contains(&format!("save Copy {n};"))),
+            "save {n} was dropped unsaid: {said:#?}"
+        );
+    }
+}
+
+/// While a built-in setting is applied, the slot picks held behind it still come down to the
+/// newest one, in the place it was asked in.
+#[tokio::test]
+async fn the_last_slot_picked_wins_while_a_builtin_is_applied() {
+    for between in [
+        ("eq_preset/set", b"Preset 2".as_slice()),
+        ("band6/set", b"3".as_slice()),
+    ] {
+        let (mut task, stand) = published_loki([15; 6]).await;
+        stand
+            .gate
+            .forget_permits(tokio::sync::Semaphore::MAX_PERMITS);
+        task.message(&topic("eq_preset/set"), b"bass boost", false);
+        for (leaf, body) in [
+            ("eq_preset/set", b"Preset 1".as_slice()),
+            between,
+            ("eq_preset/set", b"Preset 1".as_slice()),
+        ] {
+            for _ in 0..2000 {
+                tokio::task::yield_now().await;
+            }
+            task.message(&topic(leaf), body, false);
+        }
+        for _ in 0..2000 {
+            tokio::task::yield_now().await;
+        }
+        stand.gate.add_permits(1000);
+        settle(&mut task).await;
+        let log = stand.log.lock().expect("the log").clone();
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("set recall 1"),
+            "{between:?}: {log:?}"
+        );
+    }
 }

@@ -319,9 +319,9 @@ else
   echo "e2e: svolder and svolderd from $BIN_DIR"
 fi
 
-# The address of the controller the peripheral advertises from, as BlueZ reports it.
-peer_address() {
-  busctl --system get-property org.bluez "/org/bluez/$ADV" org.bluez.Adapter1 Address 2>/dev/null \
+# The address of the controller $1, as BlueZ reports it.
+address_of() {
+  busctl --system get-property org.bluez "/org/bluez/$1" org.bluez.Adapter1 Address 2>/dev/null \
     | grep -oE '([0-9A-F]{2}:){5}[0-9A-F]{2}' || true
 }
 
@@ -330,7 +330,7 @@ peer_address() {
 # object is nothing to report.
 note_peer_midi() {
   local addr uuids
-  addr=$(peer_address)
+  addr=$(address_of "$ADV")
   [ -n "$addr" ] || return 0
   uuids=$(busctl --system get-property org.bluez "/org/bluez/$SCAN/dev_${addr//:/_}" \
     org.bluez.Device1 UUIDs 2>/dev/null || true)
@@ -378,8 +378,11 @@ out=$("$SVOLDER" --transport ble --adapter "$SCAN" -d "$UNIT" inspect) || fail "
 grep -qi "Volume" <<<"$out" || fail "inspect did not report controls"
 
 echo "e2e: the adapter is recorded"
-grep -q "last_adapter = \"$SCAN\"" "$STATE_DIR/svolder/state.toml" \
-  || fail "the state file does not record $SCAN as the adapter that connected: $(cat "$STATE_DIR/svolder/state.toml" 2>&1)"
+# By its address: the hciN names move when a controller is plugged in again.
+SCAN_ADDRESS=$(address_of "$SCAN")
+[ -n "$SCAN_ADDRESS" ] || fail "BlueZ gives no address for $SCAN"
+grep -q "last_adapter = \"$SCAN_ADDRESS\"" "$STATE_DIR/svolder/state.toml" \
+  || fail "the state file does not record $SCAN ($SCAN_ADDRESS) as the adapter that connected: $(cat "$STATE_DIR/svolder/state.toml" 2>&1)"
 
 echo "e2e: set volume"
 out=$("$SVOLDER" --transport ble --adapter "$SCAN" -d "$UNIT" set volume 100) || fail "set exited non-zero"

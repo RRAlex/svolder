@@ -11,6 +11,10 @@ use tokio::net::TcpStream;
 
 use super::*;
 
+/// An answer sent in parts.
+type Streamed =
+    StreamBody<Pin<Box<dyn futures::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>>>;
+
 /// A loop on a free loopback port answering every request with `ok`.
 fn serve_ok() -> (SocketAddr, CancellationToken) {
     let listener = bind("127.0.0.1:0".parse().unwrap()).expect("a free port");
@@ -76,9 +80,6 @@ async fn a_long_answer_is_not_an_idle_connection() {
     let listener = bind("127.0.0.1:0".parse().unwrap()).expect("a free port");
     let addr = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
-    type Streamed = StreamBody<
-        std::pin::Pin<Box<dyn futures::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>>,
-    >;
     let serve: Serve<Streamed> = Arc::new(|_| {
         Box::pin(async {
             let ticks = futures::stream::unfold(0u32, |n| async move {
@@ -145,6 +146,25 @@ fn the_host_list_follows_the_address() {
             "mcp.home.lan"
         ]
     );
+    // A client leaves a scheme's own port out of `Host`, so a name on 80, or on the 443 of a proxy
+    // in front, is listed with no port, which matches any.
+    assert_eq!(hosts("192.168.1.5:80", &[]), ["192.168.1.5"]);
+    assert_eq!(hosts("[fe80::80]:80", &[]), ["[fe80::80]"]);
+    assert_eq!(
+        hosts(
+            "127.0.0.1:80",
+            &["media.lan:80", "media.lan:443", "tv.lan:8080"]
+        ),
+        [
+            "127.0.0.1",
+            "localhost",
+            "[::1]",
+            "media.lan",
+            "tv.lan:8080"
+        ]
+    );
+    // An IPv6 address with no brackets carries no port to leave out.
+    assert_eq!(hosts("192.168.1.5:8737", &["fe80::80"])[1], "fe80::80");
     // The container's setup: a wildcard bind with only the loopback names listed is a list, not
     // the any-Host rule, so a request for another name (a rebinding page's) is refused.
     let container = hosts("0.0.0.0:8737", &["localhost", "127.0.0.1"]);
@@ -276,4 +296,94 @@ async fn a_connection_the_server_does_not_pass_is_not_counted() {
     let now = activity.snapshot();
     assert_eq!((now.open, now.hour, now.day), (0, 0, 0));
     stop.cancel();
+}
+
+/// A pipe in memory lets its writer go on for every byte taken, so a write that waits is one of
+/// which nothing was taken.
+impl Untaken for tokio::io::DuplexStream {
+    fn untaken(&self) -> usize {
+        0
+    }
+}
+
+/// One request sent on a connection to `serve` in memory, under the test's own clock: the client's
+/// end of it, and the task of the server's.
+async fn asked<B>(serve: Serve<B>) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>)
+where
+    B: hyper::body::Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    let (mut client, server) = tokio::io::duplex(4096);
+    let counted = Activity::default().accepted(IpAddr::from([127, 0, 0, 1]));
+    let served = tokio::spawn(connection(server, counted, serve));
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: svolder\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    (client, served)
+}
+
+/// Every request answered with `len` bytes of `x`.
+fn answering(len: usize) -> Serve<Full<Bytes>> {
+    Arc::new(move |_| {
+        Box::pin(async move { Response::new(Full::new(Bytes::from(vec![b'x'; len]))) })
+    })
+}
+
+/// A client that asks for more than the buffers on the way hold and never reads gives its slot
+/// back.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_never_reads_its_answer_is_let_go() {
+    let started = tokio::time::Instant::now();
+    let (_client, served) = asked(answering(1 << 20)).await;
+    tokio::time::timeout(WRITE_TIMEOUT * 10, served)
+        .await
+        .expect("the server closed the connection")
+        .unwrap();
+    assert_eq!(started.elapsed().as_secs(), WRITE_TIMEOUT.as_secs());
+}
+
+/// A client that takes a little at a time, each well inside the limit, gets its whole answer,
+/// however long that takes.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_slowly_gets_its_whole_answer() {
+    const LONG: usize = 64 * 1024;
+    let started = tokio::time::Instant::now();
+    let (mut client, served) = asked(answering(LONG)).await;
+    let mut taken = 0;
+    let mut chunk = [0u8; 1024];
+    loop {
+        tokio::time::sleep(WRITE_TIMEOUT - Duration::from_secs(5)).await;
+        match client.read(&mut chunk).await.unwrap() {
+            0 => break,
+            read => taken += chunk[..read].iter().filter(|b| **b == b'x').count(),
+        }
+    }
+    assert_eq!(taken, LONG);
+    assert!(started.elapsed() > WRITE_TIMEOUT * 10);
+    served.await.unwrap();
+}
+
+/// An answer with nothing to send for longer than the limit (the events of a page where nothing
+/// moves) is no stuck write: what comes after the silence arrives.
+#[tokio::test(start_paused = true)]
+async fn an_answer_that_falls_silent_is_kept() {
+    let serve: Serve<Streamed> = Arc::new(|_| {
+        Box::pin(async {
+            let parts = futures::stream::unfold(0, |n| async move {
+                let said = ["first;", "second;"].get(n)?;
+                if n > 0 {
+                    tokio::time::sleep(WRITE_TIMEOUT * 4).await;
+                }
+                Some((Ok(Frame::data(Bytes::from(*said))), n + 1))
+            });
+            Response::new(StreamBody::new(Box::pin(parts) as _))
+        })
+    });
+    let (mut client, served) = asked(serve).await;
+    let mut raw = String::new();
+    client.read_to_string(&mut raw).await.unwrap();
+    assert!(raw.contains("first;") && raw.contains("second;"), "{raw}");
+    served.await.unwrap();
 }

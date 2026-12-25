@@ -153,9 +153,8 @@ export function switchKeys(sw) {
     attrs: ` id="vg-side-${name}" data-side="${name}" aria-label="${esc(label)}"`
       + ` aria-pressed="${sw.side === name}"`,
   });
-  const why = sw.unavailable
-    ? '<span class="vg-why" role="status">'
-      + `${esc(`computer controls unavailable: ${sw.unavailable}`)}</span>` : '';
+  // the daemon's words are the whole sentence
+  const why = sw.unavailable ? `<span class="vg-why" role="status">${esc(sw.unavailable)}</span>` : '';
   const keys = `${side('dac', sw.dac)}${side('computer', sw.computer)}`;
   return `<span class="vg-swkeys" role="group" aria-label="${DASH.sideLabel}">${keys}</span>${why}`;
 }

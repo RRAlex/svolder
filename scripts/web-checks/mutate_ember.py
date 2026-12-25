@@ -24,8 +24,8 @@ STEP = 'the_computer_table_steps_like_the_dac_table'
 # name -> (kind, edits [(file, old, new)], cases of computer_ember.py for a browser mutation)
 MUTATIONS = {
     'a stepper steps the wrong way': ('browser', [
-        (S, 'hand.step(n, param, Number(dir), { hold });',
-         'hand.step(n, param, -Number(dir), { hold });')], [STEP]),
+        (S, 'hand.step(n, param, Number(dir), { hold, ref: pointRef });',
+         'hand.step(n, param, -Number(dir), { hold, ref: pointRef });')], [STEP]),
     'a stepper run writes no final value': ('browser', [
         (P, 'act.setPoint(b.writes, {}, { done: true });',
          'void b;')], [STEP]),
@@ -33,8 +33,8 @@ MUTATIONS = {
         (P, '    if (next !== null) {', '    if (true) {')],
      [STEP]),
     'a held stepper ends its burst on the timer': ('browser', [
-        (S, 'hand.step(n, param, Number(dir), { hold });',
-         'hand.step(n, param, Number(dir), { hold: false });')], [STEP]),
+        (S, 'hand.step(n, param, Number(dir), { hold, ref: pointRef });',
+         'hand.step(n, param, Number(dir), { hold: false, ref: pointRef });')], [STEP]),
     'a held stepper does not repeat': ('browser', [
         (S, '    live: usable,\n', '    live: () => false,\n')], [STEP]),
     'a stepper does not hold the part': ('browser', [

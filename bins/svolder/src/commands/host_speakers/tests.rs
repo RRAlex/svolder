@@ -411,7 +411,7 @@ async fn list_shows_each_set_with_its_choice_term_licence_and_state() {
         [
             "ID CHOICE LABEL LICENCE STATE",
             "alpha With room \u{b7} BRIR Alpha hall, seat 2 CC-BY-4.0 fetched",
-            "beta No room \u{b7} HRTF Label of beta CC-BY-4.0 not fetched (35.0 MB)",
+            "beta No room \u{b7} HRTF Label of beta CC-BY-4.0 not fetched (37 MB)",
             "mine No room \u{b7} HRTF Label of mine imported",
             "broken No room \u{b7} HRTF Label of broken CC-BY-4.0 damaged: its checksum differs",
         ]
@@ -528,7 +528,7 @@ async fn fetch_waits_for_the_job_says_what_was_kept_and_prints_progress_in_steps
     assert_eq!(
         lines,
         [
-            "fetching alpha (1 kB)",
+            "fetching alpha (0 kB)",
             "fetching alpha: 10 %",
             "fetching alpha: 50 %",
             "fetching alpha: 100 %"
@@ -701,7 +701,7 @@ fn progress_starts_with_a_line_then_prints_each_tenth_once() {
             total,
         })
     };
-    assert_eq!(at(&mut steps, 0, 3 << 20), ["fetching x (3.0 MB)"]);
+    assert_eq!(at(&mut steps, 0, 3 << 20), ["fetching x (3.1 MB)"]);
     assert!(at(&mut steps, 9, 100).is_empty());
     assert_eq!(at(&mut steps, 10, 100), ["fetching x: 10 %"]);
     assert!(at(&mut steps, 19, 100).is_empty());
@@ -718,7 +718,7 @@ fn a_first_report_already_past_a_tenth_prints_the_start_line_and_the_tenth() {
         received: 100,
         total: 100,
     });
-    assert_eq!(lines, ["fetching x (1 kB)", "fetching x: 100 %"]);
+    assert_eq!(lines, ["fetching x (0 kB)", "fetching x: 100 %"]);
 }
 
 #[test]
@@ -796,4 +796,72 @@ fn show_with_no_daemon_reads_the_set_kept_before_any_state_existed() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(saved.set.as_deref(), Some("set-a"));
     assert!(!saved.on);
+}
+
+/// A daemon that stops under a speakers verb is that, with its exit code and its restart
+/// command.
+#[tokio::test]
+async fn speakers_say_the_daemon_stopped_under_them() {
+    let dir = crate::test_support::short_dir("speakers-gone");
+    let socket = dir.0.join("svolder.sock");
+    crate::test_support::a_daemon_that_hangs_up(&socket);
+    let refused = crate::speakers::catalogue(&socket)
+        .await
+        .expect_err("nothing answered");
+    let failure = refusal(refused);
+    assert_eq!(failure.code, crate::recovery::Kind::DaemonStopped.code());
+    assert!(
+        failure.next.contains("svolder daemon restart"),
+        "{failure:?}"
+    );
+}
+
+/// The command and the terminal's list name one set's size the same way, in decimal units.
+#[test]
+fn a_size_reads_as_the_terminals_list_reads_it() {
+    assert_eq!(size_text(8_100_000), "8.1 MB");
+}
+
+/// How a fetch ends against a daemon that does `follow`.
+async fn refused_fetch(follow: crate::test_support::Follow) -> Failure {
+    let dir = crate::test_support::short_dir("speakers-job");
+    let socket = dir.0.join("svolder.sock");
+    crate::test_support::a_daemon_with_a_job(&socket, follow);
+    let refused = crate::speakers::fetch(&socket, "alpha", None, &mut |_| {})
+        .await
+        .expect_err("nothing was kept");
+    refusal(refused)
+}
+
+/// A daemon that goes while a fetch waits for its job is a stopped daemon, whether or not it
+/// says the job is cancelled first; a cancel by another client is not.
+#[tokio::test]
+async fn a_fetch_tells_a_stopping_daemon_from_a_cancel() {
+    use crate::recovery::Kind;
+    use crate::test_support::Follow;
+    for follow in [
+        Follow::Closes,
+        Follow::CancelsAndCloses,
+        Follow::CancelsAndGoesSilent,
+        Follow::CancelsAndStopsSlowly,
+    ] {
+        let failure = refused_fetch(follow).await;
+        assert_eq!(failure.code, Kind::DaemonStopped.code(), "{follow:?}");
+        assert!(
+            failure.next.contains("svolder daemon restart"),
+            "{follow:?}: {failure:?}"
+        );
+    }
+    let failure = refused_fetch(Follow::CancelsAndStays).await;
+    assert_eq!(failure.code, Kind::Usage.code(), "{failure:?}");
+    assert!(failure.what.contains("cancelled"), "{failure:?}");
+}
+
+/// A daemon that is there and answers badly is a daemon error, not a mistake in the command
+/// line.
+#[tokio::test]
+async fn a_fetch_answered_badly_is_a_daemon_error() {
+    let failure = refused_fetch(crate::test_support::Follow::Garbles).await;
+    assert_eq!(failure.code, crate::recovery::Kind::DaemonError.code());
+    assert!(failure.next.contains("svolder daemon logs"), "{failure:?}");
 }

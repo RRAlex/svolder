@@ -568,6 +568,21 @@ async fn a_daemon_that_stops_at_once_says_so_in_the_log_the_message_names() {
     );
 }
 
+/// The log a daemon's output goes to is made for its owner only, since at `debug` it says what
+/// every device was told; one that is already there keeps the mode its owner gave it.
+#[test]
+fn a_new_log_is_its_owners_only_and_an_old_one_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = short_dir("launch-log-mode");
+    let log = crate::state::log_path_in(&root.0);
+    let mode = || std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+    drop(open_log(&log).unwrap());
+    assert_eq!(mode(), 0o600);
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o640)).unwrap();
+    drop(open_log(&log).unwrap());
+    assert_eq!(mode(), 0o640);
+}
+
 /// A daemon that stops with the code for "another daemon holds the socket" is not a failure
 /// while that other daemon is still starting: the socket answers a moment later.
 #[tokio::test]

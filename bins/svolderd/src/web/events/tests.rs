@@ -887,7 +887,7 @@ async fn a_change_between_the_snapshot_and_the_task_start_still_reaches_the_stre
     let snapshot = Read::of(&cx, "dac").await.expect("the device reads");
     stub.set_retry(Some(7));
     // The task starts from what the device holds now, as `run` marks it, and nothing more happens.
-    let mut tracked = super::track(&web, "dac").expect("tracked");
+    let mut tracked = super::track(&web, super::Viewer::Signed, "dac").expect("tracked");
     super::mark_seen(&mut tracked.watched);
     let task = Task::new(Arc::clone(&cx), tracked, Some(&snapshot), true);
     let (tx, rx) = tokio::sync::mpsc::channel(64);

@@ -139,13 +139,13 @@ impl Field {
 
 impl EditLine {
     /// A line on band `band` of `app`'s tone control `eq`, its fields holding each value as the
-    /// band's row writes it, at the step the band is on its way to ([`App::planned_raw`]) —
+    /// band's row writes it, at the step the band is on its way to ([`App::shown_raw`]) —
     /// the one the row shows once the device has answered every write before — the frequency
     /// focused.
     fn open(app: &App, eq: &EqSpec, band: usize) -> EditLine {
         let raw = |param| {
             eq.band_id(band, param)
-                .and_then(|id| app.planned_raw(id))
+                .and_then(|id| app.shown_raw(id))
                 .and_then(|raw| u8::try_from(raw).ok())
         };
         let field = |param| {

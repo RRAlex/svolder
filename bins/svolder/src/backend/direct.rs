@@ -10,14 +10,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use svolder_ble::{
-    Advertisement, BleError, DeviceState, Episode, FakeTransport, Session, Transport,
+    Advertisement, BleError, CodeVerdict, DeviceState, Episode, FakeTransport, Session, Transport,
 };
 use svolder_ipc::{
     Config, DeviceConfig, PassphraseNote, ScanEntry, Signal, SignalSource, ValueObject,
     passphrase_from, passphrase_verdict, profile_for_advert,
 };
-use svolder_profiles::roles;
-use svolder_profiles::{EqMode, EqParam, Profile, ProfileError, Registry, describe, intent};
+use svolder_profiles::{
+    EqMode, EqParam, Profile, ProfileError, Registry, describe, intent, roles, safety,
+};
 use svolder_proto::function::PASSPHRASE;
 use svolder_proto::{FunctionId, Message, Passphrase, ProtoError, UnitId, Value, ValueType};
 use tokio::task::JoinHandle;
@@ -66,6 +67,9 @@ pub struct DirectBackend {
     /// nothing about, which a `-d` unit id or an advertisement alone can select. A unit id of a
     /// configured device is not one of those: it names that device.
     pub(super) configured: Option<String>,
+    /// That device's entry as the file held it at the open, whose pin and input names decide the
+    /// profile again when a link comes up on another product. `None` where `configured` is.
+    entry: Option<DeviceConfig>,
     /// What the configuration says the device's passphrase is: `auto`, `none` or four digits,
     /// and `auto` for a device the file says nothing about.
     passphrase: String,
@@ -238,6 +242,47 @@ impl DirectBackend {
         self.session.as_ref().is_some_and(Session::refused)
     }
 
+    /// Whether the device takes the code the session holds: wait for what it says of it
+    /// ([`Session::code_verdict`]), as long as the session waits for an echo. A device on `auto`
+    /// that refuses its code has it read afresh once, as at open; a refusal, a device that says
+    /// nothing and a lost link are the failures.
+    pub(super) async fn code_taken(&mut self) -> Result<(), Failure> {
+        let auto = self.passphrase == "auto";
+        let Some(session) = self.session.as_mut() else {
+            return Err(Failure::from_ble(&BleError::Connection(
+                "not connected".into(),
+            )));
+        };
+        let mut verdict = verdict_of(session).await;
+        if matches!(verdict, Ok(CodeVerdict::Refused)) && self.episode.due(auto, session) {
+            let (registry, chosen) = (&self.registry, self.entry.as_ref());
+            verdict = match reread_once(session, &mut self.episode, registry, chosen).await {
+                Ok(()) => verdict_of(session).await,
+                Err(failure) => Err(failure),
+            };
+            self.follow_profile();
+        }
+        match verdict? {
+            CodeVerdict::Accepted => Ok(()),
+            CodeVerdict::Refused => Err(Failure::from_ble(&BleError::PassphraseRejected)),
+            CodeVerdict::Silent => Err(Failure::from_ble(&BleError::Connection(
+                "the device did not answer".into(),
+            ))),
+        }
+    }
+
+    /// Read the device through the profile the session holds after a connect. When that is another
+    /// one than before, the steps last sent were on another device's scale and are forgotten.
+    fn follow_profile(&mut self) {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        if self.profile != *session.profile() {
+            self.profile = session.profile().clone();
+            self.sent.clear();
+        }
+    }
+
     /// Listen for `window` and keep the first advertisement seen for each unit id.
     pub(super) async fn scan(&self, window: Duration) -> Result<Vec<ScanEntry>, Failure> {
         let seen = collect_unique(self.transport.as_ref(), window)
@@ -249,19 +294,23 @@ impl DirectBackend {
             .collect())
     }
 
-    /// Every reading the session holds, described through this device's profile.
+    /// Every reading the session holds, described through this device's profile, each one the
+    /// device has not reported on a link that is up as kept.
     ///
     /// While a reconnect attempt owns the session these are the readings it took away, so a
     /// read during one answers with the last known values rather than with nothing.
     pub(super) fn state(&self) -> Vec<ValueObject> {
-        let state = match self.session.as_ref() {
-            Some(session) => session.state(),
-            None if self.reconnecting.is_some() => &self.last_state,
+        let (state, linked) = match self.session.as_ref() {
+            Some(session) => (session.state(), true),
+            None if self.reconnecting.is_some() => (&self.last_state, false),
             None => return Vec::new(),
         };
         state
             .messages()
-            .map(|m| ValueObject::from_reading(&describe(&self.profile, m), m))
+            .map(|m| ValueObject {
+                kept: !(linked && state.heard(m.id)),
+                ..ValueObject::from_reading(&describe(&self.profile, m), m)
+            })
             .collect()
     }
 
@@ -324,8 +373,65 @@ impl DirectBackend {
         sent
     }
 
-    /// The command that nudges a level control from what the device last reported, and from the
-    /// step last sent to it while no reading shows that, by [`roles::next_step`].
+    /// Set the level `key` to raw step `raw`, worked out while it was heading for `from`, without
+    /// waiting for the echo, by the rule of the daemon's `set_from`, but for a mute, which the
+    /// caller reads for itself. A raise goes out only while the level still heads for `from`: the
+    /// lower of what the device last reported on this link and of the step sent and not read back.
+    /// One that does not go out is answered with the reading. Any other step always goes out, held
+    /// to where the level is heading, and to three quarters of the volume's range while the device
+    /// has reported nothing on this link.
+    pub(super) async fn set_from(
+        &mut self,
+        key: &str,
+        raw: i64,
+        from: i64,
+    ) -> Result<Option<ValueObject>, WriteError> {
+        let control = roles::steppable(&self.profile, key)
+            .map_err(|e| bad_request(e.to_string()))?
+            .clone();
+        let linked = self
+            .session
+            .as_ref()
+            .filter(|session| session.is_connected());
+        let Some(session) = linked else {
+            // The write is refused for want of a link, whatever it was worked out from.
+            return self.set(key, &raw.to_string(), 1, true).await;
+        };
+        let reading = session.state().current(control.id);
+        let sent = self
+            .sent
+            .get(&control.id)
+            .filter(|(_, at, _)| at.elapsed() < SENT_LIFETIME)
+            .map(|&(step, ..)| step);
+        let heading = reading
+            .and_then(|m| m.value.as_i64())
+            .map(|reading| sent.map_or(reading, |sent| sent.min(reading)));
+        if raw > from && heading != Some(from) {
+            let shown = self
+                .state()
+                .into_iter()
+                .find(|vo| vo.id == control.id.to_string());
+            return shown.map(Some).ok_or_else(|| {
+                let words = format!("no current value for {key}");
+                refused(4, crate::recovery::INSPECT, words)
+            });
+        }
+        let safe = control.range.filter(|_| roles::is_volume(&control));
+        let unread = [safe.map(safety::safe_step), sent]
+            .into_iter()
+            .flatten()
+            .min();
+        let held = match heading.or(unread) {
+            Some(limit) if raw <= from => raw.min(limit),
+            _ => raw,
+        };
+        self.set(key, &held.to_string(), 1, true).await
+    }
+
+    /// The command that nudges a level control from what the device last reported on this link, and
+    /// from the step last sent to it while no reading shows that, by [`roles::next_step`]. A
+    /// reading kept from before the link is no reading to step from, since a knob turned meanwhile
+    /// would make a `down` from it a rise: the step is refused and the reading asked for.
     ///
     /// A control that cannot be stepped is turned away before the current value is looked
     /// up, so `set mute up` complains about the control rather than about a reading a
@@ -338,16 +444,23 @@ impl DirectBackend {
         let reading = self
             .session
             .as_ref()
-            .and_then(|session| session.state().get(id))
+            .and_then(|session| match session.is_connected() {
+                true => session.state().current(id),
+                // The write is refused for want of a link, whatever it steps from.
+                false => session.state().get(id),
+            })
             .and_then(|m| m.value.as_i64());
         let (Some(reading), Some(range)) = (reading, range) else {
-            return Err(match self.session {
+            return Err(match self.session.as_mut() {
                 None => self.no_session(),
-                Some(_) => refused(
-                    4,
-                    crate::recovery::INSPECT,
-                    format!("no current value for {key}"),
-                ),
+                Some(session) => {
+                    session.ask_again();
+                    refused(
+                        4,
+                        crate::recovery::INSPECT,
+                        format!("no current value for {key}"),
+                    )
+                }
             });
         };
         let last = match self.sent.get(&id) {
@@ -563,6 +676,9 @@ impl DirectBackend {
     /// is heard: a device power-cycled to advertise another code is read, and
     /// [`DirectBackend::await_reconnect`] says whether the code changed.
     ///
+    /// Either way the device the new link is open on decides the profile, as at the open
+    /// ([`Session::connect_as`]).
+    ///
     /// The task closes the session itself when the cancel flag is set by the time its
     /// connect is done, so a backend that stopped waiting never leaves a link open behind
     /// it: the only code that can release a link the attempt opened is the attempt.
@@ -577,6 +693,7 @@ impl DirectBackend {
         let flag = Arc::clone(&cancel);
         let auto = self.passphrase == "auto";
         let transport = Arc::clone(&self.transport);
+        let (registry, chosen) = (self.registry.clone(), self.entry.clone());
         let handle = tokio::spawn(async move {
             let mut heard = None;
             if reread {
@@ -590,7 +707,14 @@ impl DirectBackend {
                 session.set_advertisement(advert);
                 heard = Some(unix_ms());
             }
-            let outcome = session.connect().await;
+            let outcome = session
+                .connect_as(|own| {
+                    (
+                        configured_profile(&registry, chosen.as_ref(), own),
+                        auto.then(|| own.manufacturer.passphrase()),
+                    )
+                })
+                .await;
             if flag.load(Ordering::SeqCst) {
                 session.close().await;
             }
@@ -632,6 +756,7 @@ impl DirectBackend {
                     self.episode.refused_again(session.passphrase());
                 }
                 self.session = Some(session);
+                self.follow_profile();
                 match std::mem::take(&mut self.entry_waits) {
                     true => self.apply_entry(),
                     false => self.judge_passphrase(),
@@ -723,6 +848,7 @@ pub(crate) async fn open_over(
             session: None,
             profile: Registry::generic(0),
             configured: chosen.map(|device| device.name.clone()),
+            entry: chosen.cloned(),
             passphrase: configured_text(chosen),
             note: None,
             entry_waits: false,
@@ -775,6 +901,7 @@ pub(crate) async fn open_over(
         session: Some(session),
         profile,
         configured: chosen.map(|device| device.name.clone()),
+        entry: chosen.cloned(),
         passphrase: configured_text(chosen),
         note: None,
         entry_waits: false,
@@ -1037,29 +1164,68 @@ async fn reach(
         select_device(transport, registry, selector, crate::scanning::WINDOW).await?;
     let profile = configured_profile(registry, chosen, &advert);
     let passphrase = configured_passphrase(chosen, &advert).map_err(config_error)?;
-    let mut session = Session::new(Arc::clone(transport), advert, profile.clone(), passphrase);
-    session.connect().await.map_err(|e| Failure::from_ble(&e))?;
+    let mut session = Session::new(Arc::clone(transport), advert, profile, passphrase);
+    session
+        .connect_as(|own| {
+            (
+                configured_profile(registry, chosen, own),
+                configured_passphrase(chosen, own).ok(),
+            )
+        })
+        .await
+        .map_err(|e| Failure::from_ble(&e))?;
     // A device on `auto` that refuses the connect's refresh has the link released once and its
     // code read afresh, as a session that is watched does later, so a verb that opens a
     // session, which has no later, gets the same chance.
     let mut episode = Episode::default();
     if episode.due(configured_text(chosen) == "auto", &session) {
-        episode.dropped(session.passphrase());
-        episode.listened();
-        session.reread_code(crate::scanning::WINDOW).await;
-        // A device that cannot be reached again has still refused the code, and that is what
-        // the verb learned: a lost link would send the user to the radio.
-        if session.connect().await.is_err() {
-            return Err(Failure::of(
-                Kind::Refused,
-                "the device refused the passphrase, and could not be reached again to read its code afresh",
-            ));
-        }
-        if session.refused() {
-            episode.refused_again(session.passphrase());
-        }
+        reread_once(&mut session, &mut episode, registry, chosen).await?;
     }
+    let profile = session.profile().clone();
     Ok((session, profile, episode, heard))
+}
+
+/// Release the link of a device on `auto` that refused its code, read the code afresh and connect
+/// again: the one time `episode` allows. The device this link is open on decides the profile and
+/// the code, as [`reach`]'s first connect has it.
+async fn reread_once(
+    session: &mut Session,
+    episode: &mut Episode,
+    registry: &Registry,
+    chosen: Option<&DeviceConfig>,
+) -> Result<(), Failure> {
+    episode.dropped(session.passphrase());
+    episode.listened();
+    session.reread_code(crate::scanning::WINDOW).await;
+    // A device that cannot be reached again has still refused the code, and that is what
+    // the verb learned: a lost link would send the user to the radio.
+    let connected = session
+        .connect_as(|own| {
+            (
+                configured_profile(registry, chosen, own),
+                Some(own.manufacturer.passphrase()),
+            )
+        })
+        .await;
+    if connected.is_err() {
+        return Err(Failure::of(
+            Kind::Refused,
+            "the device refused the passphrase, and could not be reached again to read its code afresh",
+        ));
+    }
+    if session.refused() {
+        episode.refused_again(session.passphrase());
+    }
+    Ok(())
+}
+
+/// What the device says of the code `session` holds, within the time it gives an echo.
+async fn verdict_of(session: &mut Session) -> Result<CodeVerdict, Failure> {
+    let deadline = tokio::time::Instant::now() + session.config().set_timeout;
+    session
+        .code_verdict(deadline)
+        .await
+        .map_err(|e| Failure::from_ble(&e))
 }
 
 /// The profile for a direct session: the configured one, else the registry's pick for the

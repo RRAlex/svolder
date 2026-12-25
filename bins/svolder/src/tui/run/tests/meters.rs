@@ -9,6 +9,7 @@ use super::*;
 fn meter_reading(id: &str, raw: i64) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "Meter".into(),

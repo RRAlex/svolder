@@ -515,3 +515,149 @@ async fn two_no_wait_writes_with_only_the_first_echo_in_do_not_let_a_recall_skip
     desk.flush_late();
     rig.daemon.shutdown().await;
 }
+
+/// The daemon's config holds the scene `name` with `raw` on the input of its one device.
+fn saved_input(rig: &Rig, name: &str) -> Option<i64> {
+    let config = rig.daemon.config_snapshot();
+    let device = config.scene(name)?.devices.first()?;
+    let (_, raw) = device.controls.iter().find(|(key, _)| key == "input")?;
+    Some(*raw)
+}
+
+/// `op` as the front end `origin` asks for it: its place in the daemon's line is taken now.
+async fn asked(rig: &Rig, origin: Origin, op: SceneOp) -> tokio::task::JoinHandle<Response> {
+    let daemon = Arc::clone(&rig.daemon);
+    let mut work = Box::pin(async move { daemon.handle_from(origin, Request::Scene { op }).await });
+    assert!(futures::poll!(work.as_mut()).is_pending());
+    tokio::spawn(work)
+}
+
+fn recall_op(name: &str) -> SceneOp {
+    SceneOp::Recall {
+        name: name.into(),
+        confirm: false,
+    }
+}
+
+fn save_op(name: &str) -> SceneOp {
+    SceneOp::Save {
+        name: name.into(),
+        force: false,
+    }
+}
+
+/// A rig with one slow device and two scenes: `Movie` puts its input on the other value, `Night`
+/// on the one it reads.
+async fn slow_desk() -> Rig {
+    let rig = Rig::new(vec![stand("bifrost3", "Desk DAC", BIFROST, &[])], false, "").await;
+    let desk = &rig.stands[0];
+    rig.add(&[
+        scene(
+            "Movie",
+            None,
+            vec![part(desk, None, &[("input", desk.other("input"))])],
+        ),
+        scene(
+            "Night",
+            None,
+            vec![part(desk, None, &[("input", desk.first("input"))])],
+        ),
+    ])
+    .await;
+    desk.gate.forget_permits(10_000);
+    rig
+}
+
+/// A save asked right after a recall holds what the recall leaves, not what was there before it,
+/// whichever front end asks.
+#[tokio::test]
+async fn a_save_after_a_recall_holds_what_the_recall_leaves() {
+    for origin in [Origin::Socket, Origin::Web, Origin::Mcp, Origin::Mqtt] {
+        let rig = slow_desk().await;
+        let desk = &rig.stands[0];
+        let recalled = asked(&rig, origin, recall_op("Movie")).await;
+        let saved = asked(&rig, origin, save_op("Copy")).await;
+        arrived(&desk.handle.writer, 1).await;
+        // long enough for a save that does not wait to read the settings
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        desk.gate.add_permits(10_000);
+        outcomes(recalled.await.expect("the recall ended"));
+        outcomes(saved.await.expect("the save ended"));
+        assert_eq!(
+            saved_input(&rig, "Copy"),
+            Some(desk.other("input")),
+            "{origin:?}"
+        );
+        rig.daemon.shutdown().await;
+    }
+}
+
+/// A recall never waits for a device that a save before it waits for. The save is then refused in
+/// words, since the settings it was asked for are gone, and it holds nothing.
+#[tokio::test]
+async fn a_recall_does_not_wait_for_a_save_that_waits() {
+    let rig = slow_desk().await;
+    let desk = &rig.stands[0];
+    let first = asked(&rig, Origin::Mqtt, recall_op("Movie")).await;
+    let saved = asked(&rig, Origin::Mqtt, save_op("Copy")).await;
+    arrived(&desk.handle.writer, 1).await;
+    let second = asked(&rig, Origin::Web, recall_op("Night")).await;
+    // the device has answered nothing yet, and the second recall is in its line all the same
+    arrived(&desk.handle.writer, 2).await;
+    let (words, reason) = refused(saved.await.expect("the save ended"));
+    assert!(words.contains("another scene was recalled"), "{words}");
+    assert_eq!(reason, Some(svolder_ipc::Reason::Busy));
+    desk.gate.add_permits(10_000);
+    outcomes(first.await.expect("the first recall ended"));
+    outcomes(second.await.expect("the second recall ended"));
+    assert_eq!(desk.raw("input"), Some(desk.first("input")));
+    assert_eq!(saved_input(&rig, "Copy"), None);
+    rig.daemon.shutdown().await;
+}
+
+/// A device that does not answer does not hold a save for good.
+#[tokio::test(start_paused = true)]
+async fn a_save_gives_up_on_a_recall_that_does_not_end() {
+    let rig = slow_desk().await;
+    let _recalled = asked(&rig, Origin::Socket, recall_op("Movie")).await;
+    let (words, reason) = refused(rig.save("Copy").await);
+    assert!(words.contains("still being recalled"), "{words}");
+    assert_eq!(reason, Some(svolder_ipc::Reason::Busy));
+}
+
+/// A recall that was judged on a computer that has been asked for less since changes nothing, on
+/// the devices neither.
+#[tokio::test]
+async fn a_judged_recall_is_not_made_once_the_computer_was_asked_for_less() {
+    let desk = stand("bifrost3", "Desk DAC", BIFROST, &[]);
+    let rig = Rig::new(vec![desk], true, "").await;
+    let desk = &rig.stands[0];
+    let device = vec![part(desk, None, &[("input", desk.other("input"))])];
+    let computer = computer_part("warm", vec![pk(100.0, 3.0, 1.0)], 0.0);
+    rig.add(&[
+        scene("Both", Some(computer), device.clone()),
+        scene("Desk only", None, device),
+    ])
+    .await;
+    let before = rig.daemon.host().eq_in_turn().await.expect("a computer");
+    let still: crate::host::Still = Arc::new(move |now| now.quieted == before.quieted);
+    let judged = async |name: &str| {
+        let request = recall_request(name);
+        let still = Arc::clone(&still);
+        rig.daemon.handle_if(Origin::Mcp, request, still).await
+    };
+    // the stage is off already: the off changes nothing, and is still not undone
+    let op = svolder_ipc::HostEqOp::Tube {
+        change: svolder_ipc::TubeChange::Off,
+    };
+    let off = rig.daemon.handle_from(Origin::Web, Request::HostEq { op });
+    assert!(matches!(off.await, Response::Ack));
+    assert!(judged("Both").await.is_err());
+    assert_eq!(desk.raw("input"), Some(desk.first("input")));
+    assert_eq!(rig.daemon.scenes().recalled(), None);
+    assert!(!rig.daemon.host().eq_now().expect("a computer").on);
+    // a scene without a part for the computer has nothing to do with it
+    outcomes(judged("Desk only").await.expect("recalled"));
+    assert_eq!(desk.raw("input"), Some(desk.other("input")));
+    rig.daemon.shutdown().await;
+}

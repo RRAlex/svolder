@@ -303,8 +303,14 @@ pub async fn add(
         Ok(false) => {}
     }
     match Config::add_device(&path, &device) {
-        Ok(()) => {
+        Ok(tightened) => {
             eprintln!("svolder: added {name} ({udid}) to {}", path.display());
+            if tightened {
+                eprintln!(
+                    "svolder: {} was readable by others: now 0600",
+                    path.display()
+                );
+            }
             reload_daemon(g, &config).await;
             ExitCode::SUCCESS
         }

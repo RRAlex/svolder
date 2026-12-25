@@ -114,7 +114,7 @@ export function switchKeys(sw, amp = false) {
     inert: false, cls: `cy${sw.side === name ? ' on' : ''}`,
     attrs: ` id="nd-side-${name}" data-side="${name}" data-short="${short[name]}" aria-label="${esc(label)}" aria-pressed="${sw.side === name}"`,
   });
-  const why = sw.unavailable ? `<span class="nd-why" role="status">${esc(SWITCH.unavailable(sw.unavailable))}</span>` : '';
+  const why = sw.unavailable ? `<span class="nd-why" role="status">${esc(sw.unavailable)}</span>` : '';
   return `<span class="nd-swkeys" role="group" aria-label="${SWITCH.label}">${side('dac', sw.dac)}${side('computer', sw.computer)}</span>${why}`;
 }
 

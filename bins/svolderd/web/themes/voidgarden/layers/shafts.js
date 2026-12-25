@@ -93,7 +93,8 @@ export function pickAir(seed, kind) {
 const luma = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
 /** The palette's roles as linear colours: `out.haze` the dark base (`u.colBase`) with `tint` of the lit pair (grey 45 %, the
- * accent at most `ACCENT_TOUCH` of it), `out.shaft` the lit pair (the accent a touch, grey 30 %) lifted toward white. `out`
+ * accent at most `ACCENT_TOUCH` of it), `out.shaft` the lit pair (the accent a touch, grey 30 %) lifted toward white, both at
+ * the scene's `fade` (the composite adds them after the materials took it, so a scene at black has no air either). `out`
  * holds two `Color`s and a scratch one (`lit`); nothing is made. */
 export function roleColours(u, pick, out) {
   const base = u.colBase?.value ?? u.colA.value;
@@ -117,6 +118,9 @@ export function roleColours(u, pick, out) {
   out.shaft.r += (1 - out.shaft.r) * SHAFT_WHITE;
   out.shaft.g += (1 - out.shaft.g) * SHAFT_WHITE;
   out.shaft.b += (1 - out.shaft.b) * SHAFT_WHITE;
+  const fade = u.fade?.value ?? 1;
+  out.haze.multiplyScalar(fade);
+  out.shaft.multiplyScalar(fade);
   return out;
 }
 

@@ -181,7 +181,7 @@ pub fn draw(
         line,
         &Rule::Tabs {
             current: Screen::Device,
-            has_eq: app.profile.eq.is_some(),
+            has_tone: app.tone_spec().is_some(),
         },
         hits,
     );

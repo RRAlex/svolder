@@ -43,32 +43,33 @@ release from the npm registry, checks its pinned sha256 and writes the four file
 
 ## The scene's loop and the tiers
 
-`createGpu` (`gpu.js`) makes one renderer on one of two **tiers**: WebGPU where the browser gives an
-adapter, else WebGL2, the floor. A choice (below) can force either. When neither gives a context the
-theme draws a still of the valley (an SVG) and says `This theme needs WebGPU or WebGL2`; the keys
-still write and the feed steps once a second. When there is no adapter the theme sets the WebGL2
-floor itself, so three.js's own console warning never fires.
+`createGpu` (`gpu.js`) makes one renderer on one of two **tiers**: WebGPU where the browser gives an adapter, else
+WebGL2, the floor. A choice (below) can force either. When neither gives a context the theme draws a still of the valley
+(an SVG) and says `This theme needs WebGPU or WebGL2`; the keys still write and the feed steps once a second. When there
+is no adapter the theme sets the WebGL2 floor itself, so three.js's own console warning never fires. A lost device or
+context is not restored: scene and renderer are let go and the still says `The browser reset its graphics. …`.
 
-The renderer's tier, the reason for it (`chosen`, `not a secure context`, `no adapter`), the vendor
-and the capability bag (compute, `maxParticles`, whether the neighbour pass exists, a GPU timer) are
-what `?vg-debug` words as `WebGPU · amd`, `WebGL2 · no adapter` and so on. WebGPU's particle ceiling
-is four times the floor's. Before its first frame the scene compiles every material with
-`compileAsync`, so the page stays live while it loads.
+The renderer's tier, the reason for it (`chosen`, `not a secure context`, `no adapter`), the vendor and the capability
+bag (compute, `maxParticles`, whether the neighbour pass exists, a GPU timer) are what `?vg-debug` words as `WebGPU ·
+amd`, `WebGL2 · no adapter` and so on. WebGPU's particle ceiling is four times the floor's. Before its first frame the
+scene compiles every material with `compileAsync`, so the page stays live while it loads.
 
-The scene holds the shared analysis stream only while it is shown (let go after the core's grace);
-the dash's `no music analysis: <why>` reads a second holder of the same stream, open only while the
-page shows. The clock for the cues is the analysis hello's offset to the daemon's.
+The scene holds the shared analysis stream only while it is shown (let go after the core's grace); the dash's `no music
+analysis: <why>` reads a second holder of the same stream, open only while the page shows. The clock for the cues is the
+analysis hello's offset to the daemon's.
 
-**Choosing the tier** (`tier-probe.js`). The Renderer row is Auto, WebGPU or WebGL2. Auto measures
-both on a browser's first visit (a moment each, behind a black frame) and keeps WebGPU unless WebGL2 is clearly faster (more than 10 % more frames a second: a near tie keeps WebGPU, the tier with the larger counts), as the
-`renderer-pick` preference `{ v: 3, picks: [{ key, tier, fps }] }` (the last 4 keys); `key` names
-the browser and its version, the GPU and a class of the screen's size, so an update, another GPU or
-another size measures again; a kept pick of another version is dropped, so each browser measures once under a new rule. A change of the row restarts the scene on that tier at once (the page's remount of the theme, as a theme switch does it: no reload; Auto measures when it has no kept pick). Why measure: on the same GPU Firefox's WebGPU can draw
-the top step at about half the rate of its WebGL2 (the time goes outside the passes, in its GPU
-process), where Chromium's is the other way about. `?vg-gpu=webgpu|webgl2` forces a tier for the
-visit; `?vg-probe` makes a check's browser measure (it otherwise keeps WebGPU) and
-`?vg-probe=slow-<tier>` slows one tier. On Firefox's WebGPU the loop keeps the frame polled while it
-draws (Firefox noticed a finished frame only on a 100 ms timer of its own).
+**Choosing the tier** (`tier-probe.js`). The Renderer row is Auto, WebGPU or WebGL2. Auto measures both on a browser's
+first visit (a moment each, behind a black frame) and keeps WebGPU unless WebGL2 is clearly faster (more than 10 % more
+frames a second: a near tie keeps WebGPU, the tier with the larger counts), as the `renderer-pick` preference `{ v: 3,
+picks: [{ key, tier, fps }] }` (the last 4 keys); `key` names the browser and its version, the GPU and a class of the
+screen's size, so an update, another GPU or another size measures again; a kept pick of another version is dropped, so
+each browser measures once under a new rule. A change of the row restarts the scene on that tier at once (the page's
+remount of the theme, as a theme switch does it: no reload; Auto measures when it has no kept pick). Why measure: on the
+same GPU Firefox's WebGPU can draw the top step at about half the rate of its WebGL2 (the time goes outside the passes,
+in its GPU process), where Chromium's is the other way about. `?vg-gpu=webgpu|webgl2` forces a tier for the visit;
+`?vg-probe` makes a check's browser measure (it otherwise keeps WebGPU) and `?vg-probe=slow-<tier>` slows one tier. A
+tier that throws has failed and the other is measured; after a lost device nothing is kept. On Firefox's WebGPU the loop
+keeps the frame polled while it draws (Firefox noticed a finished frame only on a 100 ms timer of its own).
 
 ## The feed, the cues and the director
 
@@ -313,16 +314,15 @@ the cost of a step, what the budget settles on and a still on the machine's GPU
 
 ## The dash, the HUD and the panel
 
-**The dash** (`dash-wire.js`, `draw/dash.js`). On a desktop two dark-glass capsules in the bottom
-corners: left, the device and `This computer`, then the volume (`−`, the figure, `+`, mute) and the input
-as one chip that opens a list; right, the cover and the track (the theme draws the track, because the
-theme fact `Cover` is the theme's to show), previous, play or pause, next and the explore keys. On a phone
-the features chip and one capsule (volume, play, `⋯`), the sheet behind `⋯` holding the rest, every
-target 44 px (desktop keys are 34 px with a 44 px hit area through `::after`). `Device controls…` is the
-first row of the theme's menu and opens the core's popup; every target the dash does not draw (power,
-modes, bands, presets, slots, controls by kind, the computer's points and bypass) is reached through
-`core.driver.controls`. A held key repeats by the core's rule (380 ms, then 70 ms, ending at 10 s);
-`↑` `↓` step the volume the same way. There is no wheel over the volume figure.
+**The dash** (`dash-wire.js`, `draw/dash.js`). On a desktop two dark-glass capsules in the bottom corners: left, the
+device and `This computer`, then the volume (`−`, the figure, `+`, mute) and the input as one chip that opens a
+list; right, the cover and the track (the theme draws the track, because the theme fact `Cover` is the theme's to
+show), previous, play or pause, next and the explore keys. On a phone the features chip and one capsule (volume,
+play, `⋯`), the sheet behind `⋯` holding the rest, every target 44 px (desktop keys are 34 px with a 44 px hit area
+through `::after`). `Device controls…` is the first row of the theme's menu and opens the core's popup; every target
+the dash does not draw (power, modes, bands, presets, slots, controls by kind, the computer's points and bypass) is
+reached through `core.driver.controls`. A held key repeats by the core's rule (380 ms, then 70 ms, ending at 10 s);
+`↑` `↓` step the volume the same way; a hold ends when the side shown changes. No wheel over the volume figure.
 
 **The fade.** The class `vg-dim` on the page fades the chrome by opacity alone, after `fade-after`
 seconds (3 by default, 4 on a phone; a hand-set preference). Trouble, a held key, an open list, the

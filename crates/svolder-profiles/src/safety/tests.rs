@@ -10,6 +10,7 @@ use crate::test_support::control;
 fn at(reading: i64) -> Situation {
     Situation {
         reading: Some(reading),
+        kept: None,
         base: Some(reading),
         floor_db: None,
         asked_db: None,
@@ -20,6 +21,7 @@ fn at(reading: i64) -> Situation {
 fn unread() -> Situation {
     Situation {
         reading: None,
+        kept: None,
         base: None,
         floor_db: None,
         asked_db: None,
@@ -529,4 +531,81 @@ fn a_step_with_no_value_counts_as_over_the_cap() {
     let step = roles::capped_step(&volume, -10.0).expect("a step under -10 dB");
     assert_eq!(judged.target, step);
     assert!(judged.capped.is_some());
+}
+
+/// A volume with only a reading kept from before the link goes to three quarters at most under
+/// every rule: at or below that reading nothing climbs on, above it the climb goes on from there.
+/// A reading of the link that is up is what counts once there is one.
+#[test]
+fn a_volume_with_only_a_kept_reading_goes_to_three_quarters_at_most() {
+    let volume = control("gungnir2-v2", "volume");
+    let kept = Situation {
+        kept: Some(100),
+        ..unread()
+    };
+    let current = Situation {
+        kept: Some(100),
+        ..at(40)
+    };
+    for rules in [
+        Rules::tui(),
+        Rules::writer(),
+        Rules::web(None),
+        Rules::mcp(None),
+    ] {
+        let motion = |target| judge(&volume, &kept, target, &rules).motion;
+        for low in [0, 40, 95] {
+            assert_eq!(motion(low), Motion::Now(low));
+        }
+        for lowered in [96, 99, 100] {
+            assert_eq!(motion(lowered), Motion::Now(95), "{lowered}");
+        }
+        assert_eq!(
+            motion(101),
+            Motion::Glide {
+                first: Some(95),
+                target: 101
+            }
+        );
+        assert_eq!(
+            judge(&volume, &current, 99, &rules).motion,
+            judge(&volume, &at(40), 99, &rules).motion
+        );
+    }
+}
+
+/// A press goes no further than itself from where the level is heading, and a level below that
+/// stands: the presses before it may have landed already.
+#[test]
+fn a_press_goes_no_further_than_itself() {
+    for (raw, by, level, lands) in [
+        (51, 1, 50, 51),
+        (52, 2, 51, 52),
+        (104, 1, 103, 104),
+        (104, 1, 40, 41),
+        (49, -1, 50, 49),
+        (48, -2, 49, 48),
+        (102, -1, 40, 39),
+        (103, 0, 40, 40),
+        (103, 0, 103, 103),
+        (20, -83, 40, 20),
+        (51, 1, 60, 51),
+    ] {
+        assert_eq!(pressed(raw, by, level), lands, "{raw} {by} {level}");
+    }
+}
+
+/// A press that is no lowering is counted from the target of the climb that is on; any other goes
+/// from the level.
+#[test]
+fn a_press_up_is_counted_from_the_climb() {
+    for (by, climb, from) in [
+        (1, Some(120), 120),
+        (0, Some(120), 120),
+        (-1, Some(120), 101),
+        (1, Some(99), 101),
+        (1, None, 101),
+    ] {
+        assert_eq!(pressed_from(by, climb, 101), from, "{by} {climb:?}");
+    }
 }

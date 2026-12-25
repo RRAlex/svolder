@@ -18,7 +18,7 @@
 
 use svolder_ipc::{Config, MqttOp, Response};
 
-use super::{ConfigEdit, Daemon};
+use super::{ConfigEdit, Daemon, note_narrowed};
 
 /// What a refused write calls itself: `Saving the MQTT settings is off: …`.
 const WHAT: &str = "the MQTT settings";
@@ -40,13 +40,8 @@ impl Daemon {
                 MqttOp::Username { value } => mqtt.username = value,
                 MqttOp::Password { value } => mqtt.password = value,
             })?;
-            if narrowed {
-                said.store(true, std::sync::atomic::Ordering::SeqCst);
-                crate::log::info(&format!(
-                    "{} was readable by others: a password was written, so it is now 0600",
-                    path.display()
-                ));
-            }
+            note_narrowed(path, narrowed, "a password");
+            said.store(narrowed, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         });
         match self.edit_then_reload(edit).await {

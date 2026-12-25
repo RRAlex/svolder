@@ -56,6 +56,26 @@ fn logs_reads_the_autospawn_log_when_nothing_manages_the_daemon() {
     );
 }
 
+/// A followed file is followed by its name, so the follow goes on when the daemon puts the file
+/// aside and begins a new one.
+#[test]
+fn logs_follows_a_file_by_its_name() {
+    let tools = Tools::new(&no_units());
+    let dir = temp_dir("daemon-logs-follow");
+    let log = dir.0.join("svolderd.log");
+    std::fs::write(&log, "started\n").expect("the log is written");
+
+    logs_from(&tools.ctl(), &log, &LogSaid::Unsaid, true, None).expect("the log file");
+
+    assert!(
+        tools
+            .calls()
+            .contains(&format!("tail -n {LOG_LINES} -F {}", log.display())),
+        "{:?}",
+        tools.calls()
+    );
+}
+
 /// A log file that is not there yet is said to be missing rather than tailed.
 #[test]
 fn logs_with_nothing_logged_yet_says_so() {

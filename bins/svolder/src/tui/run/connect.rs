@@ -560,6 +560,8 @@ pub(super) struct Reconnect {
     pub(super) answer: tokio::sync::oneshot::Receiver<bool>,
     /// The task looking.
     pub(super) probe: tokio::task::JoinHandle<()>,
+    /// A daemon answered while a box was open, and is taken up once the box has closed.
+    pub(super) found: bool,
 }
 
 impl Drop for Reconnect {
@@ -649,12 +651,22 @@ pub(super) async fn daemon_answers_every(socket: &std::path::Path, pause: Durati
     }
 }
 
-/// Wait for the end of the wait for a daemon, while one is under way.
-pub(super) async fn recv_reconnect(wait: &mut Option<Reconnect>) -> bool {
-    match wait {
-        Some(wait) => (&mut wait.answer).await.unwrap_or(false),
-        None => std::future::pending().await,
+/// Wait for the end of the wait for a daemon, while one is under way: whether one answered.
+///
+/// A daemon that answers while a box is open (`boxed`) is kept until the box has closed: taking it
+/// up builds the screens anew, which would take a half-typed edit with it, and reads the keys
+/// typed next as answers to its own wait, where a `q` quits.
+pub(super) async fn recv_reconnect(wait: &mut Option<Reconnect>, boxed: bool) -> bool {
+    let Some(wait) = wait else {
+        return std::future::pending().await;
+    };
+    if !wait.found {
+        wait.found = (&mut wait.answer).await.unwrap_or(false);
     }
+    if wait.found && boxed {
+        return std::future::pending().await;
+    }
+    wait.found
 }
 
 /// What the wait for a daemon came to: with one answering, the device the session had open is

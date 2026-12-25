@@ -431,3 +431,13 @@ fn values_that_are_not_numbers_are_refused_in_their_own_words() {
         assert!(error.to_string().contains("not numbers"), "{bad}: {error}");
     }
 }
+
+/// Two speakers whose responses are each other's opposite leave nothing of a centred signal: its
+/// loudness is no number, so the set is refused.
+#[test]
+fn speakers_that_cancel_a_centred_signal_are_refused() {
+    let d = taps(100, &[(10, 1.0)]);
+    let opposite = taps(100, &[(10, -1.0)]);
+    let set = irs(48000, [d.clone(), d, opposite.clone(), opposite]);
+    assert_eq!(prepare(set).map(|_| ()), Err(ConvertError::Cancels));
+}

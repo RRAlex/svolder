@@ -98,12 +98,16 @@ has a mode, a loudness strength and one `PresetBand` per band.
 
 `plan_recall` builds the writes that put a preset on a device from its current readings. It writes
 only steps that differ, and orders them so a boost never sounds where it was not meant to: every
-gain going down first, then frequency and Q changes, then every gain going up. The mode goes last
-when the preset is in EQ mode, so the curve is complete before the device applies it, and first
-otherwise. The loudness strength is written only for a loudness preset. A value outside its band's
-window or the device's range goes to the nearest step and is reported in `Plan::clamped`; a preset
-with another band count is an error. `Preset::eq_writes` returns the `Plan` and its `EqCommand`s,
-the terms every front end sends.
+gain going down first, then frequency and Q changes, then every gain going up. A boost whose gain
+stays moves at full gain, so of the frequency and Q changes the one that leaves the lowest peak goes
+next (`quietest_first`): it waits until the neighbour whose place it takes has moved on. In band
+order two +6 dB bands moving up together (30 to 75 Hz and 90 to 200 Hz) met near 80 Hz, 4.5 dB
+louder than either curve. On a tone control that has not reported every band they stay in band
+order. The mode goes last when the preset is in EQ mode, so the curve is complete before the device
+applies it, and first otherwise. The loudness strength is written only for a loudness preset. A
+value outside its band's window or the device's range goes to the nearest step and is reported in
+`Plan::clamped`; a preset with another band count is an error. `Preset::eq_writes` returns the
+`Plan` and its `EqCommand`s, the terms every front end sends.
 
 The daemon recalls through the writer (`Writer::recall`, `bins/svolderd/src/writer.rs`) so the
 plan's writes go out as a batch that other tone-control writes wait for, and `recall::plan`
@@ -176,9 +180,10 @@ one `ParametricEQ.txt` per correction, blocking, within `Limits` (connect 10 s, 
 MiB, a file 20 s and 64 KiB). The index is cached on disk and fetched again by `Refresh` (`Never`,
 `AfterWeeks`, `Now`; the `[autoeq] refresh_weeks` key); a failed refresh falls back to the cached
 copy with a note. Text from the index only ever becomes a percent-encoded component of a URL, never
-a local path. TLS verifies against the operating system's certificates; a redirect from an https
-base to plain http is refused; `SVOLDER_AUTOEQ_URL` names another base, and a loopback base bypasses
-proxies, which is how tests serve it.
+a local path. TLS verifies against the operating system's certificates; a redirect is followed on
+the base's own scheme, host and port or to AutoEq's own repository, and refused anywhere else;
+`SVOLDER_AUTOEQ_URL` names another base, and a loopback base bypasses proxies, which is how tests
+serve it.
 
 ## Device presets: the Loki Max
 
@@ -271,9 +276,9 @@ design.
 **Presets are physical, devices are steps.** A preset stores Hz, dB and Q and is converted per
 device at recall. Store raw steps and one curve means different sounds on two models.
 
-**A recall is a batch, ordered for safety.** Gains down, then shape, then gains up, mode last when
-entering EQ. Reorder it and a half-applied curve can boost somewhere unintended while the device is
-playing.
+**A recall is a batch, ordered for safety.** Gains down, then shape (the change that leaves the
+lowest peak first), then gains up, mode last when entering EQ. Reorder it and a half-applied curve
+can boost somewhere unintended while the device is playing.
 
 **One rule for "which is on".** `on` and `matches` are the only definition, and every front end
 reads them. A second definition would show different presets as current in the TUI and in Home

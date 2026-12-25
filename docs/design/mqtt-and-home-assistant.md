@@ -181,7 +181,9 @@ model table and whose `Custom` is a state, not a command; while the controller h
 tube switch, a voicing select and a drive number (`computer::tube`: the voicings' labels from
 `svolder_host::eq::tube::voicing_label`, and the drive's range from the plugin's port table, step 1
 dB; the state is the number's shortest text), every command one per-field `HostEqOp::Tube` change
-through `EqSwitch::tube`;
+through `EqSwitch::tube`, the amount as the loudness strength through `EqSwitch::slide`: each value
+takes its place in the controller's line as it arrives, and leaves it when a newer value of the same
+slider arrives before its turn;
 while the view carries `bypass`, a
 `Bypass` switch, and while it carries `levels`, the `Chain level`, `EQ level` and `Space level` dB
 sensors, `computer::bypass`, the daemon's own numbers to one decimal) under the Home Assistant

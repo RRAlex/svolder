@@ -126,6 +126,13 @@ impl FakeGate {
             .push(&[Message::status(FunctionId::one(10), Value::U8(raw))]);
     }
 
+    /// The volume the device was last set to, which a [`FakeGate::turn_knob`] does not change.
+    pub(super) fn volume(&self) -> Option<i64> {
+        let device = self.inner.device();
+        let device = device.lock().expect("the device");
+        device.reading(FunctionId::one(10))?.as_i64()
+    }
+
     /// The advertisement the fake device broadcasts.
     pub(super) fn advertisement(&self) -> Advertisement {
         self.inner.advertisement()
@@ -403,6 +410,7 @@ pub(in crate::backend) async fn fake_backend_unread_over(
         session: Some(session),
         profile,
         configured: None,
+        entry: None,
         passphrase: "auto".into(),
         note: None,
         entry_waits: false,
@@ -414,4 +422,100 @@ pub(in crate::backend) async fn fake_backend_unread_over(
         heard_ms: Some(0),
     };
     (backend, gate)
+}
+
+/// Two devices under one unit id: a stray one that is heard first and takes the first link, and the
+/// real one, which every listen and every link after that finds.
+pub(crate) struct Stray {
+    stray: FakeTransport,
+    real: FakeTransport,
+    linked: AtomicBool,
+}
+
+impl Stray {
+    /// A stray device on the built-in profile `stray` before the real one on `real`, which has the
+    /// code 1234. With `refuses`, the stray one advertises a code it does not take itself.
+    pub(crate) fn new(stray: &str, real: &str, refuses: bool) -> Arc<Stray> {
+        let registry = Registry::builtin().expect("the built-in profiles load");
+        let on = |name: &str| {
+            FakeTransport::from_profile(
+                registry.get(name).expect("a built-in profile"),
+                "0102030405060708".parse().expect("a valid unit id"),
+                3,
+                Passphrase::from_digits([1, 2, 3, 4]).expect("four digits"),
+            )
+        };
+        let stray = on(stray);
+        if refuses {
+            let other = Passphrase::from_digits([9, 9, 9, 9]).expect("four digits");
+            stray.advertise(svolder_ble::Advertised::Always(other));
+        }
+        Arc::new(Stray {
+            stray,
+            real: on(real),
+            linked: AtomicBool::new(false),
+        })
+    }
+
+    /// Cut the stray device's link, the way a device dropping the connection would.
+    pub(crate) fn sever(&self) {
+        self.stray.sever();
+    }
+
+    /// The device that is on the air now.
+    fn on_air(&self) -> &FakeTransport {
+        match self.linked.load(Ordering::SeqCst) {
+            true => &self.real,
+            false => &self.stray,
+        }
+    }
+
+    /// What the real device holds of the function `id`.
+    pub(crate) fn holds(&self, id: FunctionId) -> Option<i64> {
+        let device = self.real.device();
+        let device = device.lock().expect("the device");
+        device.reading(id)?.as_i64()
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Stray {
+    async fn scan(&self, window: Duration) -> Result<Advertisements, BleError> {
+        self.on_air().scan(window).await
+    }
+
+    async fn held(&self) -> Result<Advertisements, BleError> {
+        self.on_air().held().await
+    }
+
+    async fn connect(&self, unit: UnitId) -> Result<Box<dyn Link>, BleError> {
+        match self.linked.swap(true, Ordering::SeqCst) {
+            true => self.real.connect(unit).await,
+            false => self.stray.connect(unit).await,
+        }
+    }
+}
+
+/// A direct backend opened over `air` on the one device it has, with the passphrase `passphrase`
+/// in that device's entry.
+pub(crate) async fn opened_over(air: &Arc<Stray>, passphrase: &str) -> DirectBackend {
+    let mut config = Config::default();
+    config.devices.push(DeviceConfig {
+        name: "desk".into(),
+        udid: "0102030405060708".into(),
+        profile: None,
+        passphrase: passphrase.into(),
+        inputs: Default::default(),
+    });
+    let g = Globals {
+        transport: "fake",
+        adapter: None,
+        socket: None,
+        device: Some("desk"),
+        verbose: false,
+    };
+    let air = Arc::clone(air) as Arc<dyn Transport>;
+    open_over(&g, &config, air, true, Wire::Fake, None)
+        .await
+        .expect("the device connects")
 }

@@ -259,7 +259,7 @@ fn read_plan(ctl: &Ctl, log: &Path, reported: &LogSaid, follow: bool) -> Result<
                 program: "tail",
                 args: [OsString::from("-n"), OsString::from(LOG_LINES)]
                     .into_iter()
-                    .chain(follow_flag)
+                    .chain(follow.then(|| OsString::from("-F")))
                     .chain([path.into_os_string()])
                     .collect(),
             })

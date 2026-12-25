@@ -1844,3 +1844,100 @@ async fn an_echo_matches_by_value_whatever_its_type() {
     say.await.unwrap();
     assert!(matches!(err, BleError::Unconfirmed { .. }), "got {err:?}");
 }
+
+/// A set made after a caller asked for the readings again goes out before that refresh, and one
+/// made while its burst arrives is answered by its own echo, not by the burst's older report.
+#[tokio::test(start_paused = true)]
+async fn a_refresh_a_caller_asked_for_holds_no_set_up() {
+    let code = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+    let (mut s, tap) = tapped_session(code, code).await;
+    let id = FunctionId::one(10);
+    s.ask_again();
+    s.set(volume(20)).await.unwrap();
+    assert_eq!(sent_ids(&tap)[1..], [vec![id]], "the set alone went out");
+    let heard = s.recv().await.expect("a status");
+    assert_eq!(
+        sent_ids(&tap)[1..],
+        [vec![id], vec![FunctionId::one(1)]],
+        "the read wrote the refresh; it handed out {heard:?}"
+    );
+    let confirmed = s.set(volume(30)).await.expect("the echo");
+    assert_eq!(confirmed.value.as_i64(), Some(30));
+    read_for(&mut s, Duration::from_secs(5)).await;
+    assert_eq!(
+        refresh_times(&tap).len(),
+        2,
+        "the connect's and the one asked for"
+    );
+}
+
+/// A session over a fake Gungnir 2 whose code is `1234`, connected under `code`, on a link that
+/// stays silent for `late` after it comes up.
+async fn late_session(code: &str, late: Duration) -> (Session, Arc<FakeTransport>) {
+    let registry = Registry::builtin().unwrap();
+    let profile = registry.get("gungnir2-v2").unwrap().clone();
+    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let device_code = Passphrase::from_digits([1, 2, 3, 4]).unwrap();
+    let fake = Arc::new(FakeTransport::from_profile(&profile, unit, 3, device_code));
+    fake.speak_late(late);
+    let advert = Advertisement {
+        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
+        rssi: Some(-50),
+        record: None,
+    };
+    let shared = Arc::clone(&fake) as Arc<dyn Transport>;
+    let mut s = Session::new(
+        shared,
+        advert,
+        profile,
+        Passphrase::from_text(code).unwrap(),
+    );
+    s.connect().await.unwrap();
+    (s, fake)
+}
+
+/// What a device said of the code is its refusal, or that it spoke without one until the time ran
+/// out, or that it said nothing; the statuses read meanwhile still come out of `recv`.
+#[tokio::test(start_paused = true)]
+async fn a_verdict_on_the_code_waits_for_what_the_device_says() {
+    let bound = Duration::from_secs(2);
+    let late = Duration::from_millis(400);
+    for (code, late, expected) in [
+        ("9999", late, CodeVerdict::Refused),
+        ("1234", late, CodeVerdict::Accepted),
+        ("1234", Duration::from_secs(3600), CodeVerdict::Silent),
+    ] {
+        let (mut s, _fake) = late_session(code, late).await;
+        let started = Instant::now();
+        let verdict = s.code_verdict(started + bound).await.expect("a link");
+        assert_eq!(verdict, expected, "{code} {late:?}");
+        assert!(started.elapsed() <= bound, "{:?}", started.elapsed());
+        if verdict == CodeVerdict::Accepted {
+            let next = tokio::time::timeout(Duration::ZERO, s.recv()).await;
+            assert!(matches!(next, Ok(Some(_))), "{next:?}");
+        }
+    }
+}
+
+/// A code the connect has already shown to work, or to be refused, is told at once, and a link
+/// lost during the wait is an error.
+#[tokio::test(start_paused = true)]
+async fn a_verdict_on_a_code_already_judged_takes_no_time() {
+    for (code, expected) in [
+        ("9999", CodeVerdict::Refused),
+        ("1234", CodeVerdict::Accepted),
+    ] {
+        let (mut s, _fake) = late_session(code, Duration::ZERO).await;
+        let started = Instant::now();
+        let verdict = s.code_verdict(started + Duration::from_secs(2)).await;
+        assert_eq!(verdict.expect("a link"), expected);
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+    let (mut s, fake) = late_session("1234", Duration::from_secs(1)).await;
+    fake.sever();
+    let lost = s
+        .code_verdict(Instant::now() + Duration::from_secs(2))
+        .await;
+    assert!(matches!(lost, Err(BleError::Connection(_))), "{lost:?}");
+    assert!(!s.is_connected());
+}

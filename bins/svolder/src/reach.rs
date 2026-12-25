@@ -11,14 +11,48 @@
 //! nothing is written behind any of them.
 
 use std::path::Path;
+use std::time::Duration;
 
+use futures::StreamExt;
+use futures::stream::BoxStream;
 use svolder_ipc::socket::daemon_version::{VERSION_WAIT, version_on};
 use svolder_ipc::{
-    Client, Config, DEFAULT_REQUEST_TIMEOUT, DeviceConfigOp, FEATURE_DEVICE_CRUD,
+    Client, Config, DEFAULT_REQUEST_TIMEOUT, DeviceConfigOp, Event, FEATURE_DEVICE_CRUD,
     FEATURE_PRESET_WRITE, IpcError, PresetOp, Reason, Request, Response, request_on_own_connection,
 };
 
 use crate::recovery::{Failure, Kind};
+
+/// How long a job's cancel that was not asked for here is given for the stream to end with it.
+const GOING_WAIT: Duration = Duration::from_secs(1);
+/// How long a daemon that is staying is given to answer after such a cancel.
+const STAYING_WAIT: Duration = Duration::from_secs(2);
+/// How long the stream's end, already on its way when an answer comes, is given to be read.
+const ENDED_WAIT: Duration = Duration::from_millis(100);
+
+/// Whether the daemon on `socket`, which has just told `events` that a job is cancelled, is on
+/// its way out: the stream ends with it, or no request on a connection of its own is answered.
+/// The stream is read first, since under a socket unit a connect to a daemon that has exited
+/// starts it again. It is read on while that request is out, and its end wins over the answer:
+/// a daemon that takes long to stop leaves the request to the one started after it.
+pub(crate) async fn daemon_going(events: &mut BoxStream<'static, Event>, socket: &Path) -> bool {
+    let ended = async { while events.next().await.is_some() {} };
+    tokio::pin!(ended);
+    if tokio::time::timeout(GOING_WAIT, &mut ended).await.is_ok() {
+        return true;
+    }
+    let answer = tokio::select! {
+        biased;
+        () = &mut ended => return true,
+        answer = request_on_own_connection(socket, Request::Version, Some(STAYING_WAIT)) => answer,
+    };
+    if !matches!(answer, Ok(_) | Err(IpcError::Refused(_))) {
+        return true;
+    }
+    // A daemon started for the request answers only once the old one has exited, so the old
+    // one's stream has ended by now.
+    tokio::time::timeout(ENDED_WAIT, ended).await.is_ok()
+}
 
 /// Whether a daemon answers on `socket`, and has `feature`.
 ///

@@ -15,6 +15,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use svolder_host::eq::{EqControl, EqFailure, EqView, LevelHint};
 use svolder_ipc::host::run_eq_op;
+use svolder_ipc::socket::daemon_version::VERSION_WAIT;
 use svolder_ipc::{HostEqOp, Request, Response};
 use tokio::sync::{Mutex, mpsc, watch};
 
@@ -25,6 +26,11 @@ use super::*;
 const TICK: Duration = Duration::from_millis(50);
 /// How many ticks apart the controller reads its state file again: about a second.
 const RELOAD_EVERY: u64 = 20;
+/// How long a change of the computer EQ is waited for. A daemon takes its time over one: it waits
+/// up to 5 s for the sound server to make the sink, longer with the tube stage, and first writes a
+/// device's bands flat where a preset moves over.
+const EQ_WAIT: Duration = Duration::from_secs(20);
+
 /// What a daemon that did not answer is reported as.
 const UNANSWERED: &str = "the daemon did not answer";
 
@@ -135,14 +141,33 @@ pub(in crate::tui) struct ComputerLink {
     quitting: Arc<std::sync::atomic::AtomicBool>,
     /// What they ended with.
     pub(super) answers: Option<mpsc::UnboundedReceiver<Answer>>,
+    /// Where they tell it.
+    told: Option<mpsc::UnboundedSender<Answer>>,
     /// Why there is no controller of the loop's own, where there is none to make.
     pub(super) why: Option<String>,
+    /// What makes the controller a session with no daemon has of its own; `None` where the loop
+    /// reaches nothing of the host.
+    own: Option<fn() -> ComputerLink>,
 }
 
 impl ComputerLink {
     /// A link that reaches nothing.
     pub(in crate::tui) fn none() -> ComputerLink {
         ComputerLink::default()
+    }
+
+    /// A link that reaches nothing yet, and makes its controller with `own` once a session with no
+    /// daemon asks for one.
+    pub(in crate::tui) fn reaching(own: fn() -> ComputerLink) -> ComputerLink {
+        ComputerLink {
+            own: Some(own),
+            ..ComputerLink::default()
+        }
+    }
+
+    /// Whether the loop has a controller of its own.
+    pub(in crate::tui) fn holds(&self) -> bool {
+        self.control.is_some()
     }
 
     /// The loop's own controller over `control`, ticked every 50 ms until the link is dropped.
@@ -193,6 +218,51 @@ impl ComputerLink {
         }
     }
 
+    /// Fit the link to the session watched now: one with no daemon (`direct`) gets a controller of
+    /// the loop's own unless it has one, and a daemon's gets rid of it ([`ComputerLink::let_go`]).
+    /// Whether the link changed.
+    pub(super) fn settle(&mut self, direct: bool) -> bool {
+        match (direct, self.holds(), self.own) {
+            (true, false, Some(own)) => {
+                *self = ComputerLink {
+                    own: Some(own),
+                    ..own()
+                };
+                true
+            }
+            (false, true, _) => {
+                self.let_go();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Leave the computer to a daemon: the changes asked for run out, then the loop's own
+    /// controller stops, turning nothing off, since what plays is the daemon's from here.
+    fn let_go(&mut self) {
+        let own = self.own;
+        let mut link = std::mem::replace(
+            self,
+            ComputerLink {
+                own,
+                ..ComputerLink::default()
+            },
+        );
+        *LOOP_HINT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        tokio::spawn(async move {
+            link.drained().await;
+            if let Some(control) = link.control.take() {
+                // Neither a change that is running nor a tick is cut off half done.
+                let idle = control.lock().await;
+                drop(link);
+                drop(idle);
+            }
+        });
+    }
+
     /// Leave the computer as a quit should: the loop's own controller stops ticking, then turns
     /// the crossfeed, the virtual speakers and the tube off (a chain that ran for them alone is
     /// removed) and sends the loudness stage flat, so quitting leaves no stage in the sound's path.
@@ -201,6 +271,17 @@ impl ComputerLink {
         let Some(control) = self.control.take() else {
             return;
         };
+        self.drained().await;
+        let mut control = control.lock().await;
+        self._tick = None;
+        control.shutdown().await;
+        drop(control);
+        self._worker = None;
+        self.queue = None;
+    }
+
+    /// Let the changes that wait run out, five seconds at most, and take no stage on any more.
+    async fn drained(&self) {
         // The quit lets what waits run, except crossfeed, speakers, tube, loudness and bypass
         // changes (one asked a moment before the quit must not turn it on again after the
         // shutdown): the user's last EQ edit is applied or kept. A change that is running is not
@@ -228,12 +309,6 @@ impl ComputerLink {
             };
             let _ = tokio::time::timeout(Duration::from_secs(5), drained).await;
         }
-        let mut control = control.lock().await;
-        self._tick = None;
-        control.shutdown().await;
-        drop(control);
-        self._worker = None;
-        self.queue = None;
     }
 
     /// The controller's view now, for the app to start from.
@@ -263,10 +338,9 @@ impl ComputerLink {
     /// is bounded by dropping the oldest live values: a daemon that does not answer holds up the
     /// one change in flight, never a backlog in front of a drag's last value.
     fn queue(&mut self, work: Work, tag: Tag) {
+        let told = self.teller();
         let queue = self.queue.get_or_insert_with(|| {
             let waiting = Arc::new(Waiting::default());
-            let (told, answers) = mpsc::unbounded_channel();
-            self.answers = Some(answers);
             let run = Arc::clone(&waiting);
             self._worker = Some(Aborting(tokio::spawn(async move {
                 loop {
@@ -318,6 +392,34 @@ impl ComputerLink {
         queue.wake.notify_one();
     }
 
+    /// [`ComputerLink::queue`] for a request a daemon may take long over: it has its turn for
+    /// [`VERSION_WAIT`] at most, so what is asked after it (a volume, a mute) is held back no
+    /// longer than by a quick request, and what it ends with is told whenever it comes.
+    fn queue_slow(&mut self, work: Work, tag: Tag) {
+        let told = self.teller();
+        let turn = Box::pin(async move {
+            let asked = tokio::spawn(async move {
+                if let Some(answer) = work.await {
+                    let _ = told.send(answer);
+                }
+            });
+            let _ = tokio::time::timeout(VERSION_WAIT, asked).await;
+            None
+        });
+        self.queue(turn, tag);
+    }
+
+    /// Where what a change ended with is told, which the loop hears on `answers`.
+    fn teller(&mut self) -> mpsc::UnboundedSender<Answer> {
+        self.told
+            .get_or_insert_with(|| {
+                let (told, answers) = mpsc::unbounded_channel();
+                self.answers = Some(answers);
+                told
+            })
+            .clone()
+    }
+
     /// Take the computer EQ off, then say so: the DAC's load of the preset it held goes after.
     pub(in crate::tui) fn move_off(
         &mut self,
@@ -326,12 +428,16 @@ impl ComputerLink {
     ) -> Result<(), String> {
         let off = HostEqOp::Mode { on: false };
         let work: Work = match joined {
-            Some(ask) => Box::pin(async move {
-                match answer_of(ask.await) {
-                    None => Some(Answer::Moved(name)),
-                    refused => refused,
-                }
-            }),
+            Some(ask) => {
+                let work = Box::pin(async move {
+                    match answer_of(ask.await) {
+                        None => Some(Answer::Moved(name)),
+                        refused => refused,
+                    }
+                });
+                self.queue_slow(work, Tag::Other);
+                return Ok(());
+            }
             None => {
                 let control = self.control.clone().ok_or_else(|| {
                     self.why
@@ -352,13 +458,20 @@ impl ComputerLink {
     }
 }
 
+/// The request that asks the daemon `backend` talks to for the change `op`, waited for as long as
+/// [`EQ_WAIT`]; `None` for a direct session.
+fn ask_eq(backend: &Backend, op: HostEqOp) -> Option<BoxFuture<'static, Option<Response>>> {
+    let ask = backend.daemon_long_request(Request::HostEq { op }, Some(EQ_WAIT))?;
+    Some(Box::pin(async move { ask.await.ok() }))
+}
+
 /// Carry out `op`: a request to the daemon this loop is joined to, or a change of the loop's own
 /// controller; with neither, the toast says why.
 pub(super) fn eq(watching: &mut Watching, op: HostEqOp) {
     let joined = watching
         .backend
         .as_ref()
-        .and_then(|backend| backend.daemon_request(Request::HostEq { op: op.clone() }));
+        .and_then(|backend| ask_eq(backend, op.clone()));
     // Anything but the apply that follows a flatten ends that flatten's advice.
     if !matches!(op, HostEqOp::Apply { .. }) {
         watching.app.presets.computer_flattened = None;
@@ -367,7 +480,7 @@ pub(super) fn eq(watching: &mut Watching, op: HostEqOp) {
         let tag = tag_of(&op);
         watching
             .computer
-            .queue(Box::pin(async move { answer_of(ask.await) }), tag);
+            .queue_slow(Box::pin(async move { answer_of(ask.await) }), tag);
         return;
     }
     if let Err(why) = watching.computer.direct(op) {
@@ -423,14 +536,10 @@ pub(super) fn move_to_dac(watching: &mut Watching, name: String) {
     let joined = watching
         .backend
         .as_ref()
-        .and_then(|backend| {
-            backend.daemon_request(Request::HostEq {
-                op: HostEqOp::Mode { on: false },
-            })
-        })
-        .map(|ask| Box::pin(ask) as BoxFuture<'static, Option<Response>>);
-    if let Err(why) = watching.computer.move_off(name, joined) {
-        watching.app.warn(why);
+        .and_then(|backend| ask_eq(backend, HostEqOp::Mode { on: false }));
+    match watching.computer.move_off(name.clone(), joined) {
+        Ok(()) => watching.app.presets.moving_to_dac = Some(name),
+        Err(why) => watching.app.warn(why),
     }
 }
 

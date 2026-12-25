@@ -1637,7 +1637,7 @@ fn following(config: &std::path::Path) -> Arc<Daemon> {
         PathBuf::from("/nonexistent/svolder.sock"),
         held,
     )
-    .with_adapter_switch(switch, "fake".to_string(), false, None)
+    .with_adapter_switch(switch, crate::transport::opener("fake".into()), false, None)
     .shared()
 }
 
@@ -1692,7 +1692,7 @@ async fn the_version_answer_names_the_adapter_and_whether_it_is_pinned() {
         PathBuf::from("/nonexistent/svolder.sock"),
         Config::load_from(&path).unwrap_or_default(),
     )
-    .with_adapter_switch(named, "hci7".to_string(), false, None)
+    .with_adapter_switch(named, crate::transport::opener("hci7".into()), false, None)
     .shared();
     assert_eq!(
         adapter_said(&named_daemon).await,
@@ -1713,7 +1713,7 @@ async fn the_version_answer_names_the_adapter_and_whether_it_is_pinned() {
         PathBuf::from("/nonexistent/svolder.sock"),
         held,
     )
-    .with_adapter_switch(switch, "fake".to_string(), true, None)
+    .with_adapter_switch(switch, crate::transport::opener("fake".into()), true, None)
     .shared();
     assert!(
         adapter_said(&pinned_daemon).await.1,
@@ -1987,4 +1987,201 @@ async fn a_reload_with_a_new_adapter_connects_every_device_again() {
         "a reload with the same adapter touched a link"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The fake device behind an adapter of a name.
+struct Behind {
+    adapter: &'static str,
+    device: Arc<dyn svolder_ble::Transport>,
+}
+
+#[async_trait::async_trait]
+impl svolder_ble::Transport for Behind {
+    async fn scan(
+        &self,
+        window: Duration,
+    ) -> Result<svolder_ble::Advertisements, svolder_ble::BleError> {
+        self.device.scan(window).await
+    }
+
+    async fn connect(
+        &self,
+        unit: svolder_proto::UnitId,
+    ) -> Result<Box<dyn svolder_ble::Link>, svolder_ble::BleError> {
+        self.device.connect(unit).await
+    }
+
+    fn adapter(&self) -> Option<&str> {
+        Some(self.adapter)
+    }
+}
+
+/// Where a test's dongle is when the daemon looks its address up.
+#[derive(Clone, Copy)]
+enum Dongle {
+    /// Under this number.
+    At(&'static str),
+    /// Not plugged in.
+    Away,
+    /// Not to be told: Bluetooth takes the question and never answers it.
+    Unsaid,
+}
+
+/// The address of the dongle [`over_a_dongle`] runs on.
+const DONGLE: &str = "AA:BB:CC:DD:EE:01";
+
+/// A daemon over the dongle [`DONGLE`], found as `hci0` at its start, with its configuration file
+/// in a folder of its own: `adapter` is what the file says and `pinned` whether the command line
+/// named the dongle. With it where the dongle is from now on and how often it was looked up.
+#[allow(clippy::type_complexity, reason = "one helper's answer")]
+fn over_a_dongle(
+    folder: &str,
+    adapter: &str,
+    pinned: bool,
+) -> (
+    PathBuf,
+    Arc<Daemon>,
+    Arc<std::sync::Mutex<Dongle>>,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let dir = std::env::temp_dir().join(format!("svolderd-{folder}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(
+        &path,
+        format!("schema = 1\nadapter = \"{adapter}\"\n{DEVICE_BLOCK}"),
+    )
+    .unwrap();
+    let base = daemon();
+    let device = Arc::clone(&base.transport);
+    let dongle = Arc::new(std::sync::Mutex::new(Dongle::At("hci0")));
+    let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let open: crate::transport::Opener = {
+        let (dongle, looks) = (Arc::clone(&dongle), Arc::clone(&looks));
+        let device = Arc::clone(&device);
+        Box::new(move |adapter, _| {
+            assert_eq!(adapter, Some(DONGLE));
+            looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (now, device) = (*dongle.lock().unwrap(), Arc::clone(&device));
+            Box::pin(async move {
+                match now {
+                    Dongle::At(adapter) => {
+                        Ok(Arc::new(Behind { adapter, device }) as Arc<dyn svolder_ble::Transport>)
+                    }
+                    Dongle::Away => Err(format!("no adapter has the address {DONGLE}")),
+                    Dongle::Unsaid => std::future::pending().await,
+                }
+            })
+        })
+    };
+    let switch = Arc::new(svolder_ble::SwitchableTransport::new(Arc::new(Behind {
+        adapter: "hci0",
+        device,
+    })));
+    let daemon = Daemon::new(
+        Arc::clone(&switch) as Arc<dyn svolder_ble::Transport>,
+        read(&base.registry).clone(),
+        path.clone(),
+        path.with_file_name("profiles"),
+        PathBuf::from("/nonexistent/svolder.sock"),
+        Config::load_from(&path).unwrap(),
+    )
+    .with_adapter_switch(switch, open, pinned, Some(DONGLE.to_string()))
+    .shared();
+    (path, daemon, dongle, looks)
+}
+
+/// An adapter named by its address is looked up at each reload: while the same `hciN` has it no
+/// link is touched, a dongle that came back under another number is followed there, and one that
+/// is not plugged in leaves the daemon where it is.
+async fn follows_the_dongle(folder: &str, adapter: &str, pinned: bool) {
+    let (path, daemon, dongle, _) = over_a_dongle(folder, adapter, pinned);
+    daemon.reload_all().await.expect("the first reload");
+    let handle = Arc::clone(&daemon.devices()[0]);
+    for _ in 0..250 {
+        if handle.info.lock().unwrap().connected {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(handle.info.lock().unwrap().connected, "never connected");
+    let mut events = handle.events.subscribe();
+    let (wait, quiet) = (Duration::from_secs(5), Duration::from_millis(600));
+
+    daemon.reload_all().await.expect("a reload");
+    assert_eq!(
+        next_link(&mut events, quiet).await,
+        None,
+        "a reload with the dongle where it was touched a link"
+    );
+
+    *dongle.lock().unwrap() = Dongle::At("hci1");
+    daemon.reload_all().await.expect("a reload");
+    assert_eq!(
+        next_link(&mut events, wait).await,
+        Some(false),
+        "the link was not let go"
+    );
+    assert_eq!(
+        next_link(&mut events, wait).await,
+        Some(true),
+        "no reconnect"
+    );
+    assert_eq!(daemon.adapter_in_use().as_deref(), Some("hci1"));
+
+    *dongle.lock().unwrap() = Dongle::Away;
+    daemon.reload_all().await.expect("a reload");
+    assert_eq!(next_link(&mut events, quiet).await, None);
+    assert_eq!(daemon.adapter_in_use().as_deref(), Some("hci1"));
+    daemon.shutdown().await;
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[tokio::test]
+async fn a_reload_follows_an_address_to_its_new_number() {
+    follows_the_dongle("renumbered", DONGLE, false).await;
+}
+
+/// The address the command line names is followed as the file's is, and the file's own `adapter`
+/// still changes nothing.
+#[tokio::test]
+async fn a_reload_follows_the_command_lines_address_to_its_new_number() {
+    follows_the_dongle("renumbered-pinned", "hci7", true).await;
+}
+
+/// A reload that looks the adapter's address up while Bluetooth answers nothing stays on the
+/// adapter in use and applies the rest of the file, well within the time a write waits for it.
+#[tokio::test(start_paused = true)]
+async fn a_reload_goes_on_when_bluetooth_does_not_answer() {
+    let (path, daemon, dongle, _) = over_a_dongle("unsaid", DONGLE, false);
+    assert_eq!(daemon.reload_all().await.unwrap(), ["amp"]);
+
+    *dongle.lock().unwrap() = Dongle::Unsaid;
+    std::fs::write(&path, format!("schema = 1\nadapter = \"{DONGLE}\"\n")).unwrap();
+    let left = tokio::time::timeout(config_write::RELOAD_WAIT, daemon.reload_all())
+        .await
+        .expect("the reload still waits for Bluetooth")
+        .unwrap();
+    assert!(left.is_empty(), "the removed device runs on: {left:?}");
+    assert_eq!(daemon.adapter_in_use().as_deref(), Some("hci0"));
+    daemon.shutdown().await;
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// An edit of the file that leaves `adapter` as it is asks Bluetooth nothing: the address is
+/// looked up by the reload that applies the edit.
+#[tokio::test]
+async fn an_edit_that_leaves_the_adapter_alone_looks_nothing_up() {
+    for pinned in [false, true] {
+        let (path, daemon, _, looks) = over_a_dongle("other-edit", DONGLE, pinned);
+        daemon.follow_adapter_edit().await;
+        assert_eq!(
+            looks.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "pinned: {pinned}"
+        );
+        daemon.shutdown().await;
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }

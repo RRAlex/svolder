@@ -303,9 +303,14 @@ impl HostModel {
     }
 }
 
-/// The computer's controls as `web`'s daemon has them, for a page showing `shown`.
-pub(crate) async fn host_computer(web: &Web, shown: Option<&DeviceInfo>) -> Option<ComputerModel> {
-    computer_model(web, &web.fleet.host_view(), shown).await
+/// The computer's controls as `web`'s daemon has them, for a viewer with `access` on a page
+/// showing `shown`.
+pub(crate) async fn host_computer(
+    web: &Web,
+    access: Access,
+    shown: Option<&DeviceInfo>,
+) -> Option<ComputerModel> {
+    computer_model(web, access, &web.fleet.host_view(), shown).await
 }
 
 /// The computer's player, route and controls as `web`'s daemon has them, for a viewer with
@@ -320,7 +325,7 @@ pub(crate) async fn host_model(
     Some(HostModel::new(
         &card,
         route,
-        host_computer(web, shown).await,
+        host_computer(web, access, shown).await,
     ))
 }
 

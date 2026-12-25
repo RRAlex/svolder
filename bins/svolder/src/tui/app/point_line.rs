@@ -8,13 +8,14 @@
 //! `←`/`→` move between the fields, the first character typed into a field replaces what it
 //! shows, `Backspace` edits it, `Enter` writes every field whose text changed in one change of
 //! the point, and `Esc` closes the line with nothing written. A number outside what a hand may
-//! set is held to the end of its range, the other fields as they were; text that is no number is
-//! refused on the line, which stays up.
+//! set is held to the end of its range, or to where the point is when that is further out, the
+//! other fields as they were; text that is no number is refused on the line, which stays up.
 
 use crossterm::event::KeyCode;
+use svolder_host::eq::{HAND, hold};
 use svolder_profiles::convert::{frequency_text, gain_text, q_text};
 
-use super::side::{F_RANGE, G_RANGE, Q_RANGE, set_point};
+use super::side::set_point;
 use super::{App, Intent};
 
 /// The most characters a field takes.
@@ -136,14 +137,23 @@ impl App {
         let Some(line) = self.tone.point_line.clone() else {
             return Vec::new();
         };
-        let ranges = [F_RANGE, G_RANGE, Q_RANGE];
+        let points = self.computer_points();
+        let present = match line.slot {
+            0 => points.get(line.point),
+            slot => points.iter().find(|point| point.slot == slot),
+        };
+        let ranges = [HAND.f, HAND.g, HAND.q];
+        // A point another front end took away stretches no range; the refusal is the controller's.
+        let present = present.map_or(ranges.map(|(low, _)| low), |point| {
+            [point.f, point.g, point.q]
+        });
         let mut values = [None; 3];
         for at in 0..3 {
             if line.fields[at] == line.opened[at] {
                 continue;
             }
             match number(&line.fields[at]) {
-                Some(n) => values[at] = Some(n.clamp(ranges[at].0, ranges[at].1)),
+                Some(n) => values[at] = Some(hold(n, ranges[at], present[at])),
                 None => {
                     let name = NAMES[at].0;
                     if let Some(open) = self.tone.point_line.as_mut() {

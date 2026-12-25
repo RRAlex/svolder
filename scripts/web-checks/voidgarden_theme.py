@@ -50,6 +50,11 @@ FADES = "document.querySelector('[data-switch=panel-pin]').getAttribute('aria-ch
 RAW = '__core.model.page().device.volume.raw'
 
 
+def step(raw, by):
+    """The volume request of one step: the level it asks for and the level it was taken from."""
+    return f'{{"raw":{raw + by},"from":{raw}}}'
+
+
 def tag(cell, name):
     return f'{name} ({cell})'
 
@@ -197,11 +202,11 @@ def the_volume_keys_step_once_and_ask_the_focus(cell, d):
         raw = b.page(RAW)
         b.press('ArrowUp')
         check(tag(cell, 'the_volume_keys_step_once_and_ask_the_focus: ↑ writes one step up'),
-              poll(lambda: len(vb.posts(b, '/volume')) == 1, 3.0) and vb.posts(b, '/volume')[0][1] == f'{{"raw":{raw + 1}}}', vb.posts(b))
+              poll(lambda: len(vb.posts(b, '/volume')) == 1, 3.0) and vb.posts(b, '/volume')[0][1] == step(raw, 1), vb.posts(b))
         poll(lambda: b.page(RAW) == raw + 1, 3.0)
         b.press('ArrowDown')
         check('  ↓ writes one step down', poll(lambda: len(vb.posts(b, '/volume')) == 2, 3.0)
-              and vb.posts(b, '/volume')[1][1] == f'{{"raw":{raw}}}', vb.posts(b))
+              and vb.posts(b, '/volume')[1][1] == step(raw + 1, -1), vb.posts(b))
         # a control with the focus keeps the key
         b.page("document.getElementById('vg-mute').focus()")
         n = len(vb.posts(b, '/volume'))
@@ -234,7 +239,7 @@ def the_dash_keys_in_their_order(cell, d):
         check('  and are named for a reader', words == ['Quieter', 'Mute', 'Louder'], words)
         raw = b.page(RAW)
         vb.click_el(b, '#vg-vup')
-        check('  `+` writes one step up', poll(lambda: any(p[1] == f'{{"raw":{raw + 1}}}' for p in vb.posts(b, '/volume')), 3.0), vb.posts(b))
+        check('  `+` writes one step up', poll(lambda: any(p[1] == step(raw, 1) for p in vb.posts(b, '/volume')), 3.0), vb.posts(b))
         vb.click_el(b, '#vg-mute')
         check('  MUTE writes the mute', poll(lambda: any(p[1] == '{"value":true}' for p in vb.posts(b, '/controls/mute')), 3.0), vb.posts(b))
         check('  and the figure reads −∞ dB', poll(lambda: b.page("document.getElementById('vg-vol').textContent") == '−∞ dB', 3.0),

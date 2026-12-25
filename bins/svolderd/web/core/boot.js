@@ -26,6 +26,11 @@ function block(id) {
 // too; see `arrive`.
 const link = location.hash.match(/^#login=([A-Za-z0-9_-]{22})$/);
 if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+// A link put in the address bar of a tab that shows the page changes only the fragment, which
+// loads nothing: the page starts again, and finds the link as above.
+window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#login=')) location.reload();
+});
 
 let switcher = null;
 // The scheme the server drew the frame in, before anything can change it.
@@ -40,6 +45,16 @@ export const core = createCore({
 });
 switcher = createSwitcher({ core, window, root: document.getElementById('theme') });
 core.remount = () => switcher.again(); // 0.46.0 5.10 hook
+
+/** Post the link's code to `login`, which ends the code whether or not this browser needed it. */
+function spend() {
+  return fetch('login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ link: link[1] }),
+    credentials: 'same-origin',
+  });
+}
 
 /**
  * Spend a link the page was opened with, and on a guest's page ask the session once: a browser
@@ -57,12 +72,7 @@ async function arrive() {
     let answer;
     let said = {};
     try {
-      answer = await fetch('login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ link: link[1] }),
-        credentials: 'same-origin',
-      });
+      answer = await spend();
       if (answer.ok) {
         location.replace(location.pathname + location.search);
         return;
@@ -73,7 +83,11 @@ async function arrive() {
     }
     toast(said.error || 'The link did not sign this browser in.',
       { label: 'Sign in', href: './?sign-in' });
-  } else if (document.body.classList.contains('guest') && session.signed_in) {
+    return;
+  }
+  // a browser signed in already needs no cookie from the link, but the code must not stay usable
+  if (link) await spend().catch(() => {});
+  if (document.body.classList.contains('guest') && session.signed_in) {
     location.replace(location.pathname + location.search);
   }
 }

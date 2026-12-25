@@ -11,6 +11,7 @@
 //! - [`env_vars`]: the `SVOLDER_*` environment variables in one table, and `svolder help env`.
 //! - [`mod@format`]: rendering one reading as a status line, a JSON object or a bare value.
 //! - [`front_door`]: what `svolder` with no verb does.
+//! - [`output`]: the print macros, which a reader that has gone does not end.
 //! - [`qr`]: a QR code as text, in half blocks.
 //! - [`recovery`]: what went wrong, and the one step that follows from it.
 //! - [`scanning`]: finding a device on the air, and how well each adapter hears it.
@@ -20,6 +21,10 @@
 //! - [`tui`]: `svolder tui`, the interactive terminal UI.
 //! - [`which`]: finding a program to run, by path or on `PATH`.
 //! - [`wizard`]: the guided first run, one state machine and the front ends that drive it.
+
+// Declared first, so its print macros reach every module below.
+#[macro_use]
+mod output;
 
 mod autoeq;
 mod backend;

@@ -60,6 +60,7 @@ impl Stub {
         };
         let feed = Feed {
             heard_at: Default::default(),
+            kept: Default::default(),
             name: "dac".into(),
             unit: info.unit.clone(),
             profile: seen.then(|| Arc::new(profile.clone())),

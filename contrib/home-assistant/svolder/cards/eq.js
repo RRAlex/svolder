@@ -36,12 +36,14 @@ export function peaking(f, band) {
 
 const hz = (f) => (f >= 1000 ? `${(f / 1000).toFixed(2).replace(/0$/, '')} kHz` : `${Math.round(f)} Hz`);
 const db = (g) => `${g >= 0 ? '+' : ''}${fmt(g)} dB`.replace('+−', '−');
+// a band the device has not been read has no number: a dash
+const or = (word, n) => (Number.isFinite(n) ? word(n) : '—');
 
 const CSS = `
 .eqh { display: flex; align-items: center; gap: 8px 10px; margin: 0 0 8px; flex-wrap: wrap; }
 .eqh .nm { font-weight: 500; font-size: 14px; }
 .eqh .sub { white-space: nowrap; }
-.plot { display: block; width: 100%; height: auto; touch-action: none; }
+.plot { display: block; width: 100%; height: auto; touch-action: manipulation; }
 .plot .grid { stroke: var(--sv-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .plot .zero { stroke: var(--sv-faint); stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
 .plot .curve { fill: none; stroke: var(--sv-on); stroke-width: 1.8; vector-effect: non-scaling-stroke; }
@@ -195,12 +197,12 @@ export class SvolderEqCard extends SvolderCard {
       pts += `${((i / 120) * W).toFixed(1)},${yOf(bands.reduce((s, b) => s + peaking(f, b), 0)).toFixed(1)} `;
     }
     const grid = [100, 1000, 10000].map((f) => `<line class="grid" x1="${xOf(f, W)}" x2="${xOf(f, W)}" y1="0" y2="${H}"/>`).join('');
-    const dots = m.bands.map((b, i) => `<circle class="pt${i === m.sel ? ' sel' : ''}" data-i="${i}" cx="${xOf(this.live[i].f, W).toFixed(1)}" cy="${
+    const dots = m.bands.map((b, i) => (Number.isFinite(this.live[i].f) && Number.isFinite(this.live[i].g) ? `<circle class="pt${i === m.sel ? ' sel' : ''}" data-i="${i}" cx="${xOf(this.live[i].f, W).toFixed(1)}" cy="${
       yOf(this.live[i].g).toFixed(1)}" r="4.5"/><circle class="hit" data-i="${i}" cx="${xOf(this.live[i].f, W).toFixed(1)}" cy="${
-      yOf(this.live[i].g).toFixed(1)}" r="13"/>`).join('');
+      yOf(this.live[i].g).toFixed(1)}" r="13"/>` : '')).join('');
     root.querySelector('.plot').innerHTML = `${grid}<line class="zero" x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}"/><polyline class="curve" points="${pts.trim()}"/>${dots}`;
     root.querySelector('.bands').innerHTML = m.bands.map((b, i) => `<button type="button" class="band" data-i="${i}" aria-pressed="${i === m.sel}" aria-label="Band ${esc(b.n)}, ${
-      esc(hz(this.live[i].f))}, ${esc(db(this.live[i].g))}"><b>${esc(hz(this.live[i].f))}</b>${esc(db(this.live[i].g))}</button>`).join('');
+      esc(or(hz, this.live[i].f))}, ${esc(or(db, this.live[i].g))}"><b>${esc(or(hz, this.live[i].f))}</b>${esc(or(db, this.live[i].g))}</button>`).join('');
     const b = m.bands[m.sel];
     const q = b && b.q;
     const live = this.live[m.sel];
@@ -350,7 +352,7 @@ export class SvolderEqCard extends SvolderCard {
     const m = this._m;
     const b = m.bands[i];
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
-    if (!d || !b.f.writable || !b.g.writable) return;
+    if (!d || !b.f.writable || !b.g.writable || !Number.isFinite(this.live[i].f) || !Number.isFinite(this.live[i].g)) return;
     e.preventDefault();
     if (!this._kb) {
       this.hold();
@@ -375,12 +377,17 @@ export class SvolderEqCard extends SvolderCard {
       const r = svg.getBoundingClientRect();
       return [((e.clientX - r.left) / (r.width || 1)) * this.W, ((e.clientY - r.top) / (r.height || 1)) * H];
     };
-    const finish = () => {
-      if (!drag) return;
+    const mine = (e) => drag && e.pointerId === drag.pointer;
+    const finish = (e) => {
+      if (!mine(e)) return;
       const { i, start } = drag;
       drag = null;
       this.commit(i, start);
     };
+    // the page scrolls from anywhere on the plot but a point
+    svg.addEventListener('touchstart', (e) => {
+      if (e.target.classList && e.target.classList.contains('hit')) e.preventDefault();
+    }, { passive: false });
     svg.addEventListener('pointerdown', (e) => {
       const el = e.target;
       if (drag || !el.classList || !el.classList.contains('hit')) return;
@@ -393,12 +400,12 @@ export class SvolderEqCard extends SvolderCard {
       if (typing && typing.dataset && typing.dataset.fld) typing.blur();
       this._sel = i;
       const [px, py] = at(e);
-      drag = { i, start: { ...this.live[i] }, dx: px - xOf(this.live[i].f, this.W), dy: py - this.scale.yOf(this.live[i].g) };
+      drag = { pointer: e.pointerId, i, start: { ...this.live[i] }, dx: px - xOf(this.live[i].f, this.W), dy: py - this.scale.yOf(this.live[i].g) };
       if (svg.setPointerCapture && e.pointerId !== undefined) { try { svg.setPointerCapture(e.pointerId); } catch { /* none */ } }
       e.preventDefault();
     });
     svg.addEventListener('pointermove', (e) => {
-      if (!drag) return;
+      if (!mine(e)) return;
       const b = m.bands[drag.i];
       const [px, py] = at(e);
       const x = px - drag.dx;
@@ -413,7 +420,14 @@ export class SvolderEqCard extends SvolderCard {
       this.drawPlot();
     });
     svg.addEventListener('pointerup', finish);
-    svg.addEventListener('pointercancel', finish);
+    // a cancelled pointer was not let go: nothing is written and the point goes back
+    svg.addEventListener('pointercancel', (e) => {
+      if (!mine(e)) return;
+      drag = null;
+      this.stale();
+      this.release();
+      this.refresh();
+    });
   }
 
   /** The key's gesture ends on the arrow's key up, wherever in the card the focus is. */

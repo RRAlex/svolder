@@ -46,7 +46,7 @@ export function wireTune({
   const scene = root.querySelector('.nd-scene');
   const store = core.model;
   const {
-    BAND_PARAM, REACH, bandSteps, bandWriter, computerSteps, createDrag, grab, labelAt, startOf, wheelSteps,
+    BAND_PARAM, REACH, bandSteps, bandWriter, computerSteps, createDrag, grab, labelAt, wheelSteps,
   } = core.eq.bands;
   const { labelWords } = core.eq.table;
   const morph = createMorph();
@@ -341,12 +341,11 @@ export function wireTune({
    * of the core's hand: its Q goes out as live updates and, once the drag has ended and every one is answered, the
    * last as the final value. A flip of the side ends it. */
   function beginDiamond(n, { pointer, side }) {
-    const tables = computerSteps();
     const point = computerNow()?.points[n - 1];
     const s = ph.begin({ n, plot: scene, gesture: 'pinch', press: { distance: 1 }, pointerId: pointer });
     if (!s || s === 'refused' || !point) return;
     // the Q of the step whose half point is under the pointer, as the device's diamond does
-    s.diamond = { side, shape: parsedPoint(n), q0: startOf(tables, point).q };
+    s.diamond = { side, shape: parsedPoint(n), q0: point.q };
     try {
       scene.setPointerCapture(pointer);
     } catch {
@@ -359,7 +358,7 @@ export function wireTune({
     const tables = computerSteps();
     const { side, shape, q0 } = s.diamond;
     const index = qAtDiamond(tables.q, shape, side, lazyMap.hzAt(spot.x));
-    s.drag.spread(tables.q[q0] / tables.q[index]);
+    s.drag.spread(q0 / tables.q[index]);
   }
 
   /** Point `n` of the computer's EQ as `{ band, f0, gainDb, q, type }`, null when it is not there. */

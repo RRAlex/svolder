@@ -16,7 +16,7 @@ import { page as domPage } from './dom.mjs';
 import { computerOf } from '../../../bins/svolderd/web/core/path-words.js';
 import { daemonNow } from '../../../bins/svolderd/web/core/clock.js';
 import {
-  POLL, createGpu, disposeAfterFrames, flushAfterCompute, tierReason, tierWords,
+  POLL, createGpu, createQueryTimer, disposeAfterFrames, flushAfterCompute, tierReason, tierWords,
 } from '../../../bins/svolderd/web/themes/voidgarden/gpu.js';
 import {
   PROBE, decide, fastest, keepPick, keptPick, pickKey, pickTier, rendererOf, sizeClass,
@@ -27,7 +27,7 @@ import { palette as paletteOf } from '../../../bins/svolderd/web/themes/voidgard
 import { frameStats } from '../../../bins/svolderd/web/themes/voidgarden/layers.js';
 import { createRig, keepFrame, motionOf, paceOf } from '../../../bins/svolderd/web/themes/voidgarden/motion.js';
 import {
-  NO_GPU_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
+  NO_GPU_WORDS, RESET_WORDS, budgetView, coverSize, createFeed, spectrumOf, wireScene,
 } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { BANDS } from '../../../bins/svolderd/web/core/viz-model.js';
 
@@ -190,6 +190,100 @@ await ok('a_renderer_that_fails_gives_the_still_too', async () => {
   await tick();
   assert.equal(wired.driver.tier(), 'none');
   assert.ok(r.document.getElementById('vg-still'));
+});
+
+await ok('a_lost_gpu_gives_the_still_and_says_the_browser_reset_its_graphics', async () => {
+  for (const early of [false, true]) {
+    const f = fakes({ tier: 'webgpu' });
+    // the loss is told before the wire listens (`early`), or between two draws
+    f.gpu.lost = early;
+    const r = rig(() => PAGES.base);
+    const wired = r.wire(f.seams);
+    await tick();
+    if (!early) {
+      r.draw(0.1, 1);
+      await tick();
+      r.draw(0.1, 2);
+      assert.ok(f.log.draws > 0, 'the scene drew');
+      f.gpu.lost = true;
+      f.gpu.onLost();
+    }
+    const draws = f.log.draws;
+    const writes = r.seen.set.length;
+    r.draw(0.1, 3);
+    r.draw(0.1, 4);
+    assert.equal(wired.driver.tier(), 'none');
+    assert.equal(f.log.draws, draws, 'no draw on a lost device');
+    assert.equal(r.seen.set.length, writes, 'no tier kept after the loss');
+    assert.equal(r.document.getElementById('vg-quiet').textContent, RESET_WORDS);
+    assert.equal(r.seen.loop.pace(), 1000, 'the Still pace');
+    assert.ok(r.events.length >= 2, 'the feed goes on');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.equal(f.log.disposed, 2, 'the layers and the gpu are let go');
+  }
+});
+
+await ok('a_scene_that_fails_to_build_over_a_lost_gpu_says_the_browser_reset_its_graphics', async () => {
+  const f = fakes({ tier: 'webgpu' });
+  const r = rig(() => PAGES.base);
+  r.wire({
+    ...f.seams,
+    makeLayers: () => {
+      f.gpu.lost = true;
+      throw new Error('the device is lost');
+    },
+  });
+  await tick();
+  assert.equal(r.document.getElementById('vg-quiet').textContent, RESET_WORDS);
+});
+
+await ok('the_renderers_device_loss_is_told_on_the_gpu_and_its_own_handler_still_runs', async () => {
+  const own = [];
+  let renderer = null;
+  class WebGPURenderer {
+    constructor() {
+      renderer = this;
+      this.backend = { gl: { getExtension: () => null, getParameter: () => '', flush() {} } };
+      this.onDeviceLost = (info) => own.push(info);
+    }
+
+    async init() {}
+
+    compute() {}
+
+    setPixelRatio() {}
+  }
+  const gpu = await createGpu({ canvas: {}, forceWebGL: true, load: async () => ({ T: { WebGPURenderer }, S: {} }) });
+  let told = 0;
+  gpu.onLost = () => { told++; };
+  assert.equal(gpu.lost, false);
+  renderer.onDeviceLost({ api: 'WebGL' });
+  assert.equal(gpu.lost, true);
+  assert.equal(told, 1);
+  assert.equal(own.length, 1, "three's handler ran");
+});
+
+await ok('a_timer_query_on_a_lost_context_is_not_begun', () => {
+  const gl = {
+    getExtension: () => ({}),
+    createQuery: () => null,
+    beginQuery: (_, query) => { if (!query) throw new TypeError('beginQuery: not a WebGLQuery'); },
+  };
+  const timer = createQueryTimer(gl);
+  timer.begin();
+  timer.end();
+});
+
+await ok('a_tier_that_loses_its_device_in_the_probe_is_not_measured_and_nothing_is_kept', async () => {
+  for (const when of ['compile', 'throw', 'count']) {
+    const page = tierPage({ loseOn: (tier) => (tier === 'webgpu' ? when : null) });
+    const got = await pickTier(page.parts);
+    assert.equal(got.tier, 'webgl2', when);
+    assert.equal(got.pick.fps.webgpu, null, when);
+    assert.equal(got.lost, true, when);
+    assert.equal('renderer-pick' in page.store, false, 'the next visit measures again');
+    assert.equal(page.seen.live, 0);
+  }
 });
 
 await ok('the_driver_answers_the_tier_once_the_renderer_is_up_and_a_forced_draw_time_is_taken', async () => {
@@ -1217,7 +1311,7 @@ await ok('the_tier_pick_keys_compares_and_decides', async () => {
  * with). */
 function tierPage({
   w = 1728, h = 972, ua = 'Firefox/160.0', prefs = {}, search = '', slowTier = null,
-  stallOn = () => false, hideOn = () => false, noTier = false,
+  stallOn = () => false, hideOn = () => false, noTier = false, loseOn = () => null, throwOn = () => null,
 } = {}) {
   const seen = { made: [], live: 0, measured: 0, lost: 0, destroyed: 0 };
   let now = 0;
@@ -1264,20 +1358,36 @@ function tierPage({
   const createGpu = async ({ forceWebGL }) => {
     const tier = noTier ? 'none' : forceWebGL ? 'webgl2' : 'webgpu';
     const lose = { loseContext() { seen.lost++; } };
-    return {
+    const gpu = {
       tier,
+      lost: false,
       renderer: tier === 'webgl2' ? { backend: { gl: { getExtension: (n) => (n === 'WEBGL_lose_context' ? lose : null) } } } : null,
       size() {},
-      compile: async () => {},
+      compile: async () => {
+        gpu.lost = ['compile', 'throw'].includes(loseOn(tier));
+        if (loseOn(tier) === 'throw') throw new Error('the device is lost');
+      },
       dispose() { seen.destroyed++; },
     };
+    return gpu;
   };
-  const makeLayers = (gpu) => ({
-    ctx: { scene: {}, camera: {} },
-    update() {},
-    draw() { drawing = gpu.tier; seen.measured++; },
-    dispose() {},
-  });
+  const makeLayers = (gpu) => {
+    let draws = 0;
+    return {
+      ctx: { scene: {}, camera: {} },
+      update() {
+        if (throwOn(gpu.tier) === 'update' && draws === 19) throw new Error('a node build failed');
+      },
+      draw() {
+        draws++;
+        drawing = gpu.tier;
+        seen.measured++;
+        if (loseOn(gpu.tier) === 'count' && draws === 20) gpu.lost = true;
+        if (throwOn(gpu.tier) === 'draw' && draws === 20) throw new Error('a draw failed');
+      },
+      dispose() {},
+    };
+  };
   const store = { ...prefs };
   return {
     seen, win, store,
@@ -1358,6 +1468,23 @@ await ok('the_tier_probe_re_measures_a_disturbed_count_and_keeps_nothing_still_d
   const none = tierPage({ noTier: true });
   assert.deepEqual(await pickTier(none.parts), { tier: 'webgpu', why: null, pick: null });
   assert.equal('renderer-pick' in none.store, false);
+});
+
+await ok('a_tier_that_throws_in_the_count_fails_and_the_other_is_measured', async () => {
+  for (const where of ['draw', 'update']) {
+    const page = tierPage({ throwOn: (tier) => (tier === 'webgpu' ? where : null) });
+    // a throw outside the promise would reach the window's error handler; here it is only noted
+    const thrown = [];
+    const raf = page.win.requestAnimationFrame;
+    page.win.requestAnimationFrame = (fn) => raf((ms) => { try { fn(ms); } catch (e) { thrown.push(e); } });
+    const got = await Promise.race([
+      pickTier(page.parts),
+      new Promise((resolve) => { setTimeout(() => resolve('never settled'), 4000); }),
+    ]);
+    assert.equal(got.tier, 'webgl2', where);
+    assert.equal(page.seen.live, 0, 'every probe canvas gone');
+    assert.equal(page.seen.destroyed, 2);
+  }
 });
 
 await ok('the_tier_probe_aborted_lets_its_gpu_go_after_three_undrawn_frames', async () => {

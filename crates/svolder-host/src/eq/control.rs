@@ -1176,9 +1176,11 @@ impl EqControl {
             stated_preamp_db: self.stated,
             preset: self.preset.clone(),
             live: self.runs && self.live_now() && !self.exit.pending(),
+            // A chain that ran for a stage alone is not started again, whatever took it down.
             note: self
                 .note
                 .clone()
+                .filter(|_| !(self.flat && self.waits_for_chain()))
                 .or_else(|| self.legacy.then(|| LEGACY_NOTE.to_string()))
                 .or_else(|| self.passthrough().then(|| PASSTHROUGH_NOTE.to_string()))
                 .or_else(|| self.level_held().then(|| LEVEL_HELD_NOTE.to_string())),
@@ -1301,6 +1303,11 @@ impl EqControl {
         // sends every slot again.
         if !self.runs || self.known_rate.is_none() {
             self.known_rate = self.params.sink_rate().await;
+        } else if self.exit.tries_again()
+            && let Some(rate) = self.params.sink_rate().await
+        {
+            // A chain that is down and wanted still has none either: the sink may have moved.
+            self.known_rate = Some(rate);
         }
         // The WAV is checked before the config names it: one that cannot be played is applied
         // without the stage, and the choice goes Off.
@@ -1317,6 +1324,7 @@ impl EqControl {
                     // It may play the stage still: taking it out is owed.
                     self.owe(true);
                 }
+                self.ended_by_apply(&failure);
                 return Err(failure);
             }
         };
@@ -1610,6 +1618,7 @@ impl EqControl {
         }
         self.chain.remove().await?;
         self.exit.put_right();
+        self.drop_down_note();
         self.params.forget_node();
         if self.xf_on && self.xf_note.is_none() {
             self.xf_note = Some("crossfeed turned off: the computer EQ chain was removed".into());
@@ -1659,7 +1668,8 @@ impl EqControl {
     }
 
     /// Look at whether the chain runs when the saved state says on. One known not to run takes
-    /// the EQ as off in the view (nothing is written; the next edit or turn-on applies). One
+    /// the EQ as off in the view (nothing is written; the next edit or turn-on applies), unless
+    /// its start is tried again by itself ([`EqControl::reapply_if_on`]): it stays on. One
     /// that cannot be told stays as the state says, and the view says it is unknown. Whether it
     /// was taken off.
     pub async fn sync_running(&mut self) -> bool {
@@ -1667,6 +1677,7 @@ impl EqControl {
         let mut off = false;
         if self.runs {
             match self.running().await {
+                Some(false) if self.exit.tries_again() => {}
                 Some(false) => {
                     self.runs = false;
                     // No chain, no stage.
@@ -1687,7 +1698,8 @@ impl EqControl {
     }
 
     /// Apply the kept points when the saved state says on and no chain runs: what a container
-    /// does after a restart. Nothing else applies without being asked. Whether it applied.
+    /// does after a restart. Nothing else applies without being asked. Whether it applied; one
+    /// that failed is tried again after 1, 2, 4 and then every 8 seconds, and the view says so.
     pub async fn reapply_if_on(&mut self) -> Result<bool, EqFailure> {
         self.finish_reset().await;
         // Only a chain known not to run is applied again: one that may run is left alone.
@@ -1696,7 +1708,7 @@ impl EqControl {
         }
         let result = self.apply().await.map(|()| true);
         if let Err(failure) = &result {
-            self.note = Some(failure.to_string());
+            self.start_failed(failure);
         }
         self.publish();
         result
@@ -2811,8 +2823,9 @@ impl EqControl {
         match self.apply().await {
             Ok(()) => {
                 // The apply clears what it is not told to keep: the note and the state that
-                // live changes cannot be sent stay.
+                // live changes cannot be sent stay, but not a note that the chain is down.
                 self.note = note;
+                self.drop_down_note();
                 self.unavailable = unavailable;
                 let _ = self.save().await;
             }

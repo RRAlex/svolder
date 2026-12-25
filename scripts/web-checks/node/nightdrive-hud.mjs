@@ -676,7 +676,7 @@ ok('two_keys_name_the_device_and_this_computer', () => {
   const guest = computerRig({ viewer: GUEST }).core.computer.view();
   assert.ok(!/quiet|aria-disabled/.test(switchKeys(guest.sw)));
   // where the computer cannot be used the reason is in the switch's own place and the device's side is shown
-  const away = computerRig({ computer: modelOf({ unavailable: 'pipewire is not running' }) }).core.computer.view();
+  const away = computerRig({ computer: modelOf({ unavailable: 'computer controls unavailable: pipewire is not running' }) }).core.computer.view();
   assert.equal(away.side, 'dac');
   assert.ok(/<span class="nd-why" role="status">computer controls unavailable: pipewire is not running<\/span>/.test(switchKeys(away.sw)));
   assert.equal(switchKeys(null), '');

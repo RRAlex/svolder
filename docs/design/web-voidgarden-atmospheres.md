@@ -206,7 +206,7 @@ The haze eases off on bright pixels (`LIGHT` in `tsl/shafts.js`: whole under a l
 
 Colours, computed per frame into uniforms (nothing per pixel): the haze is the palette's dark base (`u.colBase`, the 60 %) with 4 to 9 % of the
 lit pair (grey 45 %, the accent a 15 % touch of it) mixed in; the shafts are the lit pair (`u.colA`, `u.colB` at .35, the accent a 12 % touch,
-grey 30 %) lifted 30 % toward white. Each visit varies the haze (`pickAir`: density x0.75 to 1.3, the lit share 4 to 9 %) and the shafts; a budget
+grey 30 %) lifted 30 % toward white. Both colours take the scene's `fade`: the composite adds them after the materials took it. Each visit varies the haze (`pickAir`: density x0.75 to 1.3, the lit share 4 to 9 %) and the shafts; a budget
 swap inside a visit never restarts the haze's rise (`IN_S`, 1.4 s; a still is whole). Space has no haze veil (its nebula is its air; the shafts
 only: a flat veil lifted the blacks). The land worlds (ground, mirror) keep their own fog: their haze is multiplied by `exp(-z * fogD)` (the fog's
 own density, read each frame) and has no sky band, so it adds only what the fog has not given and makes no step at the horizon.

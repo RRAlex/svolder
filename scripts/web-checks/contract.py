@@ -67,7 +67,7 @@ CORE_ACTIONS = ['applySetting', 'autoEqImport', 'autoEqPreview', 'autoEqSearch',
                 'setBand', 'setControl', 'setLoudness', 'setMode', 'setPassphrase', 'setProfile',
                 'setVolume', 'showDevice', 'signInPrompt', 'signOut', 'stopClimb', 'walk']
 CORE_ACTIONS_COMPUTER = ['addNext', 'addPoint', 'cell', 'crossfeedAsked', 'current', 'deletePreset',
-                         'loudnessAsked', 'nudge', 'onCrossfeedRefusal', 'onLoudnessRefusal',
+                         'follow', 'free', 'loudnessAsked', 'nudge', 'onCrossfeedRefusal', 'onLoudnessRefusal',
                          'onSpeakersRefusal', 'onTubeRefusal', 'recallPreset', 'removePoint',
                          'renamePreset', 'resyncSpeakers', 'savePreset', 'setBypass',
                          'setComputerLoudness', 'setCrossfeed', 'setMode', 'setMute',

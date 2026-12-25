@@ -136,3 +136,60 @@ async fn a_click_ends_the_exit_and_its_synchronized_frames() {
         assert_eq!(pair, [SyncEdge::Begin, SyncEdge::End]);
     }
 }
+
+/// A signal that asks the TUI to go ends the loop as Ctrl-C does, whatever box is open: the
+/// stages the loop's own controller plays are off by the end of it.
+#[tokio::test]
+async fn a_signal_ends_the_loop_as_ctrl_c_does() {
+    let (backend, _gate, app) = fake(SHORT_DEADLINE).await;
+    let mut watching = watching(backend, app, None);
+    let chain = svolder_host::fake::FakeChain::new();
+    *watching.computer = ComputerLink::over(svolder_host::eq::EqControl::new(
+        Arc::new(chain.clone()),
+        Box::new(svolder_host::fake::FakeParams::new()),
+        svolder_host::eq::Keep::Memory,
+    ));
+    watching
+        .computer
+        .direct(svolder_ipc::HostEqOp::Crossfeed {
+            on: Some(true),
+            model: None,
+            preset: None,
+            amount_pct: None,
+            crossover_hz: None,
+            delay_ms: None,
+            done: true,
+        })
+        .expect("a controller");
+    until("crossfeed is on", || !chain.calls().is_empty()).await;
+    watching.app.overlays.help_open = true;
+
+    let presses = Arc::new(crate::commands::interrupts::Presses::new());
+    let signalled = Arc::clone(&presses);
+    let input = crate::tui::waiting::left_by(
+        stream::pending(),
+        Box::pin(async move { signalled.next().await }),
+        || false,
+    );
+    let opener = Opener::new(
+        globals(false),
+        TuiConfig::default(),
+        scratch_config(),
+        never_opens(),
+    );
+    let signal = |frames: Frames| async move {
+        until("a frame", || !drawn(&frames).is_empty()).await;
+        presses.press();
+    };
+    let looping = loop_over(&opener, watching, Box::pin(input), signal);
+    let (end, _) = tokio::time::timeout(Duration::from_secs(20), looping)
+        .await
+        .expect("the signal ends the loop");
+    assert_eq!(end.code, 0, "{:?}", end.why);
+    assert_eq!(
+        chain.calls().last(),
+        Some(&svolder_host::fake::ChainCall::Remove),
+        "the crossfeed was left on"
+    );
+    end.watching.close().await;
+}

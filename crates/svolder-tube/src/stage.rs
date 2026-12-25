@@ -61,6 +61,8 @@ pub const SEARCH_EVALS_PER_MS: f32 = 9.0;
 const WARM_PER_BLOCK: usize = 2;
 
 /// Time constants of the glides, in ms (a one-pole: 95 % of a jump in three times the figure).
+/// Amount: its makeup after the curve is delayed by the latency, so it meets the samples driven by
+/// the gain it was worked out for.
 pub const AMOUNT_GLIDE_MS: f32 = 16.0;
 /// Warmth and sag.
 pub const TONE_GLIDE_MS: f32 = 40.0;
@@ -91,8 +93,8 @@ const PREWARM: usize = 160;
 /// part's unfiltered evaluation folds is far under the antialiased path's.
 const LIN_CORNER_HZ: f32 = 400.0;
 
-/// The length of the per-voice ring of the curve's odd part: a power of two over the longest
-/// latency.
+/// The length of the per-voice ring of the curve's odd part and of the path's ring of the makeup: a
+/// power of two over the longest latency.
 const LIN_LEN: usize = 128;
 
 /// The input is held to this before the oversampler; the curve is flat long before it.
@@ -262,6 +264,10 @@ struct Path {
     drive: [f32; 2],
     makeup: [f32; 2],
     share: [f32; 2],
+    /// The makeup of the last [`LIN_LEN`] samples: each sample leaves the oversampler under the
+    /// makeup of the drive it went in with.
+    past: [f32; LIN_LEN],
+    past_pos: usize,
     dirty: bool,
     voices: [Voice; 2],
 }
@@ -289,6 +295,8 @@ impl Path {
             addr_of_mut!((*p).drive).write([1.0; 2]);
             addr_of_mut!((*p).makeup).write([1.0; 2]);
             addr_of_mut!((*p).share).write([1.0; 2]);
+            addr_of_mut!((*p).past).write([1.0; LIN_LEN]);
+            addr_of_mut!((*p).past_pos).write(0);
             addr_of_mut!((*p).dirty).write(true);
             let v = addr_of_mut!((*p).voices) as *mut Voice;
             v.write(Voice::new(rate, factor));
@@ -358,6 +366,14 @@ impl Path {
         self.share[1] = share;
     }
 
+    /// The drive, the makeup and the share are where they are going, and were before this block.
+    fn settle(&mut self) {
+        self.drive[0] = self.drive[1];
+        self.makeup[0] = self.makeup[1];
+        self.share[0] = self.share[1];
+        self.past = [self.makeup[1]; LIN_LEN];
+    }
+
     /// The path's own glides, one block of `n` samples.
     fn advance(&mut self, n: usize, rate: f32, sine: &[f32; SIN_POINTS], lim: &Table) {
         self.drive[0] = self.drive[1];
@@ -416,6 +432,12 @@ impl Path {
         let (d0, d1) = (self.drive[0], self.drive[1]);
         let (m0, m1) = (self.makeup[0], self.makeup[1]);
         let (s0, s1) = (self.share[0], self.share[1]);
+        let mut makeup = [0.0f32; BLOCK];
+        for (i, late) in makeup[..b.n].iter_mut().enumerate() {
+            self.past[self.past_pos] = lerp(m0, m1, (i + 1) as f32 * b.inv_n);
+            *late = self.past[(self.past_pos + LIN_LEN - b.lat) % LIN_LEN];
+            self.past_pos = (self.past_pos + 1) % LIN_LEN;
+        }
         for (ch, out) in [(0usize, out_l), (1usize, out_r)] {
             let v = &mut self.voices[ch];
             let fac = usize::from(v.os.factor());
@@ -482,7 +504,7 @@ impl Path {
                 v.lin_lp[0] = flush(v.lin_lp[0] + a * (odd - v.lin_lp[0]));
                 v.lin_lp[1] = flush(v.lin_lp[1] + a * (v.lin_lp[0] - v.lin_lp[1]));
                 v.lin[v.lin_pos] = 0.5 * hd * v.lin_lp[1];
-                let g = lerp(m0, m1, t) * lerp(b.heat[0], b.heat[1], t);
+                let g = makeup[i] * lerp(b.heat[0], b.heat[1], t);
                 let lin = v.lin[(v.lin_pos + LIN_LEN - b.lat) % (LIN_LEN)] * g;
                 v.lin_pos = (v.lin_pos + 1) % LIN_LEN;
                 // The gains come before the DC blocker, so what it remembers of the curve's
@@ -735,8 +757,7 @@ impl Stage {
         s.paths[0].retarget(&want, true);
         let sine = s.sine;
         s.paths[0].compute(&sine, &s.lim);
-        s.paths[0].drive[0] = s.paths[0].drive[1];
-        s.paths[0].makeup[0] = s.paths[0].makeup[1];
+        s.paths[0].settle();
         s.paths[0].dirty = false;
     }
 
@@ -889,9 +910,7 @@ impl Stage {
                 path.voicing = key.voicing;
                 path.retarget(&self.want, true);
                 path.compute(&self.sine, &self.lim);
-                path.drive[0] = path.drive[1];
-                path.makeup[0] = path.makeup[1];
-                path.share[0] = path.share[1];
+                path.settle();
                 path.dirty = false;
                 self.job = None;
                 self.warm[other] = false;
@@ -910,9 +929,7 @@ impl Stage {
         for v in &mut self.paths[p].voices {
             v.clear(rate);
         }
-        self.paths[p].drive[0] = self.paths[p].drive[1];
-        self.paths[p].makeup[0] = self.paths[p].makeup[1];
-        self.paths[p].share[0] = self.paths[p].share[1];
+        self.paths[p].settle();
         self.goal = Some(p);
         self.warm_pos = self.ticks.saturating_sub(PREWARM as u64);
     }
@@ -1188,9 +1205,7 @@ impl Stage {
             if snapped[p] {
                 path.retarget(&want, true);
                 path.compute(&sine, &self.lim);
-                path.drive[0] = path.drive[1];
-                path.makeup[0] = path.makeup[1];
-                path.share[0] = path.share[1];
+                path.settle();
                 path.dirty = false;
             }
         }

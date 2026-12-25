@@ -31,7 +31,7 @@ import { ember, mine, orderOf, shown } from './bind.js';
 import { screen } from './draw/screen.js';
 import { effective, withStages } from './draw/computer.js';
 import { installComputer, syncComputer } from './computer.js';
-import { shell } from './draw/shell.js';
+import { shell, switcher } from './draw/shell.js';
 import { SECTIONS, canArrange, endArrange, openArrange } from './arrange.js';
 import { installLive, reconnectedLately } from './live.js';
 import { installPress } from './press.js';
@@ -112,6 +112,35 @@ function follow() {
   }
 }
 
+/** What the switcher shows of the page, to tell when it must be drawn again: the fleet's list,
+ * the device shown and whether the page holds its model (its link dot is drawn from it). */
+const listedIn = (page) => JSON.stringify([
+  page.shown, Boolean(page.device),
+  page.fleet.devices.map((d) => [d.url, d.name, d.family, d.family_word]),
+]);
+
+/** Draw the header's switcher again when a device was added, removed or renamed, or another is
+ * shown, since it was drawn; the focus stays on the entry it was on. */
+function keepDevices(core, signal) {
+  let drawn = listedIn(core.model.page());
+  const redraw = () => {
+    const page = core.model.page();
+    const listed = listedIn(page);
+    const nav = document.querySelector('.devs');
+    if (listed === drawn || !nav) return;
+    drawn = listed;
+    const at = nav.contains(document.activeElement) ? document.activeElement : null;
+    nav.innerHTML = switcher(page, withStages(core, core.computer.view()) ?? { sw: null });
+    follow();
+    if (at) {
+      (at.id ? document.getElementById(at.id)
+        : nav.querySelector(`[data-device="${CSS.escape(at.dataset.device ?? '')}"]`))?.focus();
+    }
+  };
+  const offs = [core.model.on('fleet', redraw), core.model.on('model', redraw)];
+  signal.addEventListener('abort', () => offs.forEach((off) => off()), { once: true });
+}
+
 /**
  * The knob, the meters, the sliders and the band editor are kept across a swap by their ids, and
  * the knob's and the meters' ids are the same on every device. Before any swap that brings in a
@@ -178,6 +207,7 @@ function mount(root, core, { signal }) {
   }
   // The frame's button sits over its slot, pinned to the window's top right corner.
   core.frame.anchor(document.querySelector('.fxslot'), { fixed: true });
+  keepDevices(core, signal);
   follow();
   startStrip();
   // What the mount registered and holds goes with it, once every listener of its signal has run.

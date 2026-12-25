@@ -65,6 +65,21 @@ impl Master {
         }
         Ok(())
     }
+
+    /// Whether the terminal echoes and reads by the line, as a shell has it and raw mode does not.
+    pub fn is_cooked(&self) -> io::Result<bool> {
+        let mut modes = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: `tcgetattr` fills the `termios` it is given, which is read only when it says it
+        // did; asked of the master it answers for the slave.
+        let modes = unsafe {
+            if libc::tcgetattr(self.file.as_raw_fd(), modes.as_mut_ptr()) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            modes.assume_init()
+        };
+        let line = libc::ICANON | libc::ECHO;
+        Ok(modes.c_lflag & line == line)
+    }
 }
 
 /// Start `command` with `slave` as its standard streams and controlling terminal, in a session of

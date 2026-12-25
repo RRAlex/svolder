@@ -8,8 +8,8 @@
 //! configured devices after it, and the profiles a device can be pinned to, each `{"name"}` with
 //! its `display` where the profile names a product and `"base": true` where it describes none of
 //! its own.
-//! The daemon judges an edit's `profile` against that same list, so the page offers what an
-//! edit takes. The answer also carries `config_changed`: the daemon's words saying `config.toml`
+//! The daemon judges an edit's `profile` against that same list, and against the product the
+//! device has advertised. The answer also carries `config_changed`: the daemon's words saying `config.toml`
 //! changed since its last reload (a hand edit it has not taken), or `null`; a write's own answer
 //! is `null` unless the file was edited again meanwhile. A write also tells every open page the
 //! fleet changed.
@@ -19,8 +19,8 @@
 //! answer carries one. A device is named in the path by its configured name or its unit id.
 //!
 //! A refusal is `{"error": words, "reason": word}` with the daemon's words and its reason:
-//! 422 for `taken`, `invalid` and `bad_name`, 404 for `missing`, 409 for `read_only` and
-//! `file_busy`, 503 for `stopping`, 500 for `internal`; one with no reason goes by the daemon's
+//! 422 for `taken`, `invalid` and `bad_name`, 404 for `missing`, 409 for `read_only`,
+//! `file_busy` and `other_product` (a pin that is not one for the device), 503 for `stopping`, 500 for `internal`; one with no reason goes by the daemon's
 //! code (`router::status_of`). A body that is not what a route takes is a 400 with no reason. A
 //! body over [`BODY_MAX`] is the framework's own 413, plain text and not `{"error"}`: the page
 //! cannot send one.

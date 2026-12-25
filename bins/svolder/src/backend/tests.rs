@@ -514,3 +514,55 @@ async fn the_setup_check_of_a_code_reports_a_refusal() {
     assert_eq!(refused.code, Kind::Refused.code());
     assert_eq!(refused.next, crate::recovery::next_step(Kind::Refused));
 }
+
+/// The check of a code waits for the word of a device that answers late, as the daemon's own does:
+/// a wrong code is refused, a right one taken, and a device that says nothing at all has taken
+/// none.
+#[tokio::test(start_paused = true)]
+async fn the_setup_check_of_a_code_waits_for_a_device_that_answers_late() {
+    let registry = svolder_profiles::Registry::builtin().expect("the built-in profiles load");
+    let g = globals("fake", None);
+    let late = Duration::from_millis(400);
+    let silent = Duration::from_secs(3600);
+    for (code, after) in [("9999", late), ("1234", late), ("1234", silent)] {
+        let transport = svolder_ble::FakeTransport::from_profile(
+            registry.get("gungnir2-v2").expect("a built-in"),
+            "0102030405060708".parse().expect("a valid unit id"),
+            3,
+            svolder_proto::Passphrase::from_text("1234").expect("four digits"),
+        );
+        transport.speak_late(after);
+        let config = Config {
+            devices: vec![svolder_ipc::DeviceConfig {
+                name: "test".into(),
+                udid: "0102030405060708".into(),
+                profile: None,
+                passphrase: code.into(),
+                inputs: std::collections::BTreeMap::new(),
+            }],
+            ..Config::default()
+        };
+        let backend = Backend::direct_over(&g, &config, Arc::new(transport), Wire::Fake, None)
+            .await
+            .unwrap_or_else(|failure| panic!("{code}: {failure}"));
+        let started = tokio::time::Instant::now();
+        let taken = code_taken(backend).await;
+        assert!(started.elapsed() < Duration::from_secs(10));
+        match (code, after == silent) {
+            ("1234", false) => assert!(taken.is_ok(), "{:?}", taken.err()),
+            (_, said_nothing) => {
+                let kind = match said_nothing {
+                    true => Kind::Dropped,
+                    false => Kind::Refused,
+                };
+                let failure = taken.expect_err("the code was not taken");
+                assert_eq!(failure.code, kind.code(), "{code}: {failure}");
+                assert_eq!(
+                    failure.next == crate::recovery::next_step(Kind::Refused),
+                    !said_nothing,
+                    "{code}: {failure}"
+                );
+            }
+        }
+    }
+}

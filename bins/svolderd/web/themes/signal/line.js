@@ -20,7 +20,7 @@ import { heldCard } from './draw/card.js';
 import { volumeWords } from './slim.js';
 import {
   AUTOEQ, CHANGES, COMPUTER, COMPUTER_NAME, COMPUTER_SERVER, CONTROLS_BELOW, STATES, KIND_WORDS, NO_DAC, AS_SENT,
-  ROUTE_NOT_READ, UNAVAILABLE, playerName, rateWords,
+  ROUTE_NOT_READ, playerName, rateWords,
 } from './words.js';
 
 /** What each kind of hop opens below the line: `(page, hop, view) => html`. Later modules put
@@ -68,7 +68,7 @@ function computerHop(page, path, readsRoute, chosen) {
     id: 'computer', kind: 'computer', name: COMPUTER_NAME, live: true, url: null, hopId: null,
   };
   // What the hop says after its server: the reason the controls cannot be used, else where they are.
-  const below = unavailable ? UNAVAILABLE(unavailable) : (chosen ? CONTROLS_BELOW : '');
+  const below = unavailable ?? (chosen ? CONTROLS_BELOW : '');
   if (!route) {
     // A page that holds no route (an amp's) says nothing of it.
     return { ...base, words: [readsRoute ? ROUTE_NOT_READ : '', below].filter(Boolean), changes: false, unavailable: Boolean(unavailable) };

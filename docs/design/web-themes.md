@@ -111,7 +111,9 @@ devices the theme follows beside its `needs`). A popup releases its want when it
 that never releases is carried in every address for the page's life. `core.stream.batch()` batches
 changes: the stream opens at most once, when the returned function ends the batch (a theme switch
 batches from the old theme's unmount to the new theme's mount). The stream's state is the page's, not
-a device's: a wait after a wake drops a raise for every device until the first reading.
+a device's: a wait after a wake drops a raise for every device until the first reading. A stream
+that fails because the daemon no longer knows its device (renamed or removed while no stream was
+open) reads `api/v1/fleet` and moves the page as a `fleet` event would.
 
 ## What the core gives a theme
 

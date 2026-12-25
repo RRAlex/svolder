@@ -40,6 +40,12 @@ function readTyped(typed, low, high) {
 const POINT_MOVED = 'That point moved. Try again.';
 const movedPoint = (answer) => answer.status === 409 && /moved or is gone/.test(answer.error ?? '');
 const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
+/** A hand's `value` for a field that reads `present`, held to its range as the daemon holds it
+ * (`hold` in crates/svolder-host/src/eq/points.rs): a value beyond the range stretches it as far as
+ * itself, so an edit moves it by what was asked and never further out. */
+const holdTo = (value, low, high, present) => (
+  Math.min(Math.max(value, Math.min(low, present)), Math.max(high, present))
+);
 
 /**
  * The computer's actions over `store`, writing with `post`, saying things with `toast`; `held` is
@@ -58,14 +64,15 @@ export function createComputerActions({
   };
 
   /** The newest-waiting writer of one value of the computer (`key` is its hold): the call that
-   * starts a run resolves with its last answer, one that only queues resolves `queued`. */
+   * starts a run resolves with its last answer (`sent` is the value of that write), one that only
+   * queues resolves `queued`, with the `run`'s own promise of that answer. */
   function lane(key, path, bodyOf, said = toast) {
-    const state = { running: false, last: null };
+    const state = { running: false, last: null, run: null };
     state.send = newest(async (value) => {
       const answer = await post(path, bodyOf(value));
       const why = answer.status === 401 ? null : refusal(answer);
       if (why === null) {
-        state.last = { ok: answer.status !== 401, ...answer };
+        state.last = { ok: answer.status !== 401, ...answer, sent: value };
         return null;
       }
       state.last = { ok: false, ...answer, error: answer.error || REFUSED };
@@ -81,14 +88,18 @@ export function createComputerActions({
       held.set(key, value);
       if (state.running) {
         state.send(value);
-        return { ok: true, status: 0, queued: true, value };
+        return { ok: true, status: 0, queued: true, value, run: state.run };
       }
       state.running = true;
       state.last = null;
+      // (settled by hand: a wrapper would answer this caller some ticks later)
+      let settle;
+      state.run = new Promise((resolve) => { settle = resolve; });
       try {
         await state.send(value);
       } finally {
         state.running = false;
+        settle(state.last ?? { ok: true, status: 0, value });
       }
       if (state.last?.ok) held.release(key);
       else held.drop(key);
@@ -210,24 +221,28 @@ export function createComputerActions({
 
   /** Per point as the caller numbers it (1-based): the id (slot) of the point it names, found when
    * its first change came and kept until the edit ends, so another front end's re-sort that moves
-   * the point to another place cannot send the changes to a neighbour; what waits to be sent, what
-   * the drag has asked, who waits for it. */
+   * the point to another place cannot send the changes to a neighbour; whether the hand is still on
+   * it (`live`, false once its last value was asked); what waits to be sent, what the drag has
+   * asked, who waits for it. When the point goes under a live edit, what the hand asks until its
+   * end is not sent (`ended`). */
   const points = new Map();
   const POINT_EVERY_MS = 50;
   const POINT_FIELDS = ['type', 'f', 'g', 'q'];
 
-  // A hold that ended under a drag (a preset was loaded, which renumbers the slots): the point
-  // the drag held is another point now, so what it goes on asking is not sent.
+  // A hold that ended under a drag (a preset was loaded, which renumbers the slots, or the point
+  // was removed): the point the drag held is another point now, or none, so what it goes on
+  // asking is not sent. A removed point's value is held no longer: its slot may be a new point's.
   held.listen((type, extra) => {
-    if (type !== 'ended') return;
+    if (type !== 'ended' && type !== 'gone') return;
     for (const state of points.values()) {
       if (state.id === null || `point:${state.id}` !== extra.key) continue;
       const { waiters } = state;
       Object.assign(state, {
-        id: null, ended: !state.done, fields: {}, values: {}, done: false, waiters: [],
+        id: null, ended: state.live, fields: {}, values: {}, done: false, waiters: [],
       });
       waiters.forEach((resolve) => resolve({ ok: true, status: 0, gone: true }));
     }
+    if (type === 'gone') held.drop(extra.key);
   });
 
   const modelPoints = () => store.page().host?.computer?.eq?.points ?? [];
@@ -237,12 +252,28 @@ export function createComputerActions({
     ...held.get(`point:${idAt(modelPoints(), n)}`)?.value,
   });
 
+  /** Where the point an edit began on (`ref`, as the row that was drawn carries it: `slot` or
+   * `slot@loads`) is listed now: `n` when none is given, `null` once it is gone or a preset has
+   * been loaded since, which renumbers the slots. */
+  function rowOf(n, ref) {
+    if (ref === undefined) return n;
+    const [slot, loads] = String(ref).split('@').map(Number);
+    const now = store.page().host?.computer?.eq?.loads;
+    if (loads !== undefined && Number.isInteger(now) && now !== loads) return null;
+    return indexOfId(modelPoints(), slot);
+  }
+
+  /** The answer (and the toast) to a change whose point is no longer there. */
+  function pointGone() {
+    toast(POINT_MOVED);
+    return { ok: false, status: 0, error: POINT_MOVED, moved: true };
+  }
+
   function pointOf(n) {
     if (!points.has(n)) {
       points.set(n, {
-        id: null, ended: false, fields: {}, done: false, values: {}, waiters: [], inflight: false,
-        last: -Infinity,
-        timer: null,
+        id: null, live: false, ended: false, fields: {}, done: false, values: {}, waiters: [],
+        inflight: false, last: -Infinity, timer: null,
       });
     }
     return points.get(n);
@@ -270,10 +301,10 @@ export function createComputerActions({
     if (at === null) {
       // the point is gone (another front end removed it): the edit ends, writing nothing, and what the drag
       // goes on asking until its release lands on no point
-      const { waiters: waiting, done: last } = state;
+      const { waiters: waiting } = state;
       held.drop(`point:${state.id}`);
       Object.assign(state, {
-        id: null, ended: !last, fields: {}, values: {}, done: false, waiters: [],
+        id: null, ended: state.live, fields: {}, values: {}, done: false, waiters: [],
       });
       waiting.forEach((resolve) => resolve({ ok: true, status: 0, gone: true }));
       return;
@@ -292,6 +323,8 @@ export function createComputerActions({
   }
 
   async function sendPoint(at, n, state, body, done, waiters) {
+    // the point this write is for: an edit ended while it is on its way has let go of it
+    const sent = state.id;
     let result;
     try {
       const answer = await post(`api/v1/host/eq/points/${at}`, body);
@@ -309,12 +342,18 @@ export function createComputerActions({
     }
     state.inflight = false;
     waiters.forEach((resolve) => resolve(result));
+    if (state.id !== sent) {
+      // this write's edit is over (its point removed, or a preset loaded): its answer changes
+      // nothing, and an edit begun since goes on
+      pump(n);
+      return;
+    }
     if (!result.ok) {
       const rest = state.waiters;
       const id = state.id ?? n;
       // a point that moved or went ends the edit: what the hand goes on asking is not sent
       Object.assign(state, {
-        id: null, ended: Boolean(result.moved) && !done, fields: {}, done: false, values: {}, waiters: [],
+        id: null, ended: Boolean(result.moved) && state.live, fields: {}, done: false, values: {}, waiters: [],
       });
       rest.forEach((resolve) => resolve(result));
       held.drop(`point:${id}`);
@@ -344,6 +383,23 @@ export function createComputerActions({
     /** Point `n` (1-based) as this viewer sees it: the model's, or the flat point when the list
      * has none, with the values being changed laid over. */
     current: (n) => currentOf(n),
+
+    /** Where the point of a row drawn as `n` with `ref` (`toneOf`'s) is listed now, or `null`
+     * once it is gone, which is said. */
+    follow(n, ref) {
+      const at = rowOf(n, ref);
+      if (at === null) pointGone();
+      return at;
+    },
+
+    /** Whether an edit of point `n` may begin: not while another point's is unanswered under the
+     * same row number, which is said (a value asked now would be written to that one). */
+    free(n) {
+      const { id = null } = points.get(n) ?? {};
+      if (id === null || id === idAt(modelPoints(), n)) return true;
+      pointGone();
+      return false;
+    },
 
     /** Ask for the volume `pct`: rounded, held to 0 to 100 (never a boost), one request at a time
      * with the newest waiting. */
@@ -569,11 +625,14 @@ export function createComputerActions({
     },
 
     /** Remove point `n` (1-based). Once it is removed, when it was the point in hand none is, and a
-     * point in hand listed after it is the one before (`computer.repick` says so). */
-    async removePoint(n) {
+     * point in hand listed after it is the one before (`computer.repick` says so). `ref`, as for
+     * `cell`, names the point of a row that was drawn. */
+    async removePoint(row, { ref } = {}) {
       const away = turnedAway();
       if (away) return away;
-      if (!Number.isInteger(n) || n < 1) return { ok: false, status: 0, error: REFUSED };
+      if (!Number.isInteger(row) || row < 1) return { ok: false, status: 0, error: REFUSED };
+      const n = rowOf(row, ref);
+      if (n === null) return pointGone();
       const slot = modelPoints()[n - 1]?.slot;
       const answer = await post(`api/v1/host/eq/points/${n}/remove`, slot === undefined ? {} : { slot });
       const result = structural(movedPoint(answer) ? { ...answer, error: POINT_MOVED, moved: true } : answer);
@@ -588,11 +647,13 @@ export function createComputerActions({
      * What was typed in the cell of point `n`'s `param` (`typed`; `shown` is the text the cell
      * showed before it was edited). Not a number is toasted and writes nothing; so does a value
      * equal to the cell's own text or to the point's current value before it is held to the hand
-     * range (a point beyond the range is not moved by retyping its number); the value is first
-     * rounded to the places `HAND` gives its field. Otherwise it, held to the hand range, is
-     * written as a last value.
+     * range (a point beyond the range is not moved by retyping its number, nor by a number further
+     * out); the value is first rounded to the places `HAND` gives its field. Otherwise it, held
+     * between the hand range and where the point is, is written as a last value. `ref` names the
+     * point of the row the value was typed in (`toneOf`'s `ref`): the value follows that point to where it is
+     * listed now, and writes nothing once it is gone or a preset has been loaded.
      */
-    async cell(n, param, typed, shown) {
+    async cell(n, param, typed, shown, ref) {
       const away = turnedAway();
       if (away) return away;
       if (!Number.isInteger(n) || n < 1 || !HAND[param]) return { ok: false, status: 0, error: REFUSED };
@@ -606,29 +667,36 @@ export function createComputerActions({
         toast(value.error);
         return { ok: false, status: 0, error: value.error, invalid: true };
       }
+      const at = rowOf(n, ref);
+      if (at === null) return pointGone();
       const typedValue = round(value, places);
-      const current = currentOf(n)[param];
-      if (typedValue === parse(shown ?? '') || typedValue === current) {
+      const current = currentOf(at)[param];
+      const next = holdTo(typedValue, low, high, current);
+      // (a point at the range's end is written again: only one beyond it has nowhere to go)
+      if (typedValue === parse(shown ?? '') || typedValue === current
+        || (next === current && (current < low || current > high))) {
         return { ok: true, status: 0, nothing: true };
       }
-      return computerActions.setPoint(n, { [param]: Math.min(high, Math.max(low, typedValue)) },
-        { done: true });
+      return computerActions.setPoint(at, { [param]: next }, { done: true, ref });
     },
 
     /**
      * One step of the hand's grid on point `n`'s `param`, up (`delta` 1) or down (`-1`), written as
-     * a last value. A step never goes against its key: a point beyond the hand range stays where
-     * it is (`nothing: true`).
+     * a last value. A step never goes against its key: a point at the end of the hand range, or
+     * beyond it, goes no further out (`nothing: true`). `ref`, as for `cell`, names the point of a
+     * row that was drawn.
      */
-    stepPoint(n, param, delta) {
+    stepPoint(row, param, delta, { ref } = {}) {
       const away = turnedAway();
       if (away) return Promise.resolve(away);
-      if (!Number.isInteger(n) || n < 1 || !HAND[param]) {
+      if (!Number.isInteger(row) || row < 1 || !HAND[param]) {
         return Promise.resolve({ ok: false, status: 0, error: REFUSED });
       }
+      const n = rowOf(row, ref);
+      if (n === null) return Promise.resolve(pointGone());
       const next = stepAgainst(computerSteps(), currentOf(n), param, delta);
       if (next === null) return Promise.resolve({ ok: true, status: 0, nothing: true });
-      return computerActions.setPoint(n, { [param]: next }, { done: true });
+      return computerActions.setPoint(n, { [param]: next }, { done: true, ref });
     },
 
     /**
@@ -637,20 +705,29 @@ export function createComputerActions({
      * replacing the ones waiting, and the call resolves with the answer of the request that
      * carried them; with `done: true` it is sent at once after the request in flight, and with no
      * fields it sends what the drag moved once more as the last value (a point that was only
-     * tapped has moved nothing and sends nothing).
+     * tapped has moved nothing and sends nothing). `ref`, as for `cell`, names the point of a row
+     * that was drawn.
      */
-    setPoint(n, fields = {}, { done = false } = {}) {
+    setPoint(n, fields = {}, { done = false, ref } = {}) {
       if (!Number.isInteger(n) || n < 1) {
         return Promise.resolve({ ok: false, status: 0, error: REFUSED });
       }
       const away = turnedAway();
       if (away) return Promise.resolve(away);
+      const at = rowOf(n, ref);
+      if (at === null) return Promise.resolve(pointGone());
+      n = at;
       const state = pointOf(n);
+      // another point's edit still runs under this row number: the value has nowhere to go
+      if (ref !== undefined && state.id !== null && state.id !== idAt(modelPoints(), n)) {
+        return Promise.resolve(pointGone());
+      }
       if (state.ended) {
         if (done) state.ended = false;
         return Promise.resolve({ ok: true, status: 0, gone: true });
       }
       const given = Object.entries(fields).filter(([key]) => POINT_FIELDS.includes(key));
+      if (given.length > 0 || done) state.live = !done;
       if (given.length > 0) state.id ??= idAt(modelPoints(), n);
       for (const [key, value] of given) {
         state.fields[key] = value;

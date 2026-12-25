@@ -76,7 +76,7 @@ MUTATIONS = {
     'the dash\'s hold never repeats': ([
         (THEME, ['the_dash_hold'], ['holding_plus_repeats_and_the_release_ends_it']),
     ], [
-        (N + 'dash-wire.js', "      live: writable,\n      leave: true,", "      live: () => false,\n      leave: true,"),
+        (N + 'dash-wire.js', "      live: () => writable() && core.computer.side() === side,\n      leave: true,", "      live: () => false,\n      leave: true,"),
     ]),
     'a diamond drag writes nothing': ([
         (THEME, ['the_tuning', 'the_q_drag'], ['dragging_a_diamond_sets_q']),
@@ -277,7 +277,7 @@ MUTATIONS = {
     'a point\'s stepper steps the wrong way': ([
         ('computer_nightdrive.py', None, ['the_points_table_has_steppers_that_step_and_repeat: + steps the gain one tenth']),
     ], [
-        (N + 'bands-wire.js', "el.dataset.param, Number(el.dataset.step), { hold: held });", "el.dataset.param, -Number(el.dataset.step), { hold: held });"),
+        (N + 'bands-wire.js', "el.dataset.param, Number(el.dataset.step), { hold: held, ref: el.dataset.pointRef });", "el.dataset.param, -Number(el.dataset.step), { hold: held, ref: el.dataset.pointRef });"),
     ]),
     'the points\' table counts its rows by its children': ([
         ('computer_nightdrive.py', None, ['sixteen_points_keep_the_layout']),
@@ -292,7 +292,7 @@ MUTATIONS = {
     'a held stepper steps the neighbour after a re-sort': ([
         ('computer_nightdrive.py', None, ['a_held_stepper_follows_its_point_through_a_re_sort: every step went to the same point']),
     ], [
-        (N + 'bands-wire.js', "stepper.step(n, el.dataset.param, Number(el.dataset.step), { hold: held });",
+        (N + 'bands-wire.js', "stepper.step(n, el.dataset.param, Number(el.dataset.step), { hold: held, ref: el.dataset.pointRef });",
          "core.actions.computer.stepPoint(Number(el.dataset.point), el.dataset.param, Number(el.dataset.step));"),
     ]),
     'a finger on a shelf\'s diamond drags the point instead of the Q': ([

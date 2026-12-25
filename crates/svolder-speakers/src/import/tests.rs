@@ -82,3 +82,57 @@ fn a_label_is_printable_and_never_empty() {
     assert_eq!(clean_label(""), "Own file");
     assert_eq!(clean_label(&"é".repeat(100)).chars().count(), 60);
 }
+
+/// Two files whose checksums start alike are two sets: the second is kept beside the first, which
+/// stays as it was, and importing either again renews its own set and makes no third.
+#[test]
+fn a_file_whose_checksum_starts_like_a_stored_ones_does_not_replace_it() {
+    let (store, dir) = store();
+    let bytes = four();
+    let first = import(&store, &bytes, "first", Room::No, 5, None)
+        .unwrap()
+        .meta;
+    // The stored set becomes another file's, with the same start of the checksum.
+    let other = format!("{}{}", &first.source_sha256[..8], "0".repeat(56));
+    let sidecar = dir.join(format!("{}.toml", first.id));
+    let text = std::fs::read_to_string(&sidecar).unwrap();
+    std::fs::write(&sidecar, text.replace(&first.source_sha256, &other)).unwrap();
+    let before = store.check(&first.id).unwrap();
+
+    let second = import(&store, &bytes, "second", Room::No, 6, None)
+        .unwrap()
+        .meta;
+    assert_ne!(second.id, first.id);
+    assert!(crate::valid_id(&second.id), "{}", second.id);
+    assert_eq!(second.source_sha256, first.source_sha256);
+    assert_eq!(store.check(&first.id).unwrap(), before);
+
+    let again = import(&store, &bytes, "again", Room::No, 7, None)
+        .unwrap()
+        .meta;
+    assert_eq!(again.id, second.id);
+    // With the short id free again, the file still renews the set it has.
+    store.forget(&first.id).unwrap();
+    let again = import(&store, &bytes, "again", Room::No, 8, None)
+        .unwrap()
+        .meta;
+    assert_eq!(again.id, second.id);
+    assert_eq!(store.list().len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A set is found by its file whatever its sidecar's state: one that is damaged is renewed.
+#[test]
+fn importing_the_file_of_a_damaged_set_renews_it() {
+    let (store, dir) = store();
+    let first = import(&store, &four(), "first", Room::No, 5, None)
+        .unwrap()
+        .meta;
+    std::fs::write(dir.join(format!("{}.toml", first.id)), "not a sidecar").unwrap();
+    let again = import(&store, &four(), "again", Room::No, 6, None)
+        .unwrap()
+        .meta;
+    assert_eq!(again.id, first.id);
+    assert!(store.check(&first.id).is_ok());
+    let _ = std::fs::remove_dir_all(dir);
+}

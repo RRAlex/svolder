@@ -21,8 +21,9 @@ use crate::device::Command;
 use crate::handler::{
     ACTOR_DEADLINE, ConfigEdit, ConfigWriteError, Daemon, actor_gone, actor_silent, silence,
 };
+use crate::host::{EqNow, Still};
 use crate::recall::{Applied, Recalled};
-use crate::writer::{Glided, Mode, Options, Origin, Outcome, Planned, Recalling};
+use crate::writer::{Glided, Mode, Options, Origin, Outcome, Planned, Recalling, Writer};
 use svolder_ipc::CODE_LINK;
 
 /// One device's live state as the web UI follows it: its feed (profile, readings, link) and the
@@ -45,6 +46,17 @@ pub struct HostWatch {
     _held: Option<crate::host::Watcher>,
 }
 
+#[cfg(test)]
+impl HostWatch {
+    /// A follow of `changes` that holds no route reads.
+    pub(crate) fn following(changes: tokio::sync::watch::Receiver<HostView>) -> HostWatch {
+        HostWatch {
+            changes,
+            _held: None,
+        }
+    }
+}
+
 /// The computer's audio as a page's frames stream follows it: the capture's state and each
 /// frame, for as long as the stream lives, which holds the daemon's capture on.
 pub type FramesWatch = BoxStream<'static, crate::host::FramesEvent>;
@@ -58,6 +70,21 @@ pub trait Fleet: Send + Sync + 'static {
 
     /// Answer one request the way the socket's server would.
     async fn request(&self, request: Request) -> Response;
+
+    /// The computer's EQ once every change asked for before this is done; none with no computer.
+    async fn computer_eq(&self) -> Option<EqNow> {
+        None
+    }
+
+    /// [`Fleet::request`] for a change of the computer that was judged before it is sent: it is made
+    /// if `still` holds of the EQ when its turn comes. When it does not, nothing is changed and the
+    /// EQ is given as it was found.
+    async fn request_if(&self, request: Request, still: Still) -> Result<Response, Box<EqNow>> {
+        match self.computer_eq().await {
+            Some(now) if !still(&now) => Err(Box::new(now)),
+            _ => Ok(self.request(request).await),
+        }
+    }
 
     /// The events a request for which [`Request::is_stream`] holds turns into, as the socket's
     /// server would serve them, or the answer that refuses it: how the web and MCP follow a
@@ -94,6 +121,13 @@ pub trait Fleet: Send + Sync + 'static {
     /// climbs to it where the shared rule says it may not jump
     /// ([`Writer::glide`](crate::writer::Writer::glide)).
     async fn glide(&self, device: &DeviceInfo, key: &str, raw: i64) -> Glided;
+
+    /// [`Fleet::glide`] for a press of `by` steps that comes to `raw` where its front end read the
+    /// level ([`Writer::press`](crate::writer::Writer::press)). A fleet with no writer takes it as a
+    /// glide.
+    async fn press(&self, device: &DeviceInfo, key: &str, raw: i64, _by: i64) -> Glided {
+        self.glide(device, key, raw).await
+    }
 
     /// Write `command` to `device` through its writer, as this fleet's origin, waiting as
     /// `options` says: how the write ended.
@@ -273,6 +307,29 @@ impl DaemonFleet {
             .map_err(|refused| refused.message)
     }
 
+    /// What the writer of `device` answers the glide `ask` asks of it, waiting no longer than
+    /// [`ACTOR_DEADLINE`]. A glide that outlives it is answered with an error but keeps running in
+    /// the writer, bounded by the write deadline and the climb's own end.
+    async fn glided(
+        &self,
+        device: &DeviceInfo,
+        ask: impl FnOnce(&Writer) -> tokio::sync::oneshot::Receiver<Glided> + Send,
+    ) -> Glided {
+        let handle = match self.daemon() {
+            Ok(daemon) => daemon.resolve(Some(&device.name)),
+            Err(message) => return Glided::Refused(Response::error(CODE_LINK, message)),
+        };
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(refused) => return Glided::Refused(refused.into()),
+        };
+        match tokio::time::timeout(ACTOR_DEADLINE, ask(&handle.writer)).await {
+            Ok(Ok(glided)) => glided,
+            Ok(Err(_)) => Glided::Refused(actor_gone(&device.name)),
+            Err(_) => Glided::Refused(actor_silent(&device.name, ACTOR_DEADLINE)),
+        }
+    }
+
     /// Wait for what `recalling` plans and for how it ends, no longer than [`ACTOR_DEADLINE`] for
     /// each; a plan that never comes, or a batch a later one took the place of, is an error that
     /// calls the batch `what`, a `recall` or a `setting`.
@@ -340,6 +397,17 @@ impl Fleet for DaemonFleet {
         }
     }
 
+    async fn computer_eq(&self) -> Option<EqNow> {
+        self.daemon().ok()?.host().eq_in_turn().await
+    }
+
+    async fn request_if(&self, request: Request, still: Still) -> Result<Response, Box<EqNow>> {
+        match self.daemon() {
+            Ok(daemon) => daemon.handle_if(self.origin, request, still).await,
+            Err(message) => Ok(Response::error(CODE_LINK, message)),
+        }
+    }
+
     async fn stream(&self, request: Request) -> Result<BoxStream<'static, Event>, Box<Response>> {
         match self.daemon() {
             Ok(daemon) => svolder_ipc::Handler::stream(&*daemon, request).await,
@@ -347,26 +415,24 @@ impl Fleet for DaemonFleet {
         }
     }
 
-    /// Glide the volume of `device` to `raw`, waiting no longer than [`ACTOR_DEADLINE`]. A glide
-    /// that outlives it is answered with an error but keeps running in the writer, bounded by the
-    /// write deadline and the climb's own end.
     async fn glide(&self, device: &svolder_ipc::DeviceInfo, key: &str, raw: i64) -> Glided {
-        let handle = match self.daemon() {
-            Ok(daemon) => daemon.resolve(Some(&device.name)),
-            Err(message) => return Glided::Refused(Response::error(CODE_LINK, message)),
-        };
-        let handle = match handle {
-            Ok(handle) => handle,
-            Err(refused) => return Glided::Refused(refused.into()),
-        };
-        let glided = handle
-            .writer
-            .glide(self.origin, key.to_string(), raw, self.mode);
-        match tokio::time::timeout(ACTOR_DEADLINE, glided).await {
-            Ok(Ok(glided)) => glided,
-            Ok(Err(_)) => Glided::Refused(actor_gone(&device.name)),
-            Err(_) => Glided::Refused(actor_silent(&device.name, ACTOR_DEADLINE)),
-        }
+        self.glided(device, |writer| {
+            writer.glide(self.origin, key.to_string(), raw, self.mode)
+        })
+        .await
+    }
+
+    async fn press(
+        &self,
+        device: &svolder_ipc::DeviceInfo,
+        key: &str,
+        raw: i64,
+        by: i64,
+    ) -> Glided {
+        self.glided(device, |writer| {
+            writer.press(self.origin, key.to_string(), raw, by, self.mode)
+        })
+        .await
     }
 
     async fn submit(&self, device: &DeviceInfo, command: Command, options: Options) -> Outcome {

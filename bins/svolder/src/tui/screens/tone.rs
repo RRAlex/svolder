@@ -129,7 +129,8 @@ impl Graph {
 
 /// Draw the tone-control screen into `area`, and answer with where each band's row landed.
 ///
-/// A device with no tone control has no screen here and no key that reaches one.
+/// A device with no tone control has a screen here only on the computer's side, laid out for the
+/// tone control [`App::tone_spec`] gives it.
 pub fn draw(
     frame: &mut Frame,
     area: Rect,
@@ -137,7 +138,7 @@ pub fn draw(
     theme: &Theme,
     hits: &mut HitMap,
 ) -> Vec<(FunctionId, Rect)> {
-    let Some(eq) = app.profile.eq.as_ref() else {
+    let Some(eq) = app.tone_spec() else {
         return Vec::new();
     };
     let stages = app.stages_shown();
@@ -173,7 +174,7 @@ pub fn draw(
         line,
         &device::Rule::Tabs {
             current: Screen::Tone,
-            has_eq: true,
+            has_tone: true,
         },
         hits,
     );
@@ -369,10 +370,10 @@ fn rows(area: Rect, bands: usize, split: bool, stages: bool) -> (Tier, [Rect; 3]
 }
 
 /// The bordered blocks this screen draws over `area`: the Response block with the curve in
-/// it, and the Bands block under it that the keys move through. A device with no tone control
-/// has no screen here and draws neither.
+/// it, and the Bands block under it that the keys move through. Neither where there is no such
+/// screen ([`App::tone_spec`]).
 pub(crate) fn frames_of(area: Rect, app: &App) -> Vec<(FrameId, Rect)> {
-    let Some(eq) = app.profile.eq.as_ref() else {
+    let Some(eq) = app.tone_spec() else {
         return Vec::new();
     };
     let (tier, [_, response, bands]) = rows(
@@ -393,7 +394,7 @@ pub(crate) fn frames_of(area: Rect, app: &App) -> Vec<(FrameId, Rect)> {
 /// This is the area the draw colours as a spectrum by frequency, so it answers for a frame of
 /// `app` rather than for a band count a caller has to know.
 pub(crate) fn curve_of(area: Rect, app: &App) -> Option<Rect> {
-    let eq = app.profile.eq.as_ref()?;
+    let eq = app.tone_spec()?;
     (Graph::of(app, eq) != Graph::Loudness).then(|| {
         curve_area_in(
             area,
@@ -410,7 +411,7 @@ pub(crate) fn curve_of(area: Rect, app: &App) -> Option<Rect> {
 /// the curve the bands are shaping ([`Graph::Curve`]). `false` on a device with no tone control
 /// and in Loudness mode, where `curve_of` answers `None` and this is moot.
 pub(crate) fn curve_muted(app: &App) -> bool {
-    let Some(eq) = app.profile.eq.as_ref() else {
+    let Some(eq) = app.tone_spec() else {
         return false;
     };
     matches!(Graph::of(app, eq), Graph::FlatCurve | Graph::FlatMode)

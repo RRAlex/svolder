@@ -525,6 +525,7 @@ async fn judged_backend(
         session: Some(session),
         profile,
         configured: Some("fake".into()),
+        entry: None,
         passphrase: entry.into(),
         note: None,
         entry_waits: false,
@@ -1034,6 +1035,95 @@ async fn a_step_after_its_note_was_read_back_and_the_knob_turned_steps_from_the_
     }
 }
 
+/// A step right after a reconnect the device has said nothing on is refused rather than taken from
+/// the reading kept from before, which a knob turned meanwhile leaves far too loud; the refusal
+/// has the device asked again, and the next step goes from what it says.
+#[tokio::test(start_paused = true)]
+async fn a_step_does_not_go_from_a_reading_kept_from_before_the_link() {
+    let (mut backend, gate) = fake_backend().await;
+    backend
+        .set("volume", "100", 1, false)
+        .await
+        .expect("an echo");
+    gate.hear_nothing(true);
+    gate.sever();
+    for up in [false, true] {
+        let update = backend.next_status().await.expect("an update");
+        assert!(
+            matches!(update, Some(Update::Connection { connected }) if connected == up),
+            "got {update:?}"
+        );
+    }
+    let kept = |backend: &DirectBackend| {
+        let state = backend.state();
+        let volume = state.iter().find(|v| v.key.as_deref() == Some("volume"));
+        volume.expect("a volume").kept
+    };
+    assert!(kept(&backend), "the reading is not said to be kept");
+    let refused = backend.set("volume", "down", 1, true).await;
+    assert!(
+        matches!(&refused, Err(WriteError::Refused { code: CODE_TIMEOUT, message, .. })
+            if message == "no current value for volume"),
+        "got {refused:?}"
+    );
+    gate.hear_nothing(false);
+    assert_eq!(read_volume(&mut backend, 1).await, [100]);
+    backend
+        .set("volume", "down", 1, true)
+        .await
+        .expect("a step");
+    assert_eq!(read_volume(&mut backend, 1).await, [99]);
+    assert!(!kept(&backend));
+}
+
+/// A step worked out from a level the device has left since, by its knob, is not taken for a raise
+/// or a lowering of that level: a raise is not written and is answered with the reading, and a
+/// lowering goes no higher than the knob.
+#[tokio::test(start_paused = true)]
+async fn a_step_from_a_level_the_knob_has_left_never_raises_the_volume() {
+    // The step asked, the reading it is answered with, the level written last.
+    for (raw, back, written) in [(104, Some(40), 104), (102, None, 40)] {
+        let (mut backend, gate) = fake_backend().await;
+        backend
+            .set("volume", "103", 1, false)
+            .await
+            .expect("an echo");
+        let sent = backend.set_from("volume", 104, 103).await.expect("sent");
+        assert_eq!(sent, None, "from the level it reads");
+        assert_eq!(read_volume(&mut backend, 1).await, [104]);
+        gate.turn_knob(40);
+        assert_eq!(read_volume(&mut backend, 1).await, [40]);
+        let answer = backend.set_from("volume", raw, 103).await;
+        let answer = answer.expect("taken");
+        assert_eq!(answer.and_then(|vo| vo.raw.as_i64()), back, "{raw}");
+        assert_eq!(gate.volume(), Some(written), "{raw}");
+    }
+}
+
+/// Nor is one from a level kept from before a lost link: until the device reports, a raise is not
+/// written and is answered with the reading, said to be kept, and a lowering goes to three quarters
+/// at most.
+#[tokio::test(start_paused = true)]
+async fn a_step_from_a_level_kept_from_before_the_link_is_no_raise_of_it() {
+    let (mut backend, gate) = fake_backend().await;
+    backend
+        .set("volume", "103", 1, false)
+        .await
+        .expect("an echo");
+    gate.hear_nothing(true);
+    gate.sever();
+    for _ in 0..2 {
+        backend.next_status().await.expect("an update");
+    }
+    let raise = backend.set_from("volume", 104, 103).await.expect("taken");
+    let raise = raise.expect("not written");
+    assert_eq!((raise.raw.as_i64(), raise.kept), (Some(103), true));
+    assert_eq!(gate.volume(), Some(103));
+    let lowering = backend.set_from("volume", 102, 103).await.expect("sent");
+    assert_eq!(lowering, None);
+    assert_eq!(gate.volume(), Some(95));
+}
+
 /// A write that fails on a lost link never reached the device, so the lowering sent before it is
 /// still the step a relative step starts from.
 #[tokio::test]
@@ -1478,4 +1568,67 @@ async fn open_over_points_a_connect_deadline_at_the_adapter_that_hears_the_devic
         failure.adapter_hint.map(|hint| hint.take),
         Some("AA:BB:CC:DD:EE:01".to_string())
     );
+}
+
+/// Read `backend` until its link is back, which it must come.
+async fn until_back(backend: &mut DirectBackend) {
+    loop {
+        match backend.next_status().await.expect("an update") {
+            Some(Update::Connection { connected: true }) => return,
+            Some(_) => {}
+            None => panic!("the link never came back"),
+        }
+    }
+}
+
+/// The product, the session's profile and the backend's own: the three that must name one device.
+fn read_as(backend: &DirectBackend) -> (u16, &str, &str) {
+    let session = backend.session.as_ref().expect("a session");
+    (
+        session.advertisement().manufacturer.product_id,
+        &session.profile().name,
+        &backend.profile.name,
+    )
+}
+
+/// A session whose first link was a stray device's and refused the code goes by the device its
+/// second link is open on, not by the one that was heard first.
+#[tokio::test(start_paused = true)]
+async fn a_second_connect_after_a_refused_code_reads_the_device_it_reached() {
+    let air = Stray::new("freya", "saga2", true);
+    let backend = opened_over(&air, "auto").await;
+    assert_eq!(read_as(&backend), (12, "saga2", "saga2"));
+    assert!(!backend.refused());
+}
+
+/// A link that comes back on another product than the one it was lost on is read, and written, as
+/// the product it is on: a volume in decibels lands at that level on its scale, and a step starts
+/// from what this device reports, whatever was last sent to the other one.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_reads_the_device_it_reached() {
+    for passphrase in ["auto", "1234"] {
+        let air = Stray::new("freya", "saga2", false);
+        let mut backend = opened_over(&air, passphrase).await;
+        assert_eq!(read_as(&backend).1, "freya");
+        // A step the other device never answered.
+        let volume = svolder_profiles::roles::volume(&backend.profile).expect("a volume");
+        backend.sent.insert(volume.id, (127, Instant::now(), true));
+        air.sever();
+        until_back(&mut backend).await;
+        assert_eq!(read_as(&backend), (12, "saga2", "saga2"), "{passphrase}");
+
+        let volume = svolder_profiles::roles::volume(&backend.profile).expect("a volume");
+        let id = volume.id;
+        let before = air.holds(id).expect("a volume");
+        backend.set("volume", "up", 1, false).await.expect("a step");
+        assert_eq!(air.holds(id), Some(before + 1), "{passphrase}");
+        let asked = intent(&backend.profile, "volume", "-40dB").expect("a level");
+        backend
+            .set("volume", "-40dB", 1, false)
+            .await
+            .expect("a level");
+        assert_eq!(air.holds(id), asked.value.as_i64(), "{passphrase}");
+        assert!(air.holds(id) < Some(32), "{passphrase}: -40 dB of -64 to 0");
+        backend.close().await;
+    }
 }

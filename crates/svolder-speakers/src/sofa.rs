@@ -12,6 +12,7 @@
 use sofar::hdf::{self, DataObject};
 
 use crate::error::ConvertError;
+use crate::import::plain_words;
 use crate::ir::{Angles, Direction, Irs};
 
 /// How near a measurement's elevation and azimuth may be to a speaker's direction, in degrees,
@@ -110,9 +111,9 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Sofa, ConvertError> {
     match attribute("DataType").as_deref() {
         Some("FIR") => {}
         other => {
-            return Err(ConvertError::NotFir(
-                other.unwrap_or("no data type").to_string(),
-            ));
+            return Err(ConvertError::NotFir(plain_words(
+                other.unwrap_or("no data type"),
+            )));
         }
     }
     let child = |name: &str| -> Result<Option<DataObject>, ConvertError> {
@@ -368,7 +369,8 @@ fn nearest(sofa: &Sofa, az_deg: f64, tolerance: f64) -> Result<usize, ConvertErr
 
 /// The four responses of the two speakers at `left_az` and `right_az` degrees on the horizon:
 /// each speaker's measurement gives the left ear's and the right ear's response. `Data.Delay`
-/// is applied as whole-sample shifts.
+/// is applied as whole-sample shifts. A chosen measurement whose position is not a number (a
+/// distance; an angle that is none is never the nearest) is refused, since it is kept with the set.
 pub(crate) fn pick(
     sofa: &Sofa,
     left_az: f64,
@@ -379,6 +381,15 @@ pub(crate) fn pick(
     let (_, receivers, n) = sofa.shape;
     let left = nearest(sofa, left_az, tolerance)?;
     let right = nearest(sofa, right_az, tolerance)?;
+    let angles = Angles {
+        left: sofa.positions[left],
+        right: sofa.positions[right],
+    };
+    if !angles.are_numbers() {
+        return Err(ConvertError::Layout(
+            "the position of a measurement is not a number".into(),
+        ));
+    }
     let rate = sofa.rate.round();
     let ear = |measurement: usize, ear: usize| -> Result<Vec<f32>, ConvertError> {
         let receiver = if sofa.swap_ears { 1 - ear } else { ear };
@@ -412,10 +423,6 @@ pub(crate) fn pick(
     let irs = Irs {
         rate: rate as u32,
         ch: [ear(left, 0)?, ear(left, 1)?, ear(right, 0)?, ear(right, 1)?],
-    };
-    let angles = Angles {
-        left: sofa.positions[left],
-        right: sofa.positions[right],
     };
     Ok((irs, angles))
 }

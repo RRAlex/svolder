@@ -90,8 +90,12 @@ fn the_tick_period_is_a_frame_while_the_volume_climbs() {
     for tenth in 1..=40 {
         app.tick(t0 + Duration::from_millis(100 * tenth));
         for intent in glide::confirmed(&mut app) {
-            if let Intent::Set { value, .. } = intent {
-                hear_one(&mut app, "10", value.parse().expect("a step"));
+            match intent {
+                Intent::Set { value, .. } => {
+                    hear_one(&mut app, "10", value.parse().expect("a step"));
+                }
+                Intent::SetFrom { raw, .. } => hear_one(&mut app, "10", raw),
+                other => panic!("not a step of the climb: {other:?}"),
             }
         }
     }
@@ -206,6 +210,7 @@ fn a_gliding_value_is_redrawn_a_frame_at_a_time_until_it_lands() {
     let t0 = Instant::now();
     let reading = |raw: i64| ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "10".into(),
         key: Some("volume".into()),
         label: "Volume".into(),
@@ -269,6 +274,7 @@ fn a_falling_peak_marker_redraws_fast_and_the_hue_drift_does_not() {
     let t0 = Instant::now();
     let meter = |raw: i64| ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "20.1".into(),
         key: Some("meter_1".into()),
         label: "Meter L".into(),
@@ -371,6 +377,7 @@ fn the_hosts_level_is_redrawn_at_the_meters_pace_while_the_decoration_follows_it
     amp.apply(
         Update::Status(ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "20.1".into(),
             key: None,
             label: "Meter L".into(),

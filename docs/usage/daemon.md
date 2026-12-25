@@ -67,6 +67,10 @@ logging to `$XDG_STATE_HOME/svolder/svolderd.log` (`svolder daemon logs` reads i
 included) until the login ends or `svolder daemon stop` ends it. Only a daemon that never answered
 within its two seconds is killed by the chain itself.
 
+That file stays small: past 16 MiB the daemon moves it to `svolderd.log.1`, in place of the one
+before, and begins a new one. In any log, a control character in a line is written out (`\r`,
+`\u{1b}`), a line break continues indented, and a message past 8 KiB is cut.
+
 A session with a home, a runtime directory or a `SVOLDER_SOCKET` of its own resolves another path
 and starts a daemon of its own there, which goes on holding that device's link after the session
 that started it is gone — and nothing a later command asks reaches it, since a command only ever
@@ -468,6 +472,7 @@ what the daemon holds; `--transport daemon` on the command line wins over the va
 at least `debug`. At `debug`, the daemon logs every decoded command it sends and every status it
 receives, one line each naming the device, the function id, the wire type, and the value; the frame
 bytes themselves are not logged, because they are not visible outside the session that reads them.
+The value of function 250 is the passphrase, so its line says `(not shown)` in its place.
 
 Each line starts with the local date and time, `2026-10-04 18:04:26 svolderd: listening on ...`, and
 the transport's own lines (`svolder-ble: ...`) carry the same stamp. A `warning:` or `error:`
@@ -689,17 +694,19 @@ and left out entirely when the file names no stops.
 Both `svolderd` and `svolder` resolve the socket path the same way: the `--socket` flag, then
 `SVOLDER_SOCKET`, then `socket` in the config file, then `$XDG_RUNTIME_DIR/svolder.sock`, then
 `/run/user/<uid>/svolder.sock` if that directory exists, then `/tmp/svolder-<uid>/svolder.sock` in a
-directory created with mode 0700. A blank override is no override: an empty `--socket`, an empty
-`SVOLDER_SOCKET`, or `socket = ""` falls through to the next source instead of naming the empty
-path. This works over SSH on any systemd distribution; a socket under `/run/user/<uid>` or
-`$XDG_RUNTIME_DIR` goes away at logout unless linger is enabled (see above). See
+directory created with mode 0700 (one that somebody else owns or can write to is refused by both). A
+blank override is no override: an empty `--socket`, an empty `SVOLDER_SOCKET`, or `socket = ""`
+falls through to the next source instead of naming the empty path. This works over SSH on any
+systemd distribution; a socket under `/run/user/<uid>` or `$XDG_RUNTIME_DIR` goes away at logout
+unless linger is enabled (see above). See
 ["Environment variables"](environment.md#environment-variables) near the end of this reference for
 `SVOLDER_SOCKET` alongside every other `SVOLDER_*` variable the workspace reads.
 
 `svolderd` takes an exclusive lock on `<socket path>.lock` (mode 0600, left in place when the daemon
 exits) before it opens a device, so a second daemon on the same socket path exits with "another
 svolderd is already running" instead of competing for the devices; a socket handed over by a service
-manager with no path takes no lock.
+manager with no path takes no lock. A symbolic link, a pipe or another user's file under that name
+is not used: the daemon says so in a warning and starts without the lock.
 
 ### Running in a container
 
@@ -834,7 +841,8 @@ image, put the override's contents in `docker-compose.override.yml` beside `dock
 copy `docker-compose.host-audio.yml` there and set `COMPOSE_FILE` and the two keys in `.env` by
 hand. Through the socket the daemon reads and sets the computer's volume and carries the computer EQ
 as a `pipewire` child of the daemon inside the container, which ends with it; it is applied again at
-the daemon's start when `host-eq.toml` says it was on. The computer's crossfeed and tube stage are
+the daemon's start when `host-eq.toml` says it was on, and tried again after 1, 2, 4 and then every
+8 s while that fails. The computer's crossfeed and tube stage are
 the exception: each is turned off at the daemon's start (the saved settings stay) and at its
 graceful stop, so it never outlives the daemon that was asked to play it
 ([the resets](eq.md#it-turns-itself-off)). A one-shot `svolder host eq` in the container refuses,
@@ -954,11 +962,22 @@ The wire format is newline-delimited JSON, one object per line, in both directio
 future front end other than `svolder` itself, not only for the CLI. A client sends a `RequestLine`,
 `{"id": <u64>, "request": {"cmd": ...}}`; the daemon answers with a `Reply` tagged `"msg"`, either
 `"response"` (the same `id`, and a `"result"`-tagged response) or `"event"` (pushed on a stream a
-`subscribe` request opened, tagged `"event"`). Requests: `devices`, `state`, `get`, `set`, `raw`,
-`eq_show`, `eq_set` (`band` is 1-based, as the user typed it), `eq_mode`, `passphrase`, `identify`,
-`history`, `readings`, `recalled`, `web_pair`, `web_link`, `web_link_open`, `scan` (`window_ms` is
-held to 30 seconds by the daemon, which answers for the window it listened for without saying so),
-`subscribe`, `reload`, `version`, `stop`, `host`, `host_press`, `scene`.
+`subscribe` request opened, tagged `"event"`). Requests: `devices`, `state`, `get`, `set`,
+`set_from`, `raw`, `eq_show`, `eq_set` (`band` is 1-based, as the user typed it), `eq_mode`,
+`passphrase`, `identify`, `history`, `readings`, `recalled`, `web_pair`, `web_link`,
+`web_link_open`, `scan` (`window_ms` is held to 30 seconds by the daemon, which answers for the
+window it listened for without saying so), `subscribe`, `reload`, `version`, `stop`, `host`,
+`host_press`, `scene`.
+
+`set_from` (`{"cmd":"set_from","device":null,"key":"volume","raw":101,"from":100}`) is for a front
+end that raises a level in steps of its own: it sets the level to raw step `raw`, worked out while
+the level read `from`, without waiting for the device. A raise is written, and answered
+`{"result":"ack"}`, only from `from` itself and never on a device that is muted or off or on its way
+there; one that is not written is answered with the level's reading (`{"result":"value",...}`). Any
+other step is always written, at `raw` or at the level another write is taking it down to when that
+is lower: it never raises the level. While the device has not reported the level since its link came
+up, a raise is not written and the volume's lowering goes to three quarters of its range at most. A
+daemon that takes the request lists `set_from` among the `features` of `version`.
 
 See `crates/svolder-ipc/src/socket/protocol.rs` for every field's shape. A line the daemon cannot
 parse as a request is answered with `{"result":"error","code":1,"message":"bad request: ..."}` —
@@ -1429,8 +1448,8 @@ listens on the resolved socket; otherwise starts `svolderd` itself, detached, th
 — so `--socket` pointed at another daemon's socket restarts that daemon rather than systemd's.
 
 Where it stops a daemon itself (no systemd), it waits for that daemon to exit, which is when the
-lock beside its socket can be taken, before it starts the new one: up to 32 seconds, the daemon's
-own shutdown deadline and two seconds more. If the old daemon is still there after that, it says so
+lock beside its socket can be taken, before it starts the new one: up to 53 seconds, the daemon's
+whole stop and two seconds more. If the old daemon is still there after that, it says so
 on standard error and starts the new one anyway, which exits 3 on the lock.
 
 `--if-running` restarts only a daemon that is running and starts none: with systemd's units it

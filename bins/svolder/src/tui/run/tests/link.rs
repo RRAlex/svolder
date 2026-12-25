@@ -327,3 +327,50 @@ async fn an_ended_feed_leaves_the_loop_ticking_rather_than_spinning() {
     );
     end.watching.close().await;
 }
+
+/// A link that comes back on another product opens the device afresh: the ranges the screen steps
+/// and draws its levels by are the real device's before a key can write one.
+#[tokio::test(start_paused = true)]
+async fn a_link_back_on_another_product_opens_the_device_afresh() {
+    let air = crate::backend::Stray::new("freya", "saga2", false);
+    let backend = Backend::over_stray(&air).await;
+    let app = app_for(&backend);
+    assert_eq!(app.profile.name, "freya");
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let opener = opener_over({
+        let (air, opens) = (Arc::clone(&air), Arc::clone(&opens));
+        move |_: OwnedGlobals| {
+            let (air, opens) = (Arc::clone(&air), Arc::clone(&opens));
+            async move {
+                opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok((Backend::over_stray(&air).await, device_rows()))
+            }
+        }
+    });
+    let watching = watching(backend, app, Some("desk"));
+    let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
+    let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
+    let mut mouse = SpyMouse::default();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        air.sever();
+    });
+
+    let end = event_loop(LoopParts {
+        opener: &opener,
+        adder: &nothing_to_add(),
+        watching,
+        terminal: &mut terminal,
+        events: quit_after(Duration::from_secs(8)).boxed(),
+        mouse: &mut mouse,
+        title: &mut title(),
+        look: look(),
+    })
+    .await;
+
+    assert_eq!(end.code, 0, "{:?}", end.why);
+    assert_eq!(end.watching.app.profile.name, "saga2");
+    assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(end.watching.app.session.connected);
+    end.watching.close().await;
+}

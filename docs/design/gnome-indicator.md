@@ -52,8 +52,11 @@ an animation argument, a synchronous `disable()`).
    only connects to the daemon's socket. If `svolderd.socket` is installed, systemd starts the
    daemon on that first connect: the verb itself starts nothing. A DAC that is
    away, or no device at all, is not a failure: the stream goes on with `present: false` or
-   `device: null`; a stream that began with no device ends with exit 0 when one appears, and the
-   extension restarts it at once.
+   `device: null`. A stream that began with no device ends with exit 0 when one appears, and the
+   extension starts it again at once. One whose device the daemon no longer lists (renamed, or taken
+   out) ends with exit 0 too, as soon as the daemon says its link is gone, which is when the list is
+   read again; the extension starts that one again after its usual pause (a second after a run of a
+   minute or more, longer after several short ones).
 4. **The signal rule**, in `svolder-ipc` next to `LIVE_FRESH_SECS`: 4 bars at -55 dBm or stronger, 3
    at -67, 2 at -80, 1 below that (which is "weak"); the reading is `old` when older than 120
    seconds, and the stream prints a new line when `old` flips. While a Bluetooth LE link is up
@@ -113,7 +116,8 @@ an animation argument, a synchronous `disable()`).
      with its rows, a click on a scene logs the scene's arguments, and after `disable()` the
      fake's process is gone. It never touches a user's session, dconf or daemon.
    - `make gnome-extension-check` runs all of it and skips the load, with a message, when
-     `gnome-shell-test-tool` is absent.
+     `gnome-shell-test-tool` is absent, and everything when `gjs` is. `make gate` runs it when the
+     extension or its script changed, and fails there without `gjs`.
 9. **Looking.** Screenshots of the headless shell's panel and menu serve for review; the
    look on a real session needs a log out and in on Wayland.
 

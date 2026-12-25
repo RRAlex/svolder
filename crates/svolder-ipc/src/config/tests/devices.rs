@@ -381,7 +381,7 @@ fn a_selected_device_is_found_and_written_under_one_lock() {
     for refused in [
         Config::default_to_device(&path, "nobody"),
         Config::remove_selected_device(&path, "0102030405060708"),
-        Config::patch_device(&path, "nobody", |current| Ok(current.clone())),
+        Config::patch_device(&path, "nobody", |current| Ok(current.clone())).map(drop),
     ] {
         assert!(
             matches!(&refused, Err(ConfigError::Missing { kind: "device", .. })),
@@ -398,4 +398,48 @@ fn a_selected_device_is_found_and_written_under_one_lock() {
     let config = Config::load_from(&path).unwrap();
     assert!(config.devices.is_empty());
     assert_eq!(config.default_device, None);
+}
+
+/// A device's four digits written into a file others can read narrow it to 0600 and the writer
+/// says so; `auto` and `none`, and an edit that leaves the digits as they were, keep the mode.
+#[test]
+fn a_code_written_into_a_readable_file_narrows_it_to_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("config-code-mode");
+    let path = dir.join("config.toml");
+    let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let open_up = || {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    };
+    let with = |name: &str, passphrase: &str| DeviceConfig {
+        passphrase: passphrase.into(),
+        ..device(name, "1112131415161718")
+    };
+    std::fs::write(&path, "schema = 1\n").unwrap();
+    open_up();
+
+    assert!(!Config::add_device(&path, &with("dac", "auto")).unwrap());
+    assert!(!Config::update_device(&path, "dac", &with("dac", "none")).unwrap());
+    assert_eq!(mode(), 0o644);
+
+    assert!(Config::update_device(&path, "dac", &with("dac", "4815")).unwrap());
+    assert_eq!(mode(), 0o600);
+
+    // A mode its owner opened again stays open while the digits stay the same.
+    open_up();
+    assert!(!Config::update_device(&path, "dac", &with("amp", "4815")).unwrap());
+    assert_eq!(mode(), 0o644);
+    let changed = Config::patch_device(&path, "amp", |current| {
+        Ok(DeviceConfig {
+            passphrase: "1623".into(),
+            ..current.clone()
+        })
+    });
+    assert!(changed.unwrap());
+    assert_eq!(mode(), 0o600);
+
+    Config::remove_device(&path, "amp").unwrap();
+    open_up();
+    assert!(Config::add_device(&path, &with("dac", "4815")).unwrap());
+    assert_eq!(mode(), 0o600);
 }

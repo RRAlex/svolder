@@ -190,3 +190,65 @@ async fn a_tube_command_the_host_cannot_take_does_nothing() {
     settle(&mut task).await;
     assert!(tube_calls(&switch).is_empty());
 }
+
+/// Home Assistant's amount and loudness strength take their place in the computer's own line as
+/// they arrive: a value another front end asks for later is the one that stays, and of a drag only
+/// the newest value waits.
+#[tokio::test]
+async fn a_later_value_from_elsewhere_is_not_followed_by_an_older_one() {
+    use svolder_host::fake::{FakeChain, FakeParams};
+    let service = Arc::new(crate::host::HostService::idle());
+    let (chain, params) = (FakeChain::new(), FakeParams::new());
+    params.with_tube_ports();
+    params.with_loudness_ports();
+    service.run_with_eq(chain.clone(), params);
+    let eq = |op: svolder_ipc::HostEqOp| {
+        let service = Arc::clone(&service);
+        async move {
+            let done = service.host_eq(op, &[], |_| Vec::new(), |_| async { Ok(()) });
+            done.await.map_err(|why| why.to_string())
+        }
+    };
+    let tube = |change| svolder_ipc::HostEqOp::Tube { change };
+    let strength = |pct| crate::host::loudness_op(None, Some(pct));
+
+    let mut view = tube_computer_view(true, TubeVoicing::Otl, 0.0);
+    view.eq.as_mut().unwrap().loudness = Some(Default::default());
+    let (mut task, _tx, _switch) = with_computer(view, Ok(())).await;
+    task.computer.as_mut().unwrap().switch = service.eq_switch();
+
+    // the stage's first turning on holds the line while its chain starts
+    chain.hold_applies(true);
+    let on = ask_elsewhere(eq(tube(TubeChange::On))).await;
+    for body in [&b"3"[..], b"4", b"6"] {
+        task.message(
+            "svolder/computer_reframe/computer_tube_amount/set",
+            body,
+            false,
+        );
+    }
+    for body in [&b"60"[..], b"70", b"80"] {
+        let key = "svolder/computer_reframe/computer_loudness_strength/set";
+        task.message(key, body, false);
+    }
+    let lower = ask_elsewhere(eq(tube(amount(-6.0)))).await;
+    let less = ask_elsewhere(eq(strength(20.0))).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    // of each drag the newest value alone is left in the line
+    let mut ended = 0;
+    while let Some(outcome) = task.writes.try_join_next() {
+        assert!(matches!(outcome, Ok(WriteOutcome::Replaced)));
+        ended += 1;
+    }
+    assert_eq!(ended, 4, "the values a newer one replaced left the line");
+    chain.hold_applies(false);
+    settle(&mut task).await;
+    for asked in [on, lower, less] {
+        asked.await.expect("the other front end");
+    }
+    let eq = service.eq_now().expect("a computer");
+    assert_eq!(eq.tube.settings.knobs().amount_db, -6.0);
+    assert_eq!(eq.loudness.expect("loudness").strength_pct, 20.0);
+}

@@ -24,6 +24,7 @@ fn a_narrow_bar_keeps_its_block_its_tick_and_a_live_cell() {
     let reading = Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "20.1".into(),
             key: Some("meter_1".into()),
             label: "Meter L".into(),
@@ -126,6 +127,7 @@ fn aegir_meter_spans(
     let reading = Reading {
         value: svolder_ipc::ValueObject {
             heard_at_ms: None,
+            kept: false,
             id: "20.1".into(),
             key: Some("meter_1".into()),
             label: "Meter L".into(),

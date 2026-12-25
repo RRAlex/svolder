@@ -47,13 +47,13 @@ const ARROWS = { ArrowUp: 1, ArrowDown: -1 };
 /**
  * The page's volume keys `↑` and `↓` on `doc`: a press steps once through `nudge(delta)` and a key
  * held steps again after the core's pause at the core's pace, for the core's longest. `writable()`
- * says whether a held key may go on; `covered()` is the frame's (something stands over the page).
+ * says whether a held key may go on and `side()` whose volume is stepped (a key held ends when it changes); `covered()` is the frame's (something stands over the page).
  * Nothing steps while a control has the focus or the page is covered. Returns
  * `{ key(event), end() }`:
  * `key` is what a press of the table's `volume` entry does, `end` ends a key held down.
  */
 export function wireVolumeKeys({
-  doc, nudge, writable, covered, now, signal,
+  doc, nudge, writable, side = () => null, covered, now, signal,
 }) {
   let held = null;
   let first = 0;
@@ -81,11 +81,12 @@ export function wireVolumeKeys({
     if (event.repeat || held === event.key) return;
     end();
     held = event.key;
+    const at = side();
     nudge(delta);
     first = setTimeout(() => {
       const began = now();
       every = setInterval(() => {
-        if (!writable() || doc.hidden || busy() || now() - began > REPEAT_CAP_MS) end();
+        if (!writable() || side() !== at || doc.hidden || busy() || now() - began > REPEAT_CAP_MS) end();
         else nudge(delta);
       }, REPEAT_EVERY_MS);
     }, REPEAT_AFTER_MS);
@@ -209,6 +210,7 @@ function mount(root, core, { signal: outer } = {}) {
     doc: root.ownerDocument,
     nudge: dash.nudge,
     writable: dash.writable,
+    side: dash.side,
     covered: () => core.frame.covered(),
     now: clock,
     signal: vg.signal,

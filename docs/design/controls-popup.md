@@ -55,10 +55,18 @@ naming the device the popup is about (`make theme-css-check`, rule 6, holds the 
   them. A write that was dropped (a raise sent while the page was not live) or declined says
   nothing new.
 - A stepper pressed again before the model has answered the last press goes on from the step asked,
-  not from the stale reading; the step is held to the control's range and the volume's cap, and it
-  starts from the model again once the model has moved.
-- A point's field is sent on Enter (the core rounds it and holds it to the hand range); Escape puts
-  back what was typed and leaves the popup standing; leaving the field puts back what was not sent.
+  not from the stale reading; the step is held to the control's range and the volume's cap. The
+  volume is asked as the themes ask it (`core/volume-ask.js`): a lowering starts from the lower of
+  the step asked and the reading, another hand's reading wins, and an ask that was dropped, refused
+  or has stood for `ASK_MS` counts for nothing. Each press posts the step it was counted from
+  (`from`, [volume-change.md](volume-change.md)), and one that replaces a press still waiting
+  carries that one's steps (`core/volume-actions.js`), so `raw - from` is the presses the daemon has
+  not had: after a lowering the page has not read, or has read late, it goes that far from there and
+  no further. A slider's ask ends when its reading arrives or is not one on the way to it, when the
+  stream changes, and after `ASK_MS`. A held raise ends when the stream is not open.
+- A point's field is sent on Enter (the core rounds it and holds it to the hand range, or to
+  where the point is when a preset put it beyond); Escape puts back what was typed and leaves the
+  popup standing; leaving the field puts back what was not sent.
 
 The popup's wire is thin. A change of the model is drawn section by section; the whole page is drawn
 again only when the set of sections changes (a side flipped, a mode that has a strength). While an

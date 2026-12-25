@@ -36,7 +36,6 @@ export const HUD = Object.freeze({
 /** The switch's words: its group's name and why it cannot be used. */
 export const SWITCH = Object.freeze({
   label: 'Show the controls of',
-  unavailable: (why) => `computer controls unavailable: ${why}`,
 });
 
 /** The dash's fixed words: the keys, the input, the transport and the way to the sheet. */

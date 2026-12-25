@@ -138,3 +138,24 @@ async fn every_other_event_is_read_and_dropped() {
         "the wait ended on something other than the device"
     );
 }
+
+/// A closed terminal is left as a signal leaves one, whether or not a signal comes, and its input
+/// is not read again: the read under a real one never comes back.
+#[tokio::test(start_paused = true)]
+async fn a_closed_terminal_gives_up_a_wait_and_is_not_read() {
+    let closed = std::cell::Cell::new(false);
+    let input = futures::stream::poll_fn(|_| {
+        assert!(!closed.get(), "a closed terminal was read");
+        Poll::Pending
+    });
+    let mut events = left_by(input, pending(), || closed.get());
+    let still = tokio::time::timeout(ANSWERS_IN, wait_for_device(pending::<u8>(), &mut events));
+    assert!(still.await.is_err(), "an open terminal gives nothing up");
+
+    closed.set(true);
+    assert_eq!(wait_for_device(pending::<u8>(), &mut events).await, None);
+    // Again for whoever reads next, at its pace.
+    let started = Instant::now();
+    assert_eq!(wait_for_device(pending::<u8>(), &mut events).await, None);
+    assert_eq!(started.elapsed(), LEAVE_AGAIN);
+}

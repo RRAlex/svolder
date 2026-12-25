@@ -50,6 +50,37 @@ pub(crate) fn access(web: &Web, viewer: Viewer) -> Access {
     }
 }
 
+/// The device `selector` names for `viewer`, or why there is none. A guest names one by its name
+/// or its product name alone: a unit id, or the start of one, answers as the name of no device
+/// does, so asking cannot find the id out.
+pub(crate) fn named(web: &Web, viewer: Viewer, selector: &str) -> Result<DeviceInfo, String> {
+    let found = web.fleet.resolve(Some(selector));
+    if viewer == Viewer::Signed {
+        return found;
+    }
+    found
+        .ok()
+        .filter(|info| {
+            info.name.eq_ignore_ascii_case(selector)
+                || info
+                    .product
+                    .as_deref()
+                    .is_some_and(|product| product.eq_ignore_ascii_case(selector))
+        })
+        .ok_or_else(|| format!("no device named {selector}"))
+}
+
+/// The configured name of the device `selector` names for `viewer` ([`named`]), or the 404.
+#[allow(
+    clippy::result_large_err,
+    reason = "the refusal is the answer the handler returns as it is"
+)]
+fn name_for(web: &Web, viewer: Viewer, selector: &str) -> Result<String, Response> {
+    named(web, viewer, selector)
+        .map(|info| info.name)
+        .map_err(|why| error(StatusCode::NOT_FOUND, why))
+}
+
 /// A device as one request reads it.
 pub(crate) struct Loaded {
     pub(crate) info: DeviceInfo,
@@ -180,6 +211,10 @@ async fn device_model(
         Ok(viewer) => viewer,
         Err(refused) => return refused,
     };
+    let name = match name_for(&web, viewer, &name) {
+        Ok(name) => name,
+        Err(refused) => return refused,
+    };
     let device = match load_off_thread(&web, &name).await {
         Ok(device) => device,
         Err(refused) => return refused,
@@ -216,7 +251,7 @@ async fn host(State(web): State<Web>, headers: HeaderMap, Query(shown): Query<Sh
     };
     let shown = shown
         .device
-        .and_then(|name| web.fleet.resolve(Some(&name)).ok());
+        .and_then(|name| named(&web, viewer, &name).ok());
     let host: Option<HostModel> =
         model::host_model(&web, access(&web, viewer), shown.as_ref()).await;
     axum::Json(host).into_response()
@@ -236,9 +271,10 @@ async fn strip(
     Path(name): Path<String>,
     Query(span): Query<Span>,
 ) -> Response {
-    if let Err(refused) = reader(&web, &headers) {
-        return refused;
-    }
+    let name = match reader(&web, &headers).and_then(|viewer| name_for(&web, viewer, &name)) {
+        Ok(name) => name,
+        Err(refused) => return refused,
+    };
     let device = match load_live(&web, &name) {
         Ok(device) => device,
         Err(refused) => return refused,
@@ -299,9 +335,10 @@ async fn series(
     Path(name): Path<String>,
     Query(asked): Query<SeriesAsked>,
 ) -> Response {
-    if let Err(refused) = reader(&web, &headers) {
-        return refused;
-    }
+    let name = match reader(&web, &headers).and_then(|viewer| name_for(&web, viewer, &name)) {
+        Ok(name) => name,
+        Err(refused) => return refused,
+    };
     let device = match load_live(&web, &name) {
         Ok(device) => device,
         Err(refused) => return refused,

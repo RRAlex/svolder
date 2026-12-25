@@ -1108,6 +1108,49 @@ fn loading_a_preset_that_is_not_on_the_computer_asks_nothing() {
     assert!(home.exists("svolder/host-eq.conf"));
 }
 
+/// Rewrite the applied state as the daemon saves a chain it keeps running with the EQ off.
+fn make_flat(home: &Home) {
+    let path = home.path().join("svolder/host-eq.toml");
+    let state = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("flat = true\n{state}")).unwrap();
+}
+
+#[test]
+fn loading_a_preset_the_flat_chain_only_names_asks_nothing() {
+    let home = Home::new();
+    import(&home, "My Phones");
+    home.run(&["host", "eq", "apply", "My Phones"]);
+    make_flat(&home);
+    let (code, _out, err) = home.run(&["eq", "load", "My Phones"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("[y/N]"), "{err}");
+    assert!(err.contains("loaded My Phones"), "{err}");
+    assert!(home.exists("svolder/host-eq.conf"), "the chain stays");
+}
+
+/// With no daemon, the held bypass in the state counts only while nothing plays in it: an EQ
+/// applied since has ended it, a chain kept as a pass-through has not.
+#[test]
+fn status_without_a_daemon_says_the_bypass_is_on_only_while_nothing_plays() {
+    let home = Home::new();
+    import(&home, "My Phones");
+    home.run(&["host", "eq", "apply", "My Phones"]);
+    let path = home.path().join("svolder/host-eq.toml");
+    let mut state = std::fs::read_to_string(&path).unwrap();
+    state.push_str("\n[bypass]\neq = true\n");
+    std::fs::write(&path, state).unwrap();
+
+    let (code, out, err) = home.run(&["host", "eq", "status"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!out.contains("bypass"), "{out}");
+    let (_code, out, _err) = home.run(&["host", "eq", "status", "--json"]);
+    assert!(!out.contains("\"bypass\""), "{out}");
+
+    make_flat(&home);
+    let (_code, out, _err) = home.run(&["host", "eq", "status"]);
+    assert!(out.contains("bypass: on"), "{out}");
+}
+
 /// Wait up to five seconds for `child` to exit.
 fn exits_soon(child: &mut Child) -> bool {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);

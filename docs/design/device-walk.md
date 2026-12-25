@@ -156,6 +156,16 @@ actor on its link, a removed device's actor closes its session, a renamed one is
 under the new name. Until that reload has run, `devices` and the streams show the device as it was.
 The web's routes send the same request through `Fleet::request`.
 
+A device's profile is the scale its volume is read on, so the volume cap and the climb are judged by
+it. The socket pins a device to any profile of the list. A pin from any other way in (the web page)
+is judged inside the edit, under the file's lock (`judge_pin`), by the unit id of the very block that
+is written: neither the name the op gives nor the daemon's snapshot says which device it is, so a
+rename under way and a device named as another one's unit id change nothing. When the unit's product
+has a profile of its own, the pin must name that product, or be a base profile with the same volume
+(`roles::same_volume`), and is refused as `other_product` otherwise. The product is the one the unit
+last advertised to this daemon, which is kept when its actor stops, else the one the adapter holds.
+A unit known to neither takes any profile, and so does a product no profile covers.
+
 An op may carry a passphrase, so nothing of one is shown back. `DeviceConfigOp` is read by hand
 (serde quotes a value of the wrong type): an op that does not parse is refused naming the key at
 fault, never what it held, on the socket and the web alike, and `{:?}` prints a passphrase as
@@ -166,9 +176,13 @@ fault, never what it held, on the socket and the web alike, and `{:?}` prints a 
 The passphrase test is a short-lived device actor (`handler/probe.rs`): `device::spawn_probe` with
 a temporary `DeviceConfig` for the unit, the same discovery, profile, passphrase (with `auto`'s
 re-read after a refusal) and connect as a configured device's actor, which reports how its first
-attempt ended. It answers `Connect::{Accepted, Refused, Failed { kind }}` (`not_in_range`, `link`,
-`held`, `stopping`), and is closed with `Command::Shutdown` once the answer is in, before the walk
-writes. `PROBE_BOUND` (75 s) bounds the wait for that first attempt.
+attempt ended. A connect that brought neither a full answer nor a refusal has not settled the code:
+`Session::code_verdict` then reads for as long as the session waits for an echo (2 s). A refusal
+ends that wait; a status alone does not, since a device sends some on its own whatever the code is.
+At its end a device that has spoken has accepted the code, and a silent one is a `link` failure. The
+test a direct session runs (`backend::try_connect`, for a walk with no daemon) waits the same way.
+The probe answers `Connect::{Accepted, Refused, Failed { kind }}` (`not_in_range`, `link`, `held`,
+`stopping`), and is closed with `Command::Shutdown` once the answer is in, before the walk writes. `PROBE_BOUND` (75 s) bounds the wait for that first attempt.
 
 It lives in the device set's `probe` slot beside `starting`, entered under the set's lock: it is
 never started after the stop's mark, `Daemon::shutdown`'s actor step closes it with the other

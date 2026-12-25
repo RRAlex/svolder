@@ -267,6 +267,35 @@ fn rejects_levels_whose_range_does_not_fit_the_value_type() {
     assert_eq!(control.value_type, ValueType::I16);
 }
 
+/// Every rule of the volume reads a higher step as louder, so one that counts attenuation, or
+/// whose steps all read the same, does not load. Another level may count down.
+#[test]
+fn rejects_a_volume_that_does_not_get_louder_towards_the_top_of_its_range() {
+    let with = |key: &str, linear: &str| {
+        Registry::from_sources(vec![(
+            "x".into(),
+            format!(
+                "schema = 1\nname = \"x\"\n[[control]]\nid = [1]\nkey = \"{key}\"\nlabel = \"L\"\n\
+                 kind = \"level\"\nrange = [0, 127]\nconvert = {{ linear = {linear} }}\n"
+            ),
+        )])
+    };
+    for linear in ["[0.0, -80.0]", "[-10.0, -10.0]", "[nan, 0.0]"] {
+        for key in ["volume", "Volume"] {
+            let Err(ProfileError::Control {
+                key: named, reason, ..
+            }) = with(key, linear)
+            else {
+                panic!("{key} {linear} loaded");
+            };
+            assert_eq!(named, key);
+            assert!(reason.contains("louder"), "{reason}");
+        }
+    }
+    assert!(with("volume", "[-80.0, 0.0]").is_ok());
+    assert!(with("trim", "[0.0, -80.0]").is_ok());
+}
+
 /// A meter control whose text is `body` appended to a one-control profile header.
 fn meter_profile(body: &str) -> Result<Registry, ProfileError> {
     let text = format!(

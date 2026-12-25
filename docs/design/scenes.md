@@ -110,6 +110,13 @@ when no device is connected and the computer's controls are not there. It takes 
 computer's stated values, never a drag's unsent one. A taken name is refused unless forced, which
 saves over that scene.
 
+A save stands in the line of the recalls (`Scenes::take_turn`), whichever front end asks, so it holds
+what the recalls before it leave and nothing of a later one. While one of those is still being
+carried out the save waits for it, 5 s at most, and is then refused as `busy`. It gives up its place
+in the line for that wait, because no recall, which may turn something off or down, waits for a
+device that a save waits for: a recall that comes during the wait goes ahead, and the save is refused
+in words, since the settings it was asked for are gone.
+
 ## Recall
 
 Every side changes at once, each by its own existing safe order; a scene adds no ordering rule.
@@ -171,6 +178,12 @@ not connected, or a part refused before anything changed) or `failed` (started a
 finish: a device's writer batch failed or was replaced, a computer recall that failed after it began
 to change things). Nothing is rolled back; a partial scene reads "not on". The writer's clamp words
 and the computer's notes are passed on in the daemon's words.
+
+**A caller that leaves.** Every scene request runs on a task of the daemon's own (`whole` in
+`bins/svolderd/src/handler.rs`), so one whose caller goes away before the answer, as a web page that
+is closed does, is carried out to its end: the computer and the devices never keep half a scene, and
+a rename or a delete always reaches the memory of the scene last recalled. A recall or a save whose
+caller left while it still waited its turn does nothing.
 
 **An edit in progress.** There is no lock: arrival order, as a preset recall today. A scene recall
 behind a running recall waits its turn; a computer drag from another front end finds the new curve

@@ -203,7 +203,7 @@ pub(super) async fn update_device<O: Open>(
                 "the daemon went away: open the editor again".into(),
             ));
         }
-        Config::update_device(path, &own_name, &record)
+        Config::update_device(path, &own_name, &record).map(drop)
     })
     .await;
     let mut switched = Switched::Stayed;
@@ -907,14 +907,18 @@ async fn land_over<O: Open>(
 
 /// Watch `fresh` in place of what is watched, which it replaces whole: it draws as this session
 /// does rather than as the configuration file did when the TUI started, so a setting changed
-/// since is kept, and it takes over the host the session reaches and the reload a Settings write
-/// owes.
+/// since is kept, and it takes over what is the session's rather than the device's: the host it
+/// reaches, the terminal's pictures, the demo's join command and the reload a Settings write owes.
 fn take_over(watching: &mut Watching, mut fresh: Watching, look: &Look) {
     fresh.app.set_look(&look.tui, &look.effects);
     fresh.app.mascot.capable = look.mascot_capable();
     fresh.host = std::mem::take(&mut watching.host);
     fresh.jobs = std::mem::take(&mut watching.jobs);
     fresh.computer = std::mem::take(&mut watching.computer);
+    fresh.settle_computer();
+    std::mem::swap(&mut fresh.app.vis_pictures, &mut watching.app.vis_pictures);
+    fresh.app.vis_pictures.clear();
+    fresh.app.session.join_hint = watching.app.session.join_hint.take();
     // A reload a Settings write still owes is the session's, not the device's: it goes out from
     // the device now watched, at the time it was due.
     fresh.reload_owed = watching.reload_owed.take();

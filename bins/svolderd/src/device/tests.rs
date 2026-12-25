@@ -358,6 +358,7 @@ async fn connected_actor_over(
         feed,
         session: Some(session),
         last_state: DeviceState::default(),
+        written: HashMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -545,6 +546,7 @@ async fn unproven_actor() -> Actor {
         feed: watch::channel(Feed::default()).0,
         session: Some(session),
         last_state: DeviceState::default(),
+        written: HashMap::new(),
         last_failure: None,
         note: None,
         failures: 0,
@@ -580,6 +582,7 @@ mod changes;
 mod events;
 mod fleet;
 mod identify;
+mod kept;
 mod notes;
 mod readings;
 mod recall;

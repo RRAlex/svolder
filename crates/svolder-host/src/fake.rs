@@ -43,10 +43,39 @@ pub enum SinkWrite {
     Mute(bool),
 }
 
+/// Holds a fake in the middle of a call, as a slow program holds the real one: a call that is
+/// dropped while it is held never gets past it.
+#[derive(Debug, Clone, Default)]
+struct Hold {
+    held: Arc<std::sync::atomic::AtomicBool>,
+    woken: Arc<Notify>,
+}
+
+impl Hold {
+    fn set(&self, held: bool) {
+        self.held.store(held, std::sync::atomic::Ordering::SeqCst);
+        self.woken.notify_waiters();
+    }
+
+    /// Returns once nothing is held.
+    async fn pass(&self) {
+        loop {
+            let woken = self.woken.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            if !self.held.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            woken.await;
+        }
+    }
+}
+
 /// A sink that reads what the test set and takes the writes it is asked for.
 #[derive(Debug, Clone, Default)]
 pub struct FakeSink {
     inner: Arc<Mutex<SinkInner>>,
+    hold: Hold,
 }
 
 #[derive(Debug, Default)]
@@ -72,6 +101,12 @@ impl FakeSink {
     /// What a read would give now, without counting as one.
     pub fn state(&self) -> Option<SinkState> {
         self.lock().state.clone()
+    }
+
+    /// Hold every mute from now on before it is done, as a `wpctl` that has not run yet (`true`),
+    /// or let them go on (`false`).
+    pub fn hold_mutes(&self, held: bool) {
+        self.hold.set(held);
     }
 
     /// How many times the sink was read.
@@ -123,6 +158,7 @@ impl Sink for FakeSink {
     }
 
     async fn set_mute(&self, muted: bool) -> bool {
+        self.hold.pass().await;
         let mut inner = self.lock();
         inner.writes.push(SinkWrite::Mute(muted));
         match inner.state.as_mut() {
@@ -535,6 +571,7 @@ pub struct FakeChain {
     inner: Arc<Mutex<ChainInner>>,
     /// Woken when the chain dies.
     died: Arc<Notify>,
+    hold: Hold,
 }
 
 #[derive(Debug, Default)]
@@ -542,6 +579,10 @@ struct ChainInner {
     state: Option<HostEqState>,
     calls: Vec<ChainCall>,
     refusing: Option<EqFailure>,
+    /// Every apply stops the chain that is on and then fails (see [`FakeChain::fails_to_start`]).
+    failing: Option<EqFailure>,
+    /// The last apply ended the chain that was on.
+    ended: bool,
     unknown: bool,
     /// The process that runs the chain ended on its own; an apply or a remove clears it.
     dead: bool,
@@ -615,6 +656,18 @@ impl FakeChain {
         self.lock().refusing = failure;
     }
 
+    /// Every apply from now on stops the chain that is on, records it as off and then fails with
+    /// `failure`, as one whose new chain does not start does; `None` to start chains again.
+    pub fn fails_to_start(&self, failure: Option<EqFailure>) {
+        self.lock().failing = failure;
+    }
+
+    /// Hold every apply from now on after it was asked for and before its chain is recorded, as a
+    /// real one is while systemd starts the unit (`true`), or let them go on (`false`).
+    pub fn hold_applies(&self, held: bool) {
+        self.hold.set(held);
+    }
+
     /// The calls made so far, in order.
     pub fn calls(&self) -> Vec<ChainCall> {
         self.lock().calls.clone()
@@ -628,9 +681,16 @@ impl FakeChain {
 #[async_trait]
 impl Chain for FakeChain {
     async fn apply(&self, request: ApplyRequest) -> Result<HostEqState, EqFailure> {
+        self.lock().calls.push(ChainCall::Apply(request.clone()));
+        self.hold.pass().await;
         let mut inner = self.lock();
-        inner.calls.push(ChainCall::Apply(request.clone()));
+        inner.ended = false;
         if let Some(failure) = inner.refusing.clone() {
+            return Err(failure);
+        }
+        if let Some(failure) = inner.failing.clone() {
+            let was = inner.state.as_mut();
+            inner.ended = was.is_some_and(|state| std::mem::replace(&mut state.on, false));
             return Err(failure);
         }
         // The real host's checks, the same ones: what it refuses, this refuses.
@@ -722,6 +782,10 @@ impl Chain for FakeChain {
             Some(failure) => Err(failure),
             None => Ok(()),
         }
+    }
+
+    fn apply_ended_chain(&self) -> bool {
+        self.lock().ended
     }
 
     fn take_tube_note(&self) -> Option<String> {

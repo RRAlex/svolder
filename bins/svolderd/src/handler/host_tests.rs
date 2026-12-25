@@ -772,3 +772,46 @@ async fn a_named_device_that_is_not_there_is_an_error_not_a_fallback() {
     ));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_computer_eq_change_is_made_whole_though_its_requester_goes_away() {
+    let daemon = daemon().with_host_mode(HostMode::Fake).shared();
+    daemon.host_to(&HostConfig::default());
+    let chain = svolder_host::fake::FakeChain::new();
+    daemon
+        .host()
+        .run_with_eq(chain.clone(), svolder_host::fake::FakeParams::new());
+    settle().await;
+    // The web client asks for the EQ and its connection ends while the chain starts.
+    chain.hold_applies(true);
+    let asking = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move {
+            daemon
+                .handle_from(Origin::Web, eq_request(HostEqOp::Mode { on: true }))
+                .await
+        })
+    };
+    settle().await;
+    assert_eq!(chain.calls().len(), 1, "the apply is under way");
+    asking.abort();
+    settle().await;
+    chain.hold_applies(false);
+    settle().await;
+    assert!(daemon.host().eq_now().unwrap().on, "the view says it plays");
+    assert!(
+        svolder_host::eq::Chain::state(&chain).is_some_and(|state| state.on),
+        "it is kept"
+    );
+    assert_eq!(
+        daemon
+            .handle(eq_request(HostEqOp::Mode { on: false }))
+            .await,
+        Response::Ack
+    );
+    assert_eq!(
+        chain.calls().last(),
+        Some(&svolder_host::fake::ChainCall::Remove),
+        "and off takes it away"
+    );
+}

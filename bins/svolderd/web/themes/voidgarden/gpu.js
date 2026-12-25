@@ -17,7 +17,7 @@
 //                               `{ T, S, tier, caps, renderer, size(w, h),
 //                               render(scene, camera), compile(scene, camera), target(w, h),
 //                               read(scene, camera, target),
-//                               gpuMs(), timer, dispose() }`
+//                               gpuMs(), timer, lost, onLost, dispose() }`
 //   inLine(renderer, run)       run a compile once the ones queued before it settled (one at a time: the renderer keeps its
 //                               compile state in one slot)
 //   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
@@ -233,8 +233,9 @@ export function createQueryTimer(gl) {
   return {
     begin() {
       if (open || pending.length >= 8) return;
+      // a lost context makes none
       open = gl.createQuery();
-      gl.beginQuery(ext.TIME_ELAPSED_EXT, open);
+      if (open) gl.beginQuery(ext.TIME_ELAPSED_EXT, open);
     },
     end() {
       if (!open) return;
@@ -431,6 +432,12 @@ export async function createGpu({
     renderer,
     timer,
 
+    /** Whether the device or the context was lost (a GPU reset, a crashed GPU process): every
+     * draw and compile after that does nothing. */
+    lost: false,
+    /** Called once it is lost, when set. */
+    onLost: null,
+
     /** The backing size of the canvas, in pixels: no inline style (the CSP's `style-src 'self'`).
      */
     size(width, height) {
@@ -493,6 +500,13 @@ export async function createGpu({
         renderer.dispose();
       });
     },
+  };
+  // three's own handler logs it and stops the draws; the page hears of it here
+  const own = renderer.onDeviceLost?.bind(renderer);
+  renderer.onDeviceLost = (info) => {
+    own?.(info);
+    gpu.lost = true;
+    gpu.onLost?.(info);
   };
   return gpu;
 }

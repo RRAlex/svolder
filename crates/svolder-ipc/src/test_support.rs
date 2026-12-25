@@ -134,6 +134,7 @@ pub(crate) async fn start_server_at<H: Handler>(path: PathBuf, handler: Arc<H>) 
 pub(crate) fn vo(id: &str, key: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: Some(key.into()),
         label: key.into(),

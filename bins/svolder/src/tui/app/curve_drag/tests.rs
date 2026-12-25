@@ -658,6 +658,109 @@ fn a_curve_drag_moves_a_point_and_sends_done_at_release() {
     assert!(app.pointer.curve_drag.is_none());
 }
 
+/// The frequency and gain of every `Set` in `writes`.
+fn sets(writes: &[Intent]) -> Vec<(f64, f64)> {
+    writes
+        .iter()
+        .filter_map(|intent| match intent {
+            Intent::HostEq(op) => match &**op {
+                svolder_ipc::HostEqOp::Set {
+                    f: Some(f),
+                    g: Some(g),
+                    ..
+                } => Some((*f, *g)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every frequency and gain a left drag of a computer point at `f` Hz and `g` dB sends, dragged
+/// from the cell it is drawn in to `by` cells off it (columns and rows) and let go there.
+fn dragged(f: f64, g: f64, by: (i32, i32)) -> Vec<(f64, f64)> {
+    let mut app = computer_tone_app();
+    app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+        true,
+        &[("PK", f, g, 1.4)],
+    ));
+    let curve = tone::computer_curve_area(Rect::new(0, 0, 80, 24));
+    let (_, at) = tone::points(&app, curve)[0];
+    let end = (
+        (i32::from(at.0) + by.0) as u16,
+        (i32::from(at.1) + by.1) as u16,
+    );
+    assert_eq!(grab(&app, curve, at, Gesture::Move), Some(0));
+    start(&mut app, 0, Gesture::Move, at);
+    app.now = Instant::now();
+    let mut writes = to(&mut app, curve, end);
+    writes.extend(release(&mut app, Some((curve, end))));
+    let sent = sets(&writes);
+    assert_eq!(sent.len(), 2, "live and at the release: {writes:?}");
+    sent
+}
+
+/// A point a preset set beyond the chart is drawn on the chart's edge. A drag further out, or
+/// across with a row's slip, leaves its gain where it is, and for a cut a slip either way does, so
+/// it is never made louder by one. A drag into the chart puts it where the pointer is, and a boost
+/// comes down with the first row.
+#[test]
+fn a_drag_of_a_point_beyond_the_chart_keeps_its_gain_until_it_comes_in() {
+    for start in [-20.0, -30.0, 10.0] {
+        let out = if start < 0.0 { 1 } else { -1 };
+        for by in [(0, out), (0, 4 * out), (6, 0), (6, out)] {
+            for (f, g) in dragged(1000.0, start, by) {
+                assert_eq!(g, start, "from {start} dB by {by:?}");
+                assert_eq!(f > 1000.0, by.0 > 0, "from {start} dB by {by:?}: {f} Hz");
+            }
+        }
+        for (_, g) in dragged(1000.0, start, (6, -out)) {
+            assert!(g <= start, "from {start} dB by a slip inwards: {g}");
+        }
+        for (_, g) in dragged(1000.0, start, (0, -2 * out)) {
+            assert!(
+                (-12.0..6.0).contains(&g),
+                "from {start} dB into the chart: {g}"
+            );
+        }
+    }
+}
+
+/// The same along the frequency axis: a point below 20 Hz or above 20 kHz stays there until the
+/// pointer brings it into the chart.
+#[test]
+fn a_drag_of_a_point_beyond_the_chart_keeps_its_frequency_until_it_comes_in() {
+    for start in [10.0, 22_000.0] {
+        let out = if start < 20.0 { -1 } else { 1 };
+        for by in [(out, 0), (4 * out, 2), (0, 2), (-out, 2)] {
+            for (f, _) in dragged(start, 0.0, by) {
+                assert_eq!(f, start, "from {start} Hz by {by:?}");
+            }
+        }
+        for (f, _) in dragged(start, 0.0, (-6 * out, 0)) {
+            assert!(f > 20.0 && f < 20_000.0, "from {start} Hz: {f}");
+        }
+    }
+}
+
+/// A sideways drag of a point whose Q is beyond the hand range moves it from there: narrower
+/// leaves it as it is, and a cell wider is one step wider.
+#[test]
+fn a_width_drag_starts_from_a_q_beyond_the_hand_range() {
+    let curve = tone::computer_curve_area(Rect::new(0, 0, 80, 24));
+    for (columns, wanted) in [(-3i32, 14.0), (1, 14.0 / 1.1)] {
+        let mut app = computer_tone_app();
+        app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+            true,
+            &[("PK", 1000.0, 3.0, 14.0)],
+        ));
+        start(&mut app, 0, Gesture::Width, (40, 8));
+        to(&mut app, curve, ((40 + columns) as u16, 8));
+        let q = app.computer_points()[0].q;
+        assert!((q - wanted).abs() < 1e-6, "{columns} cells: Q {q}");
+    }
+}
+
 /// Another front end's edit re-sorts the table while a point is held: the drag goes on with its
 /// own point (found by its slot), and the live values and the release land on it, not on the
 /// neighbour that now has its number. A point another front end removed ends the drag with no

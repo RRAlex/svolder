@@ -34,10 +34,10 @@
 #    `event`, `evt`, `ev`, `e` or `key`), `case '<name>':` inside a `switch` over such a key, or
 #    `key === '<name>'` after `const key = event.key`, with a name the table does not
 #    list, fails: a key the page answers to and the Help popup would not show. KEY_ALLOWED below
-#    holds the names that need no entry, each with its reason. This half is a pattern, not a
-#    parser: a key looked up in a map (`STEPS[event.key]`) is not seen, which is fine on a widget
-#    (its keys are its zone's entries, by hand) and is why the other half does not read the
-#    handler at all:
+#    holds the names that need no entry, each with its reason, and KEY_ALLOWED_IN those that need
+#    none in one file. This half is a pattern, not a parser: a key looked up in a map
+#    (`STEPS[event.key]`) is not seen, which is fine on a widget (its keys are its zone's entries,
+#    by hand) and is why the other half does not read the handler at all:
 #    no theme file listens for a key on the window or the document. A key of the whole page is a
 #    `run` entry of the table, which `core.keys.bind` dispatches, so these fail, however the
 #    handler reads the key:
@@ -191,6 +191,11 @@ KEY_ALLOWED = {
     # the focus kept inside a sheet the theme draws itself: the browser's own key, which goes on
     # doing what it does everywhere, so there is nothing to tell a person
     "Tab": "the focus trap of a theme's own sheet",
+}
+# The same for one file: `(file under bins/svolderd/web, the key's name)` and the reason.
+KEY_ALLOWED_IN = {
+    ("themes/voidgarden/dash-wire.js", "Enter"):
+        "the repeats of Enter held on a `−` or `+`, which are stopped; the press is the browser's own",
 }
 # The listeners for a key on the window or the document that stay outside `core.keys.bind`: `(file
 # under bins/svolderd/web, event, id of the entry of the theme's key table it answers for or None
@@ -697,7 +702,8 @@ def unlisted_keys(web):
             if path == table:
                 continue
             for line, name in sorted(set(compared_keys(path))):
-                if name not in listed and name not in KEY_ALLOWED:
+                if (name not in listed and name not in KEY_ALLOWED
+                        and (path.relative_to(web).as_posix(), name) not in KEY_ALLOWED_IN):
                     yield (f"{shown(path)}:{line}: the key `{name}` is compared with a key press "
                            f"and is not in {shown(table)} (an entry, or a name of its `keys`)")
 
@@ -1027,6 +1033,7 @@ def self_test():
 
     signal_js = pathlib.Path("themes") / "signal" / "signal.js"
     paper_js = pathlib.Path("themes") / "paper" / "paper.js"
+    voidgarden_js = pathlib.Path("themes") / "voidgarden" / "voidgarden.js"
 
     sample = pathlib.Path("core") / "popups" / "sample" / "wire.js"
 
@@ -1198,6 +1205,10 @@ def self_test():
             listens("function on(event) { const key = event.key; if (key === 'z') go(); }",
                     signal_js),
             "the key `z` is compared with a key press"),
+        "a key one file of a theme may compare, in another file of it": (
+            listens("box.addEventListener('keydown', (event) => { "
+                    "if (event.key === 'Enter') go(); });", voidgarden_js),
+            "the key `Enter` is compared with a key press"),
         "a key its table lists": (
             listens("box.addEventListener('keydown', (event) => { "
                     "if (event.key === 'm') go(); });"),

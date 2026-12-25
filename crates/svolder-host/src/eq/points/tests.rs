@@ -131,8 +131,8 @@ fn editing_one_field_leaves_the_others_as_written() {
     assert_eq!(points.filters[0].f, 200.0);
     points.set(0, None, None, Some(30.0), None).expect("set");
     assert_eq!(
-        points.filters[0].g, 12.0,
-        "a given field is held to the hand's range"
+        points.filters[0].g, 14.0,
+        "a given field is held to the hand's range, and to a value beyond it"
     );
     points
         .set(0, None, Some(5.0), None, Some(50.0))
@@ -181,4 +181,32 @@ fn the_correction_carries_the_stated_preamp() {
     let correction = points.correction(-3.0);
     assert_eq!(correction.preamp_db, -3.0);
     assert_eq!(correction.filters, points.filters);
+}
+
+/// A value written beyond the hand's ranges can be brought back toward them by any amount, and
+/// never goes further out: a set is held between the ranges and where the point is.
+#[test]
+fn a_point_beyond_the_hand_ranges_is_held_at_where_it_is() {
+    let written = SourceFilter {
+        kind: FilterKind::Peaking,
+        f: 15.0,
+        g: -20.0,
+        q: 14.0,
+    };
+    let set = |f, g, q| {
+        let mut points = Points::from_state(&state(vec![written.clone()], vec![1]));
+        points.set(0, None, f, g, q).expect("set");
+        let point = &points.filters[0];
+        (point.f, point.g, point.q)
+    };
+    assert_eq!(set(None, Some(-19.5), None), (15.0, -19.5, 14.0));
+    assert_eq!(set(None, Some(-25.0), None), (15.0, -20.0, 14.0));
+    assert_eq!(set(None, Some(30.0), None), (15.0, 12.0, 14.0));
+    assert_eq!(set(Some(16.0), None, Some(12.5)), (16.0, -20.0, 12.5));
+    assert_eq!(set(Some(5.0), None, Some(19.0)), (15.0, -20.0, 14.0));
+    // Once inside, the ranges hold it as they hold any other.
+    let mut points = Points::from_state(&state(vec![written], vec![1]));
+    points.set(0, None, None, Some(-3.0), None).expect("set");
+    points.set(0, None, None, Some(-20.0), None).expect("set");
+    assert_eq!(points.filters[0].g, -12.0);
 }

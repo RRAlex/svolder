@@ -93,7 +93,11 @@ impl BridgeTask {
             self.changes_tx.clone(),
         ));
         for filter in subscriptions(&self.config, &unit) {
-            self.client.subscribe(filter);
+            // The discovery filter only finds old entries to clear: the bridge can do without.
+            match filter.ends_with("/config") {
+                true => self.client.subscribe_optional(filter),
+                false => self.client.subscribe(filter),
+            }
         }
         self.devices.insert(
             unit,

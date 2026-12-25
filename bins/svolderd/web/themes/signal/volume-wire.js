@@ -45,8 +45,8 @@ export function wireVolume({
     volume,
     inert,
     refuse: (step, device) => core.actions.setVolume(step, { device }),
-    write: (step, device) => act.act('volume', step,
-      (actions) => actions.setVolume(step, { device })),
+    write: (step, device, from) => act.act('volume', step,
+      (actions) => actions.setVolume(step, { device, from })),
     show,
     expiry,
     now: Date.now,
@@ -55,7 +55,7 @@ export function wireVolume({
   const { ask, nudge } = asker;
 
   live.onReading('volume', () => {
-    if (noteReading(view, volume()?.raw)) show();
+    if (noteReading(view, volume()?.raw, volume()?.target)) show();
   });
 
   // A drag along the track, from the knob or from a press elsewhere on it.

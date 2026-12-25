@@ -75,6 +75,7 @@ pub fn parse(
     // step at or below it, a lowering from above it included.
     let situation = Situation {
         reading: None,
+        kept: None,
         base: None,
         floor_db: None,
         asked_db: Some(value),

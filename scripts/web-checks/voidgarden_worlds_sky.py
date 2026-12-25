@@ -145,10 +145,9 @@ def the_climbs_are_continuous(b, d, cell):
         check(f'[{cell}] {words}: the page\'s camera and gaze step at most 2 u in a 30th of a second (worst {worst:.2f}, look {look:.2f})',
               worst <= 2 and look <= 2.5, [worst, look])
         # the camera over the land it stands in the ground world (the page reseeds at the swap: the new land is
-        # not under the old flight line). The journey floor is lane 2.7's: the guard runs once it is merged.
-        if FLOOR_MERGED:
-            low = min((r['over'] for r in run if r['wk'] == 'ground'), default=9)
-            check(f'[{cell}] {words}: the camera stays over the land in the ground world (lowest {low:.1f} u over)', low >= 0.5, low)
+        # not under the old flight line)
+        low = min((r['over'] for r in run if r['wk'] == 'ground'), default=9)
+        check(f'[{cell}] {words}: the camera stays over the land in the ground world (lowest {low:.1f} u over)', low >= 0.5, low)
         check(f'[{cell}] {words}: it lifts the camera over the middle', max(r['y'] for r in run) - min(r['y'] for r in run) > 8,
               [min(r['y'] for r in run), max(r['y'] for r in run)])
         # the forced word fires again after a journey, from the world it reached: a journey seen may be the way back
@@ -167,8 +166,6 @@ def the_climbs_are_continuous(b, d, cell):
 
 # the page's own camera (the layers' three.js camera as the last draw left it) at each step of a journey; the look-at
 # point is 34 units along its direction, as the rig's is
-with open(os.path.join(common.REPO, 'bins/svolderd/web/themes/voidgarden/vj/journey.js'), encoding='utf-8') as fh:
-    FLOOR_MERGED = 'floorAt' in fh.read()
 CAM_REC = f"""(() => {{ window.__rec = []; let last = null;
   const ctx = {DRIVER}.layerCtx(); const dir = new ctx.T.Vector3();
   window.__vgSteps.addEventListener('step', (e) => {{ const s = e.detail, V = s.vj;

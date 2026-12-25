@@ -5,10 +5,13 @@
 // step a change starts from, the timer that ends a stale ask; and Night drive's dash starting from
 // the reading, not the ask, once the device has answered and another hand moved it.
 // Run: node core-volume-ask.mjs
+import { createStore } from '../../../bins/svolderd/web/core/store.js';
+import { createVolumeActions } from '../../../bins/svolderd/web/core/volume-actions.js';
+import { createWrites } from '../../../bins/svolderd/web/core/write.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  ASK_MS, ackAsk, askExpiry, baseOf, createVolumeAsker, noteReading, shownRaw,
+  ASK_MS, LATE_MS, ackAsk, askExpiry, baseOf, createVolumeAsker, noteReading, shownRaw,
 } from '../../../bins/svolderd/web/core/volume-ask.js';
 import { page as domPage } from './dom.mjs';
 import { DAC, computerRig } from './nightdrive-rig.mjs';
@@ -43,6 +46,20 @@ await ok('a_change_starts_from_the_ask_while_it_is_shown_else_from_the_reading',
   assert.equal(baseOf(v(50, 70), view(null), -1), 50);
 });
 
+await ok('a_raise_never_starts_above_the_device_once_it_was_at_the_step_asked_or_answered_it', () => {
+  const at = (a) => ({ asked: { at: 0, ...a }, now: 10 });
+  // the device has read the 43 asked and is elsewhere since, before the write's answer
+  assert.equal(baseOf(v(20), at({ raw: 43, seen: true }), 1), 20, 'another hand lowered it');
+  assert.equal(baseOf(v(20), at({ raw: 43, seen: true }), -1), 20);
+  assert.equal(baseOf(v(60), at({ raw: 43, seen: true }), 1), 43, 'raised: the step asked is the lower');
+  assert.equal(baseOf(v(43), at({ raw: 43, seen: true }), 1), 43);
+  // a climb after that, or after the answer: to where it goes, when that is the lower
+  assert.equal(baseOf(v(20, 25), at({ raw: 43, seen: true }), 1), 25);
+  assert.equal(baseOf(v(20, 25), at({ raw: 43, acked: true, answered: true }), 1), 25);
+  assert.equal(baseOf(v(42, 60), at({ raw: 60, acked: true, answered: true }), 1), 60, 'the ask\'s own climb');
+  assert.equal(baseOf(v(42, 70), at({ raw: 60, acked: true, answered: true }), 1), 60, 'an older climb read late');
+});
+
 await ok('a_reading_before_the_answer_settles_the_ask_when_the_answer_comes', () => {
   const view = { asked: { raw: 41, at: 0 } };
   assert.equal(noteReading(view, 41), false, 'before the answer a reading changes nothing yet');
@@ -58,6 +75,199 @@ await ok('a_reading_before_the_answer_settles_the_ask_when_the_answer_comes', ()
   assert.equal(noteReading(late, 41), true, 'after the answer the reading answers the ask');
   assert.equal(late.asked.answered, true);
   assert.equal(noteReading({ asked: null }, 41), false);
+});
+
+await ok('a_reading_of_a_step_before_the_ask_is_late_in_its_order_and_until_late_ms_after_the_answer', () => {
+  const at = (raw, before) => ({ asked: { raw, at: 0, before }, now: 0 });
+  const view = at(43, [40, 41, 42]);
+  ackAsk(view, view.asked, 100);
+  assert.equal(noteReading(view, 42), true);
+  view.now = 100 + LATE_MS - 1;
+  assert.deepEqual([shownRaw(v(42), view), baseOf(v(42), view, 1)], [43, 43], 'read late: the ask stands');
+  view.now += 1;
+  assert.deepEqual([shownRaw(v(42), view), baseOf(v(42), view, 1)], [42, 42], 'nothing is on its way any more');
+  view.now = 200;
+  noteReading(view, 41);
+  assert.deepEqual([shownRaw(v(41), view), baseOf(v(41), view, 1)], [41, 41], 'the device was past 41: another hand');
+  // the step asked was read: no earlier one comes after it
+  const read = at(43, [40, 41, 42]);
+  noteReading(read, 43);
+  noteReading(read, 42);
+  ackAsk(read, read.asked, 100);
+  assert.equal(baseOf(v(42), read, 1), 42);
+  // the way back passes a step again: read once, it may be the first time
+  const back = at(42, [41, 42, 43]);
+  ackAsk(back, back.asked, 100);
+  for (const raw of [42, 43]) {
+    noteReading(back, raw);
+    assert.equal(shownRaw(v(raw), back), 42);
+  }
+  // a climb's reading stands for its target
+  const climb = at(86, [85]);
+  ackAsk(climb, climb.asked, 100);
+  noteReading(climb, 77, 85);
+  assert.equal(baseOf(v(77, 85), climb, 1), 86);
+});
+
+await ok('the_page_shows_another_hands_level_late_ms_after_the_answer_though_it_could_be_a_late_reading', () => {
+  const real = globalThis.setTimeout;
+  const timers = [];
+  globalThis.setTimeout = (fn, ms) => { timers.push({ fn, ms }); return timers.length; };
+  try {
+    let now = 0;
+    let redraws = 0;
+    const view = { asked: { raw: 43, at: 0, before: [41, 42] } };
+    const expiry = askExpiry({
+      view, now: () => now, redraw: () => { redraws++; }, signal: new AbortController().signal,
+    });
+    const fire = () => { const { fn, ms } = timers.pop(); now += ms; fn(); };
+    ackAsk(view, view.asked, now);
+    expiry.arm(LATE_MS);
+    fire();
+    assert.deepEqual([view.asked?.raw, redraws], [43, 0], 'nothing was read since: the ask stands');
+    fire();
+    assert.deepEqual([view.asked, redraws, now >= ASK_MS], [null, 1, true], 'for ASK_MS at most');
+    now = 0;
+    view.asked = { raw: 43, at: 0, before: [41, 42] };
+    ackAsk(view, view.asked, now);
+    expiry.arm(LATE_MS);
+    noteReading(view, 42);
+    fire();
+    assert.deepEqual([view.asked, redraws, now < ASK_MS], [null, 2, true]);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+});
+
+/** `run({ fire })` with the timers held: `fire()` runs the one armed last and answers its delay. */
+async function withTimers(run) {
+  const real = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  let armed = null;
+  globalThis.setTimeout = (fn, ms) => { armed = { fn, ms }; return armed; };
+  globalThis.clearTimeout = (one) => { if (one === armed) armed = null; };
+  try {
+    await run({ next: () => armed?.ms, fire: () => { const { fn } = armed; armed = null; fn(); } });
+  } finally {
+    Object.assign(globalThis, real);
+  }
+}
+
+await ok('a_step_asked_stays_shown_through_its_climb_whatever_was_read_late', () => withTimers(({ fire }) => {
+  let now = 0;
+  let redraws = 0;
+  const view = { asked: { raw: 82, at: 0, before: [71] }, get now() { return now; } };
+  const expiry = askExpiry({
+    view, now: () => now, redraw: () => { redraws++; }, signal: new AbortController().signal,
+  });
+  expiry.arm();
+  const reads = (at, raw, target) => { now = at; noteReading(view, raw, target); return shownRaw(v(raw, target), view); };
+  now = 30;
+  ackAsk(view, view.asked, now);
+  expiry.arm(LATE_MS);
+  const shown = [reads(60, 71, null), reads(160, 75, 82), reads(500, 77, 82)];
+  now = 580;
+  fire();
+  shown.push(shownRaw(v(77, 82), view));
+  // a slow device climbs for longer than an ask stands
+  now = ASK_MS + 50;
+  shown.push(reads(now, 80, 82));
+  fire();
+  shown.push(shownRaw(v(80, 82), view));
+  assert.deepEqual([shown, redraws], [[82, 82, 82, 82, 82, 82], 0]);
+  assert.equal(baseOf(v(80, 82), view, 1), 82);
+  // the climb is stopped where it is
+  assert.equal(reads(now + 100, 80, null), 80);
+  fire();
+  assert.deepEqual([view.asked, redraws], [null, 1]);
+}));
+
+await ok('another_hands_level_read_before_the_answer_is_drawn_late_ms_after_it', () => withTimers(async ({ next, fire }) => {
+  let now = 0;
+  let redraws = 0;
+  const view = { asked: null, get now() { return now; } };
+  const { signal } = new AbortController();
+  let answer;
+  const asker = createVolumeAsker({
+    view, signal, volume: () => ({ ...v(40), lo: 0, hi: 100, cap: null }), inert: () => false, refuse() {}, now: () => now,
+    write: () => new Promise((resolve) => { answer = resolve; }),
+    expiry: askExpiry({ view, now: () => now, redraw: () => { redraws++; }, signal }),
+  });
+  asker.nudge(1);
+  now = 60;
+  noteReading(view, 20);
+  assert.equal(shownRaw(v(20), view), 41, 'the write is not answered');
+  now = 200;
+  answer({ ok: true, landed: { raw: 41 } });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  now += LATE_MS - 1;
+  assert.equal(shownRaw(v(20), view), 41, 'it may be from before the write');
+  assert.ok(next() <= LATE_MS + 50, `${next()}`);
+  now = 200 + next();
+  fire();
+  assert.deepEqual([view.asked, redraws], [null, 1]);
+}));
+
+await ok('a_step_asked_stays_shown_when_another_hand_moves_its_climb_on', () => withTimers(({ fire }) => {
+  let now = 30;
+  const view = { asked: { raw: 82, at: 0, before: [71] }, get now() { return now; } };
+  const expiry = askExpiry({ view, now: () => now, redraw() {}, signal: new AbortController().signal });
+  ackAsk(view, view.asked, now);
+  expiry.arm(LATE_MS);
+  noteReading(view, 71);
+  noteReading(view, 77, 90);
+  now = 580;
+  fire();
+  assert.equal(shownRaw(v(77, 90), view), 82);
+}));
+
+await ok('a_step_asked_that_was_passed_before_is_not_taken_for_reached', () => {
+  // up to 42 and back to 41: the 41 read before the answer is the first one
+  const back = { asked: { raw: 41, at: 0, before: [40, 41, 42] }, now: 100 };
+  noteReading(back, 41);
+  assert.equal(ackAsk(back, back.asked, 100), false);
+  noteReading(back, 42);
+  assert.equal(shownRaw(v(42), back), 41);
+});
+
+await ok('after_another_hands_level_no_reading_is_one_of_the_pages_own_steps_read_late', () => {
+  const view = { asked: { raw: 43, at: 0, before: [40, 41, 42] }, now: 100 };
+  noteReading(view, 20);
+  ackAsk(view, view.asked, 100);
+  noteReading(view, 42);
+  assert.deepEqual([shownRaw(v(42), view), baseOf(v(42), view, 1)], [42, 42]);
+});
+
+await ok('a_raise_the_page_dropped_is_no_base_for_the_next_press', async () => {
+  const view = { asked: null };
+  const sent = [];
+  const waits = [];
+  let shows = 0;
+  const asker = createVolumeAsker({
+    view,
+    signal: new AbortController().signal,
+    volume: () => ({ raw: 40, target: null, lo: 0, hi: 300, cap: null }),
+    inert: () => false,
+    refuse: () => {},
+    write: (step) => { sent.push(step); return new Promise((resolve) => { waits.push(resolve); }); },
+    show: () => { shows++; },
+    now: () => 0,
+  });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  asker.nudge(1);
+  waits.shift()({ ok: false, status: 0, dropped: true, raw: 41 });
+  await settle();
+  assert.equal(view.asked, null, 'nothing stands for a step that was not sent');
+  assert.equal(shows, 2, 'and the reading is shown again');
+  asker.nudge(1);
+  assert.equal(sent.at(-1), 41, 'one press, one step');
+  // a press queued behind a write: the call that runs the queue answers for the dropped one
+  asker.nudge(1);
+  assert.equal(sent.at(-1), 42);
+  const last = { ok: false, status: 0, dropped: true, raw: 42 };
+  waits[1]({ ok: true, queued: true, run: Promise.resolve(last) });
+  waits[0](last);
+  await settle();
+  assert.equal(view.asked, null);
 });
 
 await ok('the_expiry_clears_a_stale_ask_once_and_redraws', () => {
@@ -103,9 +313,12 @@ function dashRig(raw, landed) {
   let release = () => {};
   const control = new window.AbortController();
   const view = { state: 'open', phone: () => false, asked: null };
+  const named = [];
+  core.actions.setVolume = (step, options) => { named.push([step, options.from]); };
   const act = {
-    act: async (_name, step) => {
+    act: async (_name, step, run) => {
       sent.push(step);
+      run(core.actions);
       await new Promise((resolve) => { release = resolve; });
       return landed === undefined ? { ok: true } : { ok: true, landed: { raw: landed } };
     },
@@ -118,7 +331,7 @@ function dashRig(raw, landed) {
   const up = () => document.querySelector('[data-act="volume-up"]').click();
   const tick = () => new Promise((resolve) => { window.setTimeout(resolve, 0); });
   return {
-    store, view, sent, volume, up, tick, stop: () => control.abort(), release: () => release(),
+    store, view, sent, named, volume, up, tick, stop: () => control.abort(), release: () => release(),
   };
 }
 
@@ -138,6 +351,7 @@ await ok('night_drive_order_answer_then_the_streams_reading_then_another_hand', 
   r.up();
   await r.tick();
   assert.equal(r.sent.at(-1), 31, 'from the reading, not from the ask of 41');
+  assert.deepEqual(r.named, [[41, 40], [31, 30]], 'each names the step it was counted from');
   r.stop();
 });
 
@@ -214,8 +428,8 @@ function askerRig(vol, { guest = false } = {}) {
     volume: () => vol,
     inert: () => guest,
     refuse: (step, device) => refused.push([step, device]),
-    write: (step, device) => {
-      sent.push([step, device]);
+    write: (step, device, from) => {
+      sent.push(from === undefined ? [step, device] : [step, device, from]);
       return new Promise((resolve) => { releases.push(resolve); });
     },
     show: () => shows.push(view.asked?.raw ?? null),
@@ -229,6 +443,24 @@ function askerRig(vol, { guest = false } = {}) {
 const tick = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 const reading = (raw, more = {}) => ({
   raw, target: null, lo: 0, hi: 100, cap: null, ...more,
+});
+
+await ok('asker_a_refused_write_ends_the_ask_that_waited_behind_it', async () => {
+  const r = askerRig(reading(40));
+  r.asker.nudge(1);
+  r.asker.nudge(1);
+  r.asker.nudge(1);
+  let end;
+  const run = new Promise((resolve) => { end = resolve; });
+  r.answer({ ok: true, queued: true, run }, 1);
+  r.answer({ ok: true, queued: true, run }, 2);
+  await tick();
+  end({ ok: false, status: 0 });
+  r.answer({ ok: false, status: 0 }, 0);
+  await tick();
+  assert.equal(r.view.asked, null);
+  r.asker.nudge(1);
+  assert.equal(r.sent.at(-1)[0], 41, 'one step from the level');
 });
 
 await ok('asker_same_ask_union_equal_to_shown_equal_to_fresh_equal_to_stale_different', () => {
@@ -317,6 +549,22 @@ await ok('asker_a_guest_sends_nothing_and_the_core_says_its_words', () => {
   assert.deepEqual(r.refused, [[60, 'amp'], [51, 'dac']], 'the core is asked, which says why');
 });
 
+await ok('asker_a_nudge_names_the_step_it_was_counted_from_and_a_level_asked_for_names_none', () => {
+  const vol = reading(50);
+  const r = askerRig(vol);
+  r.asker.nudge(1);
+  r.asker.nudge(1);
+  vol.raw = 51;
+  r.asker.nudge(-1);
+  r.asker.ask(70);
+  assert.deepEqual(r.sent, [[51, 'dac', 50], [52, 'dac', 51], [50, 'dac', 51], [70, 'dac']]);
+  // a raise during a climb is counted from where that goes, a lowering from where the device is
+  const climb = askerRig(reading(82, { target: 95 }));
+  climb.asker.nudge(1);
+  climb.asker.nudge(-1);
+  assert.deepEqual(climb.sent, [[96, 'dac', 95], [81, 'dac', 82]]);
+});
+
 await ok('asker_nudge_starts_from_the_ask_and_the_clock_is_handed_in', () => {
   const src = readFileSync(new URL('../../../bins/svolderd/web/core/volume-ask.js', import.meta.url), 'utf8');
   assert.ok(!/Date\.now|performance\.now/.test(src.replace(/\/\/.*|\/\*[\s\S]*?\*\//g, '')),
@@ -349,6 +597,91 @@ await ok('asker_never_writes_a_theme_view_but_its_asked_a_getter_only_now_is_fin
   assert.equal(asker.base(reading(50), 1), 51);
 });
 
+await ok('asker_a_level_asked_again_once_the_device_left_it_is_sent', () => {
+  const vol = reading(60);
+  const r = askerRig(vol);
+  const read = (raw) => { vol.raw = raw; noteReading(r.view, raw); };
+  r.asker.ask(43);
+  read(43);
+  r.asker.ask(43);
+  assert.equal(r.sent.length, 1, 'the device is there: nothing to ask');
+  // another hand turns it up before the write is answered: asking for 43 again lowers it
+  read(70);
+  r.asker.ask(43);
+  assert.deepEqual(r.sent.map(([s]) => s), [43, 43]);
+});
+
+await ok('asker_a_lower_level_asked_again_is_sent_once_something_was_heard_and_the_device_reads_above_it', async () => {
+  for (const answered of [true, false]) {
+    const vol = reading(60);
+    const r = askerRig(vol);
+    const read = (raw) => { vol.raw = raw; noteReading(r.view, raw); };
+    r.asker.ask(0);
+    r.asker.ask(0);
+    assert.equal(r.sent.length, 1, 'nothing heard yet: the write on its way does it');
+    // another hand turns it up; its reading comes before the write's answer, which says 0
+    read(70);
+    if (answered) {
+      r.answer({ ok: true, landed: { raw: 0 }, sent: 0 });
+      await tick();
+      r.t.at += 2500;
+    }
+    r.asker.ask(0);
+    assert.deepEqual(r.sent, [[0, 'dac'], [0, 'dac']], `answered: ${answered}`);
+    r.asker.ask(0);
+    assert.equal(r.sent.length, 2, 'and then waits for that one');
+  }
+  // a raise asked again is still the one on its way
+  const up = askerRig(reading(40));
+  up.asker.ask(60);
+  noteReading(up.view, 40);
+  up.answer({ ok: true, landed: { raw: 60 }, sent: 60 });
+  await tick();
+  up.asker.ask(60);
+  assert.equal(up.sent.length, 1);
+});
+
+await ok('asker_a_write_that_landed_on_a_step_passed_before_is_not_taken_for_read', async () => {
+  // 41 and 42 landed, another hand turned it down, and the last press took it to 41
+  const r = askerRig(reading(40));
+  for (let i = 0; i < 3; i++) r.asker.nudge(1);
+  noteReading(r.view, 41);
+  r.answer({ ok: true, landed: { raw: 41 }, sent: 43 });
+  await tick();
+  // the 42 on its way before that is heard late
+  noteReading(r.view, 42);
+  assert.equal(shownRaw(v(42), { asked: r.view.asked, now: r.t.at }), 41);
+});
+
+await ok('asker_a_level_read_after_the_answer_is_sent_when_it_is_below_the_one_written_only', async () => {
+  for (const [read, sent] of [[50, [60, 50]], [70, [60]]]) {
+    const vol = reading(40);
+    const r = askerRig(vol);
+    r.asker.ask(60);
+    r.answer({ ok: true, landed: { raw: 60 }, sent: 60 });
+    await tick();
+    vol.raw = read;
+    noteReading(r.view, read);
+    // a touch where it stands: the reading may be from before the write, and raises nothing
+    r.asker.ask(read);
+    assert.deepEqual(r.sent.map(([s]) => s), sent, `reads ${read}`);
+  }
+});
+
+await ok('asker_the_target_of_the_climb_the_daemon_answers_is_the_step_asked', async () => {
+  const vol = reading(40);
+  const r = askerRig(vol);
+  // the page shows 40, the device is at 5: the daemon takes the presses on from there
+  for (let i = 0; i < 20; i++) r.asker.nudge(1);
+  const last = r.sent.length - 1;
+  assert.deepEqual(r.sent[last], [60, 'dac', 59]);
+  r.answer({ ok: true, climbing: { target: 25 }, sent: 60 }, last);
+  await tick();
+  assert.deepEqual([r.view.asked.raw, r.view.asked.acked], [25, true]);
+  r.asker.nudge(1);
+  assert.equal(r.sent.at(-1)[0], 26, 'the next press goes on from where the device goes');
+});
+
 await ok('asker_skips_only_a_no_op_or_the_fresh_ask_in_flight', () => {
   // (a) nothing in flight and the level asked: a no-op
   const idle = askerRig(reading(50));
@@ -376,6 +709,100 @@ await ok('asker_skips_only_a_no_op_or_the_fresh_ask_in_flight', () => {
   other.asker.ask(1);
   other.asker.ask(0);
   assert.deepEqual(other.sent.map(([s]) => s), [1, 0]);
+});
+
+await ok('asker_the_answer_of_a_run_answers_the_ask_queued_behind_it', async () => {
+  const r = askerRig(reading(40));
+  r.asker.ask(41);
+  r.asker.ask(42);
+  let settle;
+  r.answer({ ok: true, queued: true, run: new Promise((resolve) => { settle = resolve; }) }, 1);
+  await tick();
+  r.answer({ ok: true, landed: { raw: 42 } }, 0);
+  settle({ ok: true, landed: { raw: 42 }, sent: 42 });
+  await tick();
+  noteReading(r.view, 42);
+  // another hand turns it down: the next raise starts there, not from the step asked
+  noteReading(r.view, 5);
+  assert.equal(r.asker.base(reading(5), 1), 5);
+});
+
+await ok('asker_a_dropped_raise_is_forgotten', async () => {
+  const r = askerRig(reading(40));
+  r.asker.ask(41);
+  r.answer({ ok: false, dropped: true });
+  await tick();
+  assert.equal(r.view.asked, null);
+  r.asker.nudge(1);
+  assert.equal(r.sent.at(-1)[0], 41, 'one step from the level, not from the ask that was never sent');
+});
+
+await ok('asker_an_ask_queued_behind_another_askers_run_is_answered_by_it', async () => {
+  const posts = [];
+  const store = createStore({
+    shown: 'A', viewer: { signed_in: true, writes: true },
+    device: { url: 'A', volume: { raw: 40, lo: 0, hi: 100, cap: 100, target: null } },
+  }, { fetch: async () => ({ status: 200, json: async () => ({}) }), signedOut() {} });
+  store.setState('open');
+  const actions = createVolumeActions({
+    store, toast() {}, writes: createWrites({ store, post: async () => ({}), toast() {} }),
+    post: async (path, body) => { posts.push(body.raw); await tick(); return { status: 200, ok: true }; },
+  });
+  let raw = 40;
+  const make = (view) => createVolumeAsker({
+    view, signal: new AbortController().signal,
+    volume: () => ({ raw, target: null, lo: 0, hi: 100, cap: 100 }),
+    inert: () => false, refuse() {}, write: (step) => actions.setVolume(step, { device: 'A' }), now: () => 1000,
+  });
+  const theme = make({ asked: null });
+  const view = { asked: null };
+  const popup = make(view);
+  theme.nudge(1);
+  popup.nudge(1);
+  for (let i = 0; i < 8; i++) await tick();
+  // another hand lowers it
+  raw = 5;
+  noteReading(view, raw);
+  popup.nudge(1);
+  for (let i = 0; i < 8; i++) await tick();
+  assert.equal(posts.at(-1), 6, `posts ${posts}`);
+});
+
+await ok('asker_presses_over_the_real_actions_go_on_from_the_reading_after_another_hand_lowered_it', async () => {
+  // the readings of the step asked and of the other hand's come before the write's answer, or after
+  for (const answered of [false, true]) {
+    const posts = [];
+    const answers = [];
+    const store = createStore({
+      shown: 'A', viewer: { signed_in: true, writes: true },
+      device: { url: 'A', volume: { raw: 40, lo: 0, hi: 100, cap: 100, target: null } },
+    }, { fetch: async () => ({ status: 200, json: async () => ({}) }), signedOut() {} });
+    store.setState('open');
+    const actions = createVolumeActions({
+      store, toast() {}, writes: createWrites({ store, post: async () => ({}), toast() {} }),
+      post: (path, body) => { posts.push(body); return new Promise((resolve) => { answers.push(resolve); }); },
+    });
+    const vol = reading(40);
+    const view = { asked: null };
+    const asker = createVolumeAsker({
+      view, signal: new AbortController().signal, volume: () => vol, inert: () => false, refuse() {},
+      write: (step, device, from) => actions.setVolume(step, { device, from }), now: () => 1000, shown: () => 'A',
+    });
+    const read = (raw) => { vol.raw = raw; noteReading(view, raw); };
+    const land = async (raw) => { answers.shift()({ status: 200, landed: { raw } }); for (let i = 0; i < 3; i++) await tick(); };
+    for (let i = 0; i < 3; i++) asker.nudge(1);
+    await tick();
+    await land(41);
+    assert.deepEqual(posts, [{ raw: 41, from: 40 }, { raw: 43, from: 41 }],
+      'the newest waited, counted from the step sent before it');
+    read(43);
+    if (answered) await land(43);
+    read(20);
+    asker.nudge(1);
+    if (!answered) await land(43);
+    await tick();
+    assert.deepEqual(posts.at(-1), { raw: 21, from: 20 }, `answered first: ${answered}`);
+  }
 });
 
 console.log(`${n} core-volume-ask checks passed`);

@@ -43,11 +43,16 @@ pub const SUBACK_WAIT: Duration = Duration::from_secs(10);
 /// for one and a half times this publishes the last will.
 const KEEP_ALIVE: Duration = Duration::from_secs(30);
 /// The largest packet either way. A discovery config is under a kilobyte and a state object a
-/// few hundred bytes, so this is room, not a limit anything reaches.
+/// few hundred bytes, so this is room, not a limit anything reaches. `rumqttc` ends the
+/// connection over a larger packet, so a larger payload is never handed to it
+/// ([`ClientEvent::TooLarge`]).
 const MAX_PACKET: usize = 256 * 1024;
 /// The requests `rumqttc` queues for its event loop: room for every retained message of
 /// several devices put back at once on a connect.
 const REQUESTS: usize = 1024;
+/// The messages held between the socket and the owner, at each of the two hand-overs. When the
+/// owner falls behind the socket is not read, so the backlog stays on the broker.
+const BACKLOG: usize = 64;
 
 /// Where the client connects and who it says it is. Debug-printed, the password reads `***`.
 #[derive(Clone, PartialEq, Eq)]
@@ -217,6 +222,21 @@ pub enum ClientEvent {
         /// The filter left unanswered.
         filter: String,
     },
+    /// A payload too big for a packet was asked for: it is neither sent nor kept, and what
+    /// the topic held before stays.
+    TooLarge {
+        /// The topic it was for.
+        topic: String,
+        /// Its payload's length.
+        bytes: usize,
+    },
+    /// A message too big to read ended the connection: the subscriptions the client can do
+    /// without ([`Client::subscribe_optional`]) are not asked for again, so a retained one
+    /// there is not handed over on every connect.
+    Skipped {
+        /// The filters left out from now on.
+        filters: Vec<String>,
+    },
     /// A message arrived on a subscribed topic.
     Message {
         /// The topic it arrived on.
@@ -241,6 +261,17 @@ enum Rank {
     State,
 }
 
+/// The topic and the payload's length of a request whose message would not fit in
+/// [`MAX_PACKET`]: beside the topic and the payload, a packet holds a type byte, up to three
+/// length bytes, the topic's length (two) and a packet id (two).
+fn too_large(op: &Op) -> Option<(&str, usize)> {
+    let (topic, payload) = match op {
+        Op::Retain { topic, payload, .. } | Op::Publish { topic, payload } => (topic, payload),
+        _ => return None,
+    };
+    (topic.len() + payload.len() + 8 > MAX_PACKET).then_some((topic, payload.len()))
+}
+
 /// One thing the owner asked for, in the order it asked.
 enum Op {
     Retain {
@@ -254,6 +285,7 @@ enum Op {
         payload: Vec<u8>,
     },
     Subscribe(String),
+    SubscribeOptional(String),
     Unsubscribe(String),
     Stop {
         within: Duration,
@@ -271,7 +303,7 @@ pub struct Client {
 
 impl Client {
     /// Start connecting, and hand back the client with the stream of what it has to say.
-    pub fn start(settings: Settings) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
+    pub fn start(settings: Settings) -> (Client, mpsc::Receiver<ClientEvent>) {
         Client::start_waiting(settings, SUBACK_WAIT)
     }
 
@@ -281,9 +313,9 @@ impl Client {
     pub fn start_waiting(
         settings: Settings,
         suback_wait: Duration,
-    ) -> (Client, mpsc::UnboundedReceiver<ClientEvent>) {
+    ) -> (Client, mpsc::Receiver<ClientEvent>) {
         let (ops, ops_rx) = mpsc::unbounded_channel();
-        let (events, events_rx) = mpsc::unbounded_channel();
+        let (events, events_rx) = mpsc::channel(BACKLOG);
         let (link, link_rx) = watch::channel(Link::Connecting { after: None });
         let task = tokio::spawn(run(settings, suback_wait, ops_rx, events, link));
         (
@@ -359,6 +391,12 @@ impl Client {
         self.send(Op::Subscribe(filter.into()));
     }
 
+    /// [`Client::subscribe`] for a filter the owner can do without: once a message too big to
+    /// read has ended the connection, it is left out ([`ClientEvent::Skipped`]).
+    pub fn subscribe_optional(&self, filter: impl Into<String>) {
+        self.send(Op::SubscribeOptional(filter.into()));
+    }
+
     /// Stop subscribing to `filter`.
     pub fn unsubscribe(&self, filter: impl Into<String>) {
         self.send(Op::Unsubscribe(filter.into()));
@@ -406,6 +444,8 @@ enum Polled {
         reason: String,
         retry_at: Instant,
         trouble: Trouble,
+        /// Whether a message too big to read ended the connection.
+        oversized: bool,
     },
     /// The wait is over and the next attempt has started.
     Retrying,
@@ -426,6 +466,10 @@ struct Held {
     clears: BTreeSet<String>,
     /// Filters to subscribe to on every connect.
     subscriptions: BTreeSet<String>,
+    /// The subscriptions among them that can be done without.
+    optional: BTreeSet<String>,
+    /// Whether the optional ones are left out, since a message too big to read arrived.
+    skipping: bool,
     /// The subscriptions sent and not yet answered.
     unacked: Unacked,
     /// A fresh connection whose retained topics have not been put back yet: they wait for the
@@ -541,7 +585,14 @@ impl Held {
                 }
                 self.subscriptions.insert(filter);
             }
+            Op::SubscribeOptional(filter) => {
+                if !self.skipping {
+                    self.optional.insert(filter.clone());
+                    self.apply(Op::Subscribe(filter), live);
+                }
+            }
             Op::Unsubscribe(filter) => {
+                self.optional.remove(&filter);
                 if self.subscriptions.remove(&filter)
                     && let Some(client) = live
                 {
@@ -551,6 +602,15 @@ impl Held {
             // The task takes a stop for itself before it gets here.
             Op::Stop { .. } => {}
         }
+    }
+
+    /// Leave the optional subscriptions out from now on: the filters that are.
+    fn skip_optional(&mut self) -> Vec<String> {
+        self.skipping = true;
+        let filters = std::mem::take(&mut self.optional);
+        self.subscriptions
+            .retain(|filter| !filters.contains(filter));
+        filters.into_iter().collect()
     }
 
     /// The client to put retained topics out on: `live` once every subscription asked for has
@@ -662,11 +722,14 @@ async fn run(
     settings: Settings,
     suback_wait: Duration,
     mut ops: mpsc::UnboundedReceiver<Op>,
-    events: mpsc::UnboundedSender<ClientEvent>,
+    events: mpsc::Sender<ClientEvent>,
     link: watch::Sender<Link>,
 ) {
     let (client, eventloop) = AsyncClient::new(options(&settings), REQUESTS);
-    let (polled_tx, mut polled) = mpsc::unbounded_channel();
+    let (polled_tx, mut polled) = mpsc::channel(BACKLOG);
+    // What the owner has not taken yet. While it holds any, nothing more is taken from the
+    // socket; requests go on being carried out.
+    let mut out: VecDeque<ClientEvent> = VecDeque::new();
     let poller = tokio::spawn(poll(eventloop, polled_tx));
     let mut held = Held::default();
     let mut connected = false;
@@ -679,6 +742,14 @@ async fn run(
             deadline = None;
         }
         tokio::select! {
+            permit = events.reserve(), if !out.is_empty() => match permit {
+                Ok(permit) => {
+                    if let Some(event) = out.pop_front() {
+                        permit.send(event);
+                    }
+                }
+                Err(_) => out.clear(),
+            },
             op = ops.recv() => match op {
                 Some(Op::Stop { within, done }) => {
                     if connected {
@@ -689,7 +760,13 @@ async fn run(
                     let _ = done.send(());
                     return;
                 }
-                Some(op) => held.apply(op, connected.then_some(&client)),
+                Some(op) => match too_large(&op) {
+                    Some((topic, bytes)) => {
+                        let topic = topic.to_string();
+                        out.push_back(ClientEvent::TooLarge { topic, bytes });
+                    }
+                    None => held.apply(op, connected.then_some(&client)),
+                },
                 // The owner is gone without a stop: end, and let the broker publish the will.
                 None => {
                     poller.abort();
@@ -700,17 +777,17 @@ async fn run(
                 if deadline.is_some() =>
             {
                 for filter in held.unacked.give_up() {
-                    let _ = events.send(ClientEvent::Unanswered { filter });
+                    out.push_back(ClientEvent::Unanswered { filter });
                 }
                 if held.flush(&client, &settings.availability, false) {
-                    report_connected(&link, &events);
+                    report_connected(&link, &mut out);
                 }
             }
-            report = polled.recv() => match report {
+            report = polled.recv(), if out.is_empty() => match report {
                 Some(Polled::ConnAck) => {
                     connected = true;
                     if held.replay(&client, &settings.availability) {
-                        report_connected(&link, &events);
+                        report_connected(&link, &mut out);
                     }
                 }
                 Some(Polled::Message {
@@ -718,7 +795,7 @@ async fn run(
                     payload,
                     retained,
                 }) => {
-                    let _ = events.send(ClientEvent::Message {
+                    out.push_back(ClientEvent::Message {
                         topic,
                         payload,
                         retained,
@@ -728,22 +805,29 @@ async fn run(
                 Some(Polled::SubAck { pkid, refused }) => {
                     let filter = held.unacked.answered(pkid);
                     if refused {
-                        let _ = events.send(ClientEvent::Refused { filter });
+                        out.push_back(ClientEvent::Refused { filter });
                     }
                     if connected && held.flush(&client, &settings.availability, false) {
-                        report_connected(&link, &events);
+                        report_connected(&link, &mut out);
                     }
                 }
                 Some(Polled::Lost {
                     reason,
                     retry_at,
                     trouble,
+                    oversized,
                 }) => {
                     connected = false;
                     held.unacked.reset();
                     link.send_replace(Link::Waiting { retry_at, trouble });
                     let retry_in = retry_at.saturating_duration_since(Instant::now());
-                    let _ = events.send(ClientEvent::Lost { reason, retry_in });
+                    out.push_back(ClientEvent::Lost { reason, retry_in });
+                    if oversized {
+                        let filters = held.skip_optional();
+                        if !filters.is_empty() {
+                            out.push_back(ClientEvent::Skipped { filters });
+                        }
+                    }
                 }
                 Some(Polled::Retrying) => {
                     link.send_modify(|link| {
@@ -762,9 +846,9 @@ async fn run(
 }
 
 /// Tell the owner the connection is complete: everything retained is out.
-fn report_connected(link: &watch::Sender<Link>, events: &mpsc::UnboundedSender<ClientEvent>) {
+fn report_connected(link: &watch::Sender<Link>, out: &mut VecDeque<ClientEvent>) {
     link.send_replace(Link::Connected);
-    let _ = events.send(ClientEvent::Connected);
+    out.push_back(ClientEvent::Connected);
 }
 
 /// Say `offline` for the bridge and disconnect, then wait — no longer than `within` — for
@@ -772,7 +856,7 @@ fn report_connected(link: &watch::Sender<Link>, events: &mpsc::UnboundedSender<C
 async fn farewell(
     client: &AsyncClient,
     availability: &str,
-    polled: &mut mpsc::UnboundedReceiver<Polled>,
+    polled: &mut mpsc::Receiver<Polled>,
     within: Duration,
 ) {
     retained(client, availability, OFFLINE.as_bytes().to_vec());
@@ -787,46 +871,84 @@ async fn farewell(
     .await;
 }
 
+/// Whether `error` is a message larger than [`MAX_PACKET`] arriving.
+fn oversized(error: &rumqttc::ConnectionError) -> bool {
+    use rumqttc::{ConnectionError, StateError, mqttbytes};
+    matches!(
+        error,
+        ConnectionError::MqttState(StateError::Deserialization(
+            mqttbytes::Error::PayloadSizeLimitExceeded(_)
+        ))
+    )
+}
+
 /// Drive the event loop: it connects on the first poll and again on the first poll after a
 /// failure, so a failure is followed by the wait [`retry_delay`] gives before polling again.
 ///
 /// A task of its own, so nothing ever drops a poll part way through writing a packet.
-async fn poll(mut eventloop: EventLoop, report: mpsc::UnboundedSender<Polled>) {
+async fn poll(mut eventloop: EventLoop, report: mpsc::Sender<Polled>) {
     let mut failures: u32 = 0;
+    // Connections ended by a message too big to read, and when the last one was: a connect
+    // alone does not reset this count, since such a message comes back after it.
+    let mut oversizes: u32 = 0;
+    let mut oversized_at = Instant::now();
     loop {
         let sent = match eventloop.poll().await {
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
                 failures = 0;
-                report.send(Polled::ConnAck)
+                report.send(Polled::ConnAck).await
             }
-            Ok(Event::Incoming(Packet::Publish(publish))) => report.send(Polled::Message {
-                topic: publish.topic,
-                payload: publish.payload.to_vec(),
-                retained: publish.retain,
-            }),
+            Ok(Event::Incoming(Packet::Publish(publish))) => {
+                report
+                    .send(Polled::Message {
+                        topic: publish.topic,
+                        payload: publish.payload.to_vec(),
+                        retained: publish.retain,
+                    })
+                    .await
+            }
             Ok(Event::Outgoing(Outgoing::Subscribe(pkid))) => {
-                report.send(Polled::Subscribing(pkid))
+                report.send(Polled::Subscribing(pkid)).await
             }
-            Ok(Event::Incoming(Packet::SubAck(ack))) => report.send(Polled::SubAck {
-                pkid: ack.pkid,
-                refused: refuses(&ack),
-            }),
+            Ok(Event::Incoming(Packet::SubAck(ack))) => {
+                report
+                    .send(Polled::SubAck {
+                        pkid: ack.pkid,
+                        refused: refuses(&ack),
+                    })
+                    .await
+            }
             Ok(_) => Ok(()),
             Err(e) => {
                 failures = failures.saturating_add(1);
-                let retry_at = Instant::now() + retry_delay(failures);
+                let oversized = oversized(&e);
+                if oversized {
+                    if oversized_at.elapsed() > 2 * RETRY_MAX {
+                        oversizes = 0;
+                    }
+                    oversizes = oversizes.saturating_add(1);
+                    oversized_at = Instant::now();
+                }
+                let retry_at = Instant::now()
+                    + retry_delay(if oversized {
+                        failures.max(oversizes)
+                    } else {
+                        failures
+                    });
                 if report
                     .send(Polled::Lost {
                         reason: e.to_string(),
                         retry_at,
                         trouble: Trouble::of(&e),
+                        oversized,
                     })
+                    .await
                     .is_err()
                 {
                     return;
                 }
                 tokio::time::sleep_until(retry_at).await;
-                report.send(Polled::Retrying)
+                report.send(Polled::Retrying).await
             }
         };
         if sent.is_err() {

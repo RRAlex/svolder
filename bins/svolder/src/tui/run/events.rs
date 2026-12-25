@@ -138,6 +138,16 @@ pub(super) fn take_fetched(app: &mut App, fetched: Box<Fetched>, now: Instant) {
 /// What a write to a device that is not open is answered with.
 const NO_DEVICE_OPEN: &str = "no device is open";
 
+/// Whether the backend reads its device through another profile than the one the app draws and
+/// steps it by: the link of a direct session came back on another product or firmware. The app is
+/// made for one profile, so the device is then opened afresh.
+pub(super) fn reads_another(watching: &Watching) -> bool {
+    watching
+        .backend
+        .as_ref()
+        .is_some_and(|backend| *backend.profile() != watching.app.profile)
+}
+
 /// Send the steps a tone-curve drag held back while the device answered the write before them,
 /// once it has answered or the wait has run out ([`curve_drag::confirmed`]), and a level-bar drag's
 /// and the volume climb's the same way ([`glide::confirmed`]). Checked after every feed reading
@@ -274,6 +284,15 @@ pub(super) async fn execute(
         Intent::Set { key, value, step } => {
             backend.set(&key, &value, step, true).await?;
         }
+        Intent::SetFrom { key, raw, from } => {
+            if let Some(reading) = backend.set_from(&key, raw, from).await? {
+                app.not_written(reading, Instant::now());
+            }
+        }
+        Intent::Unreported => app.warn(match app.session.connected {
+            true => NOT_REPORTED,
+            false => svolder_ipc::NOT_CONNECTED,
+        }),
         Intent::Raw {
             id,
             value_type,

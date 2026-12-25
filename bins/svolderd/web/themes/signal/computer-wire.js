@@ -139,6 +139,10 @@ export function wireComputer({
       }
       const type = row.querySelector('select');
       if (type && doc.activeElement !== type) type.value = p.type;
+      // the row's controls go to the point it shows now; a field being typed in keeps its own
+      for (const el of row.querySelectorAll('[data-point-ref]')) {
+        if (el !== doc.activeElement || el.tagName === 'BUTTON') el.dataset.pointRef = p.ref;
+      }
     }
     const line = shelf.querySelector('#sg-cline');
     if (line) line.innerHTML = lineHtml(t);
@@ -442,7 +446,7 @@ export function wireComputer({
       return;
     }
     select.blur();
-    act.setPoint(n, { type: value }, { done: true });
+    act.setPoint(n, { type: value }, { done: true, ref: select.dataset.pointRef });
   }, { signal });
 
   // --------------------------------------------------------------------- the presses on words
@@ -513,7 +517,7 @@ export function wireComputer({
       act.addNext().then((done) => done.ok && pickAfterAdd(done.n)).catch(() => {});
     } else if (what === 'cremove') {
       const n = Number(el.dataset.n);
-      act.removePoint(n).then(() => {
+      act.removePoint(n, { ref: el.dataset.pointRef }).then(() => {
         const t = tone();
         const next = t && doc.querySelector(`#sg-crm-${Math.min(n, t.points.length)}`);
         (next ?? doc.querySelector('#sg-cadd'))?.focus({ preventScroll: true });

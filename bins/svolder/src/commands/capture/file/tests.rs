@@ -36,6 +36,7 @@ fn advert() -> Advertisement {
 fn reading(id: &str, display: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.to_string(),
         key: None,
         label: "?".to_string(),

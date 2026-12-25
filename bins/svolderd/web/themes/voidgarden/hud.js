@@ -517,13 +517,14 @@ export class Moments {
     this.started = false;
   }
 
-  /** Show `id` for `dur` seconds; a module in the same slot goes out within 0.4 s. */
+  /** Show `id` for `dur` seconds; a module in the same slot goes out within 0.4 s. A module already
+   * on show comes in from the strength it has, so a second moment never blinks it out. */
   on(id, dur, narrow = false) {
     const slots = narrow ? NARROW : SLOTS;
     for (const [other, m] of Object.entries(this.live)) {
       if (other !== id && slots[other] === slots[id]) m.dur = Math.min(m.dur, m.t + GO_S);
     }
-    this.live[id] = { t: 0, dur };
+    this.live[id] = { t: this.alpha(id) * COME_S, dur };
   }
 
   /** One step of `dt` seconds: `events` the director's, `changed` whether the path changes the

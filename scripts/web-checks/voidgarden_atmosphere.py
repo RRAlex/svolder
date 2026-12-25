@@ -208,9 +208,13 @@ CASES = """(async (withShots, mode) => {
     const lone = new layers.ctx.T.Scene();
     lone.background = new layers.ctx.T.Color('#000000');
     lone.add(quad.mesh);
-    gpu.renderer.render(lone, layers.ctx.camera);
-    const g = grab(); await tick();
+    // Firefox hands a WebGPU canvas's new picture over only once a real frame has passed (a timeout is not enough: the old one is read
+    // again and again), so each try waits for one; a flash that never comes stays the old picture or black, and its rows are wrong
+    const nextFrame = () => new Promise((r) => { const t = setTimeout(r, 2000); requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(t); r(); })); });
+    const old = grab()[1]; await nextFrame();
+    let g;
     const row = (y) => { let t = 0; for (let x = 0; x < W; x += 8) { const i = (y * W + x) * 4; t += g[1][i] + g[1][i + 1] + g[1][i + 2]; } return t / (3 * (W / 8)); };
+    for (let i = 0; i < 40; i++) { gpu.renderer.render(lone, layers.ctx.camera); g = grab(); await nextFrame(); if (diff(old, g[1]) > 0 && row(H - 8) > 0) break; }
     out.flashRows = { top: row(8), bottom: row(H - 8) };
   }
   // lightning: a loud peak lights the storm; Still and quiet frames do not; Calm lights it less; a frame with no events has none
@@ -742,11 +746,12 @@ AIR_CASES = FALL_PRELUDE + """
     layers.update(f({ dt: 0 })); layers.build(seed, kind);
     layers.update(f({ dt: 0.1, vj }));
     const gate = performance.now();
-    for (let i = 0; i < 40 && on && !air.state.warmed && performance.now() - gate < 20000; i++) { layers.update(f({ dt: 0, vj })); await new Promise((r) => setTimeout(r, 100)); }
+    // the shafts show once their program is compiled, which a software renderer on a busy machine can take a minute over
+    while (on && shafts && !air.state.warmed && performance.now() - gate < 180000) { layers.update(f({ dt: 0, vj })); await new Promise((r) => setTimeout(r, 100)); }
     for (let i = 0; i < 16; i++) layers.update(f({ dt: 0.1, vj }));
     layers.update(f({ dt: 0, vj }));
     layers.draw(); layers.draw();
-    const g = grab(); await tick(); return { d: g[1], c: g[0], k: air.state.k, shafts: air.state.shafts, built: air.state.built };
+    const g = grab(); await tick(); return { d: g[1], c: g[0], k: air.state.k, shafts: air.state.shafts, built: air.state.built, warmed: air.state.warmed };
   };
   const maxOf = (d) => { let m = 0; for (let i = 0; i < W * H * 4; i += 4) m = Math.max(m, d[i], d[i + 1], d[i + 2]); return m; };
   const minOf = (d) => { let m = 255; for (let i = 0; i < W * H * 4; i += 4) m = Math.min(m, d[i], d[i + 1], d[i + 2]); return m; };
@@ -757,7 +762,7 @@ AIR_CASES = FALL_PRELUDE + """
   const hazed = await pic({ kind: 'grid' });
   const bare = await pic({ kind: 'grid', on: false });
   air.force('off'); air.forceHaze?.(null);
-  res.seen = { haze: diff(hazed.d, bare.d), built: hazed.built, shafts: hazed.shafts, k: hazed.k };
+  res.seen = { haze: diff(hazed.d, bare.d), built: hazed.built, shafts: hazed.shafts, k: hazed.k, warmed: hazed.warmed };
   air.force('off');
   layers.update(frame({ dt: 0 })); layers.build(7, 'grid'); for (let i = 0; i < 17; i++) layers.update(frame({ dt: 0.1 })); layers.update(frame({ dt: 0 })); layers.draw(); layers.draw();
   const noShafts = grab()[1];

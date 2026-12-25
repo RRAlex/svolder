@@ -134,8 +134,12 @@ pub(super) fn move_to_dac(app: &mut App, name: &str) -> Vec<Intent> {
     vec![Intent::MoveToDac(name.to_string())]
 }
 
-/// The computer EQ is off: load the preset `name` onto the DAC.
+/// The computer EQ is off: load the preset `name` onto the DAC it was moved to. Nothing for an
+/// app that asked for no such move: another device was opened before the answer came.
 pub(crate) fn moved(app: &mut App, name: &str) -> Vec<Intent> {
+    if app.presets.moving_to_dac.take().as_deref() != Some(name) {
+        return Vec::new();
+    }
     let Some(eq) = app.profile.eq.clone() else {
         return Vec::new();
     };

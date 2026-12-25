@@ -5,8 +5,9 @@
 
 use super::*;
 use crate::backend::DeviceRow;
-use crate::tui::test_support::profile;
+use crate::tui::test_support::{hear_one, profile, profile_named, relinked};
 use svolder_ipc::TuiConfig;
+use svolder_profiles::EqParam;
 
 /// `flip` turns a toggle and nothing else; `step_select` steps a select and nothing else;
 /// `step_level` steps a level and nothing else.
@@ -38,4 +39,64 @@ fn each_control_method_acts_on_its_own_kind_only() {
     assert!(app.step_select(toggle, 1).is_empty() && app.step_select(level, 1).is_empty());
     assert!(!app.step_level(level, 1).is_empty());
     assert!(app.step_level(select, 1).is_empty() && app.step_level(toggle, 1).is_empty());
+}
+
+/// Nothing is stepped from a reading kept from before a lost link: a gain shown at high may stand
+/// at low by now, and the step below what is shown would raise it. The key says so instead, and once
+/// the device has reported, the step goes from what it said.
+#[test]
+fn a_step_does_not_go_from_a_reading_kept_from_before_the_link() {
+    let mut app = App::new(
+        profile_named("freya2"),
+        "amp".into(),
+        &TuiConfig::default(),
+        vec![DeviceRow::for_test("amp")],
+    );
+    let gain = app.profile.control_by_key("gain").expect("a gain").clone();
+    hear_one(&mut app, &gain.id.to_string(), 2);
+    relinked(&mut app);
+    for dir in [-1, 1] {
+        assert_eq!(app.step_select(&gain, dir), [Intent::Unreported], "{dir}");
+    }
+    hear_one(&mut app, &gain.id.to_string(), 2);
+    assert_eq!(
+        app.step_select(&gain, -1),
+        vec![set(&gain.key, "1".to_string())]
+    );
+}
+
+/// Nor is a band, the loudness or the tone control's mode.
+#[test]
+fn a_tone_step_does_not_go_from_a_reading_kept_from_before_the_link() {
+    let mut app = App::new(
+        profile(),
+        "gungnir".into(),
+        &TuiConfig::default(),
+        vec![DeviceRow::for_test("gungnir")],
+    );
+    let eq = app.profile.eq.clone().expect("a tone control");
+    let gain = eq.band_id(0, EqParam::Gain).expect("a gain");
+    for id in [gain, eq.loudness_id()] {
+        hear_one(&mut app, &id.to_string(), 60);
+    }
+    relinked(&mut app);
+    assert_eq!(app.nudge_band(0, 1), [Intent::Unreported]);
+    assert_eq!(app.step_loudness(1), [Intent::Unreported]);
+    app.screen = Screen::Tone;
+    for key in [',', ']'] {
+        assert_eq!(app.tone_key(KeyCode::Char(key)), Vec::new(), "never read");
+    }
+    for param in [EqParam::Frequency, EqParam::Q] {
+        let id = eq.band_id(0, param).expect("a function");
+        hear_one(&mut app, &id.to_string(), 60);
+    }
+    relinked(&mut app);
+    for key in [',', ']'] {
+        assert_eq!(app.tone_key(KeyCode::Char(key)), [Intent::Unreported]);
+    }
+    for id in [gain, eq.loudness_id()] {
+        hear_one(&mut app, &id.to_string(), 60);
+    }
+    assert_eq!(app.nudge_band(0, 1).len(), 1);
+    assert_eq!(app.step_loudness(1).len(), 1);
 }

@@ -10,8 +10,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use svolder_ble::Session;
 use svolder_ble::adapters::{Better, better_for};
+use svolder_ble::{BleError, CodeVerdict, Session};
 use svolder_ipc::{Event, Response};
 use svolder_proto::Message;
 use tokio::sync::oneshot;
@@ -71,6 +71,8 @@ pub(super) enum Woke {
     Command(Option<(Command, oneshot::Sender<Response>)>),
     /// A status arrived, or the link ended.
     Status(Option<Message>),
+    /// The device has said what a probe waits for, or has had its time to, or the link ended.
+    Verdict(Result<CodeVerdict, BleError>),
 }
 
 /// How a wait between two discover-and-connect attempts ended.
@@ -115,8 +117,12 @@ impl Actor {
                     self.clear_hint();
                 }
                 AttemptEnd::Connected => {
-                    let refused = locked(&self.info).refused;
-                    self.report_first(FirstAttempt::Connected { refused });
+                    // A device that has neither shown the code works nor turned it away has said
+                    // nothing of it yet: `serve_connected` reports a probe's end then.
+                    let taken = self.session.as_ref().is_some_and(Session::code_accepted);
+                    if locked(&self.info).refused || taken {
+                        self.report_connected();
+                    }
                     self.record_state();
                     self.set_connected(true);
                     self.last_failure = None;
@@ -132,6 +138,12 @@ impl Actor {
                         self.name, self.profile.name
                     ));
                     return true;
+                }
+                // The attempt went through an adapter the daemon has left since: its failure says
+                // nothing of the new one, which is tried at once.
+                AttemptEnd::Failed(_) if std::mem::take(&mut self.drop_due) => {
+                    self.failures = 0;
+                    self.clear_hint();
                 }
                 AttemptEnd::Failed(message) => {
                     let heard = self.advert.is_some();
@@ -254,6 +266,12 @@ impl Actor {
         info.hint_epoch = info.hint_epoch.wrapping_add(1);
     }
 
+    /// Say to a probe's caller that the link is up, and whether the device refused the code on it.
+    fn report_connected(&mut self) {
+        let refused = locked(&self.info).refused;
+        self.report_first(FirstAttempt::Connected { refused });
+    }
+
     /// Say how the first attempt ended, to a probe's caller, once.
     fn report_first(&mut self, end: FirstAttempt) {
         if let Some(first) = self.first_attempt.take() {
@@ -281,21 +299,37 @@ impl Actor {
 
     /// Read statuses and run commands while the link is up.
     ///
-    /// Both arms of the `select!` are cancel-safe: `Receiver::recv` loses nothing when it is
+    /// Every arm of the `select!` is cancel-safe: `Receiver::recv` loses nothing when it is
     /// dropped, and `Session::recv` writes its queued replies and any refresh it owes the device
     /// and then awaits its notification stream; its own cancel-safety paragraph says what a drop
     /// in either step costs.
     /// Reconnection runs outside this loop, so a cancelled branch can never orphan a radio connection.
+    ///
+    /// A probe whose connect did not settle the code is told here how that ended: by the
+    /// session's own judgement ([`Session::code_verdict`]), which waits as long as it gives an
+    /// echo, or as a failure when the link is lost first. The statuses read meanwhile come out of
+    /// `Session::recv` afterwards.
     /// Returns `false` when the actor should stop, `true` when the link dropped.
     pub(super) async fn serve_connected(&mut self, rx: &mut Commands) -> bool {
+        let up = tokio::time::Instant::now();
         loop {
+            let unanswered = self.first_attempt.is_some();
             let woke = {
                 let Some(session) = self.session.as_mut() else {
                     return true;
                 };
+                let heard = async {
+                    match unanswered {
+                        true => {
+                            let deadline = up + session.config().set_timeout;
+                            Woke::Verdict(session.code_verdict(deadline).await)
+                        }
+                        false => Woke::Status(session.recv().await),
+                    }
+                };
                 tokio::select! {
                     incoming = rx.recv() => Woke::Command(incoming),
-                    status = session.recv() => Woke::Status(status),
+                    heard = heard => heard,
                 }
             };
             match woke {
@@ -316,6 +350,7 @@ impl Actor {
                     }
                 }
                 Woke::Status(Some(m)) => {
+                    self.read_back(&m);
                     self.publish_status(&m);
                     // A refresh a wake owed may have shown the code works, and a refusal ends
                     // what an earlier answer showed.
@@ -324,7 +359,18 @@ impl Actor {
                         return true;
                     }
                 }
-                Woke::Status(None) => {
+                Woke::Verdict(Ok(CodeVerdict::Silent)) => {
+                    self.report_first(FirstAttempt::Failed { heard: true });
+                }
+                Woke::Verdict(Ok(CodeVerdict::Accepted | CodeVerdict::Refused)) => {
+                    self.judge_passphrase();
+                    if self.release_after_refusal().await {
+                        return true;
+                    }
+                    self.report_connected();
+                }
+                Woke::Status(None) | Woke::Verdict(Err(_)) => {
+                    self.report_first(FirstAttempt::Failed { heard: true });
                     self.set_connected(false);
                     let device = self.name.clone();
                     self.publish(Event::Connection {
@@ -344,7 +390,7 @@ impl Actor {
     /// that needs the link refused, a read from the last known state, a changed entry stored.
     /// What the answer is has nothing to do with whether the wait goes on —
     /// [`Command::ends_the_wait`] decides that, and a wait it ends is one whose next attempt
-    /// is worth making now rather than at the end of a step that may be a minute long.
+    /// is worth making now rather than at the end of a step that may be 30 seconds long.
     pub(super) async fn idle(&mut self, rx: &mut Commands, delay: Duration) -> Idled {
         let deadline = tokio::time::Instant::now() + delay;
         loop {

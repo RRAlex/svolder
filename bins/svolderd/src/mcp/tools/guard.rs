@@ -16,11 +16,11 @@ use serde_json::{Value, json};
 use svolder_ipc::{DeviceInfo, Event};
 use svolder_profiles::safety::{self, FLOOR_WINDOW};
 use svolder_profiles::units::{self, Outside, Refusal};
-use svolder_profiles::{Control, device_presets, roles};
+use svolder_profiles::{Control, describe, device_presets, roles};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{ASK, Caller, Stop};
+use super::{ASK, Caller, Stop, untrusted};
 use crate::fleet::Fleet;
 use crate::locks::locked;
 
@@ -69,8 +69,42 @@ impl Floors {
         self.record(device, key, level);
     }
 
+    /// Note a reading of `device` when it is a level in dB; one with no number is silence.
+    fn note(&self, device: &str, key: Option<&str>, unit: Option<&str>, value: Option<f64>) {
+        if let Some(key) = key
+            && unit.is_some_and(|unit| unit.eq_ignore_ascii_case("dB"))
+        {
+            self.record(device, key, value.unwrap_or(f64::NEG_INFINITY));
+        }
+    }
+
+    /// Note every level in dB that `device` holds now, from its feed.
+    fn note_held(&self, fleet: &dyn Fleet, device: &str) {
+        let Some(watched) = fleet
+            .resolve(Some(device))
+            .ok()
+            .and_then(|info| fleet.watch(&info))
+        else {
+            return;
+        };
+        let feed = watched.feed.borrow();
+        let Some(profile) = feed.profile.as_deref() else {
+            return;
+        };
+        for message in &feed.readings {
+            let reading = describe(profile, message);
+            self.note(
+                device,
+                reading.key.as_deref(),
+                reading.unit.as_deref(),
+                reading.value,
+            );
+        }
+    }
+
     /// Note every level in dB the devices report, until `stop`: a knob turned down is a lower
-    /// floor whether or not a tool saw it.
+    /// floor whether or not a tool saw it. The levels a device connects with are no event of their
+    /// own, so they are read as its link comes up.
     pub(super) async fn watch(self: Arc<Self>, fleet: Arc<dyn Fleet>, stop: CancellationToken) {
         let mut events = fleet.events().await;
         loop {
@@ -78,19 +112,19 @@ impl Floors {
                 () = stop.cancelled() => return,
                 event = events.next() => event,
             };
-            let Some(Event::Status { device, reading }) = event else {
-                if event.is_none() {
-                    return;
-                }
-                continue;
-            };
-            if let Some(key) = reading.key
-                && reading
-                    .unit
-                    .as_deref()
-                    .is_some_and(|u| u.eq_ignore_ascii_case("dB"))
-            {
-                self.record(&device, &key, reading.value.unwrap_or(f64::NEG_INFINITY));
+            match event {
+                None => return,
+                Some(Event::Status { device, reading }) => self.note(
+                    &device,
+                    reading.key.as_deref(),
+                    reading.unit.as_deref(),
+                    reading.value,
+                ),
+                Some(Event::Connection {
+                    device,
+                    connected: true,
+                }) => self.note_held(&*fleet, &device),
+                Some(_) => {}
             }
         }
     }
@@ -254,22 +288,18 @@ pub(super) fn names_a_save(name: &str) -> bool {
 }
 
 /// Whether the user has agreed to what `ask` asks: a client that can ask is asked, and goes
-/// ahead on an accepted answer to this very question; any other goes ahead on `confirm`. A no is
-/// final and says `stays` is left as it is.
+/// ahead on a yes to this very question; any other goes ahead on `confirm`. A no never gets here:
+/// [`declined`] ends its call first.
 pub(super) fn permission(
     ask: &Ask,
     request: &CallToolRequestParams,
     caller: Caller,
     confirmed: bool,
-    stays: &str,
 ) -> Result<(), Stop> {
     if caller.can_ask {
-        match answer(request, &ask.state) {
-            Answer::Yes => Ok(()),
-            Answer::No => Err(Stop::Say(format!(
-                "the user declined: {stays}; do not ask again unless the user does"
-            ))),
-            Answer::Unasked => Err(Stop::Ask(question(ask)?)),
+        match answered(request, &ask.state) {
+            true => Ok(()),
+            false => Err(Stop::Ask(question(ask)?)),
         }
     } else if !confirmed {
         Err(Stop::Say(format!(
@@ -281,43 +311,34 @@ pub(super) fn permission(
     }
 }
 
-/// What a retry says about the question.
-enum Answer {
-    Yes,
-    No,
-    Unasked,
+/// The user's answer the retry carries, `None` when it carries none: an accept with `confirm`
+/// true is a yes and anything else a no.
+fn says_yes(request: &CallToolRequestParams) -> Option<bool> {
+    let reply = request.input_responses.as_ref()?.get(ASK)?;
+    Some(reply["action"] == json!("accept") && reply["content"]["confirm"] == json!(true))
 }
 
-/// The user's answer carried by the retry, when it answers this very question: the state the
-/// retry echoes must be the one asked with, and the answer an accept with `confirm` true; a
-/// decline or a cancel is a no.
-fn answer(request: &CallToolRequestParams, state: &str) -> Answer {
-    if request.request_state.as_deref() != Some(state) {
-        return Answer::Unasked;
-    }
-    let Some(reply) = request
-        .input_responses
-        .as_ref()
-        .and_then(|answers| answers.get(ASK))
-    else {
-        return Answer::Unasked;
-    };
-    match reply["action"].as_str() {
-        Some("accept") if reply["content"]["confirm"] == json!(true) => Answer::Yes,
-        Some("accept") => Answer::No,
-        Some("decline" | "cancel") => Answer::No,
-        _ => Answer::Unasked,
-    }
+/// Whether the user said no to the question this call was sent back with. It is a no to the call
+/// itself, so it holds whatever has changed since: also when the question would now be another
+/// one, or no question at all.
+pub(super) fn declined(request: &CallToolRequestParams) -> bool {
+    says_yes(request) == Some(false)
 }
 
-/// The question a 2026-07-28 client is sent, with the state the retry must echo.
+/// Whether the retry carries a yes to the very question asked with `state`.
+pub(super) fn answered(request: &CallToolRequestParams, state: &str) -> bool {
+    request.request_state.as_deref() == Some(state) && says_yes(request) == Some(true)
+}
+
+/// The question a 2026-07-28 client is sent, its words cleaned, with the state the retry must
+/// echo, left as it is.
 fn question(ask: &Ask) -> Result<InputRequiredResult, Stop> {
     let schema = serde_json::from_value(json!({
         "type": "object",
         "properties": {
             "confirm": {
                 "type": "boolean",
-                "title": ask.title,
+                "title": untrusted::name(&ask.title),
                 "description": "Allow this change"
             }
         },
@@ -330,7 +351,7 @@ fn question(ask: &Ask) -> Result<InputRequiredResult, Stop> {
         InputRequest::Elicitation(ElicitRequest::new(
             ElicitRequestParams::FormElicitationParams {
                 meta: None,
-                message: format!("{}. Allow it?", ask.message),
+                message: format!("{}. Allow it?", untrusted::refusal(&ask.message)),
                 requested_schema: schema,
             },
         )),

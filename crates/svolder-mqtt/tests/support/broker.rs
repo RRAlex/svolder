@@ -31,14 +31,23 @@ pub struct TestBroker {
 impl TestBroker {
     /// A broker that lets any client in.
     pub fn start() -> TestBroker {
-        start(None)
+        start(None, PACKET)
+    }
+
+    /// A broker that takes messages up to four times what the bridge's client does, as a
+    /// broker with its own, larger limit would.
+    pub fn roomy() -> TestBroker {
+        start(None, 4 * PACKET)
     }
 
     /// A broker that lets in only `user` with `password`.
     pub fn with_login(user: &str, password: &str) -> TestBroker {
-        start(Some((user, password)))
+        start(Some((user, password)), PACKET)
     }
 }
+
+/// The largest payload the usual broker takes.
+const PACKET: usize = 256 * 1024;
 
 /// How many times a watcher sends its subscription, and how long it waits for each answer: an
 /// answer that comes late is taken from any of the attempts.
@@ -52,11 +61,11 @@ const ATTEMPTS: usize = 3;
 /// Start a broker on a free port and wait until it answers an MQTT connect. A broker that
 /// fails to come up, because another test took its port first, is started again on a new port,
 /// a bounded number of times.
-fn start(login: Option<(&str, &str)>) -> TestBroker {
+fn start(login: Option<(&str, &str)>, packet: usize) -> TestBroker {
     let mut last = String::new();
     for _ in 0..ATTEMPTS {
         let port = free_port();
-        match try_start(port, login) {
+        match try_start(port, login, packet) {
             Ok(()) => return TestBroker { port },
             Err(why) => last = format!("port {port}: {why}"),
         }
@@ -66,11 +75,11 @@ fn start(login: Option<(&str, &str)>) -> TestBroker {
 
 /// Run a broker on `port` and wait, no longer than `LISTENING`, until a probe client's publish
 /// reaches this broker's own router, or an error saying why the broker is not up.
-fn try_start(port: u16, login: Option<(&str, &str)>) -> Result<(), String> {
+fn try_start(port: u16, login: Option<(&str, &str)>, packet: usize) -> Result<(), String> {
     let listen = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port));
     let connections = rumqttd::ConnectionSettings {
         connection_timeout_ms: 5000,
-        max_payload_size: 256 * 1024,
+        max_payload_size: packet,
         max_inflight_count: 500,
         auth: login
             .map(|(user, password)| HashMap::from([(user.to_string(), password.to_string())])),
@@ -260,7 +269,7 @@ impl Watcher {
         id: &str,
     ) -> Watcher {
         let mut options = MqttOptions::new(id, "127.0.0.1", port);
-        options.set_max_packet_size(256 * 1024, 256 * 1024);
+        options.set_max_packet_size(4 * PACKET, 4 * PACKET);
         if let Some((user, password)) = login {
             options.set_credentials(user, password);
         }

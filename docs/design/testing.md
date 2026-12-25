@@ -19,11 +19,11 @@ live" lists where each module's tests are.
   stay and before a merge.
 - **`make test`**: the workspace's tests alone, in a scratch environment; run it while iterating.
 - **`make safety-tests`**: every test on the safety list still exists; run it after touching one.
-- **`make gnome-extension-check`**: the indicator's [gjs tests, zip and headless load](gnome-indicator.md).
+- **`make gnome-extension-check`**: the indicator's [tests and headless load](gnome-indicator.md); in `make gate`.
 - **`make docs-check`**: links, anchors, process tags, repo paths, page sizes; in `make check`.
 - **`make tube-release-check`**: the tube tests in release (over 3 min; `make gate` runs it).
 - **`make tui-harness`**: the real `svolder tui --demo` in a pseudo-terminal, read through a screen
-  parser: start-up bytes, the Web UI box, the mouse, a resize, quit. About 5 s, opt-in; run it
+  parser: start-up bytes, the Web UI box, the mouse, a resize, quit, signals. Opt-in; run it
   after a change to the TUI's terminal handling or loop. See [the harness](tui-pty-harness.md).
 - **`make web-checks-task`**: the quick gate with the logic-only checks in Chromium only; the
   rung for a task or a lane end (the ladder is in the web checks' README).
@@ -126,7 +126,7 @@ control), and three that play hard cases, `SVOLDER_FAKE_SEVER_AFTER_MS` (cut the
 watch a reconnect), `SVOLDER_FAKE_GONE_AFTER_MS` (take the device off the air) and
 `SVOLDER_FAKE_GONE_FILE` (the same, the moment a file appears at that path, for a check that must
 drop it on its own cue). `FakeTransport` also counts connects and releases and can advertise
-differently, go quiet or push readings, for tests of the scanner and the session.
+differently, go quiet, answer late as a radio does (`answer_late`) or push readings, for tests.
 `docs/usage/environment.md` lists the variables.
 
 `make demo-safe` and `svolder tui --demo` run a fake device behind a throwaway daemon in a directory
@@ -319,8 +319,8 @@ tools needed (node, two browsers, geckodriver, a few Python packages) and the ti
   `SKIPPED` for the verify half where `systemd-analyze` is missing.
 - `make deps-test` (`scripts/build-deps-test.sh`) self-tests the script that names missing tools.
 - `make release-dry-run` (`scripts/release-dry-run.sh`; before a tag, not part of `make check`)
-  builds the packages, installs the amd64 `.deb` in a clean container, then starts the container
-  image under the compose file a release attaches, on the fake device, and checks its log, `add`,
+  builds the packages, checks the source tarball, installs the amd64 `.deb` in a clean container,
+  starts the image under the release's compose file on the fake device, and checks its log, `add`,
   `status`, `web off` then `on` and the log size cap. Its containers and image are named
   `svolder-dryrun-<random>` and removed at exit.
 - `bins/svolder/tests/makefile.rs` reads the Makefile's choices off a dry run; nothing is built.

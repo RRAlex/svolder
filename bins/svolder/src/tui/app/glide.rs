@@ -25,7 +25,23 @@
 //! nothing that breaks the rule. Lowering, and raising to [`safety::SAFE_FRACTION`] or below, is
 //! instant. Any key stops the climb where it is, a lower click or drag clears it, and a reading
 //! that is not the last step written ends it (the volume was changed from somewhere else, or an
-//! older value arrived late, and the climb does not carry on from a value it did not write).
+//! older value arrived late, and the climb does not carry on from a value it did not write). A
+//! device that reads itself muted or off is not climbed on ([`silent`]).
+//!
+//! A lowering whose answer was lost, or that was refused, leaves it open where the volume is: at the
+//! level asked for, or still at the louder reading. A raise from there writes that level again
+//! first, which the daemon always lets through, and climbs from its answer ([`unconfirmed`]).
+//!
+//! A Volume reading kept from before a lost link is no base for either: the knob may have been
+//! turned since. [`safety::SAFE_FRACTION`] or below is written as it is; a value above it writes
+//! [`safety::SAFE_FRACTION`] first, and climbs on only when it is above the kept reading too, since
+//! a press at or below what the bar shows was meant as a lowering ([`meant`]).
+//!
+//! What another front end has asked for reaches the app only as a reading, after it. So every step
+//! above [`safety::SAFE_FRACTION`] goes out with the value it was worked out from
+//! ([`Intent::SetFrom`]), and the daemon writes a raise only while that value still holds and
+//! nothing has muted the device: a step already on its way never undoes someone else's lowering or
+//! mute. A lowering always goes, held to a deeper one.
 
 use std::time::Instant;
 
@@ -98,6 +114,9 @@ pub struct BarDrag {
     /// The value the pointer last asked for, which a release lets go on where it has no cell of
     /// its own.
     last: Option<i64>,
+    /// The Volume's reading kept from before the link, when the bar was held on one: what the
+    /// pointer asks for at or below it is a lowering, for as long as the bar is held ([`meant`]).
+    kept: Option<i64>,
     /// Whether the computer's strength bar has had a value written to the controller since the
     /// press: a press on the value it stands at writes nothing.
     heard: bool,
@@ -248,7 +267,7 @@ fn permitted(app: &App, spec: &Spec, want: i64) -> bool {
 /// value a write asked for, so a lowering not yet confirmed (or whose echo was lost) is never
 /// undone by the older, louder reading.
 fn base(app: &App, id: FunctionId) -> Option<i64> {
-    let reading = app.raw_of(id)?;
+    let reading = app.current_raw(id)?;
     Some(
         app.readings
             .sent
@@ -278,9 +297,27 @@ fn value_for(spec: &Spec, area: Rect, col: u16) -> i64 {
     }
 }
 
-/// The write that sets the bar's function to `raw`, noted as asked for ([`App::planned_raw`]).
+/// Whether the device reads its output muted (a toggle that mutes it, on) or off (a toggle that
+/// powers it, off).
+fn silent(app: &App) -> bool {
+    app.profile.controls.iter().any(|control| {
+        app.readings.values.get(&control.id).is_some_and(|reading| {
+            let on = reading.value.reads_true();
+            (control.mutes_output && on) || (control.powers_output && !on)
+        })
+    })
+}
+
+/// The write that sets the bar's function to `raw`, noted as asked for ([`App::planned_raw`]). A
+/// step of the Volume above [`safety::SAFE_FRACTION`] goes with the value it was worked out from.
 fn write(app: &mut App, spec: &Spec, raw: i64) -> Intent {
+    let loud = spec.volume && raw > safety::safe_step(spec.range);
     let intent = match &spec.key {
+        Some(key) if loud => Intent::SetFrom {
+            key: key.clone(),
+            raw,
+            from: base(app, spec.id).unwrap_or(raw),
+        },
         Some(key) => Intent::Set {
             key: key.clone(),
             value: raw.to_string(),
@@ -306,6 +343,7 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
             id: None,
             held: None,
             last: None,
+            kept: None,
             heard: false,
         });
         return to(app, area, col);
@@ -323,6 +361,7 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
         id: Some(spec.id),
         held: None,
         last: None,
+        kept: None,
         heard: false,
     });
     to(app, area, col)
@@ -343,6 +382,7 @@ pub(in crate::tui) fn to(app: &mut App, area: Rect, col: u16) -> Vec<Intent> {
     };
     let want = value_for(&spec, area, col);
     drag.last = Some(want);
+    let want = meant(app, &spec, &mut drag, want);
     let writes = aim(app, &spec, &mut drag.held, want, false);
     app.pointer.bar_drag = Some(drag);
     writes
@@ -383,15 +423,34 @@ fn ld_end(app: &mut App, drag: &BarDrag, end: Option<(Rect, u16)>) -> Vec<Intent
     }
 }
 
+/// What the held bar `drag` asks for with `want` under its pointer: `want` itself, but for the
+/// Volume held on a reading kept from before the link, where a value at or below that reading
+/// is asked for as a lowering, and is at most the higher of [`safety::safe_step`] and what the
+/// device has reported by now. A drag never climbs past those on the way down.
+fn meant(app: &App, spec: &Spec, drag: &mut BarDrag, want: i64) -> i64 {
+    if !spec.volume {
+        return want;
+    }
+    drag.kept = app.kept_raw(spec.id).or(drag.kept);
+    match drag.kept {
+        Some(kept) if want <= kept => {
+            let safe = safety::safe_step(spec.range);
+            want.min(base(app, spec.id).map_or(safe, |base| base.max(safe)))
+        }
+        _ => want,
+    }
+}
+
 /// Ask for `want` of the bar's function: the Volume through the climb where `want` is above
 /// what it may jump to, everything else as a step paced by the device's answers. `forced` writes
 /// a step even while the device has not answered the one before it.
 fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bool) -> Vec<Intent> {
     if spec.volume {
-        // A volume that has not been read is not raised from, or lowered blind.
+        // A volume that has not been read at all is not raised from, or lowered blind.
         let motion = app.volume().map(|volume| {
             let situation = Situation {
-                reading: app.raw_of(spec.id),
+                reading: app.current_raw(spec.id),
+                kept: app.kept_raw(spec.id),
                 base: base(app, spec.id),
                 floor_db: None,
                 asked_db: None,
@@ -400,8 +459,13 @@ fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bo
         });
         match motion {
             None | Some(Motion::Nothing) => return Vec::new(),
-            Some(Motion::Glide { .. }) => return climb_toward(app, spec, held, want),
-            Some(Motion::Now(_)) => app.pointer.climb = None,
+            Some(Motion::Glide { first, .. }) => {
+                return climb_toward(app, spec, held, want, first);
+            }
+            Some(Motion::Now(step)) => {
+                app.pointer.climb = None;
+                return instant(app, spec, held, step, forced);
+            }
         }
     }
     instant(app, spec, held, want, forced)
@@ -409,7 +473,8 @@ fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bo
 
 /// Write `want` now, or hold it while a write to the function is unanswered (and `forced` is not
 /// set), replacing any step held before. Nothing for a step the function is on, or on its way to,
-/// already.
+/// already; but a step below the last one sent is always written, for that one may have reached the
+/// device with its answer lost.
 fn instant(
     app: &mut App,
     spec: &Spec,
@@ -418,7 +483,12 @@ fn instant(
     forced: bool,
 ) -> Vec<Intent> {
     *held = None;
-    if app.planned_raw(spec.id) == Some(want) {
+    let louder_sent = app
+        .readings
+        .sent
+        .get(&spec.id)
+        .is_some_and(|&sent| sent > want);
+    if app.planned_raw(spec.id) == Some(want) && !louder_sent {
         return Vec::new();
     }
     if app.readings.pending.contains_key(&spec.id) && !forced {
@@ -430,9 +500,31 @@ fn instant(
 
 /// Start or steer the Volume's climb toward `want`, a raise [`permitted`] does not allow, and
 /// answer the write that takes now. The step is never held for later: it is the climb's target.
-fn climb_toward(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64) -> Vec<Intent> {
+/// With nothing reported on this link and nothing asked for, `first` is written now, and the climb
+/// goes on from there; with a lowering asked for that the device has not confirmed
+/// ([`unconfirmed`]), that level is written again and climbed from.
+fn climb_toward(
+    app: &mut App,
+    spec: &Spec,
+    held: &mut Option<i64>,
+    want: i64,
+    first: Option<i64>,
+) -> Vec<Intent> {
     *held = None;
-    let Some(planned) = app.planned_raw(spec.id) else {
+    let planned = app.planned_raw(spec.id);
+    let now = match planned {
+        Some(_) => unconfirmed(app, spec),
+        None => first,
+    };
+    if let Some(level) = now {
+        app.pointer.climb = Some(VolumeClimb {
+            id: spec.id,
+            climb: Climb::start(want, level),
+            at: app.now,
+        });
+        return vec![write(app, spec, level)];
+    }
+    let Some(planned) = planned else {
         return Vec::new();
     };
     match app
@@ -453,11 +545,24 @@ fn climb_toward(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64) -
     flush_climb(app)
 }
 
+/// The level of [`safety::SAFE_FRACTION`] or above that the Volume was last lowered to, while the
+/// device reads louder and nothing is on its way: the lowering's answer was lost, or the lowering
+/// itself. No step goes up from either level, since the volume may be at the other; the lowering
+/// written again says where it is.
+fn unconfirmed(app: &App, spec: &Spec) -> Option<i64> {
+    if app.readings.pending.contains_key(&spec.id) {
+        return None;
+    }
+    let reading = app.current_raw(spec.id)?;
+    base(app, spec.id).filter(|base| (safety::safe_step(spec.range)..reading).contains(base))
+}
+
 /// The climb's next step ([`Climb::next`]), if the device has answered the writes before it. Below
 /// [`safety::SAFE_FRACTION`] of the range it is [`safety::safe_step`] itself, at once. Above, it is
 /// one step above the last reading the device sent, once the rate has paid for the step
 /// ([`safety::CREDIT_CAP`]), held at the target. A reading that is not the last step written ends
-/// the climb, and so does writing its target.
+/// the climb, and so does writing its target. On a [`silent`] device only the step up to
+/// [`safety::SAFE_FRACTION`] is written, and the climb ends there.
 fn flush_climb(app: &mut App) -> Vec<Intent> {
     let Some(mut climb) = app.pointer.climb.clone() else {
         return Vec::new();
@@ -467,13 +572,15 @@ fn flush_climb(app: &mut App) -> Vec<Intent> {
         return Vec::new();
     };
     let pending = app.readings.pending.contains_key(&climb.id);
-    let reading = app.raw_of(climb.id);
-    match climb.climb.next(
-        reading,
-        base(app, climb.id),
-        pending,
-        safety::safe_step(spec.range),
-    ) {
+    let reading = app.current_raw(climb.id);
+    let base = base(app, climb.id);
+    let safe = safety::safe_step(spec.range);
+    let silent = silent(app);
+    if silent && base.is_none_or(|base| base >= safe) {
+        app.pointer.climb = None;
+        return Vec::new();
+    }
+    match climb.climb.next(reading, base, pending, safe) {
         Step::Wait => {
             app.pointer.climb = Some(climb);
             Vec::new()
@@ -484,7 +591,7 @@ fn flush_climb(app: &mut App) -> Vec<Intent> {
         }
         Step::Write(step) => {
             let intent = write(app, &spec, step);
-            app.pointer.climb = (!climb.climb.reached()).then_some(climb);
+            app.pointer.climb = (!silent && !climb.climb.reached()).then_some(climb);
             vec![intent]
         }
     }
@@ -566,14 +673,14 @@ pub(in crate::tui) fn confirmed(app: &mut App) -> Vec<Intent> {
         .bar_drag
         .clone()
         .filter(|drag| drag.held.is_some());
-    if let Some(drag) = held
+    if let Some(mut drag) = held
         && let Some(spec) = drag_spec(app, &drag)
         && let Some(held) = drag.held
         && !app.readings.pending.contains_key(&spec.id)
     {
-        if let Some(drag) = app.pointer.bar_drag.as_mut() {
-            drag.held = None;
-        }
+        drag.held = None;
+        let held = meant(app, &spec, &mut drag, held);
+        app.pointer.bar_drag = Some(drag);
         if spec.volume {
             // Judged again: the reading may be nowhere near where the step was held from.
             writes.extend(aim(app, &spec, &mut None, held, false));
@@ -604,7 +711,10 @@ pub(in crate::tui) fn release(app: &mut App, end: Option<(Rect, u16)>) -> Vec<In
         None => drag.last,
     };
     match want {
-        Some(want) => aim(app, &spec, &mut drag.held, want, true),
+        Some(want) => {
+            let want = meant(app, &spec, &mut drag, want);
+            aim(app, &spec, &mut drag.held, want, true)
+        }
         None => Vec::new(),
     }
 }

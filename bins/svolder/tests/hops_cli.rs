@@ -305,3 +305,49 @@ fn config_show_lists_the_hops() {
         "{out}"
     );
 }
+
+/// A note or an `after` in the file that holds an escape sequence is printed without its control
+/// characters, so a terminal has nothing to act on.
+#[test]
+fn a_hops_words_reach_the_terminal_without_control_characters() {
+    let home = config_home();
+    write_config(
+        &home.0,
+        "[[hop]]\nname = \"Amp\"\nkind = \"amp\"\nnote = \"warm\\u001b]52;c;eA==\\u0007\"\n\
+         after = \"d\\u009bac\"\n",
+    );
+    for args in [&["hops"][..], &["config", "show"]] {
+        let (code, out, err) = svolder(args, &home.0);
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.contains("warm"), "{args:?}: {out:?}");
+        let raw = |text: &str| text.chars().any(|c| c.is_control() && c != '\n');
+        assert!(!raw(&out) && !raw(&err), "{args:?}: {out:?} {err:?}");
+    }
+}
+
+/// A note or an `after` of several lines, or with a tab in it, is printed on one line with its
+/// words apart.
+#[test]
+fn a_hops_note_of_several_lines_keeps_its_words_apart() {
+    let home = config_home();
+    write_config(
+        &home.0,
+        "[[hop]]\nname = \"Amp\"\nkind = \"amp\"\nnote = \"\"\"\nwarm\nand loud\r\n\ttube\"\"\"\n\
+         after = \"the\\tdac\"\n",
+    );
+    for (args, note, after) in [
+        (&["hops"][..], ": warm and loud tube\n", " after the dac: "),
+        (
+            &["config", "show"],
+            "\nnote = warm and loud tube\n",
+            "\nafter = the dac\n",
+        ),
+    ] {
+        let (code, out, err) = svolder(args, &home.0);
+        assert_eq!(code, Some(0), "{err}");
+        assert!(
+            out.contains(note) && out.contains(after),
+            "{args:?}: {out:?}"
+        );
+    }
+}

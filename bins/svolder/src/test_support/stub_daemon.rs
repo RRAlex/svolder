@@ -159,6 +159,8 @@ pub(crate) struct StubDaemon {
     host_volume_ops: Mutex<Vec<String>>,
     /// What a `host_eq` request is refused with, when a case sets it.
     host_eq_refusal: Mutex<Option<String>>,
+    /// How long a `host_eq` request takes to be answered, when a case sets it.
+    host_eq_delay: Mutex<Option<Duration>>,
     /// Whether a preset request that does not carry `confirm` is answered with the question a
     /// preset a device plays too asks.
     host_eq_asks: Mutex<bool>,
@@ -180,6 +182,15 @@ pub(crate) struct StubDaemon {
     switch_stuck: Mutex<bool>,
     /// The configuration file a `server_switch` writes its `enabled` key into, as a daemon does.
     switch_file: Mutex<Option<std::path::PathBuf>>,
+    /// The steps of each `set_from` request and the step each was worked out from, in the order
+    /// they arrived.
+    steps: Mutex<Vec<(i64, i64)>>,
+    /// The reading a `set_from` request is answered with as one not written, when a case sets it.
+    step_kept: Mutex<Option<ValueObject>>,
+    /// What a `set_from` request is refused with instead, when a case sets it.
+    step_refusal: Mutex<Option<Response>>,
+    /// The value of each `set` request, in the order they arrived.
+    sets: Mutex<Vec<String>>,
     /// Whether each subscription asked for the host's view, in the order they were made.
     host_asked: Mutex<Vec<bool>>,
     /// How many `host` requests it has answered.
@@ -259,8 +270,20 @@ impl Handler for StubDaemon {
                     devices: vec![canonical, other],
                 }
             }
+            Request::SetFrom {
+                device, raw, from, ..
+            } => {
+                self.asked_for.lock().expect("the record").push(device);
+                self.steps.lock().expect("the record").push((raw, from));
+                let refusal = self.step_refusal.lock().expect("the refusal").clone();
+                let kept = self.step_kept.lock().expect("the reading").clone();
+                refusal
+                    .or(kept.map(Response::Value))
+                    .unwrap_or(Response::Ack)
+            }
             Request::Set { device, value, .. } => {
                 self.asked_for.lock().expect("the record").push(device);
+                self.sets.lock().expect("the record").push(value.clone());
                 let _ = self.events.send(Event::Status {
                     device: CANONICAL.into(),
                     reading: mute(&value),
@@ -444,6 +467,10 @@ impl Handler for StubDaemon {
                     _ => false,
                 };
                 self.host_eq_ops.lock().expect("the record").push(op);
+                let delay = *self.host_eq_delay.lock().expect("the delay");
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
                 if asked {
                     return Response::Ask {
                         message: "Warm is on the Bifrost 3 too: the correction would play twice"
@@ -666,7 +693,8 @@ impl StubDaemon {
                         next.passphrase = passphrase;
                     }
                     Ok(next)
-                }),
+                })
+                .map(drop),
                 DeviceConfigOp::Remove { device } => Config::remove_selected_device(&path, &device),
                 DeviceConfigOp::SetDefault { device } => Config::default_to_device(&path, &device),
                 DeviceConfigOp::ClearDefault => Config::set_default_device(&path, None),
@@ -807,6 +835,7 @@ fn device_info(name: &str, unit: &str) -> DeviceInfo {
 pub(crate) fn mute(display: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: "5".into(),
         key: Some("mute".into()),
         label: "Mute".into(),
@@ -916,6 +945,26 @@ impl StubServer {
     /// Take `delay` to answer every `reload` from now on.
     pub(crate) fn delays_reloads(&self, delay: Duration) {
         *self.handler.reload_delay.lock().expect("the delay") = Some(delay);
+    }
+
+    /// The step of each `set_from` request and the step it was worked out from, in order.
+    pub(crate) fn steps(&self) -> Vec<(i64, i64)> {
+        self.handler.steps.lock().expect("the record").clone()
+    }
+
+    /// The value of each `set` request, in order.
+    pub(crate) fn sets(&self) -> Vec<String> {
+        self.handler.sets.lock().expect("the record").clone()
+    }
+
+    /// Write no `set_from` step from now on, answering each with `reading`.
+    pub(crate) fn keeps_the_level(&self, reading: ValueObject) {
+        *self.handler.step_kept.lock().expect("the reading") = Some(reading);
+    }
+
+    /// Refuse every `set_from` step from now on with `answer`.
+    pub(crate) fn refuses_steps(&self, answer: Response) {
+        *self.handler.step_refusal.lock().expect("the refusal") = Some(answer);
     }
 
     /// Answer every `reload` from now on with this error.
@@ -1106,6 +1155,11 @@ impl StubServer {
             .host_eq_asks_always
             .lock()
             .expect("the question") = true;
+    }
+
+    /// Take `delay` to answer every `host_eq` request from now on.
+    pub(crate) fn delays_eq(&self, delay: Duration) {
+        *self.handler.host_eq_delay.lock().expect("the delay") = Some(delay);
     }
 
     /// Refuse every `host_eq` request from now on with `message`.
@@ -1447,6 +1501,7 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         host_eq_ops: Mutex::default(),
         host_volume_ops: Mutex::default(),
         host_eq_refusal: Mutex::new(None),
+        host_eq_delay: Mutex::new(None),
         host_eq_asks: Mutex::new(false),
         host_eq_asks_always: Mutex::new(false),
         switches: Mutex::default(),
@@ -1456,6 +1511,10 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         mqtt_tightens: Mutex::new(false),
         switch_stuck: Mutex::new(false),
         switch_file: Mutex::new(None),
+        steps: Mutex::default(),
+        step_kept: Mutex::default(),
+        step_refusal: Mutex::default(),
+        sets: Mutex::default(),
         host_asked: Mutex::default(),
         host_snapshots: std::sync::atomic::AtomicUsize::new(0),
         frames: Mutex::new(None),

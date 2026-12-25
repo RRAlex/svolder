@@ -24,7 +24,7 @@
 import {
   closeList, closeOf, listen, openList,
 } from '../../core/list.js';
-import { ASK_MS, ackAsk, baseOf, noteReading } from '../../core/volume-ask.js';
+import { createVolumeAsker, noteReading } from '../../core/volume-ask.js';
 import { drawDash, markCoverFailed, volumeWords } from './draw/dash.js';
 import { PHONE_QUERY } from './hud.js';
 import { drawCard } from './draw/card.js';
@@ -58,7 +58,7 @@ function taken(element) {
 /**
  * Wire the dash and the page's states in `vg.page` (`#vg-dash`, `#vg-card`) to `vg.core` until
  * `vg.signal` aborts. `seams` hands the checks the clock (`now`, ms) and the fade's `schedule`.
- * Returns `{ driver, nudge(delta), writable(), onEnd(fn), fade }`: `nudge` is one volume step of
+ * Returns `{ driver, nudge(delta), writable(), side(), onEnd(fn), fade }`: `nudge` is one volume step of
  * the side shown (the page's keys `↑` `↓` use it), `writable()` whether a held key may go on and
  * `onEnd(fn)` hears when what a hand holds must end (the side flipped, another device shown).
  */
@@ -338,45 +338,18 @@ export function wireDash(vg, { now, schedule } = {}) {
   }, { signal });
 
   // ---- the volume ----
-  const base = (v, delta) => baseOf(v, { asked: view.asked, now: now() }, delta);
-
-  async function send(step, target) {
-    const mine = view.asked;
-    const answer = await core.actions.setVolume(step, { device: target });
-    if (signal.aborted || answer?.queued || answer?.dropped) return;
-    if (view.asked !== mine || !mine) return;
-    if (!answer?.ok) {
-      view.asked = null;
-      return;
-    }
-    // The daemon may land the write on another step (the quietest, under a cap below every step).
-    const landed = answer.landed?.raw;
-    if (typeof landed === 'number' && landed !== mine.raw) {
-      view.asked = { raw: landed, at: now(), read: mine.read, seen: mine.read === landed };
-    }
-    if (view.asked) ackAsk(view, view.asked);
-  }
-
-  /** Ask for step `raw` of `target`: held to the range and the cap, noted in `view.asked`, sent.
-   * The step already asked for stands while it is fresh and the device has not read another
-   * since. */
-  function ask(raw, target) {
-    const v = volume();
-    if (!v || v.raw === null || v.raw === undefined) return;
-    let step = Math.min(v.hi, Math.max(v.lo, Math.round(raw)));
-    if (typeof v.cap === 'number' && step > v.cap) step = v.cap;
-    if (inert()) {
-      core.actions.setVolume(step, { device: target })?.catch?.(() => {});
-      return;
-    }
-    const climbing = v.target !== null && v.target !== undefined && v.target > v.raw;
-    const again = (view.asked?.raw === step && now() - view.asked.at < ASK_MS
-      && (!view.asked.answered || v.raw === step))
-      || (!view.asked && step === v.raw && !climbing);
-    if (again) return;
-    view.asked = { raw: step, at: now() };
-    send(step, target).catch(() => {});
-  }
+  /** The core's asker (core/volume-ask.js). A viewer who may not write is told so by the core and
+   * nothing is sent. */
+  const asker = createVolumeAsker({
+    view,
+    signal,
+    volume,
+    inert,
+    refuse: (step, target) => core.actions.setVolume(step, { device: target })?.catch?.(() => {}),
+    write: (step, target, from) => core.actions.setVolume(step, { device: target, from }),
+    now,
+    shown: () => store.shown(),
+  });
 
   /** One volume step of the shown side: the computer's, or the shown device's. A viewer who may
    * not write is told so by the core, which turns the call away before it looks at the step. */
@@ -389,17 +362,15 @@ export function wireDash(vg, { now, schedule } = {}) {
       core.actions.setVolume(0, { device: target })?.catch?.(() => {});
       return;
     }
-    const v = volume();
-    if (v && v.raw !== null && v.raw !== undefined) ask(base(v, delta) + delta, target);
+    asker.nudge(delta, target);
   }
 
   // A reading that is not the answer to the step asked is another hand's: the next step starts
   // from it.
   signal.addEventListener('abort', store.on('volume', (data) => {
     if ((data.device ?? store.shown()) !== store.shown()) return;
-    const a = view.asked;
-    if (a?.acked && data.raw !== undefined && data.raw !== a.raw) view.asked = null;
-    else noteReading(view, data.raw);
+    noteReading(view, data.raw, data.target);
+    if (view.asked?.answered && data.raw !== view.asked.raw) view.asked = null;
   }), { once: true });
 
   // Another device shown ends what was asked of the old one: a hold, a list, the step asked.
@@ -421,11 +392,13 @@ export function wireDash(vg, { now, schedule } = {}) {
     if (!el || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
     hold?.end();
     const target = store.shown();
+    // a side that goes away (the computer's controls, with no flip said) ends the hold
+    const side = core.computer.side();
     hold = core.repeat(event, {
       root: dash,
       el,
       step: (at) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target),
-      live: writable,
+      live: () => writable() && core.computer.side() === side,
       leave: true,
       onStart: () => keep.take(),
       onEnd: () => {
@@ -437,6 +410,17 @@ export function wireDash(vg, { now, schedule } = {}) {
   }, { signal });
   dash.addEventListener('contextmenu', (event) => {
     if (event.target.closest?.(STEPS)) event.preventDefault();
+  }, { signal });
+
+  // Enter held on a key clicks it again at each of the system's repeats: those stop once the side
+  // shown is no longer the first press's, and a raise also once the page may not repeat it.
+  let enterSide = null;
+  dash.addEventListener('keydown', (event) => {
+    const el = event.key === 'Enter' ? event.target.closest?.(STEPS) : null;
+    if (!el) return;
+    if (!event.repeat) enterSide = core.computer.side();
+    else if (core.computer.side() !== enterSide
+      || (el.dataset.act === 'volume-up' && !writable())) event.preventDefault();
   }, { signal });
 
   // ---- the other keys ----
@@ -676,6 +660,6 @@ export function wireDash(vg, { now, schedule } = {}) {
   };
 
   return {
-    driver, nudge, writable, onEnd: (fn) => ends.push(fn), fade,
+    driver, nudge, writable, side: () => core.computer.side(), onEnd: (fn) => ends.push(fn), fade,
   };
 }

@@ -114,20 +114,19 @@ export function wireDash({
   signal.addEventListener('abort', () => clearInterval(timer), { once: true });
 
   // ---- the volume ----
-  /** Ask, nudge and base: the core's asker (core/volume-ask.js). A viewer who may not write is
-   * told so by the core and nothing is sent. */
+  /** The core's asker (core/volume-ask.js). A viewer who may not write is told so by the core and
+   * nothing is sent. */
   const asker = createVolumeAsker({
     view,
     signal,
     volume,
     inert,
     refuse: (step, target) => core.actions.setVolume(step, { device: target }),
-    write: (step, target) => act.act('volume', step,
-      (actions) => actions.setVolume(step, { device: target })),
+    write: (step, target, from) => act.act('volume', step,
+      (actions) => actions.setVolume(step, { device: target, from })),
     now,
     shown: () => store.shown(),
   });
-  const { ask, base } = asker;
 
   /** The computer is the side shown: the keys are its volume's. */
   const onComputer = () => core.computer.side() === 'computer';
@@ -137,27 +136,25 @@ export function wireDash({
       core.actions.computer.step(delta).catch(() => {});
       return;
     }
-    const v = volume();
     // A viewer who may not write is told so even where the device has no volume reading (the core
     // turns the call away before it looks at the step).
     if (!core.actions.canWrite()) {
       core.actions.setVolume(0, { device: target });
       return;
     }
-    if (v && v.raw !== null && v.raw !== undefined) ask(base(v, delta) + delta, target);
+    asker.nudge(delta, target);
   };
 
   // The same steps from the scene: the wheel over the big number, and `↑` `↓` when nothing has the focus.
   const volumeKeys = wireVolumeKeys({
-    page, nudge, writable, wheelSteps: core.eq.bands.wheelSteps, covered: () => core.frame.covered(), signal,
+    page, nudge, writable, side: () => core.computer.side(), wheelSteps: core.eq.bands.wheelSteps, covered: () => core.frame.covered(), signal,
   });
 
   // A reading that is not the answer to the step asked is another hand's: the next step starts from it.
   const offVolume = store.on('volume', (data) => {
     if ((data.device ?? store.shown()) !== store.shown()) return;
-    const a = view.asked;
-    if (a?.acked && data.raw !== undefined && data.raw !== a.raw) view.asked = null;
-    else noteReading(view, data.raw);
+    noteReading(view, data.raw, data.target);
+    if (view.asked?.answered && data.raw !== view.asked.raw) view.asked = null;
   });
   signal.addEventListener('abort', offVolume, { once: true });
 
@@ -180,11 +177,13 @@ export function wireDash({
     if (!el || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
     hold?.end();
     const target = store.shown();
+    // a side that goes away (the computer's controls, with no flip said) ends the hold
+    const side = core.computer.side();
     hold = core.repeat(event, {
       root: dash,
       el,
       step: (at) => nudge(at.dataset.act === 'volume-up' ? 1 : -1, target),
-      live: writable,
+      live: () => writable() && core.computer.side() === side,
       leave: true,
       // No time cap, as the volume of Signal: a held key runs until the release, the window's blur, a
       // hidden page, a move with no button down, a lost stream or the cap on the volume itself.
@@ -199,6 +198,17 @@ export function wireDash({
   }, { signal });
   dash.addEventListener('contextmenu', (event) => {
     if (event.target.closest?.(STEPS)) event.preventDefault();
+  }, { signal });
+
+  // Enter held on a key clicks it again at each of the system's repeats: those stop once the side
+  // shown is no longer the first press's, and a raise also once the page may not repeat it.
+  let enterSide = null;
+  dash.addEventListener('keydown', (event) => {
+    const el = event.key === 'Enter' ? event.target.closest?.(STEPS) : null;
+    if (!el) return;
+    if (!event.repeat) enterSide = core.computer.side();
+    else if (core.computer.side() !== enterSide
+      || (el.dataset.act === 'volume-up' && !writable())) event.preventDefault();
   }, { signal });
 
   // ---- a list given back only once the press that closed it is over ----

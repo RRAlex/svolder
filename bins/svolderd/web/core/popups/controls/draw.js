@@ -366,16 +366,19 @@ function computerVolume(volume, inert) {
  */
 function pointRow(point, inert) {
   const n = point.n;
+  // the point the row is drawn for: what is typed or chosen here goes to it
+  const slot = point.ref === undefined ? '' : ` data-point-ref="${esc(point.ref)}"`;
   const options = POINT_TYPES.map((type) => `<option${type === point.type ? ' selected' : ''}>${type}</option>`).join('');
   const type = `<select class="fi-input" id="ctl-p${n}t" data-act="c-point" data-n="${n}"`
-    + ` data-param="type" aria-label="Point ${n} type"${inert ? ' aria-disabled="true"' : ''}>${options}</select>`;
+    + ` data-param="type"${slot} aria-label="Point ${n} type"${inert ? ' aria-disabled="true"' : ''}>${options}</select>`;
   const field = (param) => `<input class="fi-input" id="ctl-p${n}${param}" type="text"`
-    + ` inputmode="decimal" autocomplete="off" data-act="c-point" data-n="${n}" data-param="${param}"`
+    + ` inputmode="decimal" autocomplete="off" data-act="c-point" data-n="${n}" data-param="${param}"${slot}`
     + ` value="${esc(POINT_WORDS[param](point[param]))}" aria-label="Point ${n} ${WORDS.param[param]}"`
     + `${inert ? ' readonly aria-disabled="true"' : ''}>`;
   const remove = button({
     id: `ctl-px-${n}`, act: 'c-remove', text: '×', label: `Remove point ${n}`, off: inert,
-    cls: 'fi-btn', data: { n },
+    cls: 'fi-btn',
+    data: { n, ...(point.ref === undefined ? {} : { 'point-ref': point.ref }) },
   });
   return `<div class="fp-point" data-row data-n="${n}" role="group" aria-label="Point ${n}">`
     + `<span class="fp-pn">${n}</span>${type}${field('f')}${field('g')}${field('q')}${remove}</div>`;

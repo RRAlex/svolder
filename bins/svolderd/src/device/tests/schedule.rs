@@ -118,6 +118,66 @@ async fn a_wake_ends_the_wait_and_restarts_the_schedule() {
     assert_eq!(next_attempt(&mut seen).await - woken, RETRY_SCHEDULE[0]);
 }
 
+/// A transport that takes five seconds to find nothing, so a command can arrive mid-attempt.
+struct SlowScan(CountedScan);
+
+#[async_trait::async_trait]
+impl Transport for SlowScan {
+    async fn scan(&self, window: Duration) -> Result<svolder_ble::Advertisements, BleError> {
+        let found = self.0.scan(window).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        found
+    }
+
+    async fn connect(&self, unit: UnitId) -> Result<Box<dyn svolder_ble::Link>, BleError> {
+        self.0.connect(unit).await
+    }
+}
+
+/// A move to another adapter while an attempt runs on the old one ends that attempt's failure
+/// there: the next attempt goes through the new adapter at once, the schedule starts again, and
+/// what was said of the old adapter is taken back.
+#[tokio::test(start_paused = true)]
+async fn a_move_to_another_adapter_during_a_failing_attempt_is_followed_at_once() {
+    let (transport, mut seen, _reachable) = CountedScan::new();
+    let shared: Arc<dyn Transport> = Arc::new(SlowScan(transport));
+    let handle = spawn(
+        Arc::clone(&shared),
+        Arc::new(Registry::builtin().unwrap()),
+        fake_config("auto"),
+        scan_for(&shared),
+    )
+    .expect("the actor starts");
+    let mut last = next_attempt(&mut seen).await;
+    for _ in 0..4 {
+        last = next_attempt(&mut seen).await;
+    }
+    locked(&handle.info).adapter_hint = Some(svolder_ipc::AdapterHint {
+        device: "fake".into(),
+        failing: "hci2".into(),
+        own_heard: false,
+        own_dbm: None,
+        better: "hci0".into(),
+        better_dbm: Some(-74),
+        take: "AA:BB:CC:DD:EE:01".into(),
+        failure: "no connection within 20 s".into(),
+        tries: 4,
+    });
+    assert_eq!(ask(&handle, Command::Reconnect).await, Response::Ack);
+    let moved = next_attempt(&mut seen).await;
+    assert!(
+        moved - last < Duration::from_secs(6),
+        "the next attempt came {:?} after the one the move interrupted",
+        moved - last
+    );
+    assert_eq!(handle.describe().adapter_hint, None);
+    assert_eq!(
+        next_attempt(&mut seen).await - moved,
+        Duration::from_secs(5) + RETRY_SCHEDULE[0],
+        "the schedule did not start again from its first step"
+    );
+}
+
 /// A read during a wait is answered from the last known state and leaves the schedule
 /// alone: nothing about it says the device is back.
 #[tokio::test(start_paused = true)]
@@ -158,7 +218,7 @@ async fn a_read_during_the_wait_leaves_the_schedule_alone() {
 
 /// A changed entry ends the wait and starts the schedule again: the next attempt is the
 /// one that uses it, so a passphrase the user has just corrected is tried there and then
-/// rather than at the end of a step that may be a minute long.
+/// rather than at the end of a step that may be 30 seconds long.
 #[tokio::test(start_paused = true)]
 async fn a_changed_entry_during_the_wait_ends_it_and_restarts_the_schedule() {
     let (transport, mut seen, _reachable) = CountedScan::new();

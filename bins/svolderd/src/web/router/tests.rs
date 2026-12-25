@@ -64,6 +64,37 @@ async fn a_configured_host_name_is_answered() {
     }
 }
 
+/// A browser leaves port 80 out of `Host`, whatever was typed: a server on port 80 answers its own
+/// address, and a name `hosts` lists with that port, both ways.
+#[tokio::test]
+async fn a_server_on_port_80_is_reached_with_no_port_in_the_host() {
+    let config = WebConfig {
+        hosts: vec!["media.lan:80".into()],
+        ..open()
+    };
+    let web = Web::new(
+        config,
+        "192.168.1.5:80".parse().unwrap(),
+        Arc::new(Unavailable),
+        None,
+        crate::web::Assets::Embedded,
+        Default::default(),
+    );
+    for (host, status) in [
+        ("192.168.1.5", Code::OK),
+        ("192.168.1.5:80", Code::OK),
+        ("media.lan", Code::OK),
+        ("media.lan:80", Code::OK),
+        ("192.168.1.6", Code::FORBIDDEN),
+        ("evil.example", Code::FORBIDDEN),
+        ("evil.example:80", Code::FORBIDDEN),
+    ] {
+        let mut request = get("/");
+        request.headers_mut().insert("host", host.parse().unwrap());
+        assert_eq!(call(&web, request).await.status, status, "{host}");
+    }
+}
+
 /// The host of `[web] url`, the address the printed link and QR code carry, is a Host the server
 /// answers to when the list is not open: a phone that follows the link gets the page, not 403.
 #[tokio::test]

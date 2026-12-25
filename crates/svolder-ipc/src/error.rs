@@ -143,6 +143,9 @@ pub enum ConfigError {
         /// The unit id as the second block spells it.
         udid: String,
     },
+    /// An edit would pin a device to a profile that is not one for it, in the words that say so.
+    #[error("{0}")]
+    OtherProduct(String),
 }
 
 impl ConfigError {
@@ -159,6 +162,7 @@ impl ConfigError {
             ConfigError::Missing { .. } => Reason::Missing,
             ConfigError::ReadOnly(_) | ConfigError::Gone(_) => Reason::ReadOnly,
             ConfigError::Busy(_) => Reason::FileBusy,
+            ConfigError::OtherProduct(_) => Reason::OtherProduct,
             ConfigError::Parse(_) | ConfigError::Schema(_) | ConfigError::UnitTwice { .. } => {
                 Reason::Invalid
             }

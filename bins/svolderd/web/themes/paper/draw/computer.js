@@ -44,13 +44,15 @@ const pointWords = (p) => `Point ${p.n}: ${p.type} ${hzText(p.f)}, ${gainText(p.
 /** One row of the table: its number, the type word that opens the list, the three values to type
  * into or step, and the `×` that removes it (the lone point is set flat). */
 function row(quiet, p, selected) {
+  // the point the row is drawn for: what is typed or chosen here goes to it
+  const at = p.ref === undefined ? '' : ` data-point-ref="${esc(p.ref)}"`;
   const cell = (param) => `<td><input type="text" class="p-cell${quiet ? ' quiet' : ''}"`
-    + ` id="p-c${p.n}${param}" data-n="${p.n}" data-param="${param}" inputmode="decimal"`
+    + ` id="p-c${p.n}${param}" data-n="${p.n}" data-param="${param}"${at} inputmode="decimal"`
     + ` autocomplete="off" spellcheck="false" value="${esc(valueWords[param](p[param]))}"`
     + ` aria-label="${esc(WORDS.cellOf(p.n, param))}"${quiet ? ' aria-disabled="true"' : ''}></td>`;
-  const remove = word('c-remove', '×', quiet, ` id="p-crm-${p.n}" data-n="${p.n}" aria-label="${esc(WORDS.removePoint(p.n))}"`, 'rm');
+  const remove = word('c-remove', '×', quiet, ` id="p-crm-${p.n}" data-n="${p.n}"${at} aria-label="${esc(WORDS.removePoint(p.n))}"`, 'rm');
   return `<tr data-n="${p.n}"${selected === p.n ? ' class="sel"' : ''}><th scope="row">${p.n}</th>`
-    + `<td>${word('c-type', p.type, quiet, ` id="p-ct${p.n}" data-n="${p.n}" aria-haspopup="listbox"`
+    + `<td>${word('c-type', p.type, quiet, ` id="p-ct${p.n}" data-n="${p.n}"${at} aria-haspopup="listbox"`
       + ` aria-label="${esc(WORDS.typeOf(p.n))}"`, 'type')}</td>`
     + `${['f', 'g', 'q'].map(cell).join('')}<td>${remove}</td></tr>`;
 }

@@ -15,6 +15,7 @@ fn latest(item: &'static str) -> Queued<&'static str> {
         held: false,
         barrier: false,
         echoes: Vec::new(),
+        pick: false,
         item,
     }
 }
@@ -25,6 +26,7 @@ fn ordered(item: &'static str) -> Queued<&'static str> {
         held: false,
         barrier: false,
         echoes: Vec::new(),
+        pick: false,
         item,
     }
 }
@@ -35,6 +37,7 @@ fn tone(item: &'static str) -> Queued<&'static str> {
         held: true,
         barrier: false,
         echoes: Vec::new(),
+        pick: false,
         item,
     }
 }
@@ -45,6 +48,7 @@ fn typed_tone(item: &'static str) -> Queued<&'static str> {
         held: true,
         barrier: false,
         echoes: Vec::new(),
+        pick: false,
         item,
     }
 }
@@ -138,6 +142,7 @@ fn a_pick_drops_the_held_tone_writes_it_rewrites_and_keeps_the_others() {
             held: true,
             barrier: false,
             echoes: Vec::new(),
+            pick: false,
             item: "typed band",
         },
     );
@@ -274,6 +279,7 @@ fn a_later_latest_write_held_behind_an_ordered_one_goes_out_after_it() {
                 held: true,
                 barrier: false,
                 echoes: Vec::new(),
+                pick: false,
                 item: "y",
             }
         )),
@@ -341,6 +347,7 @@ fn barrier(item: &'static str) -> Queued<&'static str> {
         held: true,
         barrier: true,
         echoes: Vec::new(),
+        pick: false,
         item,
     }
 }

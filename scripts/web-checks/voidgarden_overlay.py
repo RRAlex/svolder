@@ -417,14 +417,11 @@ def the_dash_height(d, has_amp=False):
             mode(b, 'panel')
         b.resize(1280, 800)
         time.sleep(0.4)
+        mode(b, 'spread')
+        time.sleep(0.5)
         got = b.page(RECTS)
-        if got['dash']:
-            mode(b, 'spread')
-            time.sleep(0.5)
-            got = b.page(RECTS)
-            check('the_dash_height_is_one_measure: nothing of the overlay overlaps the dash bar', not any('dash' in o for o in got['over']), got)
-        else:
-            print('INFO  no dash bar drawn on this tree (a stub): the overlap with #vg-dash .vg-bar is checked once the dash is merged')
+        check('the_dash_height_is_one_measure: the dash bar is drawn', got['dash'], got)
+        check('the_dash_height_is_one_measure: nothing of the overlay overlaps the dash bar', not any('dash' in o for o in got['over']), got)
     finally:
         b.close()
 

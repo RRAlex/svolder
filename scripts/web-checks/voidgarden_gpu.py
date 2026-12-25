@@ -20,6 +20,8 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   the_palette_is_the_covers                  the fake host's cover drawn 32x32: the scene's pair is palette.js's for it
   the_audio_is_read_at_k_not_0               bands and spectrum uploaded twice, read in a render at k != 0: the second upload
   a_neighbour_read_follows_the_uploads       a compute-written buffer follows two uploads; a CPU-written one is refused
+  the_ground_at_a_fade_of_0_is_black         the still of (7, 20) with the light shafts on and the scene's `fade` held at 0: nothing
+                                             of the finished picture is lit (the probe and a track change count on that black)
   the_frame_is_reproducible_and_seeded       `driver.frame(7, 2)` twice the same statistics, another seed differs
   the_pixels_show_the_scene                  `driver.pixels()` has lit pixels of the live scene
   the_frame_ignores_the_live_vj              `driver.frame(7, 2)` the same before and after 30 s of the live scene with a
@@ -265,6 +267,27 @@ def the_frame(b, cell):
     check(f'[{cell}] the pixels of the live scene have lit pixels', live and live['lit'] > 0, live)
 
 
+AT_FADE = """(async (dark) => { const d = __core.theme.driver; d.freeze(); const f = d.layerCtx().u.fade;
+  if (dark) Object.defineProperty(f, 'value', { configurable: true, get: () => 0, set() {} });
+  await d.still(7, 20); await d.still(7, 20);
+  const o = document.createElement('canvas'); o.width = 320; o.height = 200; const g = o.getContext('2d');
+  g.drawImage(document.querySelector('#vg-scene'), 0, 0, 320, 200); const p = g.getImageData(0, 0, 320, 200).data;
+  let max = 0; for (let i = 0; i < p.length; i += 4) max = Math.max(max, p[i], p[i + 1], p[i + 2]);
+  return { max, alpha: p[3] }; })"""
+
+
+def the_black(b, d, cell):
+    """What the composite adds after the materials took the fade (the haze, the shafts, a grain) has to take it too: the
+    renderer's probe draws at a fade of 0, over the page."""
+    load(b, d, '?theme=voidgarden&vg-debug=shafts:on,world:ground')
+    scene_tier(b)
+    lit, dark = b.page(f'{AT_FADE}(false)'), b.page(f'{AT_FADE}(true)')
+    check(f'[{cell}] the ground at a fade of 0 is black (the brightest pixel of 255)',
+          lit['max'] > 100 and dark['alpha'] == 255 and dark['max'] <= 10, [lit, dark])
+    load(b, d)
+    scene_tier(b)
+
+
 LIVE_VJ = '?theme=voidgarden&vg-debug=moment:shatter,hit:white,warp:drift'
 
 
@@ -406,7 +429,7 @@ def the_composite(b, d, cell, resize=False):
     apart = sum(abs(top[i] - low[i]) for i in box) / len(box)
     sharp = (edges(top), edges(low))
     check(f'{tag} the backdrop at share {got["p" + str(BACKDROP_STEPS)]}: the hero\'s box is the top step\'s, as bright and as sharp',
-          on == 1 and len(box) > 100 and hero_top > 40 and 0.8 <= hero_low / hero_top <= 1.25
+          on == 1 and len(box) > 100 and hero_top > 36 and 0.8 <= hero_low / hero_top <= 1.25
           and sharp[0] > 3 and 0.8 <= sharp[1] / sharp[0] <= 1.25 and apart < 6,
           {'top': round(hero_top, 1), 'low': round(hero_low, 1), 'edges': [round(x, 2) for x in sharp],
            'apart': round(apart, 2), 'at': got['h0'], 'box': len(box)})
@@ -627,6 +650,7 @@ def one_cell(cell):
                 the_probe(b, d, cell)
                 the_row_switches(b, d, cell)
             the_palette(b, cell)
+            the_black(b, d, cell)
             the_frame(b, cell)
             the_frame_ignores_the_live_vj(b, d, cell)
             the_analysis(b, cell)

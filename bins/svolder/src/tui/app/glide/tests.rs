@@ -14,7 +14,9 @@ use crate::backend::DeviceRow;
 use crate::tui::app::{Screen, ToneRow};
 use crate::tui::mouse::{self, HitMap, MouseAction};
 use crate::tui::render;
-use crate::tui::test_support::{answer, hear_one as hear, mouse_at, press, profile, row_of};
+use crate::tui::test_support::{
+    answer, hear_one as hear, mouse_at, press, profile, relinked, row_of,
+};
 use crate::tui::theme::{Role, Theme};
 
 /// The volume's function on the built-in profile, 0 to 127.
@@ -54,6 +56,7 @@ fn col(raw: i64) -> u16 {
 fn volume_of(intent: &Intent) -> i64 {
     match intent {
         Intent::Set { key, value, .. } if key == "volume" => value.parse().expect("a number"),
+        Intent::SetFrom { key, raw, .. } if key == "volume" => *raw,
         other => panic!("not a volume write: {other:?}"),
     }
 }
@@ -580,6 +583,126 @@ fn a_reading_that_is_not_the_last_step_written_ends_the_climb() {
     assert!(app.pointer.climb.is_none());
 }
 
+/// `after` later, by the climb's own clock rather than the moment the last reading was heard.
+fn wait(app: &mut App, after: Duration) {
+    let from = app.pointer.climb.as_ref().map_or(app.now, |climb| climb.at);
+    app.tick(from + after);
+}
+
+/// The volume on its way up from 100, the climb's first step written and heard: 101.
+fn climbing_at_101() -> App {
+    climb_from_100(app_at(100))
+}
+
+/// `app`'s volume, which reads 100, dragged to its top: the climb's first step written and heard.
+fn climb_from_100(mut app: App) -> App {
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let mut writes = press_bar(&mut app, volume, wide(), col(127));
+    writes.extend(release(&mut app, Some((wide(), col(127)))));
+    wait(&mut app, Duration::from_millis(500));
+    writes.extend(confirmed(&mut app));
+    assert_eq!(volumes(&writes), vec![101]);
+    answer(&mut app);
+    app
+}
+
+/// A Freya 2, which has a mute and a power switch, on and not muted, its volume at `volume`.
+fn preamp_at(volume: i64) -> App {
+    let mut app = App::new(
+        crate::tui::test_support::profile_named("freya2"),
+        "freya".into(),
+        &TuiConfig::default(),
+        vec![DeviceRow::for_test("freya")],
+    );
+    hear(&mut app, "6.1", volume);
+    hear(&mut app, "4.1", 0);
+    hear(&mut app, "10", 1);
+    app
+}
+
+/// A device that reads itself muted, or off, is not climbed on, whoever muted it: no step more is
+/// written and the climb is over, so unmuting does not take it up again.
+#[test]
+fn a_device_muted_or_off_is_not_climbed_on() {
+    for (toggle, id, silent, sounding) in [("mute", "4.1", 1, 0), ("power", "10", 0, 1)] {
+        let mut app = climb_from_100(preamp_at(100));
+        assert!(app.climbing(), "{toggle}: on its way up");
+        hear(&mut app, id, silent);
+        wait(&mut app, Duration::from_millis(500));
+        let writes = confirmed(&mut app);
+        assert!(writes.is_empty(), "{toggle}: {writes:?}");
+        assert!(!app.climbing(), "{toggle}: the climb went on");
+        hear(&mut app, id, sounding);
+        wait(&mut app, Duration::from_secs(2));
+        assert!(confirmed(&mut app).is_empty(), "{toggle}: taken up");
+    }
+}
+
+/// On a muted device a click above three quarters writes three quarters and no more.
+#[test]
+fn a_raise_on_a_muted_device_stops_at_three_quarters() {
+    let mut app = preamp_at(64);
+    hear(&mut app, "4.1", 1);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let writes = press_bar(&mut app, volume, wide(), col(120));
+    assert_eq!(volumes(&writes), vec![95]);
+    let _ = release(&mut app, Some((wide(), col(120))));
+    answer(&mut app);
+    wait(&mut app, Duration::from_secs(2));
+    let writes = confirmed(&mut app);
+    assert!(writes.is_empty(), "{writes:?}");
+    assert!(!app.climbing());
+}
+
+/// Every step of the Volume above three quarters names the level it was worked out from, a
+/// lowering's too; one at three quarters or below is a plain set.
+#[test]
+fn a_loud_step_names_the_level_it_was_worked_out_from() {
+    let mut app = climbing_at_101();
+    wait(&mut app, Duration::from_millis(500));
+    let step = |raw, from| Intent::SetFrom {
+        key: "volume".into(),
+        raw,
+        from,
+    };
+    assert_eq!(confirmed(&mut app), vec![step(102, 101)]);
+    answer(&mut app);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let lower = press_bar(&mut app, volume, wide(), col(97));
+    assert_eq!(lower, vec![step(97, 102)]);
+    let _ = release(&mut app, Some((wide(), col(97))));
+    answer(&mut app);
+    let quiet = press_bar(&mut app, volume, wide(), col(95));
+    assert_eq!(quiet, vec![super::super::intent::set("volume", "95")]);
+}
+
+/// A step the daemon did not write leaves nothing on its way: the climb is over, and the next
+/// raise is worked out from the reading the answer carried.
+#[test]
+fn a_step_not_written_ends_the_climb_at_the_reading() {
+    let mut app = climbing_at_101();
+    wait(&mut app, Duration::from_millis(500));
+    assert_eq!(volumes(&confirmed(&mut app)), vec![102]);
+    let now = app.now;
+    app.not_written(crate::tui::test_support::plain_vo(VOLUME, 110), now);
+    assert!(app.readings.pending.is_empty() && app.readings.sent.is_empty());
+    wait(&mut app, Duration::from_secs(2));
+    assert!(confirmed(&mut app).is_empty());
+    assert!(!app.climbing());
+    let volume = Bar::Row(row_of(&app, "volume"));
+    press_bar(&mut app, volume, wide(), col(127));
+    wait(&mut app, Duration::from_millis(500));
+    let writes = confirmed(&mut app);
+    assert_eq!(
+        writes,
+        vec![Intent::SetFrom {
+            key: "volume".into(),
+            raw: 111,
+            from: 110
+        }]
+    );
+}
+
 /// Any key stops the climb where it is and then does what it does; `m` mutes at once.
 #[test]
 fn any_key_stops_the_climb_and_m_mutes() {
@@ -770,6 +893,7 @@ fn highest(intents: &[Intent]) -> i64 {
         .iter()
         .filter_map(|intent| match intent {
             Intent::Set { key, value, .. } if key == "volume" => value.parse().ok(),
+            Intent::SetFrom { key, raw, .. } if key == "volume" => Some(*raw),
             _ => None,
         })
         .max()
@@ -1088,6 +1212,143 @@ fn a_raise_after_a_lowering_with_a_lost_echo_climbs_from_the_lowering() {
     assert_eq!(volumes(&sent), vec![95]);
 }
 
+/// A raise whose answer was lost may have reached the device: a click on a lower level is written,
+/// once, though the bar reads that level already. Where nothing louder was sent, it is not.
+#[test]
+fn a_click_below_the_last_step_sent_is_written_though_the_bar_reads_it() {
+    let mut app = app_at(50);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let click = |app: &mut App, raw: i64| {
+        let mut writes = press_bar(app, volume, wide(), col(raw));
+        writes.extend(release(app, Some((wide(), col(raw)))));
+        volumes(&writes)
+    };
+    assert!(
+        click(&mut app, 50).is_empty(),
+        "it reads 50, nothing was sent"
+    );
+    assert_eq!(click(&mut app, 95), vec![95]);
+    app.tick(app.now + Duration::from_secs(6));
+    assert!(app.readings.pending.is_empty(), "the wait for 95 ran out");
+    assert_eq!(click(&mut app, 50), vec![50]);
+    app.tick(app.now + Duration::from_secs(6));
+    assert!(click(&mut app, 50).is_empty(), "50 was the last one sent");
+}
+
+/// The device behind the daemon, which has forgotten every step asked before: a raise worked out
+/// from another level than `read`, the volume it last read, is not written and is answered with
+/// that reading; any other step is written and read back.
+struct Behind {
+    /// Where the volume is.
+    level: i64,
+    /// What the daemon last read.
+    read: i64,
+    /// The steps written.
+    took: Vec<i64>,
+}
+
+impl Behind {
+    /// Carry out `intents`, none of which may raise the volume above three quarters by more than a
+    /// step.
+    fn take(&mut self, app: &mut App, intents: &[Intent]) {
+        for intent in intents {
+            let (raw, now) = (volume_of(intent), app.now);
+            let from = match intent {
+                Intent::SetFrom { from, .. } => *from,
+                _ => raw,
+            };
+            if raw > from && from != self.read {
+                app.not_written(crate::tui::test_support::plain_vo(VOLUME, self.read), now);
+                continue;
+            }
+            self.took.push(raw);
+            assert!(
+                raw <= 95 || raw <= self.level + 1,
+                "{} steps at once: {:?}",
+                raw - self.level,
+                self.took
+            );
+            (self.level, self.read) = (raw, raw);
+            let read = crate::tui::test_support::plain_vo(VOLUME, raw);
+            app.apply(crate::backend::Update::Status(read), now);
+        }
+    }
+
+    /// Click the volume's bar at `raw`, the button `held` for as long as the climb takes or let go
+    /// at once, and give it three seconds.
+    fn click(&mut self, app: &mut App, raw: i64, held: bool) {
+        let volume = Bar::Row(row_of(app, "volume"));
+        let writes = press_bar(app, volume, wide(), col(raw));
+        self.take(app, &writes);
+        if !held {
+            let writes = release(app, Some((wide(), col(raw))));
+            self.take(app, &writes);
+        }
+        let t0 = app.now;
+        for tick in 1..=60 {
+            app.tick(t0 + Duration::from_millis(50 * tick));
+            let writes = confirmed(app);
+            self.take(app, &writes);
+        }
+        let writes = release(app, Some((wide(), col(raw))));
+        self.take(app, &writes);
+    }
+}
+
+/// A volume that reads 120 lowered to 100 with the answer lost, whether the lowering reached the
+/// device or not, and the bar pressed at 118 once the daemon has forgotten it: the device ends at
+/// 118, and goes there from 100 one step at a time.
+#[test]
+fn a_press_after_a_lost_answer_ends_where_it_points_with_no_jump() {
+    for level in [100, 120] {
+        for held in [true, false] {
+            let mut app = app_at(120);
+            let volume = Bar::Row(row_of(&app, "volume"));
+            let mut lowered = press_bar(&mut app, volume, wide(), col(100));
+            lowered.extend(release(&mut app, Some((wide(), col(100)))));
+            assert_eq!(volumes(&lowered), vec![100]);
+            app.tick(app.now + Duration::from_secs(6));
+            let mut device = Behind {
+                level,
+                read: 120,
+                took: Vec::new(),
+            };
+            device.click(&mut app, 118, held);
+            let climbed: Vec<i64> = (100..=118).collect();
+            assert_eq!(device.took, climbed, "at {level}, held: {held}");
+        }
+    }
+}
+
+/// A click while the link is away is refused. The same click with the link back lowers the volume to
+/// where it points, though it is above the step refused.
+#[test]
+fn a_press_after_a_refused_lowering_ends_where_it_points() {
+    for held in [true, false] {
+        let mut app = app_at(120);
+        relinked(&mut app);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let refused = press_bar(&mut app, volume, wide(), col(110));
+        assert_eq!(volumes(&refused), vec![95]);
+        app.write_failed(&crate::recovery::Failure::of(
+            crate::recovery::Kind::Dropped,
+            "device not connected",
+        ));
+        let _ = release(&mut app, None);
+        app.replace_all(
+            vec![crate::tui::test_support::plain_vo(VOLUME, 120)],
+            app.now,
+        );
+        let mut device = Behind {
+            level: 120,
+            read: 120,
+            took: Vec::new(),
+        };
+        device.click(&mut app, 110, held);
+        assert_eq!(device.level, 110, "held: {held}, {:?}", device.took);
+    }
+}
+
 /// A quick drag down to 50 and back up, released before 50 is answered: nothing above 75% (or 50
 /// plus a step) is written.
 #[test]
@@ -1307,4 +1568,144 @@ fn a_click_on_the_stretched_balance_track_maps_across_its_whole_width() {
             "cell {x} wrote {wrote}, wanted about {near}"
         );
     }
+}
+
+// ---- a reading kept from before a lost link ----
+
+/// The volume read 100, the link dropped and is back, and the device has said nothing since: its
+/// knob may stand anywhere. A press just below the reading, a lowering of what the bar shows,
+/// writes three quarters and never more, whether the bar is let go before the device answers or
+/// after, and however long it is held there; so does one on a link that came back unread.
+#[test]
+fn a_bar_pressed_just_below_a_kept_volume_goes_no_higher_than_three_quarters() {
+    let refreshed: fn(&mut App) = relinked;
+    let unread: fn(&mut App) = |app| {
+        for connected in [false, true] {
+            app.apply(crate::backend::Update::Connection { connected }, app.now);
+        }
+    };
+    for link in [refreshed, unread] {
+        for answered_first in [true, false] {
+            let mut app = app_at(100);
+            link(&mut app);
+            let t0 = app.now;
+            let volume = Bar::Row(row_of(&app, "volume"));
+            let mut sent = press_bar(&mut app, volume, wide(), col(98));
+            assert_eq!(volumes(&sent), vec![95], "answered first: {answered_first}");
+            if answered_first {
+                answer(&mut app);
+                sent.extend(confirmed(&mut app));
+                sent.extend(to(&mut app, wide(), col(98)));
+            }
+            sent.extend(release(&mut app, Some((wide(), col(98)))));
+            answer(&mut app);
+            let climbed = run_climb(&mut app, t0, Duration::ZERO, Duration::from_secs(3));
+            assert!(
+                highest(&sent) <= 95 && climbed.is_empty(),
+                "{sent:?} {climbed:?}"
+            );
+        }
+    }
+}
+
+/// A daemon too old to say which readings it kept over a lost link answers the refresh after it
+/// with the time each was heard, the time it had before for one not heard since. That one is kept
+/// all the same; one heard again is where the device is.
+#[test]
+fn a_volume_an_older_daemon_repeats_from_before_the_link_is_no_level_to_go_from() {
+    for (stamp, written) in [(1_000, 95), (2_000, 98)] {
+        let mut app = app_at(100);
+        let read_at = |ms| svolder_ipc::ValueObject {
+            heard_at_ms: Some(ms),
+            ..crate::tui::test_support::plain_vo(VOLUME, 100)
+        };
+        let now = app.now;
+        app.apply(crate::backend::Update::Status(read_at(1_000)), now);
+        for connected in [false, true] {
+            app.apply(crate::backend::Update::Connection { connected }, now);
+        }
+        app.replace_all(vec![read_at(stamp)], now);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let sent = press_bar(&mut app, volume, wide(), col(98));
+        assert_eq!(volumes(&sent), vec![written], "heard at {stamp}");
+    }
+}
+
+/// The answer to a step the daemon did not write can be the first word of a lost link, ahead of the
+/// link's own events: the volume it carries is kept from before. The climb is over, and a press
+/// below that volume writes three quarters at most.
+#[test]
+fn a_step_answered_with_a_kept_volume_ends_the_climb_and_is_no_level_to_go_from() {
+    let mut app = climbing_at_101();
+    wait(&mut app, Duration::from_millis(500));
+    assert_eq!(volumes(&confirmed(&mut app)), vec![102]);
+    let mut kept = crate::tui::test_support::plain_vo(VOLUME, 101);
+    kept.kept = true;
+    let now = app.now;
+    app.not_written(kept, now);
+    let t0 = app.now;
+    let climbed = run_climb(&mut app, t0, Duration::ZERO, Duration::from_secs(3));
+    assert!(climbed.is_empty() && !app.climbing(), "{climbed:?}");
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let mut sent = press_bar(&mut app, volume, wide(), col(99));
+    sent.extend(release(&mut app, Some((wide(), col(99)))));
+    assert_eq!(volumes(&sent), vec![95]);
+}
+
+/// A press at three quarters or below goes out as it is, at the kept reading too, which the volume
+/// may be above by now; and once the device has spoken a press is judged from what it said.
+#[test]
+fn a_bar_pressed_low_on_a_kept_volume_is_written_as_it_is() {
+    for (kept, pressed) in [(100, 60), (60, 60), (30, 80)] {
+        let mut app = app_at(kept);
+        relinked(&mut app);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let sent = press_bar(&mut app, volume, wide(), col(pressed));
+        assert_eq!(volumes(&sent), vec![pressed], "kept {kept}");
+    }
+    let mut app = app_at(100);
+    relinked(&mut app);
+    hear(&mut app, VOLUME, 101);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(98));
+    assert_eq!(volumes(&sent), vec![98]);
+}
+
+/// A press above a kept reading asks for a raise: three quarters at once, and the climb from
+/// there once the device has answered.
+#[test]
+fn a_bar_pressed_above_a_kept_volume_climbs_from_three_quarters() {
+    let mut app = app_at(90);
+    relinked(&mut app);
+    let t0 = app.now;
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let mut sent = press_bar(&mut app, volume, wide(), col(98));
+    sent.extend(release(&mut app, Some((wide(), col(98)))));
+    assert_eq!(volumes(&sent), vec![95]);
+    hear(&mut app, VOLUME, 95);
+    let climbed = run_climb(&mut app, t0, Duration::ZERO, Duration::from_secs(3));
+    let steps: Vec<i64> = climbed.iter().map(|(_, value)| *value).collect();
+    assert_eq!(steps, vec![96, 97, 98]);
+}
+
+/// A drag held below a kept reading as the device reports where it really is goes by that report:
+/// a lowering of it is written as asked, and nothing above it is.
+#[test]
+fn a_drag_on_a_kept_volume_goes_by_what_the_device_says_then() {
+    let mut app = app_at(100);
+    relinked(&mut app);
+    let t0 = app.now;
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let mut sent = press_bar(&mut app, volume, wide(), col(60));
+    hear(&mut app, VOLUME, 40);
+    hear(&mut app, VOLUME, 60);
+    sent.extend(to(&mut app, wide(), col(99)));
+    answer(&mut app);
+    sent.extend(release(&mut app, Some((wide(), col(99)))));
+    answer(&mut app);
+    let climbed = run_climb(&mut app, t0, Duration::ZERO, Duration::from_secs(3));
+    assert!(
+        highest(&sent) <= 95 && climbed.is_empty(),
+        "{sent:?} {climbed:?}"
+    );
 }

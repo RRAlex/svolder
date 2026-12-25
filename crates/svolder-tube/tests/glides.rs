@@ -5,12 +5,14 @@
 
 //! No click: a knob moved from its minimum to its maximum in the middle of a sine, a dragged
 //! slider, a voicing change and a switch on and off never make a sample-to-sample step larger than
-//! 1.2 times the largest step of the steady signal at either end.
+//! 1.2 times the largest step of the steady signal at either end. No burst: a jump of Amount plays
+//! no louder on its way than the louder of its two ends.
 
 mod common;
 
 use common::*;
 use svolder_tube::params::{Params, Voicing};
+use svolder_tube::presets::RESERVE_DB;
 use svolder_tube::stage::{FADE_MS, Stage, latency_for};
 
 const RATE: u32 = 48_000;
@@ -25,10 +27,22 @@ fn max_step(sig: &[f32]) -> f32 {
 /// output of both channels from just before the change until `after` samples later, with the
 /// stage's state of settling at the end.
 fn transition(rate: u32, hz: f32, a: &Params, b: &Params, after: usize) -> (Vec<f32>, Vec<f32>) {
+    transition_at(rate, hz, -12.0, a, b, after)
+}
+
+/// [`transition`] of a sine at `dbfs`.
+fn transition_at(
+    rate: u32,
+    hz: f32,
+    dbfs: f32,
+    a: &Params,
+    b: &Params,
+    after: usize,
+) -> (Vec<f32>, Vec<f32>) {
     let mut st = boxed_stage(rate);
     apply(&mut st, a, rate);
     let lead = rate as usize / 4;
-    let all = sine(rate, hz, -12.0, lead + after);
+    let all = sine(rate, hz, dbfs, lead + after);
     let (mut l, mut r) = (all.clone(), all);
     run_blocks(&mut st, &mut l[..lead], &mut r[..lead], 64);
     st.set(b);
@@ -200,6 +214,47 @@ fn a_dragged_amount_slider_stays_within_the_step_bound() {
             assert!(got <= bound, "{name} {hz} Hz: step {got} over {bound}");
         }
     }
+}
+
+fn peak_db(sig: &[f32]) -> f32 {
+    20.0 * sig.iter().fold(0.0f32, |m, x| m.max(x.abs())).log10()
+}
+
+#[test]
+fn a_jump_of_amount_plays_no_louder_than_the_louder_end() {
+    // The loudest input the reserve allows, at the rates with the longest latencies: the drive is
+    // ahead of the oversampler and the makeup after it, so the two are apart by that much while
+    // Amount glides.
+    let mut over = Vec::new();
+    for rate in [44_100, 48_000] {
+        for v in [
+            Voicing::Otl,
+            Voicing::Hybrid,
+            Voicing::Set,
+            Voicing::PushPull,
+        ] {
+            let steady = |amount: f32| {
+                let n = rate as usize / 10;
+                let p = params(v, 0, amount);
+                let t = tone(rate, &p, 997.0, -RESERVE_DB, rate as usize / 4, n);
+                peak_db(&t.l).max(peak_db(&t.r))
+            };
+            for (from, to) in [(30.0, -20.0), (30.0, 0.0), (0.0, 30.0)] {
+                let (a, b) = (params(v, 0, from), params(v, 0, to));
+                let after = rate as usize / 5;
+                let (l, r) = transition_at(rate, 997.0, -RESERVE_DB, &a, &b, after);
+                let got = peak_db(&l).max(peak_db(&r));
+                let end = steady(from).max(steady(to));
+                println!("JUMP {v:?} {from} to {to} at {rate}: {got:.2} dBFS, ends {end:.2}");
+                if got >= 0.0 || got > end + 0.5 {
+                    over.push(format!(
+                        "{v:?} {from} to {to} at {rate}: {got:.2} over {end:.2} dBFS"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(over.is_empty(), "{over:#?}");
 }
 
 /// A structural knob (the even-harmonic share, the tube, the voicing) set to the next of `values`

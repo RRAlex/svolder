@@ -35,6 +35,11 @@
 //! unread.
 //! Reads, the passphrase and the actor's own housekeeping go to the actor directly.
 //!
+//! Steps, glides, recalls and settings are worked out from what the device has reported on the link
+//! that is up ([`Feed::current`]). A reading kept from before a lost link is none: a relative step
+//! is then the actor's to refuse, a glide goes by the rule of a volume never read, and a recall
+//! writes what it cannot tell is there.
+//!
 //! A glide ([`Writer::glide`]) is judged by the shared rule ([`safety::judge`]): a level that may
 //! land at once is written at once; a volume above three quarters of its range climbs, one step
 //! at a time, a tenth of the range a second, owned by the front end that asked, from the echo of
@@ -68,7 +73,7 @@ use svolder_profiles::roles;
 use svolder_profiles::safety::{self, Climb, Motion, Rules, Situation, Step};
 use svolder_profiles::tone::preset::{self, Preset};
 use svolder_profiles::{Control, ControlKind, EqMode, EqParam, Profile, describe, intent};
-use svolder_proto::{FunctionId, Message, Value, ValueType};
+use svolder_proto::{FunctionId, Value, ValueType};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -90,7 +95,7 @@ const ECHO_WAIT: Duration = Duration::from_secs(2);
 const CLIMB_TICK: Duration = Duration::from_millis(20);
 
 /// How long a step asked for and not yet read back counts as where its function is heading.
-const ASKED_LIFETIME: Duration = Duration::from_secs(5);
+pub(crate) const ASKED_LIFETIME: Duration = Duration::from_secs(5);
 
 /// What a waiter is told when the writer itself stops before its write went out.
 const STOPPED: &str = "the device's writer stopped";
@@ -252,6 +257,8 @@ enum Ask {
         origin: Origin,
         command: Command,
         options: Options,
+        /// The level the write was worked out from ([`Writer::set_from`]).
+        from: Option<i64>,
         done: oneshot::Sender<Outcome>,
     },
     Recall {
@@ -281,6 +288,8 @@ enum Ask {
         origin: Origin,
         key: String,
         raw: i64,
+        /// How far the press went that came to `raw` ([`Writer::press`]).
+        by: Option<i64>,
         mode: Mode,
         glided: oneshot::Sender<Glided>,
     },
@@ -362,6 +371,36 @@ impl Writer {
             origin,
             command,
             options: options.into(),
+            from: None,
+            done,
+        });
+        answer
+    }
+
+    /// Write the level `key` to raw step `raw` for `origin`, worked out while it read `from`,
+    /// without waiting for its echo, ordered as [`Writer::submit`] orders. A raise is sent only
+    /// while `from` still holds ([`Task::strays`]), and one that is not sent is answered with the
+    /// level's reading; any other step always goes out, held to where the level is heading
+    /// ([`Task::held_down`]). Both are judged as the write arrives and again as it goes out. How a
+    /// front end that paces its own climb steps the volume.
+    pub fn set_from(
+        &self,
+        origin: Origin,
+        key: String,
+        raw: i64,
+        from: i64,
+    ) -> oneshot::Receiver<Outcome> {
+        let (done, answer) = oneshot::channel();
+        self.ask(Ask::Submit {
+            origin,
+            command: Command::Set {
+                key,
+                value: raw.to_string(),
+                step: 1,
+                no_wait: true,
+            },
+            options: Mode::Ordered.into(),
+            from: Some(from),
             done,
         });
         answer
@@ -399,11 +438,40 @@ impl Writer {
         raw: i64,
         mode: Mode,
     ) -> oneshot::Receiver<Glided> {
+        self.ask_glide(origin, key, raw, None, mode)
+    }
+
+    /// [`Writer::glide`] for a press of `by` steps that comes to `raw` where its front end counted it
+    /// from: it goes no further than those steps from where the level is heading as the writer
+    /// takes it, and again as it is sent ([`safety::pressed`]), so it never undoes another front
+    /// end's lowering on its way. A press up during a climb goes on from the climb's target
+    /// ([`safety::pressed_from`]). It is refused while the device has not reported the level on this
+    /// link.
+    pub fn press(
+        &self,
+        origin: Origin,
+        key: String,
+        raw: i64,
+        by: i64,
+        mode: Mode,
+    ) -> oneshot::Receiver<Glided> {
+        self.ask_glide(origin, key, raw, Some(by), mode)
+    }
+
+    fn ask_glide(
+        &self,
+        origin: Origin,
+        key: String,
+        raw: i64,
+        by: Option<i64>,
+        mode: Mode,
+    ) -> oneshot::Receiver<Glided> {
         let (glided, answer) = oneshot::channel();
         self.ask(Ask::Glide {
             origin,
             key,
             raw,
+            by,
             mode,
             glided,
         });
@@ -557,12 +625,26 @@ struct Pending {
     answer: Answer,
     /// The relative step this write was worked out from, to work out again as it is sent.
     relative: Option<Relative>,
-    /// The raw level a glide asked for, when this write is that glide's immediate step that lands
-    /// at once: judged again by [`Task::rejudged`] from the readings as it is sent.
-    glide: Option<i64>,
+    /// What a glide asked for, when this write is that glide's immediate step that lands at once:
+    /// judged again by [`Task::rejudged`] from the readings as it is sent.
+    glide: Option<Meant>,
     /// The origin and arrival number of a band write submitted with `flat_to_eq`, which
     /// [`Task::switch_to_eq`] may follow once it is answered.
     switch: Option<(Origin, u64)>,
+    /// The level the write was worked out from ([`Writer::set_from`]), judged again by
+    /// [`Task::strays`] and [`Task::held_down`] as it is sent.
+    from: Option<i64>,
+}
+
+/// The level a glide asked for, kept with the step that lands at once for it.
+struct Meant {
+    /// The raw level asked for.
+    raw: i64,
+    /// Whether it was asked for as a lowering of a reading kept from before the link: the step
+    /// sent never raises the volume the device has reported by then.
+    lowering: bool,
+    /// How far the press went that came to `raw` ([`Writer::press`]).
+    by: Option<i64>,
 }
 
 /// A relative step worked out to an absolute one when it arrived.
@@ -642,22 +724,24 @@ struct Climbing {
     range: (i64, i64),
     /// The stepper.
     climb: Climb,
-    /// The reading the step now written was taken from: while that step waits, the reading is
-    /// this or the step, and anything else is a change the climb did not write.
-    before: i64,
+    /// The readings the volume may show while a write to it is unanswered: the one the climb's own
+    /// step was taken from, or, for a climb that starts behind writes on their way, what
+    /// [`Task::shows`] lists. Anything else but the step itself is a change the climb did not
+    /// write.
+    shows: Vec<i64>,
     /// When the credit was last paid.
     at: Instant,
 }
 
 impl Climbing {
     /// A climb of `control` toward `target` for `owner`, from `written`, the step last written or
-    /// asked, while the volume reads `before`; `None` for a control with no range.
+    /// asked, while the volume may show `shows`; `None` for a control with no range.
     fn new(
         owner: Origin,
         control: &Control,
         target: i64,
         written: i64,
-        before: i64,
+        shows: Vec<i64>,
     ) -> Option<Climbing> {
         Some(Climbing {
             owner,
@@ -665,15 +749,17 @@ impl Climbing {
             key: control.key.clone(),
             range: control.range?,
             climb: Climb::start(target, written),
-            before,
+            shows,
             at: Instant::now(),
         })
     }
 
-    /// Whether the volume's `reading` is a change the climb did not write: neither the reading
-    /// its step was taken from nor the step itself.
+    /// Whether the volume's `reading` is a change the climb did not write: neither one it may show
+    /// while a write is unanswered nor the step itself.
     fn disowns(&self, reading: Option<i64>) -> bool {
-        unwritten(reading, self.before, self.climb.written())
+        reading.is_some_and(|reading| {
+            reading != self.climb.written() && !self.shows.contains(&reading)
+        })
     }
 }
 
@@ -1021,8 +1107,15 @@ impl Task {
                 origin,
                 command,
                 options,
+                from,
                 done,
             } => {
+                if let Some(from) = from
+                    && let Some(answer) = self.unwelcome(&command, from)
+                {
+                    let _ = done.send(Outcome::Done(answer));
+                    return;
+                }
                 if self.ends_climb(&command) {
                     self.end_climb("another write");
                 }
@@ -1039,6 +1132,7 @@ impl Task {
                     relative: None,
                     glide: None,
                     switch,
+                    from,
                 };
                 self.submit(pending, options.mode).await;
             }
@@ -1058,7 +1152,7 @@ impl Task {
                     {
                         Some((id, _)) => {
                             // Read as a scene reads: a toggle's boolean is the step 0 or 1.
-                            svolder_profiles::scene::raw_of(&feed.readings)(id) != Some(raw)
+                            feed.current_step(id) != Some(raw)
                                 || self.slots.pending(id)
                                 || self.slots.holds(id)
                                 || self.echoing.contains_key(&id)
@@ -1073,6 +1167,7 @@ impl Task {
                             origin,
                             command,
                             options: Mode::Ordered.into(),
+                            from: None,
                             done,
                         };
                         Box::pin(self.ask(ask)).await;
@@ -1086,9 +1181,10 @@ impl Task {
                 origin,
                 key,
                 raw,
+                by,
                 mode,
                 glided,
-            } => self.glide(origin, key, raw, mode, glided).await,
+            } => self.glide(origin, key, (raw, by), mode, glided).await,
             Ask::Recalled(name) => {
                 self.recalled.send_replace(Some(name));
             }
@@ -1209,8 +1305,11 @@ impl Task {
             Answer::Step { step, epoch, .. } => {
                 let echoed =
                     matches!(&response, Response::Value(vo) if vo.raw.as_i64() == Some(step));
-                if !echoed && epoch == self.epoch {
-                    self.end_climb("a step answered with another value");
+                if epoch == self.epoch {
+                    match echoed {
+                        true => self.climb_reached(),
+                        false => self.end_climb("a step answered with another value"),
+                    }
                 }
             }
             answer => answer.send(Outcome::Done(response)),
@@ -1246,7 +1345,8 @@ impl Task {
                 return;
             };
             let mode_id = eq.mode_id();
-            let flat = reading_of(&feed.readings, mode_id)
+            let flat = feed
+                .current(mode_id)
                 .and_then(|raw| u8::try_from(raw).ok())
                 .and_then(EqMode::from_raw)
                 == Some(EqMode::Flat);
@@ -1290,6 +1390,7 @@ impl Task {
             relative: None,
             glide: None,
             switch: None,
+            from: None,
         };
         self.submit(pending, Mode::Ordered).await;
     }
@@ -1348,7 +1449,7 @@ impl Task {
         let climbing = id
             .filter(|_| current && echo == Some(step))
             .and_then(|id| self.control_at(id))
-            .and_then(|control| Climbing::new(owner, &control, target, step, step));
+            .and_then(|control| Climbing::new(owner, &control, target, step, vec![step]));
         match climbing {
             Some(climbing) => {
                 self.climb = Some(climbing);
@@ -1365,12 +1466,13 @@ impl Task {
     }
 
     /// Judge setting the level `key` to `raw` for `origin` by [`Rules::writer`], and land it,
-    /// start a climb, or steer `origin`'s own.
+    /// start a climb, or steer `origin`'s own. With `by`, `raw` is what a press of that many steps
+    /// came to ([`Writer::press`]).
     async fn glide(
         &mut self,
         origin: Origin,
         key: String,
-        raw: i64,
+        (raw, by): (i64, Option<i64>),
         mode: Mode,
         glided: oneshot::Sender<Glided>,
     ) {
@@ -1385,9 +1487,20 @@ impl Task {
             return;
         };
         let reading = self.reading(control.id);
+        if by.is_some() && reading.is_none() {
+            let _ = glided.send(Glided::Refused(no_reading(&key)));
+            return;
+        }
+        let base = self.base(control.id, reading);
+        let level = base.map(|base| match by {
+            Some(by) => safety::pressed_from(by, self.climb_target(control.id, reading), base),
+            None => base,
+        });
+        let raw = pressed(&control, raw, by, level);
         let situation = Situation {
             reading,
-            base: self.base(control.id, reading),
+            kept: self.feed.borrow().kept_reading(control.id),
+            base,
             floor_db: None,
             asked_db: None,
         };
@@ -1411,6 +1524,30 @@ impl Task {
                     relative: None,
                     glide: None,
                     switch: None,
+                    from: None,
+                };
+                self.submit(pending, mode).await;
+            }
+            // A louder write is on its way, so the level asked for is below where the volume is
+            // heading: it is written behind that one, and judged again as it goes out, in case the
+            // louder one never landed.
+            Motion::Glide {
+                first: None,
+                target,
+            } if self.heads_above(control.id, target) => {
+                self.end_climb("a glide under a write on its way");
+                let pending = Pending {
+                    origin,
+                    command: set_to(&control.key, target),
+                    answer: Answer::Landed(glided),
+                    relative: None,
+                    glide: Some(Meant {
+                        raw,
+                        lowering: false,
+                        by,
+                    }),
+                    switch: None,
+                    from: None,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1453,6 +1590,7 @@ impl Task {
                     relative: None,
                     glide: None,
                     switch: None,
+                    from: None,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1462,8 +1600,8 @@ impl Task {
             } => {
                 self.end_climb("a new glide");
                 let climbing = self.planned(control.id).and_then(|written| {
-                    let before = self.reading(control.id).unwrap_or(written);
-                    Climbing::new(origin, &control, target, written, before)
+                    let shows = self.shows(control.id, reading, written);
+                    Climbing::new(origin, &control, target, written, shows)
                 });
                 match climbing {
                     Some(climbing) => {
@@ -1488,14 +1626,28 @@ impl Task {
                     command: set_to(&control.key, target),
                     answer: Answer::Landed(glided),
                     relative: None,
-                    glide: Some(raw),
+                    glide: Some(Meant {
+                        raw,
+                        // Only such a lowering lands at a step below the one asked for.
+                        lowering: target < raw,
+                        by,
+                    }),
                     switch: None,
+                    from: None,
                 };
                 self.submit(pending, mode).await;
             }
             Motion::Nothing => {
                 let _ = glided.send(Glided::Refused(no_reading(&key)));
             }
+        }
+    }
+
+    /// The climb's step was answered: with that step its target, the climb is over. It is on until
+    /// then, so a press that comes while its last step is on its way moves the target on.
+    fn climb_reached(&mut self) {
+        if self.climb.take_if(|on| on.climb.reached()).is_some() {
+            log::debug(&format!("{}: the volume's climb is done", self.name()));
         }
     }
 
@@ -1542,22 +1694,22 @@ impl Task {
                 self.name()
             )),
             Step::Write(step) => {
-                climbing.before = reading.unwrap_or(step);
+                let before = reading.unwrap_or(step);
+                climbing.shows = vec![before];
                 let pending = Pending {
                     origin: climbing.owner,
                     command: set_to(&climbing.key, step),
                     answer: Answer::Step {
                         step,
                         epoch: self.epoch,
-                        before: climbing.before,
+                        before,
                     },
                     relative: None,
                     glide: None,
                     switch: None,
+                    from: None,
                 };
-                if !climbing.climb.reached() {
-                    self.climb = Some(climbing);
-                }
+                self.climb = Some(climbing);
                 self.submit(pending, Mode::Latest).await;
             }
         }
@@ -1570,7 +1722,7 @@ impl Task {
         let now = Instant::now();
         for steps in [&mut self.asked, &mut self.sent] {
             steps.retain(|id, (raw, at, _)| {
-                reading_of(&feed.readings, *id) != Some(*raw)
+                feed.current(*id) != Some(*raw)
                     && now.saturating_duration_since(*at) < ASKED_LIFETIME
             });
         }
@@ -1582,7 +1734,7 @@ impl Task {
         let connected = feed.connected;
         let profile = feed.profile.clone();
         let silenced = silent(&feed);
-        let strange = self.starting_strangely(&feed.readings);
+        let strange = self.starting_strangely(&feed);
         drop(feed);
         if strange {
             self.end_climb("a reading it did not write");
@@ -1604,11 +1756,11 @@ impl Task {
         self.profile = profile;
     }
 
-    /// Whether the volume reads, in `readings`, something a glide's first step on its way did not
+    /// Whether the volume reads, in `feed`, something a glide's first step on its way did not
     /// write: a value it may not show ([`Starting::shows`]).
-    fn starting_strangely(&self, readings: &[Message]) -> bool {
+    fn starting_strangely(&self, feed: &Feed) -> bool {
         self.starting.as_ref().is_some_and(|starting| {
-            reading_of(readings, starting.id)
+            feed.current(starting.id)
                 .is_some_and(|reading| !starting.shows.contains(&reading))
         })
     }
@@ -1616,12 +1768,11 @@ impl Task {
     /// Whether the reading now is a change that the climb the step `pending` on `id` belongs to
     /// did not write: the check [`Task::feed_changed`] and [`Task::climb_tick`] make as the feed
     /// changes and the climb is paid, made again as the step is sent, for the order in which the
-    /// writer's task takes an answer and the change that comes with it, and for a climb's last
-    /// step, whose climb is over when it is sent.
+    /// writer's task takes an answer and the change that comes with it.
     fn knob_turned(&self, id: FunctionId, pending: &Pending) -> bool {
         match &pending.answer {
             Answer::First(Start { epoch, .. }) if *epoch == self.epoch => {
-                self.starting_strangely(&self.feed.borrow().readings)
+                self.starting_strangely(&self.feed.borrow())
             }
             Answer::Step {
                 step,
@@ -1630,6 +1781,104 @@ impl Task {
             } if *epoch == self.epoch => unwritten(self.reading(id), *before, *step),
             _ => false,
         }
+    }
+
+    /// The answer to `command`, a level's write worked out while it read `from`
+    /// ([`Writer::set_from`]), when it may not go in the line: it strays ([`Task::strays`]), or it
+    /// is a raise and a write that asked for another step than `from` is still on its way, or it
+    /// names no step of a level. `None` for one that may.
+    fn unwelcome(&self, command: &Command, from: i64) -> Option<Response> {
+        let (id, _) = key_of(self.feed.borrow().profile.as_deref()?, command)?;
+        let Some(raw) = self.asked_of(id, command) else {
+            let words = "not a step of a level".to_string();
+            return Some(Response::error(CODE_USAGE, words));
+        };
+        let overtaken = raw > from && self.planned(id) != Some(from);
+        (overtaken || self.strays(id, raw, from)).then(|| {
+            self.current(id)
+                .unwrap_or_else(|| Response::error(CODE_TIMEOUT, "the level has not been read yet"))
+        })
+    }
+
+    /// Whether writing `raw` to the level `id`, a raise from the `from` it was worked out at, would
+    /// now be louder than what was worked out. It holds only from `from` itself, the lower of the
+    /// reading and the steps on their way, and not on a device that reads itself muted or off, nor
+    /// while a write to a mute or a power is on its way. A step that is no raise never strays: it
+    /// goes out as [`Task::held_down`] has it.
+    fn strays(&self, id: FunctionId, raw: i64, from: i64) -> bool {
+        raw > from
+            && (self.base(id, self.reading(id)) != Some(from)
+                || silent(&self.feed.borrow())
+                || self.silencing())
+    }
+
+    /// How high a lowering may leave the level `id`: at the lower of its reading and the steps on
+    /// their way ([`Task::base`]). With nothing reported on this link, at the lower of those steps
+    /// and, for the volume, of three quarters of its range, since the level the lowering was worked
+    /// out from may be far above where the device is by now.
+    fn lowering_limit(&self, id: FunctionId) -> Option<i64> {
+        if let Some(reading) = self.reading(id) {
+            return self.base(id, Some(reading));
+        }
+        let safe = self
+            .control_at(id)
+            .filter(roles::is_volume)
+            .and_then(|volume| volume.range)
+            .map(safety::safe_step);
+        let sent = self.fresh_sent(id).map(|(raw, _)| raw);
+        [safe, self.fresh_asked(id), sent]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// `pending` for function `id`, a step that was no raise from the level it was worked out at
+    /// ([`Writer::set_from`]), as it may be written now: never above [`Task::lowering_limit`], so
+    /// it always goes out and never undoes a deeper lowering, one whose answer was lost included.
+    /// Any other write as it is.
+    fn held_down(&mut self, id: FunctionId, pending: Pending) -> Pending {
+        let (Some(from), Some(raw)) = (pending.from, self.asked_of(id, &pending.command)) else {
+            return pending;
+        };
+        let limit = self.lowering_limit(id);
+        let Some(limit) = limit.filter(|&limit| limit < raw && raw <= from) else {
+            return pending;
+        };
+        let Command::Set {
+            key, step, no_wait, ..
+        } = &pending.command
+        else {
+            return pending;
+        };
+        if let Some(asked) = self.asked.get_mut(&id)
+            && asked.0 == raw
+        {
+            asked.0 = limit;
+        }
+        let command = Command::Set {
+            key: key.clone(),
+            value: limit.to_string(),
+            step: *step,
+            no_wait: *no_wait,
+        };
+        Pending { command, ..pending }
+    }
+
+    /// Whether a write to a control that mutes the device or powers it is in the line, or went out
+    /// without waiting and has not been read back.
+    fn silencing(&self) -> bool {
+        let feed = self.feed.borrow();
+        feed.profile.as_deref().is_some_and(|profile| {
+            profile
+                .controls
+                .iter()
+                .filter(|control| control.mutes_output || control.powers_output)
+                .any(|control| {
+                    self.slots.pending(control.id)
+                        || self.slots.holds(control.id)
+                        || self.unheard(control.id, feed.heard_at.get(&control.id).copied())
+                })
+        })
     }
 
     /// Whether `command` ends the climb — the one on, or the one a glide's first step is about
@@ -1655,6 +1904,15 @@ impl Task {
             .or(self.starting.as_ref().map(|starting| starting.id))
     }
 
+    /// Where the climb on function `id` heads, while its `reading` is one the climb wrote: a climb
+    /// the knob has taken over heads nowhere, though it is noticed only at its next tick.
+    fn climb_target(&self, id: FunctionId, reading: Option<i64>) -> Option<i64> {
+        self.climb
+            .as_ref()
+            .filter(|climbing| climbing.id == id && !climbing.disowns(reading))
+            .map(|climbing| climbing.climb.target())
+    }
+
     /// End the climb, if one is on, saying why in the log, and keep a glide's first step on its
     /// way from starting one: the epoch moves.
     fn end_climb(&mut self, why: &str) {
@@ -1665,9 +1923,10 @@ impl Task {
         }
     }
 
-    /// Function `id`'s raw reading.
+    /// Function `id`'s raw reading, as the device reported it on the link that is up: every step
+    /// is worked out from this one, never from a reading kept from before ([`Feed::current`]).
     fn reading(&self, id: FunctionId) -> Option<i64> {
-        reading_of(&self.feed.borrow().readings, id)
+        self.feed.borrow().current(id)
     }
 
     /// Where function `id` is heading: the step last asked of it while no reading has shown it,
@@ -1681,6 +1940,12 @@ impl Task {
                     .is_none_or(|epoch| *epoch == self.epoch)
             })
             .or_else(|| self.reading(id))
+    }
+
+    /// Whether function `id` is heading above `target`: a write asked of it is louder, and is not
+    /// a climb's step, which goes with its climb.
+    fn heads_above(&self, id: FunctionId, target: i64) -> bool {
+        !self.stepped.contains_key(&id) && self.planned(id).is_some_and(|step| step > target)
     }
 
     /// What the readings of function `id` may show while a glide's first step, `step`, is on its
@@ -1774,6 +2039,7 @@ impl Task {
             self.send(None, pending).await;
             return;
         };
+        let pending = self.held_down(id, pending);
         if let Some(raw) = self.asked_of(id, &pending.command) {
             self.asked.insert(id, (raw, Instant::now(), relative));
             match &pending.answer {
@@ -1792,6 +2058,8 @@ impl Task {
         // are in, so a report that predates it is never taken for one that follows it.
         let echoes = self.recall_changes(id);
         let barrier = self.recalls_bands(id);
+        // A broker can send slot picks faster than the device takes them: only the newest waits.
+        let pick = barrier && pending.origin == Origin::Mqtt;
         let actions = self.slots.submit(
             id,
             Queued {
@@ -1799,6 +2067,7 @@ impl Task {
                 held,
                 barrier,
                 echoes,
+                pick,
                 item: pending,
             },
         );
@@ -1828,10 +2097,24 @@ impl Task {
     /// step, whatever was asked. An absolute step more than two steps above the reading, and
     /// none asked, start it from the reading, so a write the device refused,
     /// dropped or answered with another value never moves where a step starts. A level with no
-    /// reading yet keeps its relative step, for the actor to refuse in its own words. The step
+    /// reading yet, or with one kept from before the link, keeps its relative step, for the actor
+    /// to refuse in its own words. The step
     /// keeps its delta and arrival step for [`Task::refreshed`], which works it out again as it
     /// goes out. The step is worked out by [`roles::next_step`].
     fn resolved(&self, pending: Pending) -> Pending {
+        self.worked_out(pending, |id, _| {
+            self.fresh_asked(id).map(|raw| (raw, self.chained(id)))
+        })
+    }
+
+    /// `pending` with a relative step worked out to an absolute one by [`roles::next_step`], from the
+    /// level's reading and what `last` says was last asked or sent of the function, given that
+    /// reading. Any other command as it is, and so is a step of a level with no reading on this link.
+    fn worked_out(
+        &self,
+        pending: Pending,
+        last: impl FnOnce(FunctionId, i64) -> Option<(i64, bool)>,
+    ) -> Pending {
         let Command::Set {
             key,
             value,
@@ -1860,8 +2143,7 @@ impl Task {
         let Some(reading) = self.reading(id) else {
             return pending;
         };
-        let last = self.fresh_asked(id).map(|raw| (raw, self.chained(id)));
-        let to = roles::next_step(last, reading, delta, (lo, hi));
+        let to = roles::next_step(last(id, reading), reading, delta, (lo, hi));
         let command = Command::Set {
             key: key.clone(),
             value: to.to_string(),
@@ -1885,19 +2167,28 @@ impl Task {
     /// so a knob turned while it waited is stepped from, not undone, and a step asked for that
     /// never went out is not stepped from. The step sent is never louder than the step it was
     /// worked out to when it arrived, whichever its sign, which is what holds a chain of quick
-    /// steps where it stalls and a lowering on its way where it is.
+    /// steps where it stalls and a lowering on its way where it is. One whose link was lost while
+    /// it waited has no reading left to be worked out from: it goes as the relative step it was
+    /// asked as, which the actor steps from what the device says on the new link, or refuses. One
+    /// that came with no reading to go from and has one now goes from the lower of that reading and
+    /// the step last handed to the actor.
     fn refreshed(&mut self, id: FunctionId, pending: Pending) -> Pending {
         let pending = self.rejudged(id, pending);
+        let pending = self.held_down(id, pending);
         let Some(Relative {
             delta,
             to,
             range: (lo, hi),
         }) = pending.relative
         else {
-            return pending;
+            let sent = self.fresh_sent(id);
+            return self.worked_out(pending, |_, reading| sent.filter(|(raw, _)| *raw < reading));
         };
         let Some(reading) = self.reading(id) else {
-            return pending;
+            if self.asked.get(&id).is_some_and(|(raw, _, _)| *raw == to) {
+                self.asked.remove(&id);
+            }
+            return as_asked(pending, delta);
         };
         let last = self.fresh_sent(id);
         let step = roles::next_step(last, reading, delta, (lo, hi)).min(to);
@@ -1933,9 +2224,11 @@ impl Task {
     /// take from where it reads now, so a glide that waited behind a write while the knob was
     /// turned down is not sent as the lowering it looked like. A step the rule lets land only at
     /// the level the volume is at is sent as that level, and answers the glide as a write that
-    /// landed.
+    /// landed. A press whose link was lost while it waited goes as the relative step it is, for the
+    /// actor to step from what the device says on the new link, or to refuse; one that raised goes as
+    /// no step at all, since nothing has judged how loud it would land.
     fn rejudged(&mut self, id: FunctionId, pending: Pending) -> Pending {
-        let Some(raw) = pending.glide else {
+        let Some(Meant { raw, lowering, by }) = pending.glide else {
             return pending;
         };
         let (Some(control), Some(asked)) =
@@ -1947,8 +2240,20 @@ impl Task {
             return pending;
         };
         let reading = self.reading(id);
+        if let (Some(by), None) = (by, reading) {
+            if self.asked.get(&id).is_some_and(|(raw, _, _)| *raw == asked) {
+                self.asked.remove(&id);
+            }
+            return as_asked(pending, by.min(0));
+        }
+        // The step last asked of the level may be this press's own, so it goes from the reading and
+        // the step last sent alone.
+        let sent = self.fresh_sent(id).map(|(raw, _)| raw);
+        let level = reading.map(|reading| sent.map_or(reading, |sent| sent.min(reading)));
+        let raw = pressed(&control, raw, by, level);
         let situation = Situation {
             reading,
+            kept: self.feed.borrow().kept_reading(id),
             base: self.base(id, reading),
             floor_db: None,
             asked_db: None,
@@ -1962,6 +2267,10 @@ impl Task {
                 .base
                 .map_or(safety::safe_step(range), |base| base.min(asked)),
             Motion::Nothing => safety::safe_step(range),
+        };
+        let limit = match (lowering, situation.base) {
+            (true, Some(base)) => limit.min(base),
+            _ => limit,
         };
         let step = asked.min(limit);
         if step == asked {
@@ -1987,7 +2296,9 @@ impl Task {
                 self.end_climb("a reading it did not write");
             }
             match action {
-                Action::Send(id, pending) if self.outlived(&pending) => {
+                Action::Send(id, pending)
+                    if self.outlived(&pending) || self.strayed(id, &pending) =>
+                {
                     self.settle_asked(
                         id,
                         self.asked_of(id, &pending.command),
@@ -2038,6 +2349,15 @@ impl Task {
         }
     }
 
+    /// Whether `pending`, written to `id`, was worked out from a level that no longer holds
+    /// ([`Task::strays`]).
+    fn strayed(&self, id: FunctionId, pending: &Pending) -> bool {
+        pending.from.is_some_and(|from| {
+            self.asked_of(id, &pending.command)
+                .is_some_and(|raw| self.strays(id, raw, from))
+        })
+    }
+
     /// Function `id`'s reading as the actor would answer a write of it.
     fn current(&self, id: FunctionId) -> Option<Response> {
         let feed = self.feed.borrow();
@@ -2045,6 +2365,7 @@ impl Task {
         let reading = describe(feed.profile.as_deref()?, status);
         let mut shown = ValueObject::from_reading(&reading, status);
         shown.heard_at_ms = feed.heard_at.get(&id).copied();
+        shown.kept = feed.kept.contains(&id);
         Some(Response::Value(shown))
     }
 
@@ -2311,24 +2632,22 @@ impl Task {
         let plan = match (recipe, feed.profile.as_deref()) {
             (_, None) => Err(unseen()),
             (Recipe::Preset { name, fitting }, Some(profile)) => {
-                recall::plan(&feed.name, profile, &fitting, &name, |id| {
-                    reading_of(&feed.readings, id)
-                })
-                .map(|recalled| {
-                    // No preset can be named `Custom` (the name stands for a curve no preset
-                    // is): a scene's tone of that name clears the memory rather than noting a
-                    // preset that does not exist.
-                    let noted = (!preset::same_name(&recalled.preset.name, preset::CUSTOM))
-                        .then(|| recalled.preset.name.clone());
-                    self.recalled.send_replace(noted);
-                    let steps = recalled.recall.commands.iter().map(recall::command);
-                    (steps.collect::<Vec<Command>>(), Planned::Plan(recalled))
-                })
+                recall::plan(&feed.name, profile, &fitting, &name, |id| feed.current(id)).map(
+                    |recalled| {
+                        // No preset can be named `Custom` (the name stands for a curve no preset
+                        // is): a scene's tone of that name clears the memory rather than noting a
+                        // preset that does not exist.
+                        let noted = (!preset::same_name(&recalled.preset.name, preset::CUSTOM))
+                            .then(|| recalled.preset.name.clone());
+                        self.recalled.send_replace(noted);
+                        let steps = recalled.recall.commands.iter().map(recall::command);
+                        (steps.collect::<Vec<Command>>(), Planned::Plan(recalled))
+                    },
+                )
             }
             (Recipe::Setting { name, values }, Some(profile)) => {
                 // A band that has not reported since a recall of a slot is planned as unread.
-                let raw =
-                    |id| reading_of(&feed.readings, id).filter(|_| !self.unreported(&feed, id));
+                let raw = |id| feed.current(id).filter(|_| !self.unreported(&feed, id));
                 match values {
                     Some(values) => recall::plan_values(&feed.name, profile, &name, &values, raw),
                     None => recall::plan_setting(&feed.name, profile, &name, raw),
@@ -2463,6 +2782,31 @@ fn value_ids(profile: &Profile, values: &[(String, i64)]) -> Vec<FunctionId> {
         .collect()
 }
 
+/// `raw`, the level a press of `by` steps came to ([`Writer::press`]), as far as the press goes from
+/// `level`, where the level `control` is heading ([`safety::pressed`]). A level no press came to
+/// stands.
+fn pressed(control: &Control, raw: i64, by: Option<i64>, level: Option<i64>) -> i64 {
+    match (by, level, control.range) {
+        (Some(by), Some(level), Some((lo, _))) => safety::pressed(raw, by, level).max(lo),
+        _ => raw,
+    }
+}
+
+/// `pending`, a relative step of `delta` worked out to an absolute one, as the relative step it
+/// was asked as.
+fn as_asked(mut pending: Pending, delta: i64) -> Pending {
+    if let Command::Set { value, step, .. } = &mut pending.command {
+        let way = match delta <= 0 {
+            true => "down",
+            false => "up",
+        };
+        *value = way.to_string();
+        *step = delta.saturating_abs();
+    }
+    pending.relative = None;
+    pending
+}
+
 /// A waited `set` of `key` to raw step `raw`.
 fn set_to(key: &str, raw: i64) -> Command {
     Command::Set {
@@ -2530,14 +2874,6 @@ fn silent(feed: &Feed) -> bool {
 fn relative(command: &Command) -> bool {
     matches!(command, Command::Set { value, .. }
         if value.eq_ignore_ascii_case("up") || value.eq_ignore_ascii_case("down"))
-}
-
-/// The raw reading of function `id` among `readings`.
-fn reading_of(readings: &[Message], id: FunctionId) -> Option<i64> {
-    readings
-        .iter()
-        .find(|m| m.id == id)
-        .and_then(|m| m.value.as_i64())
 }
 
 /// Send a recall's commands to the actor in order, waiting for each, and stop at the first the

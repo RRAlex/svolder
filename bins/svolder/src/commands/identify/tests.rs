@@ -243,3 +243,20 @@ fn the_wait_comes_from_the_device_the_daemon_names() {
     let said = not_connected(failure, None, &rows);
     assert_eq!(said.what, "device not connected, next attempt in 12 s");
 }
+
+/// The identify section of docs/usage/cli.md gives an older daemon the exit code the verb has.
+#[test]
+fn the_cli_page_names_the_code_of_a_daemon_too_old_to_identify() {
+    let page = include_str!("../../../../../docs/usage/cli.md");
+    let section = page
+        .split("\n## identify\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .expect("the identify section");
+    let said = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    let code = crate::recovery::Kind::DaemonTooOld.code();
+    assert!(
+        said.contains(&format!("asks it to`, exit {code}")),
+        "{said}"
+    );
+}

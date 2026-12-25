@@ -12,6 +12,7 @@ use tokio::net::UnixStream;
 
 use crate::error::IpcError;
 use crate::socket::lines::{Line, LineReader};
+use crate::socket::path::may_connect;
 use crate::socket::protocol::{
     DEFAULT_REQUEST_TIMEOUT, Event, Reply, Request, RequestLine, Response, to_line,
 };
@@ -29,8 +30,10 @@ pub struct Client {
 }
 
 impl Client {
-    /// Connect to a listening daemon, or `Err` if nothing answers on `path`.
+    /// Connect to a listening daemon, or `Err` if nothing answers on `path` or another user may
+    /// be the one that listens there.
     pub async fn connect(path: &Path) -> Result<Client, IpcError> {
+        may_connect(path)?;
         let stream = UnixStream::connect(path)
             .await
             .map_err(|_| IpcError::NotRunning)?;
@@ -51,6 +54,7 @@ impl Client {
     /// every failure reads the same.
     pub async fn connect_if_any(path: &Path) -> std::io::Result<Option<Client>> {
         use std::io::ErrorKind;
+        may_connect(path)?;
         match UnixStream::connect(path).await {
             Ok(stream) => {
                 let (read, write) = stream.into_split();
@@ -308,9 +312,10 @@ pub async fn request_on_own_connection(
         .await
 }
 
-/// True if a daemon answers on `path` (a connect that succeeds and is dropped).
+/// True if a daemon answers on `path` (a connect that succeeds and is dropped); a path in a
+/// fallback directory that is not private is not connected to and has none.
 pub async fn is_running(path: &Path) -> bool {
-    UnixStream::connect(path).await.is_ok()
+    may_connect(path).is_ok() && UnixStream::connect(path).await.is_ok()
 }
 
 #[cfg(test)]

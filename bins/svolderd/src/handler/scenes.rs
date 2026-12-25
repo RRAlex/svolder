@@ -7,13 +7,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::FutureExt;
+use futures::future::BoxFuture;
 use svolder_ipc::Response;
 use svolder_ipc::socket::protocol::{SceneOp, ScenesView};
 use tokio::sync::watch;
 
-use super::Daemon;
+use super::{Daemon, cut_short};
+use crate::host::{EqNow, Still};
 use crate::scenes::{self, Scenes};
 use crate::writer::Origin;
+
+/// The answer to a scene request, or the computer's EQ a recall was not judged on.
+type SceneDone = Result<Response, Box<EqNow>>;
 
 impl Daemon {
     /// The daemon keeping the scene last recalled in the file at `path`, which survives a restart,
@@ -55,15 +61,65 @@ impl Daemon {
     #[cfg(test)]
     pub(crate) fn with_devices(&self, devices: Vec<Arc<crate::device::DeviceHandle>>) {
         crate::locks::written(&self.devices).devices = devices;
+        self.moved.send_replace(());
     }
 
-    /// Answer one `scene` request from `origin`.
+    /// Answer one `scene` request from `origin`. Every one has several steps (a recall's computer
+    /// and devices, a rename's file and memory), so it is carried out whole
+    /// ([`Daemon::carried_out`]).
     pub(super) async fn scene(&self, origin: Origin, op: SceneOp) -> Response {
+        let answer = self.scene_if(origin, op, None).await;
+        answer.expect("a request with no condition is answered")
+    }
+
+    /// [`Daemon::scene`] for a recall that was judged before it was sent: when `still` does not hold
+    /// of the computer's EQ nothing is changed, and the EQ is given as it was found.
+    pub(super) async fn scene_if(
+        &self,
+        origin: Origin,
+        op: SceneOp,
+        still: Option<Still>,
+    ) -> SceneDone {
+        // The turn of a recall or a save is taken by the caller itself, so they run in the order
+        // they arrived, whichever front end asks, and one whose caller left before its turn came
+        // does nothing.
         match op {
-            SceneOp::Save { name, force } => scenes::save(self, name, force).await,
-            SceneOp::Recall { name, confirm } => scenes::recall(self, origin, name, confirm).await,
-            SceneOp::Rename { from, to } => scenes::rename(self, from, to).await,
-            SceneOp::Delete { name } => scenes::delete(self, name).await,
+            SceneOp::Recall { name, confirm } => {
+                let turn = self.scenes.take_turn().await;
+                self.carried_out(move |daemon| {
+                    scenes::recall(daemon, origin, name, confirm, turn, still).boxed()
+                })
+                .await
+            }
+            SceneOp::Save { name, force } => {
+                let turn = self.scenes.take_turn().await;
+                self.carried_out(move |daemon| {
+                    scenes::save(daemon, name, force, turn).map(Ok).boxed()
+                })
+                .await
+            }
+            SceneOp::Rename { from, to } => {
+                self.carried_out(move |daemon| scenes::rename(daemon, from, to).map(Ok).boxed())
+                    .await
+            }
+            SceneOp::Delete { name } => {
+                self.carried_out(move |daemon| scenes::delete(daemon, name).map(Ok).boxed())
+                    .await
+            }
+        }
+    }
+
+    /// Carry `work` out on this daemon: on a task of its own while the daemon is behind a shared
+    /// handle, so that a caller that goes away never leaves the first steps done and the rest not.
+    async fn carried_out(
+        &self,
+        work: impl for<'a> FnOnce(&'a Daemon) -> BoxFuture<'a, SceneDone> + Send + 'static,
+    ) -> SceneDone {
+        match self.shared_handle() {
+            Some(daemon) => tokio::spawn(async move { work(&daemon).await })
+                .await
+                .unwrap_or_else(|_| Ok(cut_short())),
+            None => work(self).await,
         }
     }
 }

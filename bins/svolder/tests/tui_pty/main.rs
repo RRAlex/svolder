@@ -16,6 +16,7 @@ mod config_box;
 mod crossfeed;
 mod loudness;
 mod scenes;
+mod signals;
 mod speakers;
 mod tube;
 mod visualizer;

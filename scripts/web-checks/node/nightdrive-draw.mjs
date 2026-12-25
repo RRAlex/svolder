@@ -379,9 +379,9 @@ ok('nothing_below_the_switch_says_computer', () => {
     assert.ok(!/computer/i.test(keys), 'the dash does not name it');
     assert.ok(/computer/i.test(switchKeys(comp.sw)), 'the switch does');
   }
-  const away = computerRig({ computer: modelOf({ unavailable: 'no sink' }) });
+  const away = computerRig({ computer: modelOf({ unavailable: 'computer controls unavailable: no sink' }) });
   const html = switchKeys(away.core.computer.view().sw);
-  assert.ok(html.includes('computer controls unavailable: no sink'));
+  assert.ok(html.includes('>computer controls unavailable: no sink<'));
   assert.ok(!/computer/i.test(drawSheet(away.core.model.page(), view, away.core.computer.view()).replace(/<[^>]*>/g, ' ')));
 });
 

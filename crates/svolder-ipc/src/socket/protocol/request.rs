@@ -19,6 +19,7 @@ pub(crate) const REQUEST_CMDS: &[&str] = &[
     "state",
     "get",
     "set",
+    "set_from",
     "raw",
     "history",
     "readings",
@@ -85,6 +86,25 @@ pub enum Request {
         step: i64,
         /// don't wait for response
         no_wait: bool,
+    },
+    /// Set a level to raw step `raw`, worked out while the level read `from`, without waiting for
+    /// the device to confirm it. The daemon writes a raise as a `set` only from `from` itself, and
+    /// never on a device that is muted or off or on its way there; one it does not write is
+    /// answered with the level's reading. A step at or below `from` is always written, held to
+    /// where the level is heading when that is lower, and to three quarters of the volume's range
+    /// while the device has not reported it on the link that is up. How a front end that paces its
+    /// own climb never undoes another one's lowering or mute
+    /// ([`FEATURE_SET_FROM`](super::FEATURE_SET_FROM)); a daemon without the feature answers the
+    /// unknown-request error
+    SetFrom {
+        /// device selector
+        device: Option<String>,
+        /// key to set
+        key: String,
+        /// the raw step to write
+        raw: i64,
+        /// the raw step the level read when `raw` was worked out
+        from: i64,
     },
     /// Set by raw function ID and type
     Raw {

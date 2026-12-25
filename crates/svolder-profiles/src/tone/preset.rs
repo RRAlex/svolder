@@ -907,9 +907,10 @@ pub fn from_readings(
 /// Only a step that differs from its reading is written; one with no reading is always
 /// written. The order keeps a boost from sounding anywhere it is not meant to: every gain
 /// going down, then the frequency and Q changes, then every gain going up (an unread gain
-/// goes with the down group when its target is at or under 0 dB, the up group otherwise). The
-/// mode goes last in EQ mode, so the curve is complete before the device applies it, and first
-/// otherwise.
+/// goes with the down group when its target is at or under 0 dB, the up group otherwise). Of
+/// the frequency and Q changes the one that leaves the lowest peak goes next, so a boost waits
+/// for a neighbour that has yet to move. The mode goes last in EQ mode, so the curve is complete
+/// before the device applies it, and first otherwise.
 ///
 /// The loudness strength is written only for a Loudness preset, just before the mode, so the
 /// device enters Loudness already at that strength; in EQ or Flat mode the strength write is
@@ -1179,7 +1180,8 @@ pub fn band_plan(
 
 /// The band writes that take a device from its readings to `targets`, one `[frequency, gain,
 /// Q]` per band with `None` for a parameter left alone: gains going down, then frequencies
-/// and Q, then gains going up, each group in band order.
+/// and Q, then gains going up. The gains are in band order, the frequencies and Q in the order
+/// [`quietest_first`] gives them.
 fn band_writes(
     eq: &EqSpec,
     raw: &impl Fn(FunctionId) -> Option<i64>,
@@ -1213,7 +1215,71 @@ fn band_writes(
             None => up.push(write),
         }
     }
+    let shape = quietest_first(eq, raw, targets, shape);
     down.into_iter().chain(shape).chain(up).collect()
+}
+
+/// The frequency and Q writes `shape` of a recall, each time the one that leaves the lowest peak
+/// next: a boost that keeps its gain moves at full gain, so it waits until the neighbour whose
+/// place it takes has moved on. Between equals, and on a tone control that has not reported every
+/// band, the order given stands.
+fn quietest_first(
+    eq: &EqSpec,
+    raw: &impl Fn(FunctionId) -> Option<i64>,
+    targets: &[[Option<u8>; 3]],
+    mut shape: Vec<Write>,
+) -> Vec<Write> {
+    if shape.len() < 2 {
+        return shape;
+    }
+    // The curve as these writes find it: the gains going down are down, those going up are not.
+    let Some(mut bands) = response::bands_of(eq, raw) else {
+        return shape;
+    };
+    for (band, &[_, gain, _]) in bands.iter_mut().zip(targets) {
+        if let Some(gain) = gain {
+            band.gain_db = band.gain_db.min(eq.gain_db(gain));
+        }
+    }
+    let freqs = response::log_freqs(SHAPE_POINTS);
+    let mut ordered = Vec::with_capacity(shape.len());
+    while !shape.is_empty() {
+        let (next, after) = shape
+            .iter()
+            .map(|&write| {
+                let after = with_shape(eq, &bands, write);
+                let peak = response::response_db(&after, &freqs)
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                (peak, after)
+            })
+            .enumerate()
+            .min_by(|(_, (a, _)), (_, (b, _))| a.total_cmp(b))
+            .map(|(at, (_, after))| (at, after))
+            .expect("a write is left");
+        bands = after;
+        ordered.push(shape.remove(next));
+    }
+    ordered
+}
+
+/// How many frequencies from 20 Hz to 20 kHz the peak between two shape writes is looked for at:
+/// sixteen an octave, which tells one order from another; the figure itself is shown to nobody.
+const SHAPE_POINTS: usize = 160;
+
+/// `bands` once `write`, a frequency or a Q, has landed.
+fn with_shape(eq: &EqSpec, bands: &[BandParams], write: Write) -> Vec<BandParams> {
+    let mut bands = bands.to_vec();
+    if let Write::Band { band, param, raw } = write
+        && let Some(held) = bands.get_mut(band)
+    {
+        match param {
+            EqParam::Frequency => held.f0 = eq.frequency(band, raw).unwrap_or(held.f0),
+            EqParam::Q => held.q = eq.q(raw),
+            EqParam::Gain => {}
+        }
+    }
+    bands
 }
 
 /// The raw step one function reads now, when it reads one a byte can hold.

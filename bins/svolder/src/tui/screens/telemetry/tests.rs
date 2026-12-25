@@ -26,6 +26,7 @@ use crate::tui::widgets;
 fn vo(id: &str, raw: serde_json::Value, value_type: &str) -> ValueObject {
     ValueObject {
         heard_at_ms: None,
+        kept: false,
         id: id.into(),
         key: None,
         label: "?".into(),

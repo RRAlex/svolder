@@ -218,7 +218,17 @@ impl Daemon {
         };
         match op {
             SpeakersOp::Catalogue => {
-                match tokio::task::spawn_blocking(move || core.catalogue()).await {
+                // One listing at a time: a page may ask as often as it likes. The permit goes with
+                // the work, so a caller that goes away does not let a second one start beside it.
+                let permit = Arc::clone(&core.listing)
+                    .acquire_owned()
+                    .await
+                    .expect("the listing permit is never closed");
+                let listed = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    core.catalogue()
+                });
+                match listed.await {
                     Ok(catalogue) => Response::SpeakersCatalogue(Box::new(catalogue)),
                     Err(_) => stopped_unexpectedly().answer(),
                 }
@@ -283,6 +293,10 @@ impl Daemon {
                         }
                     }
                 };
+                // What the download told just before it ended is said before the result.
+                while let Ok((received, total)) = heard.try_recv() {
+                    say(&ctx, &id, received, total);
+                }
                 result_of(done)
             })
     }

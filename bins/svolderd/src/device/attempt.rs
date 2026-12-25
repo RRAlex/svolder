@@ -30,7 +30,8 @@ use crate::scanner::Scanner;
 /// The session travels into the attempt and back out again whether the attempt succeeded or
 /// not, because its `DeviceState` is what reads answer from once the actor has it again.
 pub(super) struct Attempt {
-    /// The advertisement the attempt found, or `None` when it found none.
+    /// The advertisement the attempt found, or that of the device its link is open on when that
+    /// is another product's; `None` when it found none.
     pub(super) advert: Option<Advertisement>,
     /// When a listen of this daemon's heard `advert`, in unix milliseconds; `None` for one taken
     /// from the adapter's held list, whose signal strength is a cached value, not a hearing.
@@ -268,13 +269,15 @@ pub(super) async fn connect_attempt(
         episode.listened();
         let mut session = match existing.take() {
             Some(mut session) => {
+                // What the device says now replaces what it said when the session was made: a
+                // session made during a firmware update would refuse to connect for good.
+                session.set_advertisement(advert.clone());
                 // `auto` means the passphrase is whatever the advertisement carries now, so a
                 // reused session takes it from this attempt's advert: a passphrase changed from
                 // the official app while the device was away would otherwise leave every frame
                 // this session sends encoded with the old one.
                 if auto {
                     session.set_passphrase(advert.manufacturer.passphrase());
-                    session.set_advertisement(advert.clone());
                 }
                 session
             }
@@ -296,7 +299,15 @@ pub(super) async fn connect_attempt(
                 Session::new(Arc::clone(&transport), advert.clone(), profile, passphrase)
             }
         };
-        let outcome = match tokio::time::timeout_at(deadline, session.connect()).await {
+        // The profile and the code of `auto` are those of the device the link is open on, which
+        // need not be the one that was heard.
+        let connect = session.connect_as(|own| {
+            (
+                resolve_profile(&registry, &config, own),
+                auto.then(|| own.manufacturer.passphrase()),
+            )
+        });
+        let outcome = match tokio::time::timeout_at(deadline, connect).await {
             Ok(connected) => connected.map_err(|e| e.to_string()),
             Err(_) => {
                 // The connect is dropped mid-call: release whatever it had opened.
@@ -319,7 +330,7 @@ pub(super) async fn connect_attempt(
             episode.refused_again(session.passphrase());
         }
         return Attempt {
-            advert: Some(advert),
+            advert: Some(session.advertisement().clone()),
             heard_at_ms,
             session: Some(session),
             outcome,

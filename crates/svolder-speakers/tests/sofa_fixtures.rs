@@ -88,6 +88,20 @@ fn a_room_file_is_read_at_the_angles_its_grid_has() {
     ));
 }
 
+/// What a file says of itself is not to be trusted on a terminal: a refusal that repeats it
+/// leaves out its control characters.
+#[test]
+fn a_refusal_repeats_a_files_words_without_control_characters() {
+    let mut bytes = read("not-fir.sofa");
+    let mark = b"DataType\0";
+    let at = bytes.windows(mark.len()).position(|w| w == mark).unwrap() + mark.len();
+    let word = at + bytes[at..].windows(2).position(|w| w == b"TF").unwrap();
+    bytes[word] = 0x1b;
+    let refused = convert(&bytes, &Recipe::default()).unwrap_err();
+    assert_eq!(refused, ConvertError::NotFir("F".into()));
+    assert!(!refused.to_string().contains('\u{1b}'));
+}
+
 #[test]
 fn files_that_are_not_impulse_responses_or_have_several_emitters_are_refused() {
     assert!(matches!(

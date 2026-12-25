@@ -1493,7 +1493,12 @@ fn new_fields_are_skipped_when_absent() {
     assert!(!serde_json::to_string(&info).unwrap().contains("signal"));
     let reading = r#"{"id":"10","key":null,"label":"?","value_type":"u8","raw":1,"display":"1","value":null,"unit":null}"#;
     let vo: ValueObject = serde_json::from_str(reading).unwrap();
-    assert!(!serde_json::to_string(&vo).unwrap().contains("heard_at_ms"));
+    let wire = serde_json::to_string(&vo).unwrap();
+    assert!(!wire.contains("heard_at_ms") && !wire.contains("kept"));
+    let kept = ValueObject { kept: true, ..vo };
+    let wire = serde_json::to_string(&kept).unwrap();
+    assert!(wire.contains(r#""kept":true"#), "{wire}");
+    assert_eq!(serde_json::from_str::<ValueObject>(&wire).unwrap(), kept);
 }
 
 /// A host view with a player and a route, as the daemon sends one.
@@ -2154,6 +2159,23 @@ fn old_unit_variant_reads_the_new_line() {
         serde_json::from_str::<Old>(r#"{"cmd":"host_frames","wave":true}"#).unwrap(),
         Old::HostFrames
     );
+}
+
+/// A step carries the raw level it asks for and the one it was worked out from, and the daemon
+/// lists the feature.
+#[test]
+fn a_step_carries_the_level_it_was_worked_out_from() {
+    let line = r#"{"cmd":"set_from","device":"g","key":"volume","raw":101,"from":100}"#;
+    let request = Request::SetFrom {
+        device: Some("g".into()),
+        key: "volume".into(),
+        raw: 101,
+        from: 100,
+    };
+    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+    assert_eq!(serde_json::to_string(&request).unwrap(), line);
+    assert_eq!(FEATURE_SET_FROM, "set_from");
+    assert!(FEATURES.contains(&FEATURE_SET_FROM));
 }
 
 /// The daemon lists the wave feature, so a client knows whether the flag is honoured.

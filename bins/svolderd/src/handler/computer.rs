@@ -6,14 +6,16 @@
 //! holds: which of them play the same preset, and flattening them when the user said yes.
 
 use svolder_host::eq::parse_kind;
-use svolder_ipc::{HostEqOp, Response};
+use svolder_ipc::{HostEqOp, Request, Response};
 use svolder_profiles::tone::apo::{Correction, SourceFilter};
-use svolder_profiles::tone::preset::{self, Preset};
+use svolder_profiles::tone::preset::{self, EqCommand, Preset};
 use svolder_proto::FunctionId;
 
-use super::Daemon;
-use crate::host::EqRefusal;
+use super::{Daemon, whole};
+use crate::device::Feed;
+use crate::host::{EqNow, EqRefusal, Still};
 use crate::recall;
+use crate::whole::carry_out;
 use crate::writer::Origin;
 
 /// The built-ins a computer recall is looked up in when no device is shown, and no device is
@@ -58,26 +60,60 @@ impl Daemon {
         answer(self.host.host_mute(muted).await.map(drop))
     }
 
-    /// `host_eq`: an acknowledgement, or the reason in words.
+    /// `host_eq`: an acknowledgement, or the reason in words. The change is carried out whole even
+    /// when who asked for it goes away, as a web page that is closed does (a daemon not made
+    /// shared, which only tests do, changes it where it is asked).
     pub(super) async fn host_eq(&self, origin: Origin, op: HostEqOp) -> Response {
+        match self.shared_handle() {
+            Some(daemon) => carry_out(async move { daemon.change_eq(origin, op).await })
+                .await
+                .unwrap_or_else(|_| refuse("the change of the computer's EQ was cut short")),
+            None => self.change_eq(origin, op).await,
+        }
+    }
+
+    /// Answer `request`, a change of the computer that was judged before it was sent, if `still`
+    /// holds of the EQ when its turn comes; when it does not, nothing is changed and the EQ is given
+    /// as it was found. The tube stage, the bypass and the computer's part of a scene are looked at
+    /// and changed as one step, with every change asked for before done.
+    pub(crate) async fn handle_if(
+        &self,
+        origin: Origin,
+        request: Request,
+        still: Still,
+    ) -> Result<Response, Box<EqNow>> {
+        match request {
+            Request::HostEq {
+                op: op @ (HostEqOp::Tube { .. } | HostEqOp::Bypass { .. }),
+            } => self.host.host_eq_if(op, still).await.map(answer),
+            Request::Scene { op } => self.scene_if(origin, op, Some(still)).await,
+            other => {
+                self.host.holds_now(&still)?;
+                Ok(self.handle_from(origin, other).await)
+            }
+        }
+    }
+
+    /// Carry out one `host_eq`.
+    async fn change_eq(&self, origin: Origin, op: HostEqOp) -> Response {
         match op {
             HostEqOp::SaveAs { name } => match self.save_computer_curve(&name).await {
                 Ok(()) => Response::Ack,
                 Err(refused) => refused,
             },
+            // The devices are flattened one band at a time before the computer takes the preset.
             HostEqOp::Preset {
-                ref device,
-                ref name,
-                ..
+                name,
+                device,
+                confirm,
             } => {
-                let presets = match self.recallable(device.as_deref()).await {
-                    Ok(presets) => presets,
-                    Err(why) => return refuse(why),
-                };
-                self.warm_fits(&presets, name).await;
-                let holders = |name: &str| self.devices_playing(&presets, name);
-                let flatten = |names: Vec<String>| self.flatten_devices(origin, names);
-                answer(self.host.host_eq(op, &presets, holders, flatten).await)
+                match self.shared_handle() {
+                    Some(daemon) => whole(async move {
+                        daemon.computer_preset(origin, name, device, confirm).await
+                    })
+                    .await,
+                    None => self.computer_preset(origin, name, device, confirm).await,
+                }
             }
             HostEqOp::Speakers { ref set, .. } => {
                 let named = set.clone();
@@ -94,6 +130,30 @@ impl Daemon {
                     .await,
             ),
         }
+    }
+
+    /// Load the preset called `name` on the computer, `device` being the one shown; with
+    /// `confirm` the devices that play it too are flattened first.
+    async fn computer_preset(
+        &self,
+        origin: Origin,
+        name: String,
+        device: Option<String>,
+        confirm: bool,
+    ) -> Response {
+        let presets = match self.recallable(device.as_deref()).await {
+            Ok(presets) => presets,
+            Err(why) => return refuse(why),
+        };
+        self.warm_fits(&presets, &name).await;
+        let holders = |name: &str| self.devices_playing(&presets, name);
+        let flatten = |names: Vec<String>| self.flatten_devices(origin, names);
+        let op = HostEqOp::Preset {
+            name,
+            device,
+            confirm,
+        };
+        answer(self.host.host_eq(op, &presets, holders, flatten).await)
     }
 
     /// The presets a recall on the computer may name: the saved ones, and the built-ins of the
@@ -170,16 +230,7 @@ impl Daemon {
     async fn flatten_devices(&self, origin: Origin, names: Vec<String>) -> Result<(), String> {
         for name in names {
             let device = self.resolve(Some(&name)).map_err(|e| e.message)?;
-            let commands = {
-                let feed = device.feed.borrow();
-                let (Some(profile), true) = (feed.profile.as_ref(), feed.connected) else {
-                    continue;
-                };
-                let Some(eq) = profile.eq.as_ref() else {
-                    continue;
-                };
-                preset::flatten(eq, |id| raw_of(&feed.readings, id)).commands(profile)
-            };
+            let commands = flat_commands(&device.feed.borrow());
             let total = commands.len();
             for (sent, command) in commands.iter().enumerate() {
                 if let Response::Error { message, .. } = self
@@ -236,10 +287,24 @@ fn raw_of(readings: &[svolder_proto::Message], id: FunctionId) -> Option<i64> {
         .and_then(|reading| reading.value.as_i64())
 }
 
+/// The writes that put every band of the connected device `feed` is of on Flat's values, but for
+/// those the device has reported there on this link; none for one with no tone control.
+fn flat_commands(feed: &Feed) -> Vec<EqCommand> {
+    let profile = feed.profile.as_ref().filter(|_| feed.connected);
+    let Some((profile, eq)) = profile.and_then(|p| Some((p, p.eq.as_ref()?))) else {
+        return Vec::new();
+    };
+    preset::flatten(eq, |id| feed.current(id)).commands(profile)
+}
+
 #[cfg(test)]
 mod tests {
-    use svolder_ipc::{Reason, Response};
+    use std::sync::Arc;
 
+    use svolder_ipc::{Reason, Response};
+    use svolder_proto::{Message, Value};
+
+    use super::*;
     use crate::handler::tests::daemon_over;
 
     fn dir(tag: &str) -> std::path::PathBuf {
@@ -253,6 +318,29 @@ mod tests {
     fn mine() -> String {
         "schema = 1\n[[preset]]\nname = \"Mine\"\nmode = \"eq\"\nbands = [0, 0, 0, 0, 0]\n"
             .to_string()
+    }
+
+    /// A band that only a reading kept from before the link shows flat may have been turned since,
+    /// so it is written; one the device reported flat is not.
+    #[test]
+    fn a_band_only_a_kept_reading_shows_flat_is_written() {
+        let registry = svolder_profiles::Registry::builtin().unwrap();
+        let profile = Arc::new(registry.get("gungnir2-v2").unwrap().clone());
+        let eq = profile.eq.clone().unwrap();
+        let all = preset::flatten(&eq, |_| None).writes;
+        let readings: Vec<Message> = all
+            .iter()
+            .filter_map(|write| Some(Message::status(write.id(&eq)?, Value::U8(write.raw()))))
+            .collect();
+        let mut feed = Feed {
+            profile: Some(Arc::clone(&profile)),
+            connected: true,
+            readings,
+            ..Feed::default()
+        };
+        assert!(flat_commands(&feed).is_empty(), "every band reads flat");
+        feed.kept = all.iter().map(|write| write.id(&eq).unwrap()).collect();
+        assert_eq!(flat_commands(&feed).len(), all.len());
     }
 
     /// The words and reason of a refused answer.

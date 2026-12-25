@@ -469,3 +469,152 @@ async fn a_reused_session_takes_the_advertised_passphrase_under_auto() {
     .await
     .expect("test timed out");
 }
+
+/// A transport over the fake whose advertisement says a firmware update runs while `updating`.
+struct Updates {
+    inner: svolder_ble::FakeTransport,
+    updating: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl Transport for Updates {
+    async fn scan(&self, window: Duration) -> Result<svolder_ble::Advertisements, BleError> {
+        let updating = self.updating.load(Ordering::SeqCst);
+        let adverts = self.inner.scan(window).await?;
+        Ok(adverts
+            .map(move |mut advert| {
+                if updating {
+                    advert.manufacturer.firmware_build = 0;
+                }
+                advert
+            })
+            .boxed())
+    }
+
+    async fn connect(&self, unit: UnitId) -> Result<Box<dyn svolder_ble::Link>, BleError> {
+        self.inner.connect(unit).await
+    }
+}
+
+/// A device first met during its firmware update is refused only while the update runs: the
+/// attempt after it connects, whatever the entry says of the passphrase.
+#[tokio::test]
+async fn a_device_first_met_during_its_update_connects_once_that_is_over() {
+    for configured in ["1234", "auto"] {
+        let registry = Arc::new(Registry::builtin().unwrap());
+        let unit: UnitId = "0102030405060708".parse().unwrap();
+        let updating = Arc::new(AtomicBool::new(true));
+        let transport = Arc::new(Updates {
+            inner: svolder_ble::FakeTransport::from_profile(
+                registry.get("gungnir2-v2").expect("a built-in"),
+                unit,
+                3,
+                Passphrase::from_text("1234").expect("four digits"),
+            ),
+            updating: Arc::clone(&updating),
+        }) as Arc<dyn Transport>;
+        let attempt = |carried| {
+            connect_attempt(
+                Arc::clone(&transport),
+                scan_for(&transport),
+                unit,
+                Arc::clone(&registry),
+                fake_config(configured),
+                carried,
+                Arc::new(AtomicBool::new(false)),
+            )
+        };
+        let during = attempt(Carried {
+            session: None,
+            episode: Episode::default(),
+        })
+        .await;
+        assert_eq!(
+            during.outcome,
+            Err(BleError::Bootloader.to_string()),
+            "{configured}"
+        );
+        updating.store(false, Ordering::SeqCst);
+        let after = attempt(Carried {
+            session: during.session,
+            episode: during.episode,
+        })
+        .await;
+        assert_eq!(after.outcome, Ok(()), "{configured}");
+    }
+}
+
+/// An impostor beside the real device: the first listen hears an advertisement with the device's
+/// own unit id that names another product and another code, and the first connect, which finds the
+/// impostor, fails. Every connect after it reaches the real device, a Saga 2.
+struct Impostor {
+    inner: svolder_ble::FakeTransport,
+    product: u16,
+    met: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Transport for Impostor {
+    async fn scan(&self, window: Duration) -> Result<svolder_ble::Advertisements, BleError> {
+        let product = self.product;
+        let adverts = self.inner.scan(window).await?;
+        Ok(adverts
+            .map(move |mut advert| {
+                advert.manufacturer.product_id = product;
+                advert.set_advertised_passphrase(Passphrase::from_text("9999").unwrap());
+                advert
+            })
+            .boxed())
+    }
+
+    async fn connect(&self, unit: UnitId) -> Result<Box<dyn svolder_ble::Link>, BleError> {
+        match self.met.swap(true, Ordering::SeqCst) {
+            false => Err(BleError::Connection("no Forkbeard service".into())),
+            true => self.inner.connect(unit).await,
+        }
+    }
+}
+
+/// The profile, and with it the scale the volume is judged by, is that of the device the link is
+/// open on, whatever product the advertisement named that the connect set out from; on `auto`
+/// so is the code.
+#[tokio::test(start_paused = true)]
+async fn the_profile_is_the_connected_devices_and_not_the_advertisements_that_was_heard() {
+    let registry = Arc::new(Registry::builtin().unwrap());
+    let freya = registry.get("freya").unwrap().product_id.unwrap();
+    let saga = registry.get("saga2").unwrap();
+    for configured in ["1234", "auto"] {
+        let transport = Arc::new(Impostor {
+            inner: svolder_ble::FakeTransport::from_profile(
+                saga,
+                "0102030405060708".parse().unwrap(),
+                3,
+                Passphrase::from_text("1234").unwrap(),
+            ),
+            product: freya,
+            met: AtomicBool::new(false),
+        }) as Arc<dyn Transport>;
+        let handle = spawn(
+            Arc::clone(&transport),
+            Arc::clone(&registry),
+            fake_config(configured),
+            scan_for(&transport),
+        )
+        .expect("the actor starts");
+        let mut feed = handle.feed.clone();
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            feed.wait_for(|feed| feed.connected),
+        )
+        .await
+        .expect("the device is reached")
+        .expect("the actor runs");
+        let row = handle.describe();
+        assert_eq!(row.profile, "saga2", "{configured}");
+        assert_eq!(row.product.as_deref(), Some("Saga 2"), "{configured}");
+        assert!(!row.refused, "{configured}");
+        let profile = feed.borrow().profile.clone().expect("a profile");
+        let volume = svolder_profiles::roles::volume(&profile).expect("a volume");
+        assert_eq!(volume.range, Some((0, 63)), "{configured}");
+    }
+}

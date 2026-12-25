@@ -12,6 +12,8 @@ import { page } from './dom.mjs';
 import { createKeys } from '../../../bins/svolderd/web/core/keys.js';
 import { KEYS } from '../../../bins/svolderd/web/themes/nightdrive/key-table.js';
 import { wireVolumeKeys } from '../../../bins/svolderd/web/themes/nightdrive/volume-keys.js';
+import { repeat } from '../../../bins/svolderd/web/core/repeat.js';
+import { wireDash } from '../../../bins/svolderd/web/themes/nightdrive/dash-wire.js';
 
 let n = 0;
 const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
@@ -111,5 +113,95 @@ ok('the_keys_go_with_the_mount', () => {
   document.body.dispatchEvent(new r.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
   assert.deepEqual(r.steps, [1]);
 });
+
+/** Night drive's real dash over a fake core whose side the test changes; `steps` and `writes` are
+ * what was asked of the computer and of the device. */
+function dashRig() {
+  const p = page('<div id="root"><div id="nightdrive"><span id="nd-switch"></span><div id="nd-dash"></div></div></div>');
+  const { window, document } = p;
+  Object.assign(globalThis, { document, window, AbortController: window.AbortController });
+  Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+  const device = {
+    name: 'D', url: 'D', family: 'dac', inert: false, playing: null, controls: [],
+    volume: { text: '40', unit: 'dB', muted: false, raw: 40, lo: 0, hi: 300, mute: 'mute' },
+  };
+  const model = {
+    v: 1, viewer: { signed_in: true, guest: false, writes: true }, fleet: { devices: [{ url: 'D', family: 'dac' }], hops: [] },
+    shown: 'D', device, host: null,
+  };
+  const steps = [];
+  const writes = [];
+  const over = { side: 'computer' };
+  const mount = new window.AbortController();
+  const core = {
+    model: {
+      page: () => model, device: () => device, shown: () => 'D', part: () => device.volume, on: () => () => {},
+    },
+    computer: {
+      view: () => null, side: () => over.side, on: () => () => {}, flip() {}, bypassOf: () => null, levelsOf: () => null,
+    },
+    actions: {
+      canWrite: () => true,
+      computer: { step: async (delta) => { steps.push(delta); } },
+      setVolume: async (raw) => { writes.push(raw); return { ok: true }; },
+    },
+    eq: { bands: { wheelSteps: () => ({ steps: 0, rest: 0 }) } },
+    frame: { covered: () => false },
+    repeat,
+  };
+  const dash = wireDash({
+    root: document.getElementById('root'), core, live: { freeze() {}, thaw() {}, draw() {} },
+    act: { act: (_, __, run) => run(core.actions) }, view: { state: 'open', phone: () => false, asked: null },
+    signal: mount.signal,
+  });
+  dash.draw(model);
+  return { ...p, dash, over, steps, writes, stop() { mount.abort(); window.close(); } };
+}
+
+const later = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+for (const hand of ['pointer', 'arrow']) {
+  const r = dashRig();
+  if (hand === 'pointer') {
+    const event = new r.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+    for (const [key, value] of Object.entries({ pointerId: 7, isPrimary: true, pointerType: 'mouse' })) {
+      Object.defineProperty(event, key, { value });
+    }
+    r.document.querySelector('[data-act="volume-up"]').dispatchEvent(event);
+  } else {
+    r.dash.volumeKey(new r.window.KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+  }
+  await later(600);
+  const held = r.steps.length;
+  assert.ok(held >= 2, `${hand}: the computer's volume steps while held`);
+  // the computer's controls go away: the side is the device's with no flip said
+  r.over.side = 'dac';
+  await later(400);
+  assert.deepEqual(r.writes, [], `${hand}: no write to the device`);
+  assert.equal(r.steps.length, held, `${hand}: the hold is over`);
+  r.stop();
+  n++;
+  console.log('ok', `a_key_held_on_the_computers_side_ends_when_the_side_goes_back_to_the_device_${hand}`);
+}
+
+{
+  const r = dashRig();
+  // a browser clicks the focused button at each keydown of Enter that nothing prevented
+  const enter = (repeat) => {
+    const el = r.document.querySelector('[data-act="volume-up"]');
+    const down = new r.window.KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+    el.dispatchEvent(down);
+    if (!down.defaultPrevented) el.dispatchEvent(new r.window.MouseEvent('click', { bubbles: true, detail: 0 }));
+  };
+  enter(false);
+  enter(true);
+  assert.equal(r.steps.length, 2, 'held on its side it steps');
+  r.over.side = 'dac';
+  enter(true);
+  assert.deepEqual(r.writes, [], 'no write to the device');
+  r.stop();
+  n++;
+  console.log('ok', 'a_held_enter_writes_nothing_to_the_device_once_the_side_has_changed');
+}
 
 console.log(`nightdrive-keys.mjs: ${n} passed`);

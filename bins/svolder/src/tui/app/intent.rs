@@ -34,6 +34,20 @@ pub enum Intent {
         /// How far `up`/`down` moves.
         step: i64,
     },
+    /// Set the Volume to raw step `raw`, worked out while it was heading for `from`: a raise is
+    /// written only while that still holds, whoever else moves or mutes it meanwhile, and any other
+    /// step never above where the Volume is heading by then.
+    SetFrom {
+        /// The profile key of the control to set.
+        key: String,
+        /// The raw step to write.
+        raw: i64,
+        /// The raw step `raw` was worked out from.
+        from: i64,
+    },
+    /// Say why a step was not made: it would go from a reading the device has not repeated on the
+    /// link that is up, or the link is down.
+    Unreported,
     /// Set one function address directly, for a reading no control names.
     Raw {
         /// The function address, as it is written.

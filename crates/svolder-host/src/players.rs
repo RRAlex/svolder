@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -67,6 +67,16 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 
 /// The standard interface every property change is signalled on.
 const PROPERTIES_INTERFACE: &str = "org.freedesktop.DBus.Properties";
+
+/// The most characters kept of a text a player gives: its title, its album, its own name, the
+/// track's identifier, and its artists or its genres together. A page open in a browser writes its
+/// own title, and every front end is sent it in one line with a length limit of its own. Real
+/// titles are some tens of characters, the longest a few hundred.
+const TEXT_MAX: usize = 4096;
+
+/// The longest cover address that is read, in bytes; a longer one is no address, since a cut one
+/// would name something else. It holds the longest path there is with every byte percent-encoded.
+const ART_URL_MAX: usize = 16 * 1024;
 
 /// How long opening the bus, registering on it and asking for its signals may take together.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -456,10 +466,18 @@ fn session_address(named: Option<&OsStr>, runtime_dir: Option<&OsStr>) -> Option
     {
         return Some(address.to_string());
     }
-    let socket = Path::new(runtime_dir?).join("bus");
+    let socket = bus_socket(runtime_dir)?;
     socket
         .exists()
         .then(|| format!("unix:path={}", socket.display()))
+}
+
+/// Where the session bus's socket is in the runtime directory `dir`, there or not. A directory not
+/// named by its whole path, a blank one with it, is none: it would name a socket in whatever
+/// directory the process runs in.
+fn bus_socket(dir: Option<&OsStr>) -> Option<PathBuf> {
+    let dir = dir.map(Path::new).filter(|dir| dir.is_absolute())?;
+    Some(dir.join("bus"))
 }
 
 /// What the bus said, as the following task reads it.
@@ -565,7 +583,7 @@ fn said_of(signal: &PropertiesPropertiesChanged) -> Said {
         ROOT_INTERFACE => Said {
             identity: props
                 .get("Identity")
-                .and_then(|v| inner(&*v.0).as_str().map(str::to_string)),
+                .and_then(|v| Some(first(inner(&*v.0).as_str()?, TEXT_MAX))),
             invalidated: signal
                 .invalidated_properties
                 .iter()
@@ -605,41 +623,61 @@ struct Track {
     length_us: Option<u64>,
 }
 
-/// The strings a metadata value holds: one plain string or an array of them.
-fn strings_of(value: &dyn RefArg) -> Vec<String> {
-    match value.as_str() {
-        Some(one) => vec![one.to_string()],
-        None => value
-            .as_iter()
-            .map(|all| {
-                all.filter_map(|a| inner(a).as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    }
+/// The first `most` characters of `text`.
+fn first(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
 }
 
-/// The track a `Metadata` value describes, each part empty or `None` when it holds none.
+/// The strings a metadata value holds: one plain string or an array of them, as many as fit in
+/// [`TEXT_MAX`] characters together (one more for each), the last one cut where they do not.
+fn strings_of(value: &dyn RefArg) -> Vec<String> {
+    if let Some(one) = value.as_str() {
+        return vec![first(one, TEXT_MAX)];
+    }
+    let mut kept = Vec::new();
+    let mut left = TEXT_MAX;
+    for item in value.as_iter().into_iter().flatten() {
+        if left == 0 {
+            break;
+        }
+        if let Some(text) = inner(item).as_str() {
+            let text = first(text, left);
+            left = left.saturating_sub(text.chars().count() + 1);
+            kept.push(text);
+        }
+    }
+    kept
+}
+
+/// The track a `Metadata` value describes, each part empty or `None` when it holds none, and no
+/// longer than [`TEXT_MAX`] and [`ART_URL_MAX`] say.
 fn track_of(arg: &dyn RefArg) -> Track {
     let mut track = Track::default();
     let mut artists = Vec::new();
     if let Some(mut items) = inner(arg).as_iter() {
         while let (Some(key), Some(value)) = (items.next(), items.next()) {
             let value = inner(value);
-            let text = || value.as_str().map(str::to_string).filter(|t| !t.is_empty());
+            let text = || first(value.as_str().unwrap_or_default(), TEXT_MAX);
             match key.as_str() {
-                Some("xesam:title") => track.title = value.as_str().unwrap_or_default().to_string(),
+                Some("xesam:title") => track.title = text(),
                 Some("xesam:artist") => artists = strings_of(value),
                 Some("xesam:genre") => track.genre = strings_of(value),
-                Some("xesam:album") => track.album = value.as_str().unwrap_or_default().to_string(),
-                Some("mpris:artUrl") => track.art_url = text(),
-                Some("mpris:trackid") => track.track_id = text(),
+                Some("xesam:album") => track.album = text(),
+                Some("mpris:artUrl") => {
+                    track.art_url = value
+                        .as_str()
+                        .filter(|url| (1..=ART_URL_MAX).contains(&url.len()))
+                        .map(str::to_string);
+                }
+                Some("mpris:trackid") => {
+                    track.track_id = Some(text()).filter(|id| !id.is_empty());
+                }
                 Some("mpris:length") => track.length_us = microseconds_of(value),
                 _ => {}
             }
         }
     }
-    track.artist = artists.join(", ");
+    track.artist = first(&artists.join(", "), TEXT_MAX);
     track
 }
 
@@ -942,6 +980,7 @@ impl Follower {
             .get::<String>(ROOT_INTERFACE, "Identity")
             .await
             .ok()
+            .map(|i| first(&i, TEXT_MAX))
             .filter(|i| !i.trim().is_empty())
             .unwrap_or_else(|| name_identity(name));
         let progress = self.progress_of(owner).await;

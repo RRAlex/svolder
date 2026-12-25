@@ -22,7 +22,8 @@ use super::{exit_for, open_watched, print_values};
 /// The snapshot is printed here because a refresh burst is otherwise drained silently; without
 /// it, `watch` would show nothing until the device's next spontaneous status.
 ///
-/// Ctrl-C exits 0. A dropped link is reconnected (by the session on the direct path, by the
+/// Ctrl-C exits 0, and so does a reader of stdout that has gone (`watch | head -1`), found at the
+/// next line printed. A dropped link is reconnected (by the session on the direct path, by the
 /// daemon on the remote one), and either way the link going down and coming back is printed to
 /// stderr; the snapshot is reprinted after a reconnect so a value that changed while the device
 /// was away is visible. Whatever ends the loop, the backend is closed before returning, so a
@@ -160,6 +161,10 @@ async fn watch_loop<F: Future<Output = ()>>(
     let first = interrupt();
     tokio::pin!(first);
     loop {
+        // Nobody reads any more (`watch | head -1`): the watch is over.
+        if crate::output::stdout_gone() {
+            return ExitCode::SUCCESS;
+        }
         tokio::select! {
             biased;
             () = &mut first => return ExitCode::SUCCESS,

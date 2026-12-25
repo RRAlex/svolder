@@ -135,7 +135,9 @@ export function wireSheet({
     }
     if (event.key !== 'Tab') return;
     // the focus stays in the dialog
-    const order = [...wrap.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])')];
+    const order = [...wrap.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]',
+    )];
     if (order.length === 0) {
       event.preventDefault();
       return;

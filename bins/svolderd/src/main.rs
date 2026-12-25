@@ -25,6 +25,7 @@
 //!   rename and delete.
 //! - [`transport`]: building the BlueZ or fake transport.
 //! - [`web`]: the web UI.
+//! - [`whole`]: work carried out to its end though who asked for it goes away.
 //! - [`writer`]: one writer per device, which orders every write in front of its actor.
 //!
 //! # Start-up order
@@ -52,6 +53,7 @@ mod scanner;
 mod scenes;
 mod transport;
 mod web;
+mod whole;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -354,7 +356,7 @@ async fn start(
     .with_config_stamp(stamp)
     .with_adapter_switch(
         Arc::clone(&claimed.switch),
-        args.transport.clone(),
+        transport::opener(args.transport.clone()),
         args.adapter.is_some(),
         claimed.adapter.clone(),
     )
@@ -555,20 +557,15 @@ struct AlreadyRunning;
 /// no path (an abstract one) has no file to lock and takes none. Failing to open or lock the
 /// file for any reason but a lock already held is a warning: the daemon then relies on the
 /// refusal checks alone.
+///
+/// A link, a pipe or another user's file under the lock's name is no lock
+/// ([`socket::path::open_lock`]).
 fn take_lock(socket: &Path) -> Result<Option<std::fs::File>, AlreadyRunning> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::OpenOptionsExt;
 
-    let mut name = socket.as_os_str().to_owned();
-    name.push(".lock");
-    let lock = PathBuf::from(name);
-    let opened = socket::path::ensure_parent(socket).and_then(|()| {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(&lock)
-    });
+    let lock = socket::path::lock_path(socket);
+    let opened =
+        socket::path::ensure_parent(socket).and_then(|()| socket::path::open_lock(socket, true));
     let file = match opened {
         Ok(file) => file,
         Err(e) => {

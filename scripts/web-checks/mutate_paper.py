@@ -44,8 +44,8 @@ COMPUTER = {
     'a tap has no time limit': [('core/computer.js', 'TAP_MS = 600', 'TAP_MS = 600000')],
     'a tap may move 60 px': [('core/computer.js', 'TAP_PX = 6', 'TAP_PX = 60')],
     'a typed cell loses its words': [
-        (W, 'actions.cell(n, param, cell.value, valueWords',
-         "actions.cell(n, param, cell.value.replace(/[^0-9+.-]/g, ''), valueWords"),
+        (W, 'actions.cell(n, param, cell.value, cell.defaultValue',
+         "actions.cell(n, param, cell.value.replace(/[^0-9+.-]/g, ''), cell.defaultValue"),
     ],
     'a wheel burst ends at every notch': [('core/computer.js', 'WHEEL_END_MS = 300', 'WHEEL_END_MS = 0')],
     'a drag is drawn on the first point': [(W, 's.drawn = s.n;', 's.drawn = 1;')],

@@ -461,3 +461,115 @@ fn the_quick_list_reads_the_sidecars_and_not_the_wavs() {
         .collect();
     assert_eq!(healthy, ["whole"]);
 }
+
+/// A sidecar whose numbers are not finite still reads: a loudness that is none is the lowest
+/// level, a length is worked out again and angles that are none are left out, so the set plays,
+/// is listed, and every number of it can be sent as JSON.
+#[test]
+fn a_sidecar_with_numbers_that_are_not_finite_reads_as_finite_ones() {
+    let dir = Dir::new();
+    let store = Store::new(&dir.0);
+    let direction = |distance_m| crate::ir::Direction {
+        az_deg: 30.0,
+        el_deg: 0.0,
+        distance_m,
+    };
+    let odd = SetMeta {
+        loudness_db: f64::NEG_INFINITY,
+        taps_ms: f64::NAN,
+        angles: Some(Angles {
+            left: direction(f64::NAN),
+            right: direction(1.5),
+        }),
+        ..meta("a", 1)
+    };
+    store.save(odd, &wav(), None).unwrap();
+    let read = store.check("a").unwrap();
+    assert_eq!(read.loudness_db, crate::store::SILENT_DB);
+    assert_eq!(read.taps_ms, meta("a", 1).taps_ms);
+    assert_eq!(read.angles, None);
+    assert_eq!(store.list_sidecars(), vec![read.clone()]);
+    assert_eq!(store.list()[0].meta, Some(read.clone()));
+    assert_eq!(store.list()[0].health, Health::Ok);
+
+    // Angles that are numbers stay as they are.
+    let angles = Some(Angles {
+        left: direction(1.2),
+        right: direction(1.5),
+    });
+    store
+        .save(
+            SetMeta {
+                angles,
+                ..meta("b", 1)
+            },
+            &wav(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(store.check("b").unwrap().angles, angles);
+}
+
+std::thread_local! {
+    /// How many WAVs this thread's checks have read.
+    static WAVS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Called by a check that is about to read its WAV.
+pub(super) fn wav_read() {
+    WAVS_READ.set(WAVS_READ.get() + 1);
+}
+
+/// Listing reads a WAV that has not changed since it was found whole once only, and one that has
+/// changed again; the check a set gets before it plays always reads it.
+#[test]
+fn listing_again_reads_only_the_wavs_that_changed() {
+    let dir = Dir::new();
+    let store = Store::new(&dir.0);
+    store.save(meta("a", 1), &wav(), None).unwrap();
+    store.save(meta("b", 2), &wav(), None).unwrap();
+    std::thread::sleep(SETTLED + std::time::Duration::from_millis(50));
+    let read = |of: &Store| {
+        let before = WAVS_READ.get();
+        let sets = of.list();
+        (WAVS_READ.get() - before, sets)
+    };
+    let (first, sets) = read(&store);
+    assert_eq!(first, 2);
+    assert_eq!(read(&store), (0, sets.clone()));
+    assert_eq!(read(&store.clone()), (0, sets.clone()), "clones share it");
+
+    // What the sidecar says is read each time.
+    store.touch("a", 9).unwrap();
+    let (again, touched) = read(&store);
+    assert_eq!(again, 0);
+    assert_eq!(touched[0].meta.as_ref().unwrap().used, 9);
+
+    // A WAV written in place is read again, and never taken for the whole one it was.
+    let path = store.wav_path("b").unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    for _ in 0..2 {
+        let (again, sets) = read(&store);
+        assert_eq!(again, 1);
+        assert_eq!(sets[0].health, Health::Ok);
+        assert!(matches!(sets[1].health, Health::Damaged(_)));
+    }
+    let before = WAVS_READ.get();
+    store.check("a").unwrap();
+    assert_eq!(WAVS_READ.get() - before, 1);
+}
+
+/// A WAV written a moment ago is not trusted to its times, which tick too coarsely to tell two
+/// writes at once apart.
+#[test]
+fn a_wav_written_just_now_is_read_at_every_listing() {
+    let dir = Dir::new();
+    let store = Store::new(&dir.0);
+    store.save(meta("a", 1), &wav(), None).unwrap();
+    let before = WAVS_READ.get();
+    store.list();
+    store.list();
+    assert_eq!(WAVS_READ.get() - before, 2);
+}

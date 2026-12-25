@@ -282,6 +282,27 @@ ok('the_haze_is_the_palettes_dark_base_with_a_little_of_the_lit_pair_and_the_sha
   assert.ok(Number.isFinite(bare.haze.r) && Number.isFinite(bare.shaft.g));
 });
 
+ok('the_haze_and_the_shafts_follow_the_scenes_fade_so_a_black_picture_is_black', () => {
+  // the composite adds them after the materials took the fade: at a track change's black, and in the renderer's measure
+  // (tier-probe.js draws at a fade of 0), they were the one thing left on the screen
+  const at = (fade) => {
+    const { ctx, layer } = make('on');
+    ctx.u = { ...base.u, colBase: { value: new T.Color('#0b1a1f') }, fade: { value: fade } };
+    layer.build(3, false);
+    layer.update(frame());
+    const { shaft } = roleColours(ctx.u, pickAir(3, 'ground'), { haze: new T.Color(), shaft: new T.Color(), lit: new T.Color() });
+    return { haze: ctx.air.uniforms.colour.value.toArray(), shaft: shaft.toArray() };
+  };
+  const whole = at(1);
+  const half = at(0.5);
+  const black = at(0);
+  for (const part of ['haze', 'shaft']) {
+    assert.ok(Math.max(...whole[part]) > 0.005, `${part}: the case sees a colour`);
+    whole[part].forEach((v, i) => assert.ok(Math.abs(half[part][i] - v / 2) < 1e-9, `${part} at half the fade`));
+    assert.deepEqual(black[part], [0, 0, 0], `${part} at a fade of 0`);
+  }
+});
+
 ok('the_shafts_and_haze_words_are_known_and_a_bad_one_is_not', () => {
   assert.equal(debugOf('?vg-debug=shafts:on').shafts, 'on');
   assert.equal(debugOf('?vg-debug=shafts:off').shafts, 'off');

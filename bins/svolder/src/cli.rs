@@ -207,7 +207,7 @@ pub(crate) enum Command {
     Setup,
     #[command(about = about::DOCTOR)]
     Doctor {
-        /// Print one JSON object per check instead of text
+        /// Print the checks as one JSON array instead of text
         #[arg(long)]
         json: bool,
         /// Apply the fixes this verb can apply itself without asking

@@ -221,3 +221,29 @@ fn crafted_dimensions_are_refused_not_overflowed_or_indexed_past_the_data() {
         );
     }
 }
+
+/// A measurement whose position is not a number is never chosen over one that has a position, and
+/// is refused when it is all there is in that direction.
+#[test]
+fn a_position_that_is_not_a_number_is_refused_where_it_would_be_kept() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        let left_only = set(&[(30.0, 0.0, bad), (330.0, 0.0, 1.5)]);
+        assert!(matches!(
+            pick(&left_only, 30.0, 330.0, DEFAULT_TOLERANCE),
+            Err(ConvertError::Layout(_))
+        ));
+        let right_only = set(&[(30.0, 0.0, 1.5), (330.0, 0.0, bad)]);
+        assert!(matches!(
+            pick(&right_only, 30.0, 330.0, DEFAULT_TOLERANCE),
+            Err(ConvertError::Layout(_))
+        ));
+        let spare = set(&[
+            (30.0, 0.0, bad),
+            (30.0, 0.0, 1.5),
+            (330.0, 0.0, 1.5),
+            (bad, bad, bad),
+        ]);
+        let (_, angles) = pick(&spare, 30.0, 330.0, DEFAULT_TOLERANCE).unwrap();
+        assert_eq!(angles.left.distance_m, 1.5);
+    }
+}

@@ -42,6 +42,10 @@
 //! The scenes are a select to recall one and a text to save the current settings, on the computer's
 //! device ([`scenes`]), followed through the daemon's view ([`ScenesLink`]).
 //!
+//! A command for the computer or for the scenes starts as it arrives; when many are unanswered the
+//! next wait in a line that keeps only the newest of each control or scene ([`mod@line`]). The tube
+//! amount and the loudness strength keep one write out at a time, of the newest value.
+//!
 //! The task's work is written in six children, each an `impl BridgeTask` block; this file holds
 //! the handle ([`Bridge`]) and the types they share:
 //! - [`commands`]: a message from the broker, parsed into a write, and the end of that write.
@@ -56,6 +60,7 @@ mod commands;
 mod computer;
 mod connection;
 mod discovery;
+mod line;
 mod scenes;
 mod state;
 
@@ -234,6 +239,10 @@ impl Bridge {
             last_flush: None,
             last_lost: None,
             retained_commands: BTreeSet::new(),
+            foreign: BTreeSet::new(),
+            computer_line: line::Line::default(),
+            scene_line: line::Line::default(),
+            identifying: BTreeSet::new(),
             presets,
             computer: None,
             scenes: None,
@@ -379,8 +388,17 @@ struct BridgeTask {
     last_flush: Option<Instant>,
     /// Why the last attempt to reach the broker failed, so a repeat of it is logged quietly.
     last_lost: Option<String>,
-    /// The command topics a retained command was found on and ignored, each said once.
+    /// The command topics a retained command was found on and ignored, each said once, up to
+    /// [`commands::REMEMBERED_MAX`].
     retained_commands: BTreeSet<String>,
+    /// The discovery topics found under the devices that no config of this run is on, taken for
+    /// clearing, up to [`commands::REMEMBERED_MAX`].
+    foreign: BTreeSet<String>,
+    /// The commands to the computer's switches, and those on the scenes.
+    computer_line: line::Line,
+    scene_line: line::Line,
+    /// The units with an identify press not answered yet: another press for one is dropped.
+    identifying: BTreeSet<String>,
     /// The user's presets, from which each device's fitting ones are chosen.
     presets: Vec<Preset>,
     /// The computer's EQ, when the daemon hands the bridge one.
@@ -402,10 +420,15 @@ enum WriteOutcome {
     /// A write ended: its control, and how it ended.
     Written(Control, Outcome),
     /// A recall a later pick replaced before it started, or a tube amount or loudness strength
-    /// command a later one took over.
+    /// a newer value replaced before its turn came.
     Replaced,
     /// A command to the computer ended: what it asked, as a phrase for the log, and how it ended.
     Computer(String, Result<(), String>),
+    /// [`WriteOutcome::Computer`] for a tube amount or a loudness strength, which take no place
+    /// in the bridge's line of the computer's commands.
+    Number(String, Result<(), String>),
+    /// A command to the computer or the scenes panicked, which the daemon's own output tells of.
+    Lost,
     /// A scene command ended: the daemon's answer to it.
     Scene(scenes::SceneAnswer),
 }

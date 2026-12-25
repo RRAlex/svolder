@@ -82,6 +82,9 @@ pub(super) fn refusal(refused: &Refused, others: bool) -> Failure {
             ..Failure::of(Kind::DaemonTooOld, refused.message.clone())
         };
     }
+    if let Some(kind) = refused.connection {
+        return Failure::of(kind, refused.message.clone());
+    }
     let mut failure = Failure::of(Kind::Usage, refused.message.clone());
     failure.next = match (refused.reason, others) {
         (Some(Reason::NotListed), true) => "Pick another source with `--measured-by`, or import a \

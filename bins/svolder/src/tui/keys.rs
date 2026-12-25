@@ -56,7 +56,10 @@ pub enum When {
     Always,
     /// Only on a profile with a tone control.
     HasEq,
-    /// Only on a profile with a tone control, or with presets of its own.
+    /// Only where the tone-control screen has points to act on: on a device with a tone control,
+    /// and on the computer's side of any.
+    HasTone,
+    /// Only on a profile with a tone control or with presets of its own, or on the computer's side.
     HasPresets,
     /// Only on a profile that names a mute control.
     HasMute,
@@ -114,7 +117,10 @@ pub enum When {
 pub struct KeyContext {
     /// Whether the device being shown has a tone control.
     pub has_eq: bool,
-    /// Whether it has presets to list: a tone control's, or its own.
+    /// Whether the tone-control screen has points to act on: the device's bands, or on the
+    /// computer's side its points, whatever the device.
+    pub has_tone: bool,
+    /// Whether it has presets to list: a tone control's, its own, or the computer's.
     pub has_presets: bool,
     /// Whether it has a mute the keys can turn.
     pub has_mute: bool,
@@ -175,7 +181,8 @@ impl KeyContext {
     pub fn of(app: &App) -> KeyContext {
         KeyContext {
             has_eq: app.profile.eq.is_some(),
-            has_presets: app.profile.eq.is_some() || device_presets::offered(&app.profile),
+            has_tone: app.tone_spec().is_some(),
+            has_presets: app.tone_spec().is_some() || device_presets::offered(&app.profile),
             has_mute: app.mutes(),
             has_phase: app.flips("phase"),
             has_nos: app.flips("nos"),
@@ -277,7 +284,7 @@ impl KeyHint {
     pub fn long_in(&self, context: KeyContext) -> &'static str {
         match self.long {
             // The keys the tone control's list names on itself exist only where it does.
-            Some(PRESETS_LONG) if !context.has_eq => PRESETS,
+            Some(PRESETS_LONG) if !context.has_tone => PRESETS,
             Some(long) => long,
             None => self.does_in(context),
         }
@@ -505,7 +512,7 @@ static HINTS: &[KeyHint] = &[
         label: BAND_KEYS,
         does: "band",
         screens: &[Screen::Tone],
-        when: When::HasEq,
+        when: When::HasTone,
         group: ACTIONS,
         toggles: None,
         long: None,
@@ -515,7 +522,7 @@ static HINTS: &[KeyHint] = &[
         label: ", . ⇧←→",
         does: "freq",
         screens: &[Screen::Tone],
-        when: When::HasEq,
+        when: When::HasTone,
         group: ACTIONS,
         toggles: None,
         long: Some("frequency"),
@@ -525,7 +532,7 @@ static HINTS: &[KeyHint] = &[
         label: "[ ] ⇧↑↓",
         does: "Q",
         screens: &[Screen::Tone],
-        when: When::HasEq,
+        when: When::HasTone,
         group: ACTIONS,
         toggles: None,
         long: None,
@@ -537,7 +544,7 @@ static HINTS: &[KeyHint] = &[
         label: ENTER,
         does: "edit band",
         screens: &[Screen::Tone],
-        when: When::HasEq,
+        when: When::HasTone,
         group: ACTIONS,
         toggles: None,
         long: None,
@@ -550,7 +557,7 @@ static HINTS: &[KeyHint] = &[
         label: "0",
         does: "flatten",
         screens: &[Screen::Tone],
-        when: When::HasEq,
+        when: When::HasTone,
         group: ACTIONS,
         toggles: None,
         long: None,
@@ -939,7 +946,7 @@ static HINTS: &[KeyHint] = &[
             Screen::Devices,
             Screen::Visualizer,
         ],
-        when: When::HasEq,
+        when: When::HasTone,
         group: SCREENS,
         toggles: None,
         long: None,
@@ -1351,6 +1358,7 @@ pub fn available_in(hint: &KeyHint, context: KeyContext) -> bool {
     match hint.when {
         When::Always => true,
         When::HasEq => context.has_eq,
+        When::HasTone => context.has_tone,
         When::HasPresets => context.has_presets,
         When::HasMute => context.has_mute,
         When::HasPhase => context.has_phase,

@@ -20,7 +20,7 @@ use svolder_ipc::{
 use svolder_profiles::Registry;
 use svolder_profiles::tone::preset::Preset;
 use tokio::sync::oneshot;
-use tokio_stream::wrappers::{BroadcastStream, WatchStream};
+use tokio_stream::wrappers::WatchStream;
 
 use self::autoeq::AutoEqService;
 use self::speakers::SpeakersService;
@@ -47,13 +47,18 @@ use svolder_ipc::{
 struct AdapterSwitch {
     /// What the actors and the scanner hold, pointed at the adapter in use.
     switch: Arc<svolder_ble::SwitchableTransport>,
-    /// The transport name a new one is built with.
-    wire: String,
+    /// Opens the next one.
+    open: crate::transport::Opener,
     /// Whether the command line named the adapter, which the file then cannot change.
     pinned: bool,
     /// The adapter as it was last asked for: `None` for the first one.
     current: tokio::sync::Mutex<Option<String>>,
 }
+
+/// The longest a reload waits for Bluetooth to say where the address of the adapter in use is
+/// now: shorter than a configuration write waits for its reload, so that a Bluetooth that answers
+/// nothing holds back neither that answer nor the rest of the file.
+const LOOK_BOUND: Duration = Duration::from_secs(3);
 
 /// What a reload that meets the daemon's stop says.
 const STOPPING: &str = "the daemon is stopping";
@@ -77,7 +82,9 @@ const SHUTDOWN_DEADLINE: Duration = svolder_ble::FAREWELL_BOUND.saturating_add(S
 pub struct Daemon {
     /// The running actors and the default among them. A reload rebuilds the list and swaps it
     /// in whole, so a request in flight resolves against one complete set or the other.
-    devices: RwLock<DeviceSet>,
+    devices: Arc<RwLock<DeviceSet>>,
+    /// Told each time a set is published, for the open event streams that follow it.
+    moved: tokio::sync::watch::Sender<()>,
     transport: Arc<dyn Transport>,
     /// Every scan on the adapter, shared by the actors and the `scan` verb.
     scanner: Arc<Scanner>,
@@ -135,6 +142,9 @@ pub struct Daemon {
     me: std::sync::OnceLock<std::sync::Weak<Daemon>>,
     /// The scenes: their view, and the scene last recalled.
     scenes: crate::scenes::Scenes,
+    /// What the configured units have advertised, kept past their actors for the judgement of a
+    /// pin ([`device_config`]).
+    advertised: device_config::Advertised,
 }
 
 /// The MQTT client the daemon runs, the section the next one is started from while the one
@@ -161,6 +171,64 @@ struct DeviceSet {
     /// The walk's passphrase test, while one runs (see `probe`).
     probe: Option<Arc<DeviceHandle>>,
     stopping: bool,
+}
+
+impl DeviceSet {
+    /// The device a selector names.
+    ///
+    /// With no selector: the configured default, else the only configured device; a default
+    /// naming no configured device is refused, even with one device. With one:
+    /// a configured name, a product name, or a unit-id prefix, none case-sensitive; no match
+    /// or more than one is an error rather than a guess.
+    fn resolve(&self, selector: Option<&str>) -> Result<Arc<DeviceHandle>, Refused> {
+        let unresolved = |message: String| Refused {
+            code: CODE_NOT_FOUND,
+            message,
+        };
+        let Some(selector) = selector else {
+            if let Some(name) = self.default_device.as_deref()
+                && !self
+                    .devices
+                    .iter()
+                    .any(|d| d.name.eq_ignore_ascii_case(name))
+            {
+                return Err(Refused {
+                    code: CODE_USAGE,
+                    message: svolder_ipc::config::dangling_default_message(name),
+                });
+            }
+            if let [only] = self.devices.as_slice() {
+                return Ok(Arc::clone(only));
+            }
+            if let Some(name) = self.default_device.as_deref()
+                && let Some(device) = self
+                    .devices
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(name))
+            {
+                return Ok(Arc::clone(device));
+            }
+            return Err(unresolved(if self.devices.is_empty() {
+                NO_DEVICES_CONFIGURED.to_string()
+            } else {
+                "several devices are configured; pick one with -d".to_string()
+            }));
+        };
+        let matches: Vec<&Arc<DeviceHandle>> = self
+            .devices
+            .iter()
+            .filter(|d| d.matches(selector))
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(Arc::clone(one)),
+            [] => Err(unresolved(format!(
+                "no configured device matches {selector:?}"
+            ))),
+            _ => Err(unresolved(format!(
+                "{selector:?} matches several configured devices"
+            ))),
+        }
+    }
 }
 
 /// The actors one [`Daemon::reconcile`] started, for as long as they are in the set's `starting`
@@ -196,7 +264,8 @@ impl Daemon {
     ) -> Self {
         let scanner = Arc::new(Scanner::new(Arc::clone(&transport)));
         Daemon {
-            devices: RwLock::new(DeviceSet::default()),
+            devices: Arc::default(),
+            moved: tokio::sync::watch::Sender::new(()),
             transport,
             scanner,
             registry: RwLock::new(registry),
@@ -223,25 +292,26 @@ impl Daemon {
             mcp_floors: Arc::default(),
             me: std::sync::OnceLock::new(),
             scenes: crate::scenes::Scenes::new(),
+            advertised: device_config::Advertised::default(),
             socket,
             adapter_switch: std::sync::OnceLock::new(),
         }
     }
 
     /// Let a reload move the daemon to another adapter: `switch` is what every actor and the
-    /// scanner hold, `wire` the transport name to build the next one with, `pinned` whether the
+    /// scanner hold, `open` what opens the next one, `pinned` whether the
     /// command line named the adapter (so the file's `adapter` is not the daemon's to follow),
     /// and `adapter` the one it runs on now.
     pub fn with_adapter_switch(
         self,
         switch: Arc<svolder_ble::SwitchableTransport>,
-        wire: String,
+        open: crate::transport::Opener,
         pinned: bool,
         adapter: Option<String>,
     ) -> Self {
         let _ = self.adapter_switch.set(AdapterSwitch {
             switch,
-            wire,
+            open,
             pinned,
             current: tokio::sync::Mutex::new(adapter),
         });
@@ -249,22 +319,36 @@ impl Daemon {
     }
 
     /// Follow a changed `adapter` of the configuration: build the transport it names, point
-    /// everything at it, and have every device connect again through it. Nothing happens when
-    /// the adapter did not change, when the command line pins it, or when the one named cannot be
-    /// opened (said in the log; the daemon stays on the adapter it has and tries again at the
-    /// next reload).
+    /// everything at it, and have every device connect again through it. A daemon whose command
+    /// line names the adapter goes by that name and not by the file's. An address is looked up
+    /// each time, so a dongle that came back under another `hciN` is followed there; one that did
+    /// not change is waited for no longer than [`LOOK_BOUND`]. Nothing happens when the adapter
+    /// did not change, or when the one named cannot be opened (said in the log; the daemon stays
+    /// on the adapter it has and tries again at the next reload).
     pub(crate) async fn adapter_to(&self, wanted: Option<&str>, registry: &Registry) {
         let Some(switch) = self.adapter_switch.get() else {
             return;
         };
-        if switch.pinned {
-            return;
-        }
         let mut current = switch.current.lock().await;
-        if current.as_deref() == wanted {
+        let pinned = switch.pinned.then(|| current.clone());
+        let wanted = pinned.as_ref().map_or(wanted, |named| named.as_deref());
+        let unchanged = current.as_deref() == wanted;
+        if unchanged && !wanted.is_some_and(|a| svolder_ble::adapters::is_address(a.trim())) {
             return;
         }
-        let next = match crate::transport::make(&switch.wire, wanted, registry).await {
+        let opening = (switch.open)(wanted, registry);
+        let opened = match unchanged {
+            true => tokio::time::timeout(LOOK_BOUND, opening)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "Bluetooth did not say within {} s which adapter has the address",
+                        LOOK_BOUND.as_secs()
+                    ))
+                }),
+            false => opening.await,
+        };
+        let next = match opened {
             Ok(next) => next,
             Err(why) => {
                 log::warn(&format!(
@@ -275,11 +359,12 @@ impl Daemon {
             }
         };
         *current = wanted.map(str::to_string);
-        // The same adapter under another spelling (its name, then its address) moves nothing.
-        let same = matches!(
-            (self.transport.adapter(), next.adapter()),
-            (Some(had), Some(now)) if had == now
-        );
+        // The same adapter under another spelling (its name, then its address) moves nothing. One
+        // that does not name itself is told by what was asked for alone.
+        let same = match (self.transport.adapter(), next.adapter()) {
+            (Some(had), Some(now)) => had == now,
+            _ => unchanged,
+        };
         if same {
             return;
         }
@@ -316,11 +401,13 @@ impl Daemon {
                     .unwrap_or_else(|| "its adapter".into())
             ));
         }
-        let (path, wanted) = (self.config_path.clone(), address.to_string());
-        tokio::task::spawn_blocking(move || Config::set_adapter(&path, Some(&wanted)))
-            .await
-            .map_err(|_| "the configuration write stopped".to_string())?
-            .map_err(|e| e.to_string())?;
+        let wanted = address.to_string();
+        self.edit_file(Box::new(move |path| {
+            Config::set_adapter(path, Some(&wanted))
+        }))
+        .await
+        .map_err(|e| e.to_string())?;
+        // Waited for to its end, unlike after other writes: what the daemon is on is read next.
         self.reload_all().await?;
         match self.adapter_in_use() {
             Some(now) if now != name => Err(format!(
@@ -334,8 +421,10 @@ impl Daemon {
     /// file is read once, and only its `adapter` is applied, through [`Daemon::adapter_to`] (the
     /// reload's own step). A file that is gone (after one was read), empty or unreadable leaves the
     /// daemon where it is, as a reload leaves its devices: no defaults load and no adapter moves.
-    /// One that does not parse leaves it too, with a warning naming the file and the error. Taken
-    /// one at a time with the reloads, and nothing once the stop began.
+    /// One that does not parse leaves it too, with a warning naming the file and the error. An edit
+    /// that left `adapter` as it was asks Bluetooth nothing, and neither does any edit when the
+    /// command line names the adapter. Taken one at a time with the reloads, and nothing once the
+    /// stop began.
     pub(crate) async fn follow_adapter_edit(&self) {
         let _reloading = self.reloading.lock().await;
         if self.is_stopping() {
@@ -366,6 +455,11 @@ impl Daemon {
             }
             _ => return,
         };
+        if let Some(switch) = self.adapter_switch.get()
+            && (switch.pinned || *switch.current.lock().await == config.adapter)
+        {
+            return;
+        }
         let registry = Arc::clone(&read(&self.registry));
         self.adapter_to(config.adapter.as_deref(), &registry).await;
     }
@@ -745,6 +839,7 @@ impl Daemon {
             }
             return Vec::new();
         }
+        self.moved.send_replace(());
         names
     }
 
@@ -905,58 +1000,9 @@ impl Daemon {
         read(&self.devices).devices.clone()
     }
 
-    /// The device a selector names.
-    ///
-    /// With no selector: the configured default, else the only configured device; a default
-    /// naming no configured device is refused, even with one device. With one:
-    /// a configured name, a product name, or a unit-id prefix, none case-sensitive; no match
-    /// or more than one is an error rather than a guess.
+    /// The device a selector names; see [`DeviceSet::resolve`].
     pub(crate) fn resolve(&self, selector: Option<&str>) -> Result<Arc<DeviceHandle>, Refused> {
-        let unresolved = |message: String| Refused {
-            code: CODE_NOT_FOUND,
-            message,
-        };
-        let set = read(&self.devices);
-        let Some(selector) = selector else {
-            if let Some(name) = set.default_device.as_deref()
-                && !set
-                    .devices
-                    .iter()
-                    .any(|d| d.name.eq_ignore_ascii_case(name))
-            {
-                return Err(Refused {
-                    code: CODE_USAGE,
-                    message: svolder_ipc::config::dangling_default_message(name),
-                });
-            }
-            if let [only] = set.devices.as_slice() {
-                return Ok(Arc::clone(only));
-            }
-            if let Some(name) = set.default_device.as_deref()
-                && let Some(device) = set
-                    .devices
-                    .iter()
-                    .find(|d| d.name.eq_ignore_ascii_case(name))
-            {
-                return Ok(Arc::clone(device));
-            }
-            return Err(unresolved(if set.devices.is_empty() {
-                NO_DEVICES_CONFIGURED.to_string()
-            } else {
-                "several devices are configured; pick one with -d".to_string()
-            }));
-        };
-        let matches: Vec<&Arc<DeviceHandle>> =
-            set.devices.iter().filter(|d| d.matches(selector)).collect();
-        match matches.as_slice() {
-            [one] => Ok(Arc::clone(one)),
-            [] => Err(unresolved(format!(
-                "no configured device matches {selector:?}"
-            ))),
-            _ => Err(unresolved(format!(
-                "{selector:?} matches several configured devices"
-            ))),
-        }
+        read(&self.devices).resolve(selector)
     }
 
     /// Forward one command to an actor and wait for its answer.
@@ -1036,25 +1082,6 @@ impl Daemon {
             each(advert);
         };
         self.scanner.scan_each(window, &feed).await
-    }
-
-    /// One device's events, with the lag notices a slow subscriber earns dropped.
-    fn events_of(&self, device: &DeviceHandle) -> BoxStream<'static, Event> {
-        BroadcastStream::new(device.events.subscribe())
-            .filter_map(|event| async move { event.ok() })
-            .boxed()
-    }
-
-    /// The connection snapshot a fresh subscriber is given, so it knows the current state
-    /// without waiting for the next change (and knows its subscription is live).
-    fn snapshot(&self, devices: &[Arc<DeviceHandle>]) -> Vec<Event> {
-        devices
-            .iter()
-            .map(|d| Event::Connection {
-                device: d.name.clone(),
-                connected: d.describe().connected,
-            })
-            .collect()
     }
 }
 
@@ -1137,6 +1164,17 @@ impl Daemon {
                     no_wait,
                 };
                 self.write(origin, device.as_deref(), command).await
+            }
+            Request::SetFrom {
+                device,
+                key,
+                raw,
+                from,
+            } => {
+                self.through_writer(device.as_deref(), |writer| {
+                    writer.set_from(origin, key, raw, from)
+                })
+                .await
             }
             Request::Raw {
                 device,
@@ -1239,7 +1277,7 @@ impl Daemon {
             }
             Request::AutoEq { op } => self.autoeq_op(origin, op).await,
             Request::Speakers { op } => self.speakers_op(origin, op).await,
-            Request::DeviceConfig { op } => self.device_config(op).await,
+            Request::DeviceConfig { op } => self.device_config_from(origin, op).await,
             Request::ServerSwitch { server, enabled } => self.server_switch(server, enabled).await,
             Request::GuestSwitch { read } => self.guest_switch(read).await,
             Request::MqttSet { op } => self.mqtt_set(op).await,
@@ -1297,11 +1335,24 @@ impl Daemon {
     /// Hand one write to the writer of the device `selector` names, as `origin`'s, and wait for
     /// the actor's answer no longer than [`ACTOR_DEADLINE`].
     async fn write(&self, origin: Origin, selector: Option<&str>, command: Command) -> Response {
+        self.through_writer(selector, |writer| {
+            writer.submit(origin, command, Mode::Ordered)
+        })
+        .await
+    }
+
+    /// Ask the writer of the device `selector` names for a write with `ask`, and wait for the
+    /// actor's answer no longer than [`ACTOR_DEADLINE`].
+    async fn through_writer(
+        &self,
+        selector: Option<&str>,
+        ask: impl FnOnce(&crate::writer::Writer) -> oneshot::Receiver<Outcome>,
+    ) -> Response {
         let device = match self.resolve(selector) {
             Ok(device) => device,
             Err(refused) => return refused.into(),
         };
-        let answer = device.writer.submit(origin, command, Mode::Ordered);
+        let answer = ask(&device.writer);
         match tokio::time::timeout(ACTOR_DEADLINE, answer).await {
             Ok(Ok(Outcome::Done(response))) => response,
             Ok(Ok(Outcome::Superseded)) => Response::error(
@@ -1385,7 +1436,8 @@ impl Daemon {
         self.events_of_devices(device, false, false)
     }
 
-    /// The snapshot and the live events of the devices `device` selects. With `with_host` (a
+    /// The snapshot and the live events of the devices `device` selects, as the reloads leave
+    /// them for as long as the stream is open (see [`events`]). With `with_host` (a
     /// `Subscribe` that asked for it) the host's view follows the snapshot, once and then on
     /// each change, whatever the device filter: the view belongs to the daemon and not to a
     /// device. The stream then holds a watcher, so the route is read for as long as the
@@ -1399,36 +1451,25 @@ impl Daemon {
         with_host: bool,
         with_scenes: bool,
     ) -> BoxStream<'static, Event> {
-        let chosen: Vec<Arc<DeviceHandle>> = match device.as_deref() {
-            None => self.devices(),
-            Some(selector) => match self.resolve(Some(selector)) {
-                Ok(device) => vec![device],
-                Err(refused) => {
-                    log::debug(&format!("subscribe: {}", refused.message));
-                    return stream::iter(vec![Event::Error {
-                        message: refused.message,
-                    }])
-                    .boxed();
-                }
-            },
+        let mut following = match events::Following::begin(self, device) {
+            Ok(following) => following,
+            Err(refused) => {
+                log::debug(&format!("subscribe: {}", refused.message));
+                return stream::iter(vec![Event::Error {
+                    message: refused.message,
+                }])
+                .boxed();
+            }
         };
-        let snapshot = stream::iter(self.snapshot(&chosen));
-        let live = stream::select_all(chosen.iter().map(|d| self.events_of(d)));
-        // A merge of no device streams ends as soon as it is polled, and an empty subscription
-        // is not a failed one: chaining `pending` keeps it open and silent, so a front end
-        // shows an empty device list rather than a report that the daemon stopped sending
-        // events. This relies on `reload` never replacing one of `chosen`'s actors while a
-        // subscriber holds it: `reload` sends a surviving actor `Command::Reload` in place
-        // rather than respawning it, so `events_of`'s broadcast channel stays the one this
-        // subscription already reads from.
-        let live = live.chain(stream::pending());
+        let snapshot = stream::iter(following.snapshot());
+        let live = following.events();
         let live = match with_scenes {
             true => stream::select(
                 live,
                 WatchStream::new(self.scenes_watch()).map(Event::Scenes),
             )
             .boxed(),
-            false => live.boxed(),
+            false => live,
         };
         match with_host {
             true => snapshot
@@ -1437,6 +1478,19 @@ impl Daemon {
             false => snapshot.chain(live).boxed(),
         }
     }
+}
+
+/// Carry `work`, a request of several steps, out on a task of its own and answer with what it
+/// answers. A caller that goes away before the answer (a web page that is closed, an MQTT client
+/// a reload replaced) then never leaves the first steps done and the rest not.
+async fn whole(work: impl Future<Output = Response> + Send + 'static) -> Response {
+    tokio::spawn(work).await.unwrap_or_else(|_| cut_short())
+}
+
+/// The answer for a request whose task broke off.
+fn cut_short() -> Response {
+    Response::error(CODE_USAGE, "the request ended before it was carried out")
+        .with_reason(Reason::Internal)
 }
 
 /// The answer for a device whose actor has stopped, which only happens as the daemon exits.
@@ -1464,6 +1518,7 @@ mod autoeq;
 mod computer;
 mod config_write;
 mod device_config;
+mod events;
 mod jobs;
 mod mqtt_set;
 mod preset_write;
@@ -1472,6 +1527,7 @@ mod scenes;
 mod server_switch;
 mod speakers;
 mod walk;
+use config_write::note_narrowed;
 pub use config_write::{ConfigEdit, ConfigWriteError};
 pub(crate) use config_write::{file_stamp, imported_overwrite};
 

@@ -17,7 +17,8 @@ export function wirePoints({
     if (!el || computer.side() !== 'computer') return;
     if (el.dataset.act === 'point-remove') {
       const n = Number(el.dataset.point);
-      act.act('point', n, (a) => a.computer.removePoint(n)).catch(() => {});
+      const ref = el.dataset.pointRef;
+      act.act('point', n, (a) => a.computer.removePoint(n, { ref })).catch(() => {});
       return;
     }
     act.act('point', 'add', (a) => a.computer.addNext()).catch(() => {});
@@ -29,6 +30,7 @@ export function wirePoints({
     const n = Number(select.dataset.point);
     const type = select.value;
     select.blur();
-    act.act('point', n, (a) => a.computer.setPoint(n, { type }, { done: true })).catch(() => {});
+    const ref = select.dataset.pointRef;
+    act.act('point', n, (a) => a.computer.setPoint(n, { type }, { done: true, ref })).catch(() => {});
   }, { signal });
 }

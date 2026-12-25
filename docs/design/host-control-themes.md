@@ -77,10 +77,10 @@ The hands are `computer-wire.js` (the drawing is `draw/computer.js`, `draw/volum
 DAC's ruler through `percentVolume` in `ruler.js`). A point is dragged on the graph through the
 core's `core.eq.points` hand; a tap on an empty spot adds a PK at that place (on a full table it
 says `16 is the most`); the arrow keys step a focused point and the wheel its Q, each a burst with
-one last value; a cell takes typed text (held to the hand ranges) or the up and down keys; the type
-word opens Paper's list. The row and the mark of the point in hand are drawn selected. A flip ends a
-drag through `computer.track` (the last value is sent, nothing else) and runs the same closing of
-lists and holds as another device shown.
+one last value; a cell takes typed text (held to the hand ranges, or to where a point beyond them
+is) or the up and down keys; the type word opens Paper's list. The row and the mark of the point in
+hand are drawn selected. A flip ends a drag through `computer.track` (the last value is sent,
+nothing else) and runs the same closing of lists and holds as another device shown.
 
 On an amp's page the switch is drawn too, and the computer's side is the DAC page's own volume, tone
 and presets sections (the amp's power and meters stay); the device's notes are left out. Paper's `×`

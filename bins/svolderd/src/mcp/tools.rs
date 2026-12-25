@@ -8,8 +8,10 @@
 //!
 //! Every tool goes through the daemon's own request path ([`Fleet`]), the one the socket's
 //! clients use, so a value is validated and refused exactly as `svolder set` does. Results
-//! carry device data only: names the user configured, profile labels and readings, never
-//! anything a third party writes.
+//! carry device and computer data: names, profile labels and readings, never a track's words.
+//! Some names come from files, equipment and indexes (an output, a preset, a speaker set), so
+//! every answer and refusal passes [`untrusted`] once, which cleans and bounds them, and every
+//! tool says they are data.
 //!
 //! A model must not be able to raise the volume dangerously. A `set_control` on the volume
 //! that raises it by more than [`MAX_RISE_DB`] in one call asks first: a 2026-07-28 client that
@@ -66,10 +68,14 @@ mod guard;
 mod host;
 mod scenes;
 mod schema;
+mod untrusted;
 
 use describe::{db_text, describe_control, keys_of, label_words, reply};
 pub use guard::Floors;
-use guard::{Ask, Guard, LetThrough, gain_guard, level_raw, names_a_save, permission, plain_input};
+use guard::{
+    Ask, Guard, LetThrough, answered, declined, gain_guard, level_raw, names_a_save, permission,
+    plain_input,
+};
 use schema::{Args, TOOLS, definition};
 
 /// The longest span `get_link_history` answers for, in hours: what the daemon keeps.
@@ -100,7 +106,15 @@ pub struct Tools {
     writes: bool,
     max_volume_db: Option<f64>,
     floors: Arc<Floors>,
+    /// See [`Tools::turn`].
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// What a call is told when the computer is not what the call was judged on any more, or was asked
+/// for less, by any front end, while the call was under way.
+const OVERTAKEN: &str = "the computer's tube stage or its bypass was changed meanwhile, by this \
+    server or elsewhere: nothing more was changed; read get_host, and repeat this call only if the \
+    user still wants it";
 
 /// How a tool call ends other than with an answer.
 enum Stop {
@@ -119,6 +133,19 @@ impl From<String> for Stop {
 type Done = Result<Value, Stop>;
 
 impl Tools {
+    /// Held by a call that judges what a change to the tube stage or the scenes would do and then
+    /// applies it, from the read the judgement is made on to the last request sent, and by the
+    /// other calls that change the tube stage or the scenes, so what was judged is what is
+    /// applied. A call that waits for the user's answer has ended, and judges again when it is
+    /// repeated.
+    ///
+    /// A call that only quiets (the tube stage off or its amount down, the bypass on) never waits
+    /// for it, and neither does another front end. What they change is seen as the holder's request
+    /// has its turn at the computer, which is then not made ([`Fleet::request_if`]).
+    async fn turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.turn.lock().await
+    }
+
     /// The tools over `fleet`: the write tools only when `writes`, volume levels capped at
     /// `max_volume_db` when it is given.
     #[cfg(test)]
@@ -136,6 +163,7 @@ impl Tools {
         floors: Arc<Floors>,
     ) -> Self {
         Tools {
+            turn: Arc::default(),
             fleet,
             writes,
             max_volume_db,
@@ -153,7 +181,12 @@ impl Tools {
         TOOLS
             .iter()
             .filter(|(_, write)| self.writes || !write)
-            .map(|(name, write)| definition(name, *write))
+            .map(|(name, write)| {
+                let mut tool = definition(name, *write);
+                let said = tool.description.take().unwrap_or_default();
+                tool.description = Some(format!("{said}{}", untrusted::NAMES_ARE_DATA).into());
+                tool
+            })
             .collect()
     }
 
@@ -184,6 +217,11 @@ impl Tools {
                  `[mcp] writes = true` in the svolder configuration"
             )));
         }
+        if *write && declined(&request) {
+            return Ok(failure(
+                "the user declined: nothing was changed; do not ask again unless the user does",
+            ));
+        }
         let outcome = match name {
             "list_devices" => self.list_devices(&request).await,
             "get_state" => self.get_state(&request).await,
@@ -209,8 +247,11 @@ impl Tools {
             _ => self.mute(&request, caller).await,
         };
         Ok(match outcome {
-            Ok(value) => CallToolResult::structured(value).into(),
-            Err(Stop::Say(message)) => failure(&message),
+            Ok(mut value) => {
+                untrusted::answer(&mut value);
+                CallToolResult::structured(value).into()
+            }
+            Err(Stop::Say(message)) => failure(&untrusted::refusal(&message)),
             Err(Stop::Ask(ask)) => ask.into(),
         })
     }
@@ -509,13 +550,7 @@ impl Tools {
             title: format!("Recall {slot_name}"),
             state: format!("recall|{}|{slot}", info.name),
         };
-        permission(
-            &ask,
-            request,
-            caller,
-            confirmed,
-            &format!("{} stays as it is", info.name),
-        )?;
+        permission(&ask, request, caller, confirmed)?;
         let command = Command::Set {
             key: action.key.clone(),
             value: slot.to_string(),
@@ -613,13 +648,7 @@ impl Tools {
                 title: format!("Apply {}", plan.name),
                 state: format!("setting|{}|{}|{}", info.name, plan.name, judged.join(",")),
             };
-            permission(
-                &ask,
-                request,
-                caller,
-                confirmed,
-                &format!("the bands of {} stay as they are", info.name),
-            )?;
+            permission(&ask, request, caller, confirmed)?;
         }
         let (applied, response) = self.fleet.apply(info, &plan.name).await?;
         if let Response::Error { message, .. } = response {
@@ -656,7 +685,7 @@ impl Tools {
             let Some(control) = profile.control_by_key(key) else {
                 continue;
             };
-            if let Some(raw) = self.read_raw(info, key).await? {
+            if let Some(raw) = self.current_raw(info, control).await? {
                 raws.insert(control.id, raw);
             }
         }
@@ -787,7 +816,7 @@ impl Tools {
                     _ => message.value.as_i64(),
                 };
                 let current = match control.output_gain {
-                    true => self.read_raw(info, &control.key).await?,
+                    true => self.current_raw(info, control).await?,
                     false => None,
                 };
                 let guard = match safety::lets_sound_through(control, new, current) {
@@ -821,13 +850,7 @@ impl Tools {
         if let Some(guard) = &guard
             && let Some(ask) = &guard.ask
         {
-            permission(
-                ask,
-                request,
-                caller,
-                confirmed,
-                &format!("{} stays as it is", control.label.to_ascii_lowercase()),
-            )?;
+            permission(ask, request, caller, confirmed)?;
         }
         let done = match guard.as_ref().and_then(|guard| guard.glide) {
             Some(target) => self.glide_set(info, control, target).await?,
@@ -860,7 +883,7 @@ impl Tools {
     ) -> Result<Option<Guard>, Stop> {
         let target = convert::raw_to_display(control, raw)
             .ok_or_else(|| format!("{} step {raw} has no level in dB", control.key))?;
-        let reading_raw = self.read_raw(info, &control.key).await?;
+        let reading_raw = self.current_raw(info, control).await?;
         // A level not reported yet counts as the lowest there is, so a rise from it is the
         // largest; the rule keeps negative infinity in its arithmetic.
         let reading = reading_raw.and_then(|raw| convert::raw_to_display(control, raw));
@@ -874,6 +897,7 @@ impl Tools {
         });
         let situation = Situation {
             reading: reading_raw,
+            kept: None,
             base: reading_raw,
             floor_db: self.floors.floor(&info.name, &control.key),
             asked_db: requested,
@@ -959,9 +983,9 @@ impl Tools {
     }
 
     /// The check of letting sound through, by an unmute or by powering on: refused while the
-    /// volume is above `max_volume_db` or, with a limit set, not yet reported, and asked about
-    /// otherwise. A device with no volume in dB has nothing to compare, so it asks about its
-    /// full output.
+    /// volume is above `max_volume_db`, and asked about otherwise, a volume not reported yet
+    /// included, with a limit set or not. A device with no volume in dB has nothing to compare,
+    /// so it asks about its full output.
     async fn unmute_guard(
         &self,
         info: &DeviceInfo,
@@ -1022,16 +1046,29 @@ impl Tools {
         }))
     }
 
-    /// A level's current value in dB, `None` when the device has reported none. Silence is a
-    /// reading of its own: the lowest step reads negative infinity.
+    /// A level's current value in dB, `None` when the device has reported none on the link that is
+    /// up ([`Tools::current_raw`]). Silence is a reading of its own: the lowest step reads
+    /// negative infinity.
     async fn read_level(&self, info: &DeviceInfo, control: &Control) -> Result<Option<f64>, Stop> {
         Ok(self
-            .read_raw(info, &control.key)
+            .current_raw(info, control)
             .await?
             .and_then(|raw| convert::raw_to_display(control, raw)))
     }
 
-    /// A control's current raw reading, or `None` when the device has reported none.
+    /// The raw reading a rise of `control` is measured from: `None` when the device has reported
+    /// none, and for one kept from before the link that is up, which may be far above where the
+    /// device stands now. With no link the reading stands, since the write is refused anyway.
+    async fn current_raw(&self, info: &DeviceInfo, control: &Control) -> Result<Option<i64>, Stop> {
+        let raw = self.read_raw(info, &control.key).await?;
+        let kept = self.fleet.watch(info).is_some_and(|watched| {
+            let feed = watched.feed.borrow();
+            feed.connected && feed.kept.contains(&control.id)
+        });
+        Ok(raw.filter(|_| !kept))
+    }
+
+    /// A control's last raw reading, or `None` when the device has reported none.
     async fn read_raw(&self, info: &DeviceInfo, key: &str) -> Result<Option<i64>, Stop> {
         match self
             .fleet

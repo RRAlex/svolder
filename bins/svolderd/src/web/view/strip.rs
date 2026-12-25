@@ -76,15 +76,33 @@ pub(crate) struct Mark {
     pub(crate) tint: &'static str,
 }
 
-/// The value of `series` in second `t`: its last point before the second ends.
+/// The ring's series by control, resolved once for a whole strip: a strip looks readings up for
+/// each of its seconds, up to the ring's half hour of them.
+struct ById<'a>(HashMap<FunctionId, &'a SeriesOut>);
+
+impl<'a> ById<'a> {
+    fn new(series: &'a [SeriesOut]) -> Self {
+        let mut by_id = HashMap::new();
+        for series in series {
+            if let Ok(id) = series.id.parse() {
+                by_id.entry(id).or_insert(series);
+            }
+        }
+        ById(by_id)
+    }
+
+    fn get(&self, id: FunctionId) -> Option<&'a SeriesOut> {
+        self.0.get(&id).copied()
+    }
+}
+
+/// The value of `series` in second `t`: its last point before the second ends. The points are
+/// oldest first, as the ring answers them.
 fn at(series: Option<&SeriesOut>, t: u64) -> Option<f64> {
     let end = (t + 1) * 1000;
-    series?
-        .points
-        .iter()
-        .rev()
-        .find(|(ms, _)| *ms < end)
-        .map(|(_, v)| *v)
+    let points = &series?.points;
+    let before = points.partition_point(|(ms, _)| *ms < end);
+    points[..before].last().map(|(_, v)| *v)
 }
 
 /// Whether the link was up in second `t`: its last change before the second ends; up when
@@ -123,23 +141,28 @@ pub(crate) fn last_second(now_ms: u64) -> u64 {
 
 /// The last `secs` whole seconds before `past.now_ms`, as bars and marks, for `profile`.
 pub(crate) fn strip(profile: &Profile, past: &Past, secs: u64) -> Strip {
-    let find = |key: &str| {
-        let id = profile.control_by_key(key)?.id.to_string();
-        past.series.iter().find(|s| s.id == id)
-    };
+    let by_id = ById::new(past.series);
+    let find = |key: &str| by_id.get(profile.control_by_key(key)?.id);
     let last = last_second(past.now_ms);
     let first = last.saturating_sub(secs.saturating_sub(1));
     let volume = roles::volume(profile);
     let kind = if volume.is_some() { "dac" } else { "amp" };
+    let dac = volume.map(|control| DacSeries {
+        control,
+        volume: find("volume"),
+        mute: knob_controls(profile).1.and_then(|m| by_id.get(m.id)),
+        rate: find("sample_rate"),
+        eq: eq_ids(profile),
+    });
     let mut risks: HashMap<Vec<i64>, Option<i64>> = HashMap::new();
     let mut bars = Vec::new();
     for t in first..=last {
         if !linked(past.link, t) {
             continue;
         }
-        let bar = match volume {
-            Some(control) => dac_bar(profile, control, past, t, &find, &mut risks),
-            None => amp_bar(profile, past, t),
+        let bar = match &dac {
+            Some(series) => dac_bar(profile, series, &by_id, t, &mut risks),
+            None => amp_bar(profile, &by_id, t),
         };
         bars.extend(bar);
     }
@@ -198,44 +221,58 @@ enum Change {
     Lock,
 }
 
+/// The ids whose values make a tone control's curve: its mode and each band's frequency, gain
+/// and Q; none for a device without one.
+fn eq_ids(profile: &Profile) -> Vec<FunctionId> {
+    let Some(eq) = profile.eq.as_ref() else {
+        return Vec::new();
+    };
+    std::iter::once(eq.mode_id())
+        .chain((0..eq.bands.len()).flat_map(|b| {
+            [
+                svolder_profiles::EqParam::Frequency,
+                svolder_profiles::EqParam::Gain,
+                svolder_profiles::EqParam::Q,
+            ]
+            .into_iter()
+            .filter_map(move |p| eq.band_id(b, p))
+        }))
+        .collect()
+}
+
+/// What a DAC's bars are read from.
+struct DacSeries<'a> {
+    control: &'a svolder_profiles::Control,
+    volume: Option<&'a SeriesOut>,
+    mute: Option<&'a SeriesOut>,
+    rate: Option<&'a SeriesOut>,
+    /// [`eq_ids`].
+    eq: Vec<FunctionId>,
+}
+
 /// A DAC's bar in second `t`.
-fn dac_bar<'a>(
+fn dac_bar(
     profile: &Profile,
-    control: &svolder_profiles::Control,
-    past: &'a Past,
+    series: &DacSeries,
+    by_id: &ById,
     t: u64,
-    find: &dyn Fn(&str) -> Option<&'a SeriesOut>,
     risks: &mut HashMap<Vec<i64>, Option<i64>>,
 ) -> Option<Bar> {
+    let control = series.control;
     let (lo, hi) = control.range?;
-    let raw = at(find("volume"), t)? as i64;
+    let raw = at(series.volume, t)? as i64;
     let h = ((raw - lo) as f64 / (hi - lo).max(1) as f64).clamp(0.0, 1.0);
     let silence = raw == lo
         && matches!(
             svolder_profiles::units::amount(control, lo),
             Some(svolder_profiles::units::Amount::Silence)
         );
-    let muted = knob_controls(profile)
-        .1
-        .and_then(|m| at(past.series.iter().find(|s| s.id == m.id.to_string()), t))
-        .is_some_and(|v| v >= 0.5);
+    let muted = at(series.mute, t).is_some_and(|v| v >= 0.5);
     let risk = profile.eq.as_ref().and_then(|eq| {
-        let ids: Vec<FunctionId> = std::iter::once(eq.mode_id())
-            .chain((0..eq.bands.len()).flat_map(|b| {
-                [
-                    svolder_profiles::EqParam::Frequency,
-                    svolder_profiles::EqParam::Gain,
-                    svolder_profiles::EqParam::Q,
-                ]
-                .into_iter()
-                .filter_map(move |p| eq.band_id(b, p))
-            }))
-            .collect();
+        let ids = &series.eq;
         let values: Vec<i64> = ids
             .iter()
-            .map(|id| {
-                at(past.series.iter().find(|s| s.id == id.to_string()), t).map_or(-1, |v| v as i64)
-            })
+            .map(|&id| at(by_id.get(id), t).map_or(-1, |v| v as i64))
             .collect();
         *risks.entry(values.clone()).or_insert_with(|| {
             let raw = |id: FunctionId| {
@@ -246,7 +283,7 @@ fn dac_bar<'a>(
             risk_step(control, peak)
         })
     });
-    let rate = at(find("sample_rate"), t);
+    let rate = at(series.rate, t);
     let tint = match risk.is_some_and(|r| raw >= r) {
         true => "red",
         false => rate_tint(rate),
@@ -262,10 +299,8 @@ fn dac_bar<'a>(
 
 /// An amp's bar in second `t`: its louder meter on its scale, brass below class A, red from
 /// [`RED_FROM`].
-fn amp_bar(profile: &Profile, past: &Past, t: u64) -> Option<Bar> {
-    let read = |id: FunctionId| {
-        at(past.series.iter().find(|s| s.id == id.to_string()), t).map(|v| v as i64)
-    };
+fn amp_bar(profile: &Profile, by_id: &ById, t: u64) -> Option<Bar> {
+    let read = |id: FunctionId| at(by_id.get(id), t).map(|v| v as i64);
     let (h, class_a) = profile
         .controls
         .iter()

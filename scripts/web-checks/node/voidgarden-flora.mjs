@@ -29,6 +29,23 @@ const ok = (name, fn) => { fn(); n++; console.log('ok', name); };
 const AHEAD = { x: 0, z: -1 };
 const camAt = (t, z) => ({ x: t.riverX(z), z });
 
+ok('every turned tree and plant stands upright: its profile runs up from the foot, taller than wide, on a thin stem', () => {
+  for (const kind of [0, 1, 2, 5, 6, 8, 11, 12]) {
+    const { position } = lathe(kind);
+    const ring = (r) => Array.from({ length: LATHE.around }, (_, a) => {
+      const i = (r * LATHE.around + a) * 3;
+      return { y: position[i + 1], r: Math.hypot(position[i], position[i + 2]) };
+    });
+    const all = Array.from({ length: LATHE.rings }, (_, r) => ring(r));
+    const high = Math.max(...all.flat().map((c) => c.y));
+    const wide = 2 * Math.max(...all.flat().map((c) => c.r));
+    assert.ok(all[0].every((c) => c.y === 0), `kind ${kind}: the first ring is on the ground`);
+    assert.ok(high >= 0.95, `kind ${kind}: ${high} high`);
+    assert.ok(kind > 7 || high > 0.7 * wide, `kind ${kind}: ${high} high, ${wide} wide`);
+    assert.ok(all[1].every((c) => c.r <= 0.25), `kind ${kind}: a stem or a point at the foot`);
+  }
+});
+
 ok('the flora table has 14 rows under unique words, the new kinds each in a row', () => {
   assert.equal(FLORA.length, 14);
   assert.equal(new Set(FLORA_WORDS).size, 14);

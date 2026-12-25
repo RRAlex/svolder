@@ -24,6 +24,8 @@ use svolder_ipc::{
 };
 
 use crate::commands::interrupts::Presses;
+use crate::reach::daemon_going;
+use crate::recovery::{DAEMON_STOPPED, Kind};
 
 /// The longest a plain request, or the start of a job, waits.
 const START_WAIT: Duration = Duration::from_secs(15);
@@ -39,6 +41,17 @@ const END_WAIT: Duration = Duration::from_secs(12);
 /// What is said where there is no daemon to ask: the one process that reaches the sets' sources.
 pub(crate) const NEEDS_DAEMON: &str = "the sets are fetched and kept by svolderd";
 
+/// A download's size in words: `35 MB`, `1.1 MB`, `640 kB`.
+pub(crate) fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    match bytes {
+        0 => String::new(),
+        b if b < 1_000_000 => format!("{} kB", (b as f64 / 1000.0).round()),
+        _ if mb < 10.0 => format!("{mb:.1} MB"),
+        _ => format!("{mb:.0} MB"),
+    }
+}
+
 /// A call the daemon did not carry out, in its own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
@@ -50,6 +63,9 @@ pub(crate) struct Refused {
     pub too_old: bool,
     /// Whether the caller's interrupt ended the wait and the job was cancelled.
     pub interrupted: bool,
+    /// The kind of failure where the conversation with the daemon is what failed: it is not
+    /// there, or it is and answers badly or not at all.
+    pub connection: Option<Kind>,
 }
 
 impl Refused {
@@ -59,6 +75,23 @@ impl Refused {
             reason: None,
             too_old: false,
             interrupted: false,
+            connection: None,
+        }
+    }
+
+    /// The daemon is there and the conversation with it failed.
+    fn broken(message: impl Into<String>) -> Refused {
+        Refused {
+            connection: Some(Kind::DaemonError),
+            ..Refused::words(message)
+        }
+    }
+
+    /// The daemon stopped under the call.
+    fn stopped(message: impl Into<String>) -> Refused {
+        Refused {
+            connection: Some(Kind::DaemonStopped),
+            ..Refused::words(message)
         }
     }
 
@@ -86,10 +119,12 @@ impl Refused {
                     reason,
                     too_old: false,
                     interrupted: false,
+                    connection: None,
                 },
             },
-            Ok(other) => Refused::words(format!("the daemon answered {other:?}")),
-            Err(e) => Refused::words(e.to_string()),
+            Ok(other) => Refused::broken(format!("the daemon answered {other:?}")),
+            Err(e) if e.daemon_gone() => Refused::stopped(e.to_string()),
+            Err(e) => Refused::broken(e.to_string()),
         }
     }
 }
@@ -160,7 +195,7 @@ pub(crate) async fn import(
 
 fn saved(payload: serde_json::Value) -> Result<SpeakersSaved, Refused> {
     serde_json::from_value(payload)
-        .map_err(|e| Refused::words(format!("the daemon's answer is not a saved set: {e}")))
+        .map_err(|e| Refused::broken(format!("the daemon's answer is not a saved set: {e}")))
 }
 
 /// Stops the job when dropped while armed: its caller went before it ended.
@@ -280,7 +315,7 @@ async fn job(
         }
         Err(_) => {
             cancel_here(&mut guard).await;
-            return Err(Refused::words(
+            return Err(Refused::broken(
                 "the daemon did not open the sets' job stream",
             ));
         }
@@ -341,21 +376,24 @@ async fn job(
                 reason: Some(reason),
                 too_old: false,
                 interrupted: false,
+                connection: None,
             })
         }
         Ok(Some(_)) => {
             guard.armed = false;
-            Err(Refused::words(
-                "the job was cancelled: another client stopped it, or the daemon is stopping",
-            ))
+            drop(waiting);
+            Err(match daemon_going(&mut events, socket).await {
+                true => Refused::stopped(DAEMON_STOPPED),
+                false => Refused::words("the job was cancelled: another client stopped it"),
+            })
         }
         Ok(None) => {
             guard.armed = false;
-            Err(Refused::words("the daemon's sets stream ended"))
+            Err(Refused::stopped("the daemon's sets stream ended"))
         }
         Err(_) => {
             cancel_here(&mut guard).await;
-            Err(Refused::words("the job took too long and was cancelled"))
+            Err(Refused::broken("the job took too long and was cancelled"))
         }
     }
 }

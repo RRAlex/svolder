@@ -155,7 +155,8 @@ async fn the_model_carries_volume_eq_and_the_shared_presets() {
 
 /// The computer's model as JSON, for the host the daemon serves, shown on `info`.
 async fn host_model_of(web: &crate::web::Web, info: &svolder_ipc::DeviceInfo) -> Option<Value> {
-    let model = crate::web::model::host_computer(web, Some(info)).await?;
+    let signed = crate::web::api::access(web, crate::web::Viewer::Signed);
+    let model = crate::web::model::host_computer(web, signed, Some(info)).await?;
     Some(serde_json::to_value(model).unwrap())
 }
 
@@ -284,4 +285,27 @@ fn the_model_carries_the_levels_and_the_bypass_as_the_hosts_own_view() {
     assert_eq!(model["bypass"]["held"]["eq"], true);
     assert_eq!(model["bypass"]["held"]["speakers"], false);
     assert_eq!(model["bypass"]["held"]["tube"], true);
+}
+
+/// A guest reads a note of the EQ that is one of the host's fixed sentences, which name nothing of
+/// the user's; one that carries such a sentence and more is kept back like any other.
+#[test]
+fn a_guest_reads_the_notes_that_name_nothing() {
+    use svolder_host::eq::{LEGACY_NOTE, LEVEL_HELD_NOTE, LIVE_NOTE, PASSTHROUGH_NOTE};
+    let told = |note: Option<&str>| {
+        for_guest(&EqView {
+            note: note.map(str::to_string),
+            ..EqView::default()
+        })
+        .note
+    };
+    for fixed in [LIVE_NOTE, LEGACY_NOTE, PASSTHROUGH_NOTE, LEVEL_HELD_NOTE] {
+        assert_eq!(told(Some(fixed)).as_deref(), Some(fixed));
+    }
+    let more = format!("{LIVE_NOTE}; /home/somebody/host-eq.conf: Permission denied");
+    assert_eq!(
+        told(Some(&more)).as_deref(),
+        Some("the computer EQ has a note; sign in to read it")
+    );
+    assert_eq!(told(None), None);
 }

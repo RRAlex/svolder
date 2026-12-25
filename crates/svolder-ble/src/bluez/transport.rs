@@ -15,15 +15,16 @@ use crate::log::LogLevel;
 
 use async_trait::async_trait;
 use btleplug::api::{
-    Central, CentralEvent, Characteristic, Manager as _, Peripheral as _, PeripheralProperties,
-    ScanFilter, WriteType,
+    Central, CentralEvent, Characteristic, Peripheral as _, PeripheralProperties, ScanFilter,
+    WriteType,
 };
-use btleplug::platform::{Adapter, Manager, Peripheral, PeripheralId};
+use btleplug::platform::{Adapter, Peripheral, PeripheralId};
 use futures::FutureExt;
 use futures::future::{BoxFuture, ready};
 use futures::stream::{self, BoxStream, StreamExt};
 use svolder_proto::UnitId;
 
+use super::bus::Bus;
 use super::releases::{Hold, Peer, Releases, deliver_or_release};
 use super::{
     RX_UUID, TX_UUID, advertisement_from_manufacturer_data, forkbeard_advertisement,
@@ -75,6 +76,8 @@ enum Until<'a> {
 
 /// The live BlueZ (btleplug) central transport.
 pub struct BluezTransport {
+    /// The connection to BlueZ the adapter is reached through.
+    bus: Arc<Bus>,
     adapter: Adapter,
     /// The adapter's own name, as BlueZ reports it (`hci0`), read once when it was opened:
     /// what a caller that records which controller reached a device needs, and the only thing
@@ -139,11 +142,8 @@ impl BluezTransport {
     /// Open the adapter `adapter` names, by kernel name ("hci1") or by address, or the first adapter
     /// when `None`.
     pub async fn new(adapter: Option<&str>) -> Result<Self, BleError> {
-        let manager = Manager::new().await.map_err(|e| map_btleplug_error(&e))?;
-        let adapters = manager
-            .adapters()
-            .await
-            .map_err(|e| map_btleplug_error(&e))?;
+        let bus = Bus::open().await?;
+        let adapters = bus.adapters().await?;
         let chosen = match adapter {
             None => adapters
                 .into_iter()
@@ -190,6 +190,7 @@ impl BluezTransport {
             .ok()
             .and_then(|info| adapter_name(&info).map(str::to_string));
         Ok(Self {
+            bus,
             adapter: chosen,
             name,
             trace: trace_enabled(std::env::var_os(TRACE_VAR)),
@@ -578,14 +579,19 @@ impl Transport for BluezTransport {
             }
             None => self.find(unit, FIND_WINDOW).await?,
         };
+        // What this very peripheral advertised, which the link carries. Bounded like every other
+        // radio operation; a read that does not arrive leaves the link with none.
+        let advert = match tokio::time::timeout(OP_TIMEOUT, peripheral.properties()).await {
+            Ok(Ok(Some(props))) => {
+                advertisement_from_manufacturer_data(&props.manufacturer_data, props.rssi)
+            }
+            _ => None,
+        };
         // A device in bootloader mode advertises firmware build 0; the session also guards
         // this, but refuse here too rather than open a link that must not carry commands.
-        // Bounded like every other radio operation; a read that does not arrive leaves the
-        // guard to the session.
-        if let Ok(Ok(Some(props))) = tokio::time::timeout(OP_TIMEOUT, peripheral.properties()).await
-            && let Some(a) =
-                advertisement_from_manufacturer_data(&props.manufacturer_data, props.rssi)
-            && a.manufacturer.in_bootloader()
+        if advert
+            .as_ref()
+            .is_some_and(|advert| advert.manufacturer.in_bootloader())
         {
             return Err(BleError::Bootloader);
         }
@@ -600,11 +606,15 @@ impl Transport for BluezTransport {
         let opened = deliver_or_release(
             unit,
             open(
-                peripheral,
+                Reached {
+                    peripheral,
+                    unit,
+                    advert,
+                },
                 disconnected,
                 self.trace,
-                unit,
                 self.releases.clone(),
+                Arc::clone(&self.bus),
             ),
             move |unclaimed: Option<Box<dyn Link>>| async move {
                 match unclaimed {
@@ -850,9 +860,14 @@ fn set_aside_after_read<I: Clone + Eq + std::hash::Hash>(
 /// caller stopped waiting for, a session dropped with the link still in it — does not leave
 /// BlueZ holding a connection nobody owns. That drop is [`Hold`]'s.
 struct BluezLink {
+    /// The connection to BlueZ the link is held through, which a transport closed meanwhile (a
+    /// move to another adapter) must not take down with it.
+    _bus: Arc<Bus>,
     /// The connection, taken down by `disconnect`, or by the drop when no `disconnect`
     /// succeeded.
     hold: Hold<Peripheral>,
+    /// What the peripheral had advertised when the link was opened, when it could be read.
+    advert: Option<Advertisement>,
     tx: Characteristic,
     /// The RX notification stream, built during `connect` and handed out once.
     stream: Mutex<Option<Notifications>>,
@@ -894,9 +909,23 @@ impl Link for BluezLink {
         }
     }
 
+    fn advertisement(&self) -> Option<&Advertisement> {
+        self.advert.as_ref()
+    }
+
     async fn disconnect(&self) -> Result<(), BleError> {
         self.hold.release().await
     }
+}
+
+/// The device a connect is about to open its link on.
+struct Reached {
+    /// The device as the adapter knows it.
+    peripheral: Peripheral,
+    /// The unit id it was looked for by.
+    unit: UnitId,
+    /// What it advertised, when that could be read.
+    advert: Option<Advertisement>,
 }
 
 /// Connect, discover, and subscribe on a peripheral `find` has already picked out. The
@@ -904,12 +933,17 @@ impl Link for BluezLink {
 /// `Session` uses to notice a dropped link and start reconnecting; btleplug's own
 /// notification stream never ends by itself.
 async fn open(
-    peripheral: Peripheral,
+    reached: Reached,
     disconnected: BoxFuture<'static, ()>,
     trace: bool,
-    unit: UnitId,
     releases: Releases,
+    bus: Arc<Bus>,
 ) -> Result<Box<dyn Link>, BleError> {
+    let Reached {
+        peripheral,
+        unit,
+        advert,
+    } = reached;
     let started = Instant::now();
     let connected = peripheral.connect_with_timeout(CONNECT_TIMEOUT).await;
     trace_step(trace, "connect", started, &connected);
@@ -946,7 +980,9 @@ async fn open(
         .take_until(disconnected)
         .boxed();
     Ok(Box::new(BluezLink {
+        _bus: bus,
         hold: Hold::new(peripheral, unit, releases),
+        advert,
         tx,
         stream: Mutex::new(Some(stream)),
     }))

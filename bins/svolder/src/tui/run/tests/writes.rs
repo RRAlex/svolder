@@ -358,6 +358,37 @@ async fn an_identify_intent_for_a_row_names_that_device_to_the_daemon() {
     .expect("test timed out");
 }
 
+/// A step of the volume the daemon did not write, the level having moved, comes back as the level's
+/// reading: nothing of the step is left on its way, and nothing is said.
+#[tokio::test]
+async fn a_step_the_daemon_did_not_write_is_taken_as_a_reading() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+        let volume = crate::tui::test_support::plain_vo("10", 20);
+        daemon.keeps_the_level(volume);
+        let mut backend = Backend::stub_remote(&daemon.socket).await;
+        let (_, _gate, mut app) = fake(SHORT_DEADLINE).await;
+        let id: FunctionId = "10".parse().expect("the volume");
+        app.expect_raw(id, 101);
+        app.readings.sent.insert(id, 101);
+        let step = Intent::SetFrom {
+            key: "volume".into(),
+            raw: 101,
+            from: 100,
+        };
+        execute(step, &mut backend, &mut app)
+            .await
+            .expect("the daemon answers");
+        assert_eq!(daemon.steps(), vec![(101, 100)]);
+        assert_eq!(raw_of(&app, id), Some(20));
+        assert_eq!(app.planned_raw(id), Some(20), "nothing is on its way");
+        assert!(app.readings.sent.is_empty());
+        assert!(app.toast().is_none());
+    })
+    .await
+    .expect("test timed out");
+}
+
 /// A direct session holds one device and says so for another's name.
 #[tokio::test(start_paused = true)]
 async fn a_direct_session_refuses_to_identify_another_device() {
@@ -403,10 +434,7 @@ async fn a_move_to_the_dac_loads_it_only_once_the_computer_eq_is_off() {
                 next: "Try again".into(),
             }));
         }
-        watched
-            .computer
-            .move_off("Bass".into(), None)
-            .expect("a controller");
+        crate::tui::run::computer::move_to_dac(&mut watched, "Bass".into());
 
         let (recorder, _frames) = Recorder::new(SIZE.0, SIZE.1);
         let mut terminal = Terminal::new(recorder).expect("a test terminal opens");
@@ -439,5 +467,19 @@ async fn a_move_to_the_dac_loads_it_only_once_the_computer_eq_is_off() {
             "refused: {refused}, Bass is on the DAC: {on_the_dac}"
         );
         end.watching.release().await;
+    }
+}
+
+/// A step that would go from a reading kept from before the link writes nothing and says why: the
+/// device has not reported it, or is away.
+#[tokio::test(start_paused = true)]
+async fn a_step_from_a_kept_reading_says_why_nothing_was_written() {
+    let (mut backend, _gate, mut app) = fake(SHORT_DEADLINE).await;
+    crate::tui::test_support::relinked(&mut app);
+    for (connected, said) in [(true, NOT_REPORTED), (false, svolder_ipc::NOT_CONNECTED)] {
+        app.apply(Update::Connection { connected }, Instant::now());
+        let answer = execute(Intent::Unreported, &mut backend, &mut app).await;
+        answer.expect("nothing was written");
+        assert_eq!(app.toast().map(|toast| toast.text.as_str()), Some(said));
     }
 }

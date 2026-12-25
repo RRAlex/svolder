@@ -588,3 +588,21 @@ fn every_embedded_file_is_served_as_its_source_file() {
         assert!(*served.bytes == *source, "{name} differs from its source");
     }
 }
+
+/// A packed file is unpacked once: every later unpacked answer is the same bytes, so asking for
+/// it again and again allocates and inflates nothing.
+#[test]
+fn a_packed_file_is_unpacked_once() {
+    let name = "themes/voidgarden/vendor/three.core.js";
+    let unpacked = || {
+        let stored = Assets::Embedded.get_stored(name).expect("listed");
+        assert!(stored.gzipped, "stored packed");
+        match stored.into_plain() {
+            std::borrow::Cow::Borrowed(bytes) => bytes,
+            std::borrow::Cow::Owned(_) => panic!("a copy for each request"),
+        }
+    };
+    let first = unpacked();
+    assert!(first.len() > 1_000_000);
+    assert!(std::ptr::eq(first, unpacked()));
+}

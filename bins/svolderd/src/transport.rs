@@ -6,8 +6,28 @@
 
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use svolder_ble::{FakeTransport, Transport};
 use svolder_profiles::Registry;
+
+/// Opens the adapter a configuration names, `None` for the first one there is.
+pub type Opener = Box<
+    dyn for<'a> Fn(
+            Option<&'a str>,
+            &'a Registry,
+        ) -> BoxFuture<'a, Result<Arc<dyn Transport>, String>>
+        + Send
+        + Sync,
+>;
+
+/// [`make`] for the transport named `name`, asked again each time the daemon looks for its
+/// adapter.
+pub fn opener(name: String) -> Opener {
+    Box::new(move |adapter, registry| {
+        let name = name.clone();
+        Box::pin(async move { make(&name, adapter, registry).await })
+    })
+}
 
 /// Build the transport named by `--transport`. `fake` is the in-process device the CLI's
 /// `--transport fake` also builds, from the same `SVOLDER_FAKE_*` environment

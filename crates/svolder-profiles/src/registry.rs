@@ -9,6 +9,7 @@ use std::path::Path;
 use svolder_proto::{FunctionClass, FunctionId, ValueType, product_name};
 
 use crate::builtin::BUILTIN;
+use crate::convert;
 use crate::db_tables;
 use crate::error::ProfileError;
 use crate::meter::{LogScale, Zero};
@@ -685,7 +686,7 @@ fn build_control(profile: &str, def: &ControlDef) -> Result<Control, ProfileErro
     check_flags(profile, def, kind, value_type)?;
     let convert = convert_of(profile, def)?;
     let reads = reads_of(profile, def)?;
-    Ok(Control {
+    let control = Control {
         id,
         key: def.key.clone(),
         label: def.label.clone(),
@@ -709,7 +710,28 @@ fn build_control(profile: &str, def: &ControlDef) -> Result<Control, ProfileErro
         asks_on_change: def.asks_on_change,
         key_reading: def.key_reading,
         reads,
-    })
+    };
+    if roles::is_volume(&control) && !louder_upwards(&control) {
+        return Err(fail(
+            "a volume must get louder towards the top of its range",
+        ));
+    }
+    Ok(control)
+}
+
+/// Whether the top of a level's range reads above its bottom in the control's unit. A control
+/// with no conversion, or one step only, has nothing that says otherwise.
+fn louder_upwards(control: &Control) -> bool {
+    let Some((lo, hi)) = control.range.filter(|(lo, hi)| lo < hi) else {
+        return true;
+    };
+    match (
+        convert::raw_to_display(control, lo),
+        convert::raw_to_display(control, hi),
+    ) {
+        (Some(bottom), Some(top)) => top > bottom,
+        _ => true,
+    }
 }
 
 /// The refusal of the control `def` of `profile`, for `reason`.

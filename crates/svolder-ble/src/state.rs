@@ -13,7 +13,8 @@ use svolder_proto::{FunctionId, Message, Notification};
 pub struct Counters {
     /// Frames the codec could not decode at all.
     pub decode_errors: u64,
-    /// Messages dropped inside otherwise-valid notifications.
+    /// Messages dropped inside otherwise-valid notifications: ones the codec could not read, and
+    /// ones of more functions than a session keeps.
     pub dropped: u64,
     /// Times the device rejected the passphrase.
     pub passphrase_rejections: u64,
@@ -54,6 +55,11 @@ impl DeviceState {
         self.heard.insert(message.id);
     }
 
+    /// Count `messages` decoded messages that were left out of the map.
+    pub fn note_dropped(&mut self, messages: usize) {
+        self.counters.dropped += messages as u64;
+    }
+
     /// Record a notification the codec could not decode at all.
     pub fn note_decode_error(&mut self) {
         self.counters.decode_errors += 1;
@@ -62,6 +68,13 @@ impl DeviceState {
     /// The last message seen for a function id.
     pub fn get(&self, id: FunctionId) -> Option<&Message> {
         self.values.get(&id)
+    }
+
+    /// The last message seen for a function id, when the device has reported it since the values
+    /// were last marked stale: what a change may be worked out from. A reading kept from before a
+    /// disconnect says nothing of where the device stands now.
+    pub fn current(&self, id: FunctionId) -> Option<&Message> {
+        self.get(id).filter(|_| self.heard(id))
     }
 
     /// Every confirmed message, in function-id order.
@@ -86,9 +99,10 @@ impl DeviceState {
         self.counters
     }
 
-    /// True when the values are from before a disconnect and may be out of date.
+    /// True when the values are from before a disconnect and may be out of date: until the refresh
+    /// after a reconnect, and after one that brought nothing until the device reports something.
     pub fn is_stale(&self) -> bool {
-        self.stale
+        self.stale || (self.heard.is_empty() && !self.values.is_empty())
     }
 
     /// Mark the values stale (on disconnect) or fresh (after a refresh). Going stale forgets which
@@ -138,9 +152,11 @@ mod tests {
         s.set_stale(true);
         assert_eq!(s.heard_since_stale().count(), 0);
         assert_eq!(s.messages().count(), 2, "the values stay");
+        assert!(s.get(a).is_some() && s.current(a).is_none());
         s.apply(&Message::status(a, Value::U8(1)));
         let heard: Vec<_> = s.heard_since_stale().map(|m| m.id).collect();
         assert_eq!(heard, vec![a]);
+        assert!(s.current(a).is_some() && s.current(b).is_none());
     }
 
     #[test]
@@ -182,5 +198,17 @@ mod tests {
         assert!(!s.is_stale());
         s.set_stale(true);
         assert!(s.is_stale());
+    }
+
+    #[test]
+    fn values_a_refresh_brought_nothing_for_stay_stale_until_a_report() {
+        let mut s = DeviceState::default();
+        s.apply(&Message::status(FunctionId::one(10), Value::U8(100)));
+        assert!(!s.is_stale());
+        s.set_stale(true);
+        s.set_stale(false);
+        assert!(s.is_stale(), "nothing was reported since");
+        s.apply(&Message::status(FunctionId::one(11), Value::U8(1)));
+        assert!(!s.is_stale());
     }
 }

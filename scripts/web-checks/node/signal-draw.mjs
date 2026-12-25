@@ -1413,7 +1413,7 @@ ok('the_computer_keeps_its_facts_under_the_controls', () => {
   assert.ok(!/<(button|input|select|textarea|a)[\s>]/.test(read) && !/tabindex|data-act|role="(slider|option)"/.test(read), read);
   assert.ok(!read.includes('<b>'), 'a name is not markup');
   // where the controls are not drawn (unavailable) the hop opens the facts alone
-  const gone = side({ computer: computerModel(SEVEN, { unavailable: 'pw-dump is missing' }) });
+  const gone = side({ computer: computerModel(SEVEN, { unavailable: 'computer controls unavailable: pw-dump is missing' }) });
   assert.ok(gone.open.includes('id="sg-route"') && gone.open.includes('Bifrost 3 USB') && gone.shelf === '');
 });
 

@@ -50,6 +50,15 @@ const WAIT: Duration = Duration::from_millis(200);
 /// the case needs, so only a loop that never shows it runs it out.
 const SHOWS_WITHIN: Duration = Duration::from_secs(20);
 
+/// A controller of the loop's own over a computer that plays nothing.
+fn fake_controller() -> ComputerLink {
+    ComputerLink::over(svolder_host::eq::EqControl::new(
+        Arc::new(svolder_host::fake::FakeChain::new()),
+        Box::new(svolder_host::fake::FakeParams::new()),
+        svolder_host::eq::Keep::Memory,
+    ))
+}
+
 /// Run the loop over a stub daemon that stops soon after the loop starts. The user presses
 /// each key of `keys` once a frame drawn since the previous key carries the text paired with it
 /// (`""` for no wait). Returns what the loop ended with and its frames.
@@ -62,11 +71,17 @@ async fn over_a_dying_daemon(keys: Vec<(&'static str, char)>) -> (LoopEnd, Vec<S
         AutoLike(daemon.socket.clone()),
     )
     .waiting_for_the_daemon(WAIT);
-    let watching = opener
+    let mut watching = opener
         .reopen(None, None)
         .await
         .expect("the stub daemon opens");
     assert!(watching.app.session.daemon, "the case starts over a daemon");
+    // The daemon's computer EQ is on, and a session with no daemon would have its own, off.
+    watching.app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
+        true,
+        &[("PK", 60.0, 5.0, 1.0)],
+    ));
+    *watching.computer = ComputerLink::reaching(fake_controller);
     let stopper = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
         daemon.stop().await;
@@ -163,7 +178,8 @@ async fn a_daemon_that_dies_under_the_loop_ends_its_feed_and_the_loop_says_the_d
 }
 
 /// `r` once the daemon is gone opens again as `auto` does, which with no daemon answering is a
-/// direct session.
+/// direct session. The computer's controls are its own from there: a controller, and its view in
+/// place of the dead daemon's.
 #[tokio::test]
 async fn r_after_the_daemon_died_falls_back_to_a_direct_session() {
     let (end, _frames) =
@@ -177,9 +193,12 @@ async fn r_after_the_daemon_died_falls_back_to_a_direct_session() {
     let direct = matches!(watching.backend, Some(Backend::Direct(_)));
     let daemon = watching.app.session.daemon;
     let feed_open = watching.feed_open;
+    let eq = watching.app.host.computer.eq.clone();
     watching.close().await;
     assert_eq!(code, 0, "{why:?}");
     assert!(direct, "`r` did not open a direct session");
+    let eq = eq.expect("the direct session has a view of the computer");
+    assert!(!eq.on, "the dead daemon's EQ still shows: {eq:?}");
     assert!(!daemon);
     assert!(feed_open, "the direct session has no feed");
 }

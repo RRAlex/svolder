@@ -6,8 +6,10 @@
 # refusals (function 250 never sent raw, never a control, never exposed) with the layers below the
 # profile loader that refuse it on their own, the capture's argv, the capture file's scrub (the
 # passphrase and the unit ids it must never hold), the remote views (the passphrase never reaches
-# a remote view) or the device presets' questions (a built-in setting's rise and a slot's recall
-# over MCP, and a save).
+# a remote view), the log (nor there), the device presets' questions (a built-in setting's rise and a slot's
+# recall over MCP, and a save), the profile a device's volume is judged by (the web page's pin,
+# the advertisement of the device that was reached), or the computer's tube stage turned off or down
+# (at once, and never undone by a change that was judged before it).
 # `make safety-tests` fails if a listed file no longer defines the function, so none of these
 # tests can be removed or renamed without someone noticing. To rename one, change its line in the
 # same commit; to remove one, say why in the commit message.
@@ -72,6 +74,48 @@ bins/svolderd/src/writer/tests/relative.rs|a_relative_step_waiting_behind_anothe
 bins/svolderd/src/writer/tests/relative.rs|a_glide_that_replaces_a_waiting_write_climbs_past_the_write_in_flight
 bins/svolderd/src/writer/tests/relative.rs|a_glide_climbs_past_the_echoes_of_the_writes_that_wait
 bins/svolderd/src/writer/tests/relative.rs|a_glide_climbs_past_the_echo_of_a_write_answered_ack_shown_alone
+bins/svolderd/src/writer/tests/from.rs|a_step_never_undoes_a_lowering_on_its_way
+bins/svolderd/src/writer/tests/from.rs|a_step_never_undoes_a_lowering_whose_echo_is_awaited
+bins/svolderd/src/writer/tests/from.rs|a_step_is_not_written_on_a_muted_device_or_behind_a_mute
+bins/svolderd/src/writer/tests/from.rs|a_step_that_waited_is_judged_again_as_it_goes_out
+bins/svolderd/src/writer/tests/from.rs|a_step_from_a_level_the_volume_has_left_is_not_written
+bins/svolderd/src/writer/tests/from.rs|a_lowering_always_goes_out_and_never_above_a_deeper_one
+bins/svolderd/src/writer/tests/from.rs|a_lowering_after_a_write_with_no_answer_goes_out_at_once
+bins/svolderd/src/writer/tests/from.rs|a_lowering_that_waited_is_held_to_where_the_knob_was_turned
+bins/svolderd/src/writer/tests/from.rs|a_step_that_is_not_written_leaves_another_front_ends_climb_on
+bins/svolderd/src/writer/tests/from.rs|a_step_of_no_level_is_refused
+bins/svolderd/src/writer/tests/from.rs|a_raise_from_a_kept_reading_is_not_written
+bins/svolderd/src/writer/tests/from.rs|a_lowering_from_a_kept_reading_goes_no_higher_than_three_quarters
+bins/svolderd/src/writer/tests/from.rs|a_lowering_after_a_reconnect_is_held_to_what_the_device_reported
+bins/svolderd/src/writer/tests/from.rs|a_step_that_waited_over_a_lost_link_never_raises_the_volume
+bins/svolderd/src/writer/tests/from.rs|a_raise_after_a_reconnect_waits_for_a_lowering_lost_with_the_link
+bins/svolderd/src/writer/tests/glide.rs|a_press_that_waited_goes_from_where_the_knob_was_turned
+bins/svolderd/src/writer/tests/glide.rs|a_press_that_waited_over_a_lost_link_writes_no_level_worked_out_before_it
+bins/svolderd/src/web/writes/tests.rs|a_press_never_undoes_a_lowering_on_its_way
+bins/svolderd/src/web/writes/tests.rs|a_touch_never_undoes_a_lowering_on_its_way
+bins/svolderd/src/web/writes/tests.rs|a_step_behind_a_lowering_not_yet_read_back_never_undoes_it
+bins/svolderd/src/web/writes/tests.rs|a_press_during_a_climb_goes_on_from_its_target
+bins/svolderd/src/web/writes/tests.rs|a_press_during_a_climb_is_one_step_from_a_lowering_that_ended_it
+bins/svolderd/src/web/writes/tests.rs|presses_down_and_up_sent_as_one_end_a_climb
+bins/svolderd/src/writer/tests/kept.rs|a_step_that_waited_for_the_first_report_goes_from_the_lowering_before_it
+bins/svolderd/src/device/tests/kept.rs|the_actor_steps_from_a_lowering_not_yet_read_back
+bins/svolderd/src/device/tests/kept.rs|the_actor_lets_go_of_a_write_never_read_back
+bins/svolder/src/backend/direct/tests.rs|a_step_from_a_level_the_knob_has_left_never_raises_the_volume
+bins/svolder/src/backend/direct/tests.rs|a_step_from_a_level_kept_from_before_the_link_is_no_raise_of_it
+bins/svolder/src/tui/app/glide/tests.rs|a_device_muted_or_off_is_not_climbed_on
+bins/svolder/src/tui/app/glide/tests.rs|a_raise_on_a_muted_device_stops_at_three_quarters
+bins/svolder/src/tui/app/glide/tests.rs|a_loud_step_names_the_level_it_was_worked_out_from
+bins/svolder/src/tui/app/glide/tests.rs|a_step_answered_with_a_kept_volume_ends_the_climb_and_is_no_level_to_go_from
+bins/svolder/src/tui/app/glide/tests.rs|a_volume_an_older_daemon_repeats_from_before_the_link_is_no_level_to_go_from
+bins/svolder/src/tui/app/glide/tests.rs|a_press_after_a_lost_answer_ends_where_it_points_with_no_jump
+bins/svolder/src/tui/app/glide/tests.rs|a_press_after_a_refused_lowering_ends_where_it_points
+bins/svolder/src/tui/app/glide/tests.rs|a_click_below_the_last_step_sent_is_written_though_the_bar_reads_it
+bins/svolderd/src/writer/tests/climb.rs|presses_while_the_last_step_is_on_its_way_keep_the_climbs_pace
+bins/svolderd/src/writer/tests/climb.rs|a_lowering_while_the_last_step_is_on_its_way_ends_the_climb
+bins/svolderd/src/writer/tests/climb.rs|a_mute_while_the_last_step_is_on_its_way_ends_the_climb
+bins/svolderd/src/writer/tests/climb.rs|a_lost_link_or_a_knob_while_the_last_step_is_on_its_way_ends_the_climb
+bins/svolderd/src/writer/tests/climb.rs|a_last_step_not_confirmed_ends_the_climb
+bins/svolderd/src/writer/tests/climb.rs|a_last_step_that_waits_is_not_sent_after_a_lowering
 bins/svolderd/src/writer/tests/climb.rs|an_mcp_glide_waiting_is_not_replaced_by_a_later_mqtt_command
 bins/svolderd/src/writer/tests/climb.rs|a_glide_with_a_first_step_on_a_muted_device_lands_it_and_starts_no_climb
 bins/svolderd/src/writer/tests/climb.rs|a_glide_without_a_first_step_on_a_device_that_is_off_answers_the_reading
@@ -182,3 +226,20 @@ crates/svolder-tube/tests/rt_safety.rs|the_output_stays_under_full_scale_push_pu
 crates/svolder-tube/tests/rt_safety.rs|the_low_square_cases_that_once_clipped_stay_under_full_scale
 crates/svolder-tube/tests/timing.rs|a_nan_every_seventh_sample_costs_under_twice_a_clean_run
 crates/svolder-tube/tests/calibration.rs|the_resonance_bloom_never_passes_the_cap_over_the_whole_port_range
+bins/svolderd/src/web/writes/devices/tests.rs|the_page_cannot_pin_a_device_to_another_products_profile
+bins/svolderd/src/web/writes/devices/tests.rs|a_pin_under_a_name_the_daemon_has_not_read_yet_is_judged_too
+bins/svolderd/src/web/writes/devices/tests.rs|a_device_named_as_another_ones_unit_id_does_not_stand_in_for_it
+crates/svolder-profiles/src/roles/tests.rs|the_same_volume_is_one_function_on_one_scale
+bins/svolderd/src/device/tests/attempts.rs|the_profile_is_the_connected_devices_and_not_the_advertisements_that_was_heard
+crates/svolder-ble/tests/session.rs|a_connect_goes_by_an_advertisement_heard_since_the_profile_was_chosen
+bins/svolder/src/backend/direct/tests.rs|a_second_connect_after_a_refused_code_reads_the_device_it_reached
+bins/svolder/src/backend/direct/tests.rs|a_reconnect_reads_the_device_it_reached
+bins/svolder/src/tui/run/tests/link.rs|a_link_back_on_another_product_opens_the_device_afresh
+crates/svolder-ble/tests/session.rs|a_connect_goes_by_the_advertisement_of_the_device_it_reached
+bins/svolderd/src/log/tests.rs|a_passphrase_is_never_in_a_message_line
+bins/svolderd/src/mcp/tools/tests/scenes.rs|a_lowering_never_waits_for_another_call
+bins/svolderd/src/mcp/tools/tests/scenes.rs|an_off_goes_out_before_the_computer_is_read
+bins/svolderd/src/mcp/tools/tests/scenes.rs|what_another_front_end_turns_down_meanwhile_is_not_undone
+bins/svolderd/src/host/computer/tests.rs|a_judged_change_is_made_only_on_what_was_judged
+bins/svolderd/src/mqtt_bridge/tests/tube.rs|a_later_value_from_elsewhere_is_not_followed_by_an_older_one
+bins/svolderd/src/scenes/tests/races.rs|a_recall_does_not_wait_for_a_save_that_waits

@@ -542,6 +542,7 @@ fn daemon_with_dac(route: RouteFacts, input: &str) -> std::path::PathBuf {
         value: None,
         unit: None,
         heard_at_ms: None,
+        kept: false,
     };
     let device = svolder_ipc::DeviceInfo {
         name: "dac".into(),

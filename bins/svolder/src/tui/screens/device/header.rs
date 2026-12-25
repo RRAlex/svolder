@@ -38,13 +38,14 @@ pub(crate) enum Rule {
     /// A plain accent rule, across the setup wizard's header.
     Plain,
     /// The tab strip of a screen of the device: the four tabs with `current` marked, the EQ tab
-    /// faint where the device has no tone control (`has_eq` false), and the help and Esc marks
+    /// faint where its screen has nothing to draw (`has_tone` false), and the help and Esc marks
     /// at the right end.
     Tabs {
         /// The screen being drawn, whose tab is marked.
         current: Screen,
-        /// Whether the device has a tone control.
-        has_eq: bool,
+        /// Whether the tone-control screen has something to draw: the device's tone control, or the
+        /// computer's while its side is shown.
+        has_tone: bool,
     },
 }
 
@@ -167,7 +168,7 @@ const TABS: [(Screen, &str, Option<char>); 5] = [
 /// one more dash.
 fn header_rule(theme: &Theme, width: u16, rule: &Rule) -> (Line<'static>, Vec<(u16, u16, Hit)>) {
     let rule_style = theme.style(Role::Rule);
-    let Rule::Tabs { current, has_eq } = *rule else {
+    let Rule::Tabs { current, has_tone } = *rule else {
         let plain = Span::styled("─".repeat(usize::from(width)), rule_style);
         return (Line::from(plain), Vec::new());
     };
@@ -181,7 +182,7 @@ fn header_rule(theme: &Theme, width: u16, rule: &Rule) -> (Line<'static>, Vec<(u
             spans.push(Span::styled("──", rule_style));
             at += 2;
         }
-        let faint = screen == Screen::Tone && !has_eq;
+        let faint = screen == Screen::Tone && !has_tone;
         if screen == current {
             let accent = theme.style(Role::Cursor).add_modifier(Modifier::BOLD);
             spans.push(Span::styled("┤ ", rule_style));

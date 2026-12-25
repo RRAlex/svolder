@@ -10,6 +10,7 @@
 // Run: node core-point-drag.mjs
 import assert from 'node:assert/strict';
 import { createActions } from '../../../bins/svolderd/web/core/actions.js';
+import { editCell } from '../../../bins/svolderd/web/core/table.js';
 import {
   createComputer, createPending, TAP_MS, TAP_PX, WHEEL_END_MS,
 } from '../../../bins/svolderd/web/core/computer.js';
@@ -65,7 +66,9 @@ function fakeClock() {
 }
 
 /** The pieces over a page whose computer holds `list`, and the hand over a 1000 x 260 plot. */
-function rig({ list = LIST, viewer = SIGNED, eq = {}, usable = () => true, marks = null } = {}) {
+function rig({
+  list = LIST, viewer = SIGNED, eq = {}, usable = () => true, marks = null, answer = null,
+} = {}) {
   const posts = [];
   const toasts = [];
   const heard = [];
@@ -84,7 +87,7 @@ function rig({ list = LIST, viewer = SIGNED, eq = {}, usable = () => true, marks
   const clock = fakeClock();
   const computer = createComputer({ store, storage: { getItem: () => null, setItem() {}, removeItem() {} }, pending });
   const actions = createActions({
-    store, post: async (path, body) => { posts.push([path, body]); return { status: 200, ok: true }; },
+    store, post: async (path, body) => { posts.push([path, body]); return answer?.(path) ?? { status: 200, ok: true }; },
     toast: (text) => toasts.push(text), history: { pushState() {} }, location: { assign() {} },
     pending, ask: async () => false, timing: clock, computer,
   });
@@ -307,14 +310,77 @@ await ok('the_arrow_keys_on_a_point_are_a_burst_too_and_never_go_against_their_k
   // another key, or a modifier, is not the point's
   assert.equal(r.hand.key(key('a'), 2), false);
   assert.equal(r.hand.key({ ...key('ArrowUp'), ctrlKey: true }, 2), false);
-  // a point beyond the hand range does not move against the key, and steps back into the range with it
+  // a point beyond the hand range does not move against the key, and steps back toward the range with it
   const beyond = rig({ list: slotted([point('PK', 1000, 14, 1)]) });
   beyond.hand.key(key('ArrowUp'), 1);
   await beyond.clock.advance(WHEEL_END_MS + 60);
   assert.deepEqual(beyond.posts, [], 'up from +14 dB is a no-op: nothing is written');
   beyond.hand.key(key('ArrowDown'), 1);
   await beyond.clock.advance(WHEEL_END_MS + 60);
-  assert.deepEqual(pointPosts(beyond, 1).map((b) => [b.g, b.done]), [[11.9, false], [11.9, true]]);
+  assert.deepEqual(pointPosts(beyond, 1).map((b) => [b.g, b.done]), [[13.9, false], [13.9, true]]);
+});
+
+await ok('the_q_of_a_point_beyond_the_hand_range_goes_down_from_where_it_is', async () => {
+  const list = slotted([point('PK', 1000, 6, 14)]);
+  const qs = (r) => pointPosts(r, 1).map((b) => b.q);
+  const near = (got, want) => assert.ok(Math.abs(got / want - 1) < 1e-4, `${got} against ${want}`);
+  // the wheel: up narrows it no further, each notch down is one step wider
+  const w = rig({ list });
+  const m = markerOf(w, 1);
+  const notch = (deltaY) => w.hand.wheel({ ...mouse(m.x, m.y), deltaY, deltaMode: 0 }, w.plot);
+  notch(-120);
+  await w.clock.advance(60);
+  assert.deepEqual(qs(w), []);
+  notch(120);
+  await w.clock.advance(60);
+  near(qs(w)[0], 14 / 10 ** (1 / 24));
+  notch(120);
+  await w.clock.advance(60);
+  near(qs(w)[1], 14 / 10 ** (2 / 24));
+  // a sideways drag and a pinch: the hand's range is reached once the hand asks for a Q in it
+  const d = rig({ list });
+  d.hand.down(mouse(m.x, m.y, { button: 2, buttons: 2 }), d.plot, { wide: true });
+  d.hand.move(mouse(m.x + 20, m.y, { buttons: 2 }));
+  await d.clock.advance(60);
+  assert.deepEqual(qs(d), [], '14 less 20 px is still beyond the range');
+  d.hand.move(mouse(m.x + 120, m.y, { buttons: 2 }));
+  await d.clock.advance(60);
+  assert.equal(qs(d).length, 1);
+  assert.ok(Math.abs(qs(d)[0] - 7) < 0.4, `120 px halve it: ${qs(d)[0]}`);
+  const p = rig({ list });
+  const s = p.hand.begin({ n: 1, plot: p.plot, gesture: 'pinch', press: { distance: 100 }, pointerId: 4 });
+  s.drag.spread(120);
+  await p.clock.advance(60);
+  assert.deepEqual(qs(p), []);
+  s.drag.spread(200);
+  await p.clock.advance(60);
+  assert.ok(Math.abs(qs(p)[0] - 7) < 0.4, `twice as far halves it: ${qs(p)[0]}`);
+});
+
+await ok('a_drag_leaves_a_point_beyond_the_hand_range_where_it_is_until_the_pointer_is_in_the_range', async () => {
+  const drag = async (p, moves) => {
+    const r = rig({ list: slotted([p]) });
+    const m = markerOf(r, 1);
+    r.hand.down(mouse(m.x, m.y), r.plot);
+    for (const [dx, dy] of moves) {
+      r.hand.move(mouse(m.x + dx, m.y + dy));
+      await r.clock.advance(60);
+    }
+    const [x, y] = moves.at(-1);
+    r.hand.up(mouse(m.x + x, m.y + y));
+    await r.clock.advance(60);
+    return pointPosts(r, 1);
+  };
+  const low = point('PK', 1000, -20, 1);
+  assert.deepEqual(await drag(low, [[0, 9], [0, 60], [0, 400]]), [], 'down, away from the range');
+  assert.deepEqual(await drag(low, [[0, -9]]), [], 'up, still below the range');
+  assert.ok((await drag(low, [[60, 0], [120, 5]])).every((b) => b.f > 1000 && b.g === undefined), 'sideways: the frequency alone');
+  const high = point('PK', 1000, 20, 1);
+  assert.deepEqual(await drag(high, [[0, -9], [0, -400]]), [], 'up, away from the range');
+  assert.ok((await drag(high, [[60, 0]])).every((b) => b.g === undefined));
+  // brought in: where the pointer is
+  const got = (await drag(low, [[0, -9], [0, -90]])).filter((b) => b.g !== undefined);
+  assert.ok(got.length > 0 && got.every((b) => b.g > -12 && b.g < 0), JSON.stringify(got));
 });
 
 await ok('a_tap_on_empty_ground_adds_a_point_there_and_a_slow_or_wandering_press_does_not', async () => {
@@ -955,6 +1021,249 @@ await ok('a_burst_ends_with_no_final_write_when_its_point_is_removed_and_follows
   await o.clock.advance(60);
   assert.notEqual(o.hand.burst, null);
   o.hand.finishBurst();
+});
+
+await ok('a_value_typed_in_a_row_follows_its_point_when_the_list_changes_while_typing', async () => {
+  // the cell of row 2 (slot 2) as it was drawn
+  const open = (r) => {
+    const input = {
+      value: '5', dataset: { pointRef: r.computer.tone().points[1].ref }, addEventListener() {},
+    };
+    return editCell(input, { n: 2, param: 'g', shown: '+3.0 dB', cell: r.actions.computer.cell });
+  };
+  const enter = async (r, flow) => {
+    flow.key({ key: 'Enter' });
+    await r.clock.advance(60);
+    await flow.written;
+  };
+  // a point added above elsewhere
+  const r = rig();
+  const flow = open(r);
+  r.host([{ ...point('PK', 100, -6, 1), slot: 1 }, ...LIST]);
+  await enter(r, flow);
+  assert.deepEqual(r.posts.map(([path, b]) => [path, b.g, b.slot]), [['api/v1/host/eq/points/3', 5, 2]]);
+  // its point removed elsewhere: nothing is written, and the page says so
+  const gone = rig();
+  const lost = open(gone);
+  gone.host([LIST[0], LIST[2]]);
+  await enter(gone, lost);
+  assert.deepEqual(gone.posts, []);
+  assert.deepEqual(gone.toasts, ['That point moved. Try again.']);
+  // a preset loaded elsewhere renumbers the slots: the same slot is another point
+  const loaded = rig({ eq: {} });
+  loaded.host(LIST, { loads: 1 });
+  const stale = open(loaded);
+  loaded.host(LIST, { loads: 2 });
+  await enter(loaded, stale);
+  assert.deepEqual(loaded.posts, []);
+});
+
+await ok('a_removed_points_value_is_let_go_and_its_row_takes_the_next_edit', async () => {
+  for (const hold of [false, true]) {
+    const r = rig();
+    r.hand.step(2, 'g', 1, { hold });
+    await r.clock.advance(60);
+    r.host([LIST[0], LIST[2]]);
+    await r.clock.advance(60);
+    // what a theme's hold does when it ends; a wheel or a key has none
+    if (hold) r.hand.finishBurst();
+    await r.clock.advance(60);
+    assert.equal(r.pending.get('point:2'), null, 'held no longer');
+    // a new point takes the freed slot: its own value is shown
+    r.host([LIST[0], { ...point('PK', 3000, 0, 1), slot: 2 }, LIST[2]]);
+    assert.equal(r.computer.tone().points[1].g, 0);
+    // and an edit of the row is written, to the point listed there
+    r.posts.length = 0;
+    r.host([LIST[0], LIST[2]]);
+    const answer = r.actions.computer.stepPoint(2, 'g', -1);
+    await r.clock.advance(60);
+    assert.equal((await answer).gone, undefined);
+    assert.deepEqual(r.posts.map(([path, b]) => [path, b.slot]), [['api/v1/host/eq/points/2', 9]]);
+  }
+});
+
+await ok('a_hand_taken_down_ends_its_burst_and_holds_nothing', async () => {
+  const r = rig();
+  r.hand.step(2, 'g', 1);
+  await r.clock.advance(60);
+  r.hand.destroy();
+  await r.clock.advance(60);
+  assert.equal(r.posts.at(-1)[1].done, true);
+  r.host(r.posts.length ? [LIST[0], { ...LIST[1], g: r.posts.at(-1)[1].g }, LIST[2]] : LIST);
+  await r.clock.advance(60);
+  assert.equal(r.pending.get('point:2'), null);
+});
+
+const arrow = (key, repeat = false) => ({ key, repeat, preventDefault() {} });
+
+await ok('a_held_step_or_key_writes_nothing_more_once_its_point_is_removed', async () => {
+  // a held stepper: its repeats go on until the hold ends
+  const r = rig();
+  r.hand.step(2, 'g', 1, { hold: true });
+  await r.clock.advance(60);
+  r.host([LIST[0], LIST[2]]);
+  await r.clock.advance(60);
+  const sent = r.posts.length;
+  for (let i = 0; i < 10; i++) {
+    r.hand.step(2, 'g', 1, { hold: true });
+    await r.clock.advance(150);
+  }
+  r.hand.finishBurst();
+  await r.clock.advance(WHEEL_END_MS + 60);
+  assert.deepEqual(r.posts.slice(sent), []);
+  // a held arrow key, removed while it repeats and while it waits for its first repeat
+  for (const wait of [33, WHEEL_END_MS + 200]) {
+    const k = rig();
+    k.hand.key(arrow('ArrowUp'), 2);
+    await k.clock.advance(wait);
+    k.host([LIST[0], LIST[2]]);
+    await k.clock.advance(33);
+    const was = k.posts.length;
+    for (let i = 0; i < 12; i++) {
+      k.hand.key(arrow('ArrowUp', true), 2);
+      await k.clock.advance(33);
+    }
+    await k.clock.advance(WHEEL_END_MS + 60);
+    assert.deepEqual(k.posts.slice(was), []);
+    // a fresh press steps the point listed there
+    k.hand.key(arrow('ArrowUp'), 2);
+    await k.clock.advance(WHEEL_END_MS + 60);
+    assert.equal(k.posts.at(-1)[1].slot, 9);
+  }
+});
+
+/** The rig with the writes of the points left unanswered until `answer(i, reply)`. */
+function slowRig() {
+  const answers = [];
+  const r = rig({ answer: (path) => new Promise((resolve) => answers.push(resolve)) });
+  return { ...r, answer: (i, reply) => answers[i](reply) };
+}
+const GONE = { status: 409, ok: false, error: 'the point in slot 2 has moved or is gone' };
+
+await ok('a_write_on_its_way_at_a_removal_leaves_the_rows_next_edit_alone', async () => {
+  const r = slowRig();
+  r.hand.step(2, 'g', 1);
+  await r.clock.advance(60);
+  r.host([LIST[0], LIST[2]]);
+  await r.clock.advance(60);
+  r.answer(0, GONE);
+  await r.clock.advance(400);
+  r.posts.length = 0;
+  r.actions.computer.cell(2, 'g', '4', '-2.0 dB');
+  await r.clock.advance(60);
+  assert.deepEqual(r.posts.map(([path, b]) => [path, b.slot, b.g]), [['api/v1/host/eq/points/2', 9, 4]]);
+});
+
+await ok('a_typed_value_is_not_written_over_another_points_unanswered_edit', async () => {
+  const r = slowRig();
+  r.actions.computer.cell(2, 'f', '9000', '2 kHz', r.computer.tone().points[1].ref);
+  await r.clock.advance(60);
+  // the points listed in their new order: row 2 is slot 9 now
+  r.host([LIST[0], LIST[2], { ...LIST[1], f: 9000 }]);
+  const answer = r.actions.computer.cell(2, 'g', '5', '-2.0 dB', r.computer.tone().points[1].ref);
+  r.answer(0, { status: 200, ok: true });
+  await r.clock.advance(60);
+  assert.deepEqual(r.posts.filter(([, b]) => b.g !== undefined && b.slot === 2), []);
+  assert.equal(r.posts.length, 1);
+  assert.equal((await answer).moved, true);
+});
+
+await ok('an_edit_that_is_over_as_its_point_goes_leaves_the_rows_next_edit_alone', async () => {
+  // the last write of each edit is on its way as the point's removal is read
+  const edits = {
+    'a typed value': async (r) => { r.actions.computer.cell(2, 'g', '4', '+3.0 dB', r.computer.tone().points[1].ref); },
+    'a burst of keys': async (r) => {
+      r.hand.key(arrow('ArrowUp'), 2);
+      await r.clock.advance(60);
+      r.answer(0, { status: 200, ok: true });
+      await r.clock.advance(WHEEL_END_MS + 60);
+    },
+    'a drag let go of while a write is out': async (r) => {
+      r.actions.computer.setPoint(2, { g: 4 }, { done: false });
+      await r.clock.advance(60);
+      r.actions.computer.setPoint(2, {}, { done: true });
+    },
+  };
+  const answers = [GONE, { status: 200, ok: true }];
+  // the point is removed, or a preset is loaded, which gives the slots to other points; and the
+  // slot the row has then
+  const goes = {
+    removed: [[LIST[0], LIST[2]], {}, 9],
+    'a preset loaded': [LIST, { preset: 'Bass lift' }, 2],
+  };
+  for (const [name, edit] of Object.entries(edits)) {
+    for (const [reply, [how, [list, over, slot]]] of answers.flatMap((a) => Object.entries(goes).map((g) => [a, g]))) {
+      for (const first of [how, 'answered']) {
+        const r = slowRig();
+        await edit(r);
+        await r.clock.advance(60);
+        const last = r.posts.length - 1;
+        if (first === 'answered') {
+          r.answer(last, reply);
+          await r.clock.advance(5);
+        }
+        r.host(list, over);
+        await r.clock.advance(60);
+        // (a drag's last value goes out behind an answered write: it is answered too)
+        for (let i = last; i < r.posts.length; i++) r.answer(i, reply);
+        await r.clock.advance(400);
+        r.posts.length = 0;
+        const label = `${name}, ${reply.status}, ${how}, ${first} first`;
+        r.actions.computer.cell(2, 'g', '5', '-2.0 dB', r.computer.tone().points[1].ref);
+        await r.clock.advance(60);
+        assert.deepEqual(r.posts.map(([path, b]) => [path, b.slot, b.g]), [['api/v1/host/eq/points/2', slot, 5]], label);
+      }
+    }
+  }
+});
+
+await ok('no_step_or_drag_writes_a_points_value_to_the_one_whose_edit_still_runs_under_its_row', async () => {
+  const hands = {
+    'a stepper': (r) => r.hand.step(2, 'g', 1, { ref: r.computer.tone().points[1].ref }),
+    'a held stepper': (r) => r.hand.step(2, 'g', 1, { hold: true, ref: r.computer.tone().points[1].ref }),
+    'an arrow key': (r) => r.hand.key(arrow('ArrowUp'), 2),
+    'the wheel': (r) => {
+      const m = markerOf(r, 2);
+      return r.hand.wheel({ ...mouse(m.x, m.y), deltaY: -100, deltaMode: 0 }, r.plot);
+    },
+    'a drag': (r) => {
+      const m = markerOf(r, 2);
+      const got = r.hand.down(mouse(m.x, m.y), r.plot);
+      r.hand.move(mouse(m.x, m.y - 40));
+      r.hand.up(mouse(m.x, m.y - 40));
+      return got;
+    },
+    'a finger': (r) => {
+      const m = markerOf(r, 2);
+      return r.hand.touchStart(fingers([m.x, m.y]), r.plot);
+    },
+  };
+  for (const [name, hand] of Object.entries(hands)) {
+    const r = slowRig();
+    r.actions.computer.cell(2, 'f', '9000', '2 kHz', r.computer.tone().points[1].ref);
+    await r.clock.advance(60);
+    // the points listed in their new order: row 2 is slot 9 now, the typed value still unanswered
+    const sorted = [LIST[0], { ...LIST[2], g: 6 }, { ...LIST[1], f: 9000 }];
+    r.state.host = { computer: r.make(sorted, {}) };
+    r.host(sorted);
+    assert.equal(hand(r), 'refused', name);
+    await r.clock.advance(WHEEL_END_MS + 60);
+    r.hand.finishBurst();
+    assert.deepEqual(r.toasts, ['That point moved. Try again.'], name);
+    r.answer(0, { status: 200, ok: true });
+    await r.clock.advance(WHEEL_END_MS + 60);
+    assert.equal(r.posts.length, 1, `${name}: ${JSON.stringify(r.posts)}`);
+    // once it is answered the same press goes to the point listed there
+    r.toasts.length = 0;
+    hand(r);
+    r.hand.up(mouse(0, 0));
+    r.hand.blur();
+    r.hand.finishBurst();
+    await r.clock.advance(WHEEL_END_MS + 60);
+    assert.deepEqual(r.toasts, [], name);
+    assert.ok(r.posts.slice(1).every(([, b]) => b.slot === 9), name);
+    if (name !== 'a finger') assert.ok(r.posts.length > 1, name);
+  }
 });
 
 console.log(`core-point-drag.mjs: ${n} passed`);
