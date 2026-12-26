@@ -191,6 +191,10 @@ CASES = """(async (withShots, mode, kind) => {
   // the blacklight's pulse: a beat event lights the picture; no event, Motion Still and the VJ at level 0 do not
   const beat = [{ type: 'beat', beat: 1, bpm: 120 }];
   const pulse = async (o, events) => { const g = await shot('blacklight', { world: 'ground', f: (p = {}) => frame({ ...o, ...p }), steps: 2, events }); return stats(g[1]).luma; };
+  // the light shafts show once their pass is compiled in the background: all four pictures have them
+  const shafts = layers.list.find((l) => l.name === 'shafts')?.state;
+  for (let i = 0; i < 600; i++) { await pulse({}, null); if (!shafts?.shafts || shafts.shaftK > 0) break; await new Promise((r) => setTimeout(r, 50)); }
+  out.pulse.shafts = shafts ? { on: shafts.shafts, k: shafts.shaftK } : null;
   out.pulse.quiet = await pulse({}, null);
   out.pulse.hit = await pulse({}, beat);
   out.pulse.still = await pulse({ u: { light: 0 } }, beat);

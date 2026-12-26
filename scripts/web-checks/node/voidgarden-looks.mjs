@@ -463,8 +463,11 @@ ok('the_dissolve_times_rise_take_over_and_thin_out_and_the_variants_differ', () 
   assert.ok(variants.size >= 18, 'each journey of a layer is its own variant');
 });
 
-ok('the_cover_quad_exists_only_while_the_glyph_rise_runs_and_the_dissolve_goes_to_the_post_chain', () => {
+ok('the_cover_quad_shows_only_while_the_glyph_rise_runs_and_is_made_once_and_the_dissolve_goes_to_the_post_chain', () => {
   const ctx = makeCtx();
+  const Mesh = class { constructor(geometry, material) { Object.assign(this, { geometry, material, visible: true }); } };
+  const { T } = ctx;
+  ctx.T = new Proxy({}, { get: (_, k) => (k === 'Mesh' ? Mesh : T[k]) });
   const sent = [];
   ctx.chain = { dissolve: (state) => sent.push(state && { ...state }) };
   const layer = journeyCoverLayer(ctx);
@@ -472,6 +475,8 @@ ok('the_cover_quad_exists_only_while_the_glyph_rise_runs_and_the_dissolve_goes_t
   const probe = () => ctx.journeyCover.probe();
   layer.update(frameAt(PALS[0]));
   assert.equal(probe().quad, false, 'nothing at rest');
+  const made = [...layer.object.children];
+  assert.equal(made.length, 1, 'made before its journey: compiled while hidden');
   assert.equal(sent.length, 0);
   ctx.journeyCover.force({ kind: 'dissolve', k: 0.5 });
   layer.update(frameAt(PALS[0]));
@@ -490,7 +495,8 @@ ok('the_cover_quad_exists_only_while_the_glyph_rise_runs_and_the_dissolve_goes_t
   const first = probe().variant;
   ctx.journeyCover.force(null);
   layer.update(frameAt(PALS[0]));
-  assert.equal(probe().quad, false, 'gone with the journey');
+  assert.equal(probe().quad, false, 'hidden with the journey');
+  assert.deepEqual(layer.object.children, made, 'the quad stays, with what was compiled for it');
   ctx.journeyCover.force({ kind: 'glyph-rise', k: 0.5 });
   layer.update(frameAt(PALS[0]));
   assert.notDeepEqual(probe().variant, first, 'the next journey is another variant');

@@ -40,12 +40,12 @@
 //   shaftsLayer(ctx, { asked, hazeAsked })  the layer factory; `asked` the debug word (`shafts:on` / `shafts:off`), `hazeAsked`
 //                           (`haze:off` keeps the haze away)
 //
-// The layer carries `state` (`{ built, shafts, k, shaftK, warmed, made, ahead, kind, lightX, lightY, haze, phase }`; `ahead` whether
-// the visit made ahead wants the shafts: true, false, or null for none known).
+// The layer carries `state` (`{ built, shafts, k, shaftK, warmed, made, ahead, kind, lightX, lightY, haze, phase }`; `atSun` whether
+// the light is the sun; `ahead` whether the visit made ahead wants the shafts: true, false, or null for none known).
 
 import { ASKED } from '../debug.js'; // 0.46.0 2.5 hook
 import { hashStr, mulberry } from '../rng.js';
-import { AIR, DRIFT, createShaftsMaterial } from '../tsl/shafts.js';
+import { AIR, DRIFT, OPEN, RAY, createShaftsMaterial } from '../tsl/shafts.js';
 import { frameLevel } from './marks.js';
 
 export const IN_S = 1.4;
@@ -148,7 +148,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
   let wfx = true;
   let fresh = false; // the visit's numbers are not in the air yet
   const state = {
-    built: false, shafts: false, k: 0, shaftK: 0, warmed: 0, made: 0, ahead: null, kind, lightX: 0.5, lightY: -0.1, haze: 0, phase: 0,
+    built: false, shafts: false, k: 0, shaftK: 0, warmed: 0, made: 0, ahead: null, kind, lightX: 0.5, lightY: -0.1, atSun: false, haze: 0, phase: 0,
   };
 
   const air = () => ctx.air ?? null;
@@ -206,6 +206,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
     const w = Math.max(2, Math.ceil(size.x / 2));
     const h = Math.max(2, Math.ceil(size.y / 2));
     if (a.target.width !== w || a.target.height !== h) a.target.setSize(w, h);
+    a.uniforms.shaftPx.value.set(1 / w, 1 / h);
     renderer.setRenderTarget(a.target);
     rec.quad.render(renderer);
   }
@@ -234,6 +235,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
   function aim(un, hazeU, camera, spec) {
     let lx = pick.x;
     let ly = -0.14;
+    let atSun = false;
     const p = camera.position;
     if (spec.light === 'sun' && ctx.env?.sunDir && (ctx.env.sunI?.value ?? 1) > 0.05) {
       sun.copy(ctx.env.sunDir.value).multiplyScalar(200).add(p);
@@ -241,6 +243,7 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       if (spot.z < 1 && Math.abs(spot.x) < 1.6 && spot.y > -1.2) {
         lx = spot.x * 0.5 + 0.5;
         ly = 0.5 - spot.y * 0.5;
+        atSun = true;
       }
     } else if (spec.light === 'far') {
       camera.getWorldDirection(fwd);
@@ -248,7 +251,13 @@ export const shaftsLayer = (ctx, { asked: askedWord = ASKED?.shafts ?? null, haz
       lx = spot.x * 0.5 + 0.5;
       ly = 0.5 - spot.y * 0.5;
     }
-    if (un) un.light.value.set(lx, ly);
+    if (un) {
+      un.light.value.set(lx, ly);
+      // only the sky lies behind the sun; the other lights stand in the world, and what is past the shafts' own near range covers none of them
+      if (atSun) un.clear.value.set(camera.far * RAY.sky[0], camera.far * RAY.sky[1], 1);
+      else un.clear.value.set(pick.reach * OPEN.from, pick.reach * OPEN.to, spec.light === 'far' ? 1 : 0);
+    }
+    state.atSun = atSun;
     state.lightX = lx;
     state.lightY = ly;
     // the horizon: where the camera's level line crosses the screen

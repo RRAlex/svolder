@@ -44,25 +44,26 @@ RECORD = '--record' in sys.argv
 # earlier numbers back): a still's colour pair comes from the seed's title through the OKLab clusters)
 # wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the stills, recorded at release-0.46.0 909ef247b
 # recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
+# seed 8 looks at a sun behind a hill: its land no longer glows through the hill, so it is darker
 BASE = {
     ('chromium', 'webgl2'): [
         [26.173, 23.398, 95.673],
-        [111.756, 52.363, 27.622],
+        [102.916, 47.226, 26.317],
         [27.154, 120.180, 126.445],
     ],
     ('chromium', 'webgpu'): [
         [26.565, 23.786, 96.038],
-        [112.101, 52.770, 27.918],
+        [103.270, 47.634, 26.607],
         [27.558, 120.556, 126.820],
     ],
     ('firefox', 'webgl2'): [
         [26.165, 23.393, 95.657],
-        [111.735, 52.343, 27.593],
+        [102.901, 47.206, 26.290],
         [27.139, 120.160, 126.429],
     ],
     ('firefox', 'webgpu'): [
         [26.169, 23.391, 95.611],
-        [111.680, 52.342, 27.485],
+        [102.849, 47.210, 26.180],
         [27.138, 120.125, 126.390],
     ],
 }
@@ -97,9 +98,14 @@ VJ = f'{DRIVER}.perf().vj'
 WORDS = '?theme=voidgarden&vg-debug=warp:drift,hit:freeze'
 # the VJ off: V is never stepped, so it stays neutral (the stills carry no `vj` either way)
 VJ_OFF = '?theme=voidgarden&vg-debug=vj:off,atmo:none'
-# V as of the first draw after a mount (null before it): the first step's. The scene may start in a build, so
+# V as of the first steps after a mount, kept by the page itself, started before the mount: a page drawn in software
+# answers the browser channel seconds later, and steps for seconds before its first draw, when the music may have fired its
+# first hit. The scene may start in a build, so
 # the drain is the first step's smoothing (well under 0.05), never an old V's (up to 0.25)
-FIRST_VJ = f'(() => {{ const p = {DRIVER}.perf(); return p && p.draws >= 1 ? p.vj : null; }})()'
+WATCH_FIRST = f"""(() => {{ window.__first = null; const look = () => {{
+  const p = __core.theme.id === 'voidgarden' ? {DRIVER}?.perf?.() : null;
+  if (p && p.steps >= 1 && p.vj) window.__first = {{ ...p.vj, steps: p.steps }}; else requestAnimationFrame(look); }};
+  requestAnimationFrame(look); return 1; }})()"""
 
 
 def cell_of(cell):
@@ -170,9 +176,10 @@ def remount_is_neutral(b, d, cell):
     poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0)
     b.page(PICK.replace('THEME', 'nightdrive'))
     poll(lambda: b.page('__core.theme.id') == 'nightdrive', 20.0, 0.1)
+    b.page(WATCH_FIRST)
     b.page(PICK.replace('THEME', 'voidgarden'))
     back = poll(lambda: b.page('__core.theme.id') == 'voidgarden', 20.0, 0.1) and 'voidgarden'
-    state = poll(lambda: b.page(FIRST_VJ), 40.0, 0.1)
+    state = poll(lambda: b.page('window.__first'), 40.0, 0.1)
     check(f'[{cell}] the scene mounted again starts neutral (its first step: no moment, hit, drift, hold or drain)',
           back == 'voidgarden' and state and state['moment'] is None and state['hit'] is None
           and not state['drift'] and not state['hold'] and state['drain'] < 0.05, [back, state])

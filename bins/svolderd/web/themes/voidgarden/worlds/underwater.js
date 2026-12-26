@@ -59,6 +59,8 @@ export function diveMove(pose, k) {
 
 export const createUnderwater = () => {
   let parts = null;
+  // the objects of the twin made ahead, for the build that follows
+  let kept = null;
   let post = null;
   let wfx = null;
   let applied = false;
@@ -161,6 +163,66 @@ export const createUnderwater = () => {
     if (visit.extras && wfx !== null) for (const o of visit.extras) o.visible = wfx;
   };
 
+  /** The visit's objects: the surface, the bubbles, the kelp (its sprites' `buffer`), and the extras (the jellyfish, the flecks). */
+  const makeObjects = (ctx) => {
+    const { T, S, lib, sprites, u } = ctx;
+    const objects = [];
+    // the surface from below, hung over the camera
+    const surface = new T.Mesh(new T.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE), surfaceMaterial(T, S, u, iceCover(ctx)));
+    surface.rotation.x = Math.PI / 2;
+    surface.frustumCulled = false;
+    objects.push(surface);
+    // the bubbles: a box of sprites around the camera, a place that is a function of the clock
+    const where = bubblePosition(S, u);
+    const bubbles = sprites.make({
+      count: BUBBLES,
+      position: { element: () => where.node },
+      size: { element: () => S.clamp(S.float(2).add(where.size.mul(9)), 1.5, 11) },
+      mode: 'px',
+      colour: lib.finish(lifeColour(S, S.vec3(0.55, 0.95, 1).mul(0.55)), u),
+      round: true,
+    });
+    objects.push(bubbles);
+    // the kelp: strands of glowing segments rooted in the seabed
+    const buffer = lib.cpuBuffer(KELP.rows * KELP.perRow * KELP.segs, 'vec4');
+    const kelp = kelpPosition(S, u, buffer);
+    const strands = sprites.make({
+      count: KELP.rows * KELP.perRow * KELP.segs,
+      position: { element: () => kelp.node },
+      size: { element: () => S.clamp(S.float(13).mul(S.float(1.15).sub(kelp.s)).mul(S.float(0.7).add(kelp.phase.mul(0.5))), 3, 14) },
+      mode: 'px',
+      colour: lib.finish(lifeColour(S, S.mix(S.vec3(0.05, 0.5, 0.3), S.mix(u.colA, S.vec3(0.7, 1, 0.8), 0.5), kelp.s).mul(S.float(0.35).add(kelp.s.mul(0.5)))), u),
+      round: true,
+    });
+    objects.push(strands);
+    // the jellyfish: a bell and its tentacle dots, pulsing in the mood's glow
+    const bag = waterBag(S);
+    const jelly = jellyPosition(S, u);
+    const bell = jelly.part.equal(0);
+    const swarm = sprites.make({
+      count: JELLY.count * JELLY.parts,
+      position: { element: () => jelly.node },
+      size: { element: () => S.select(bell, S.float(24).add(jelly.scale.mul(14)).add(jelly.pulse.mul(4)), S.float(8).sub(jelly.part.mul(1.2))) },
+      mode: 'px',
+      colour: lib.finish(lifeColour(S, bag.glow.node.mul(S.select(bell, jelly.pulse.mul(0.25).add(0.85), S.float(0.5).sub(jelly.part.mul(0.09))))), u),
+      round: true,
+    });
+    objects.push(swarm);
+    // the flecks: points that light, the more of them the stronger the beat
+    const fleck = fleckPosition(S, u);
+    const lit = S.smoothstep(fleck.gate.mul(0.8), fleck.gate.mul(0.8).add(0.25), bag.beat);
+    const sparks = sprites.make({
+      count: FLECKS,
+      position: { element: () => fleck.node },
+      size: { element: () => S.float(2).add(lit.mul(3.5)) },
+      mode: 'px',
+      colour: lib.finish(lifeColour(S, bag.fleck.node.mul(S.float(0.1).add(S.sin(u.time.mul(0.9).add(fleck.phase.mul(6.28))).mul(0.04)).add(lit.mul(1.3)))), u),
+      round: true,
+    });
+    objects.push(sparks);
+    return { objects, surface, buffer, extras: [swarm, sparks] };
+  };
+
   return Object.freeze({
     name: 'underwater',
     off: Object.freeze(['sky', 'river', 'flora']),
@@ -176,7 +238,7 @@ export const createUnderwater = () => {
     }),
     build(ctx, seed) {
       dispose(ctx);
-      const { T, S, lib, sprites, u } = ctx;
+      const bag = waterBag(ctx.S);
       hooks.vertex ??= (p) => seabedNode(ctx.S, p);
       hooks.vertex.dry = true; // 0.46.0 4.5 hook: the land makes a river-less ground for the sea (layers/land.js)
       hooks.colour ??= (c) => waterColour(ctx.S, ctx.u, c);
@@ -192,70 +254,17 @@ export const createUnderwater = () => {
       } else {
         ctx.world.colour = hooks.colour;
       }
-      const objects = [];
-      // the surface from below, hung over the camera
-      const surface = new T.Mesh(new T.PlaneGeometry(SURFACE_SIZE, SURFACE_SIZE), surfaceMaterial(T, S, u, iceCover(ctx)));
-      surface.rotation.x = Math.PI / 2;
-      surface.frustumCulled = false;
-      objects.push(surface);
-      // the bubbles: a box of sprites around the camera, a place that is a function of the clock
-      const where = bubblePosition(S, u);
-      const bubbles = sprites.make({
-        count: BUBBLES,
-        position: { element: () => where.node },
-        size: { element: () => S.clamp(S.float(2).add(where.size.mul(9)), 1.5, 11) },
-        mode: 'px',
-        colour: lib.finish(lifeColour(S, S.vec3(0.55, 0.95, 1).mul(0.55)), u),
-        round: true,
-      });
-      objects.push(bubbles);
-      // the kelp: strands of glowing segments rooted in the seabed
-      const window = createKelpWindow();
-      const buffer = lib.cpuBuffer(KELP.rows * KELP.perRow * KELP.segs, 'vec4');
-      const kelp = kelpPosition(S, u, buffer);
-      const strands = sprites.make({
-        count: KELP.rows * KELP.perRow * KELP.segs,
-        position: { element: () => kelp.node },
-        size: { element: () => S.clamp(S.float(13).mul(S.float(1.15).sub(kelp.s)).mul(S.float(0.7).add(kelp.phase.mul(0.5))), 3, 14) },
-        mode: 'px',
-        colour: lib.finish(lifeColour(S, S.mix(S.vec3(0.05, 0.5, 0.3), S.mix(u.colA, S.vec3(0.7, 1, 0.8), 0.5), kelp.s).mul(S.float(0.35).add(kelp.s.mul(0.5)))), u),
-        round: true,
-      });
-      objects.push(strands);
-      // the jellyfish: a bell and its tentacle dots, pulsing in the mood's glow
-      const bag = waterBag(S);
-      const jelly = jellyPosition(S, u);
-      const bell = jelly.part.equal(0);
-      const swarm = sprites.make({
-        count: JELLY.count * JELLY.parts,
-        position: { element: () => jelly.node },
-        size: { element: () => S.select(bell, S.float(24).add(jelly.scale.mul(14)).add(jelly.pulse.mul(4)), S.float(8).sub(jelly.part.mul(1.2))) },
-        mode: 'px',
-        colour: lib.finish(lifeColour(S, bag.glow.node.mul(S.select(bell, jelly.pulse.mul(0.25).add(0.85), S.float(0.5).sub(jelly.part.mul(0.09))))), u),
-        round: true,
-      });
-      objects.push(swarm);
-      // the flecks: points that light, the more of them the stronger the beat
-      const fleck = fleckPosition(S, u);
-      const lit = S.smoothstep(fleck.gate.mul(0.8), fleck.gate.mul(0.8).add(0.25), bag.beat);
-      const sparks = sprites.make({
-        count: FLECKS,
-        position: { element: () => fleck.node },
-        size: { element: () => S.float(2).add(lit.mul(3.5)) },
-        mode: 'px',
-        colour: lib.finish(lifeColour(S, bag.fleck.node.mul(S.float(0.1).add(S.sin(u.time.mul(0.9).add(fleck.phase.mul(6.28))).mul(0.04)).add(lit.mul(1.3)))), u),
-        round: true,
-      });
-      objects.push(sparks);
-      visit.extras = [swarm, sparks];
-      swarm.visible = false;
-      sparks.visible = false;
+      const made = kept ?? makeObjects(ctx);
+      kept = null;
+      const { objects } = made;
+      visit.extras = made.extras;
+      for (const o of visit.extras) o.visible = false;
       for (const o of objects) ctx.scene.add(o);
       const background = ctx.scene.background?.clone ? ctx.scene.background.clone() : null;
       if (ctx.scene.background?.set) ctx.scene.background.set(...WATER_DEEP);
       const terrain = ctx.terrain;
       parts = {
-        objects, surface, window, buffer, seed, background,
+        ...made, window: createKelpWindow(), seed, background,
         // the strands' ground and line, made once (a step makes no closure)
         height: (x, z) => terrain.height(x, z, 4),
         line: (z) => terrain.flightX(z),
@@ -280,6 +289,14 @@ export const createUnderwater = () => {
       visit.deep[0] = WATER_DEEP[0];
       visit.deep[1] = WATER_DEEP[1];
       visit.deep[2] = WATER_DEEP[2];
+    },
+    /** The world made ahead on `stage` is about to be built for real: what it compiled leaves the stage for that build. */
+    handOver(stage) {
+      if (!parts) return;
+      const { objects, surface, buffer, extras } = parts;
+      kept = { objects, surface, buffer, extras };
+      for (const o of objects) stage.scene.remove(o);
+      parts = null;
     },
     /** For the checks: the visit's mood and colours. */
     probe: () => ({ mood: visit.mood, name: WATER_MOODS[visit.mood]?.name ?? null, look: visit.look }),

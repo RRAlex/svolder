@@ -64,7 +64,7 @@ APART = """((x, y) => { const a = window.__shots[x], b = window.__shots[y]; let 
 FORCE = f"""(async (J) => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); const c = d.layerCtx();
   c.journeyCover.force(J); await d.still(7, 20); await new Promise((r) => setTimeout(r, 0)); d.post().render();
   const url = document.querySelector('#vg-scene').toDataURL('image/png'); const p = c.journeyCover.probe();
-  const g = c.scene.children.find((o) => o.name === 'journey-cover'); return {{ url, probe: p, held: g ? g.children.length : -1 }}; }})"""
+  const g = c.scene.children.find((o) => o.name === 'journey-cover'); return {{ url, probe: p, held: g ? g.children.filter((o) => o.visible).length : -1 }}; }})"""
 
 
 def start(b, d, words, cell):
@@ -199,8 +199,8 @@ def the_journey_covers_are_not_flat(b, d, cell):
     # the peak differs from a third of the way
     check(f'[{cell}] the peak and a third of the way read differently', forced[('glyph-rise', 0.5)][1] != forced[('glyph-rise', 0.32)][1])
     b.page(f"""{FORCE}(null)""")
-    gone = b.page("""(() => { const g = """ + DRIVER + """.layerCtx().scene.children.find((o) => o.name === 'journey-cover'); return g ? g.children.length : -1; })()""")
-    check(f'[{cell}] the quad is gone when the journey is', gone == 0, gone)
+    gone = b.page("""(() => { const g = """ + DRIVER + """.layerCtx().scene.children.find((o) => o.name === 'journey-cover'); return g ? g.children.filter((o) => o.visible).length : -1; })()""")
+    check(f'[{cell}] the quad is hidden when the journey is over', gone == 0, gone)
     found = vb.logs(b)
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 

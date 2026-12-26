@@ -47,6 +47,7 @@ import {
 } from '../scope.js';
 import { particleCounts } from './particles.js';
 import { KID_MAX, createLife } from './hero-life.js';
+import { computeAhead } from './ahead.js';
 
 export const FORMS = Object.freeze([
   'lattice planet', 'noise icosphere', 'EQ sphere', 'EQ torus', 'EQ cube', 'EQ helix',
@@ -1389,6 +1390,8 @@ export const sphereKind = (ctx) => {
   })().compute(count);
   const eqPass = spring(eqTarget, eqBufs, NEQ, 0);
   const scPass = spring(scTarget, scBufs, NSC, 1);
+  // compiled ahead of the first form that runs one
+  const springs = computeAhead(ctx.gpu, [eqPass, scPass]);
 
   // ---- the drawing of the particles: one sprite per particle, in pixels
   /** The world place of a particle's local place: the hero's rotation, size and position (and the
@@ -1847,8 +1850,9 @@ export const sphereKind = (ctx) => {
       eqSprite.count = drawn.eq;
       scSprite.count = drawn.sculpt;
       const r = ctx.gpu?.renderer;
-      if (r && w[2] > 0.01) r.compute(eqPass);
-      if (r && w[3] > 0.01) r.compute(scPass);
+      springs.tick(frame.looping === true);
+      if (r && w[2] > 0.01 && !springs.making) r.compute(eqPass);
+      if (r && w[3] > 0.01 && !springs.making) r.compute(scPass);
       counts0 = n;
       info.form = plan.form;
       info.weights = w.slice();

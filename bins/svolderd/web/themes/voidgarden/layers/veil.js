@@ -28,6 +28,7 @@ import { ASKED } from '../debug.js';
 import { BODIES, SHADERS, createVeilMaterial } from '../tsl/veil.js';
 import { pickVeil as pickVeilName, veilSeed } from './veil-kinds.js';
 import { createBurst } from '../vj/cadence.js';
+import { createAhead } from './ahead.js';
 
 /** Fade-in and fade-out of a veil at a section change, seconds. */
 export const IN_S = 1.2;
@@ -68,6 +69,8 @@ export const veilLayer = (ctx, {
   // half bar that makes the next pass has come
   let nextPick = null;
   let sectionAge = 0;
+  const waits = createAhead(ctx);
+  let looping = false; // whether the last update was a live frame's
   let aheadDue = false;
   // the focus: a veil is an accent, so it gives way (`duck`, 0 to 1) to a hit, to an extra lens and, in a breakdown, to the
   // lens; and the scanlines (a CRT look) come only with the snare (`burst`). A frame with no VJ (a still) shows it whole.
@@ -87,12 +90,12 @@ export const veilLayer = (ctx, {
     const pass = createVeilMaterial({ T, S, u: ctx.u, bloom: ctx.chainTextures?.bloom ?? null }, name, shaders);
     made++;
     return {
-      name, pass, quad: new T.QuadMesh(pass.material), k: 0, warmed: false,
+      name, pass, quad: new T.QuadMesh(pass.material), k: 0, warmed: false, // `warmed`: drawn once, unseen
     };
   }
 
   function free(rec) {
-    rec?.pass.material.dispose();
+    if (rec) waits.free(rec, () => rec.pass.material.dispose());
   }
 
   /** Draw `rec` once on the canvas at strength `amount` (no tone mapping or colour conversion: the picture is already
@@ -113,22 +116,25 @@ export const veilLayer = (ctx, {
     renderer.outputColorSpace = outputColorSpace;
   }
 
-  /** Draw a pass once at no strength (alpha 0, so unseen) on the real target: its pipeline is built while it waits and
-   * not on the frame it first shows. */
+  const drawUnseen = (rec) => drawAt(rec, 0);
+
+  /** Draw a pass once at no strength (alpha 0, so unseen) on the real target, once it is compiled: its pipeline is built while
+   * it waits and not on the frame it first shows. Whether it may be shown. */
   function warm(rec) {
-    if (rec.warmed) return;
-    drawAt(rec, 0);
+    if (rec.warmed) return true;
+    if (!waits.ready(rec, drawUnseen, looping)) return false;
+    drawUnseen(rec);
     rec.warmed = true;
     warmed++;
     state.warmed = warmed;
+    return true;
   }
 
   /** Draw what waits, then the veil on show, over what the post chain left on the canvas. */
   function over() {
     if (hidden) return;
     if (ahead) warm(ahead);
-    if (!current) return;
-    warm(current);
+    if (!current || !warm(current)) return;
     const amount = current.k * (1 - (1 - DUCK_LEFT) * duck) * (current.name === 'scanlines' && live ? burst.level * level : 1);
     if (amount < 0.003) return;
     drawAt(current, amount);
@@ -231,6 +237,7 @@ export const veilLayer = (ctx, {
     over,
     update(frame) {
       hidden = false;
+      looping = frame.looping === true;
       focus(frame);
       const f = forced();
       const sections = frame.director?.sections ?? 0;
@@ -264,7 +271,7 @@ export const veilLayer = (ctx, {
         if (current.k <= 0) drop();
       }
       if (!current && wanted) take(wanted, dt > 0 ? 0 : 1);
-      else if (current && dt > 0 && current.k < 1) current.k = Math.min(1, current.k + dt / IN_S);
+      else if (current && dt > 0 && current.k < 1 && (current.warmed || !looping)) current.k = Math.min(1, current.k + dt / IN_S);
       // a wait that is not what is wanted or next is let go
       if (ahead && ahead.name !== (current && current.name !== wanted ? wanted : nextPick)) {
         free(ahead);

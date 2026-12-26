@@ -266,6 +266,7 @@ pub(crate) static THEMES: &[Theme] = &[
             js "layers/atmosphere.js", js "layers/atmosphere-kinds.js", js "tsl/atmosphere.js", // 0.44.0 2.1 hook
             js "layers/veil.js", js "layers/veil-kinds.js", js "tsl/veil.js", // 0.44.0 5.1 hook
             js "layers/flash.js", js "tsl/flash.js", // 0.44.0 5.1 hook
+            js "layers/ahead.js",
             js "layers/shafts.js", js "tsl/shafts.js", // 0.46.0 2.5 hook
             js "layers/whipblur.js", js "tsl/whipblur.js", // 0.44.0 5.6 hook
             js "layers/glyph-lens.js", js "tsl/lens-type.js", js "tsl/lens-ascii.js", // 0.44.0 5.2 hook

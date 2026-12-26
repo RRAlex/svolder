@@ -64,7 +64,12 @@ PICK = """(() => { __core.frame.openPicker();
 LEFT = """({ id: __core.theme.id, disposed: window.__held ? window.__held.disposed : null,
   field: window.__held ? window.__held.field : null, canvas: !!document.querySelector('#vg-scene') })"""
 VJ = f'{DRIVER}.perf().vj'
-FIRST_VJ = f'(() => {{ const p = {DRIVER}.perf(); return p && p.draws >= 1 ? p.vj : null; }})()'
+# V as of the first steps after a mount, kept by the page itself, started before the mount: a page drawn in software
+# answers the browser channel seconds later, and steps for seconds before its first draw, when a forced word may have fired
+WATCH_FIRST = f"""(() => {{ window.__first = null; const look = () => {{
+  const p = __core.theme.id === 'voidgarden' ? {DRIVER}?.perf?.() : null;
+  if (p && p.steps >= 1 && p.vj) window.__first = {{ ...p.vj, steps: p.steps }}; else requestAnimationFrame(look); }};
+  requestAnimationFrame(look); return 1; }})()"""
 
 
 def start(b, d, words, cell):
@@ -236,10 +241,11 @@ def switch_theme(b, d, cell):
               bool(draws) and poll(lambda: b.page(f'{DRIVER}.perf().draws') > draws + 3, 10.0), draws)
         found = vb.logs(b)
         check(f'[{cell}] [{what}] no page error, console error or warning', found == [], found[:4])
+        b.page(WATCH_FIRST)
         b.page(PICK.replace('THEME', 'voidgarden'))
         back = poll(lambda: b.page('__core.theme.id') == 'voidgarden', 20.0, 0.1) and 'voidgarden'
         check(f'[{cell}] [{what}] the scene is back on show', back == 'voidgarden', back)
-        state = poll(lambda: b.page(FIRST_VJ), 40.0, 0.1)
+        state = poll(lambda: b.page('window.__first'), 40.0, 0.1)
         # the remount keeps the address's words, so a forced word may fire at its first downbeat: the first step is neutral
         check(f'[{cell}] [{what}] remount_is_neutral: the scene mounted again starts with no moment, hit or hold, no drain',
               bool(state) and state['moment'] is None and state['hit'] is None and not state['hold'] and state['drain'] < 0.05, state)
@@ -259,7 +265,9 @@ def vj_off(b, d, cell):
 
 def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = vb.make(cell, size=(640, 400))
+    # a coarse picture: this check reads when things begin and end, and a step over 1 s ends every effect. At density 1 a
+    # software page's steps come close to that second on a busy machine
+    b = vb.make(cell, size=(640, 400), dpr=0.6)
     try:
         if ONLY in (None, 'words'):
             (sessions if cell == 'webgl2' else combined)(b, d, cell)

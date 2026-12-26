@@ -227,7 +227,7 @@ output); a fifth makes the pass write nothing and say nothing, so every pass is 
 
 **Post.** `tsl/post.js` is a chain (its nine shared bloom passes are wired once, by the first build of any composite: later builds of a spare or a lens plan never remake their pipelines): bloom with a second octave, anamorphic streaks, a chromatic split,
 grain, VHS bleed, datamosh, pixel sort, the lens, a 1-bit grade, barrel and heat haze. The
-accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. The chain
+accents (barcode, datamosh, pixel sort, VHS, flare) are Full only. Every read of the scene in the chain is held to 0 to `SCENE_MAX` a channel, 0 where it is no number (`soundColour`), so one pixel cannot take the picture over. The chain
 draws the scene once per frame, skips the effects that are at rest, and `nopost` bypasses it. A big
 graph costs even where its branches are skipped, so the composite is built twice: the full one and a
 lean one with only what a picture at rest draws (barrel, chromatic split, light, tone, the drain and the

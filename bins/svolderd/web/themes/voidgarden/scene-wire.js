@@ -548,6 +548,7 @@ export function wireScene(vg, {
     },
     // the first frame's compile: null before it, false while it runs, true once done
     compiled: null,
+    nextWorld: null, // the VJ's last `vj-prepare`, until the layers take it
     // the tiers measured on this visit (tier-probe.js), or null
     pick: null,
     // the budget's levels as the layers read them, refilled each draw
@@ -864,9 +865,14 @@ export function wireScene(vg, {
       run.hold.wait(false, seconds); // 0.44.0 1.4 hook
     }
     // the VJ's world made ahead of its change (conductor.js `vj-prepare`)
-    for (let i = 0; run.layers && i < state.events.length; i++) { // 0.44.0 1.4 hook
+    // (asked for once: an ask that comes before the first draw is kept for the frame after it)
+    for (let i = 0; i < state.events.length; i++) { // 0.44.0 1.4 hook
       const e = state.events[i];
-      if (e.type === 'vj-prepare') run.layers.prepare?.(e.kind, e.seed);
+      if (e.type === 'vj-prepare') run.nextWorld = e;
+    }
+    if (run.nextWorld && run.layers && run.compiled === true && run.draws > 0) {
+      run.layers.prepare?.(run.nextWorld.kind, run.nextWorld.seed);
+      run.nextWorld = null;
     }
     coverOf(model.host?.track);
     syncCover(); // 0.44.0 1.5 hook (layers built after the cover came)
@@ -893,14 +899,14 @@ export function wireScene(vg, {
     left: state.bands.left, right: state.bands.right, bins: state.bins,
   });
 
-  /** After the first draw: one more compile with the plants shown (count 0 draws nothing), so the first world that
-   * plants a kind past the trees builds none of it at its take; hidden again once it is done. */
-  function warmPlants(layers, gpu) { // 0.44.0 H6 hook
-    const plants = layers.ctx.plantsWarm;
-    if (!plants || !gpu.compile) return;
-    const done = () => plants(false);
-    plants(true);
-    Promise.resolve(gpu.compile(layers.ctx.scene, layers.ctx.camera)).then(done, done);
+  /** After the first draw (which does not wait for it): what the first compile left out because it was hidden is compiled in the
+   * background (`layers.showAll`: the plants past the trees, the sphere's other forms, the split backdrop's quad), then the
+   * chain's own passes that no frame has drawn yet, so the first frame that shows one of them builds nothing. */
+  function warmLate(layers, gpu) { // 0.44.0 H6 hook
+    if (!gpu.compile || !layers.showAll) return;
+    const { ctx } = layers;
+    Promise.resolve(gpu.compile(ctx.scene, ctx.camera, layers.showAll)).catch(() => {});
+    ctx.chain?.warmLate?.();
   }
 
   /** Draw one frame of the layers for `state`; the budget is sampled with the draw's own time: from
@@ -952,7 +958,7 @@ export function wireScene(vg, {
       run.load[run.draws ? 'second' : 'first'] = { at: began, update: updated - began, draw: clock() - updated };
     }
     run.draws++;
-    if (run.draws === 1) warmPlants(layers, gpu); // 0.44.0 H6 hook
+    if (run.draws === 1) warmLate(layers, gpu); // 0.44.0 H6 hook
     const took = clock() - began;
     run.lastMs = took;
     const timed = gpu.timer?.read();

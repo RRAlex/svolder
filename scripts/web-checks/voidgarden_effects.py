@@ -74,14 +74,19 @@ CASES = """(async (withShots, mode) => {
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   const luma = (d) => { let l = 0; for (let i = 0; i < W * H * 4; i += 4) l += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; return l / (W * H); };
+  // a pause between two waiting frames that also lets the draws asked for run: a WebGPU queue that only grows keeps a compile behind it for minutes
+  const drained = async () => { await new Promise((r) => setTimeout(r, 50)); await gpu.renderer.backend.device?.queue.onSubmittedWorkDone(); };
   // one picture of the world `kind` of `seed` as a still: the veil forced (a name, 'none' or null), a few frames, then drawn twice and read
   const shot = async (word, { kind = 'ground', seed = 7, f = frame, still = false } = {}) => {
     veil.force(word);
     layers.update(f({ dt: 0 }));
+    const drawn = veil.state.warmed;
     if (still) layers.build(seed); else layers.build(seed, kind); // 0.44.0 5.5 hook (the shot draws the kind it is asked for)
     for (let i = 0; i < 3; i++) layers.update(f({ dt: 0 }));
     // the SMAA pass draws once compiled and its lookups decoded: the shot waits for it, so it is the same picture whenever it is made
     for (let i = 0; i < 1200 && layers.list.find((l) => l.name === 'post').post.smaa.pass === 'pending'; i++) await new Promise((r) => setTimeout(r, 50));
+    // a live frame shows a new veil once it is compiled in the background and drawn at no strength
+    for (let i = 0; i < 1200 && veil.built && veil.state.warmed === drawn; i++) { layers.draw(); await drained(); }
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g;
   };
@@ -100,6 +105,7 @@ CASES = """(async (withShots, mode) => {
       // two bars in (4 s at 120 a minute), then a half bar: the layer makes the grain ahead, the render draws it once at no strength
       for (let i = 0; i < 9; i++) { layers.update(frame({ dt: 0.5, sections: at.k })); layers.draw(); }
       layers.update(frame({ dt: 0.05, sections: at.k, events: [{ type: 'beat', beat: 6 }] })); layers.draw(); layers.draw();
+      for (let i = 0; i < 1200 && mode === 'warmed' && veil.state.warmed === 0; i++) { await drained(); layers.draw(); }
       await new Promise((r) => setTimeout(r, 200));
     }
     if (mode === 'cold') { layers.update(frame({ dt: 0.05, sections: at.k })); layers.draw(); } // 0.44.0 5.5 hook
@@ -120,7 +126,16 @@ CASES = """(async (withShots, mode) => {
       layers.draw();
       if (shownAt < 0 && veil.state.drawAmount > 0) shownAt = i;
     }
-    return { ms, first, made, shownAt, name: veil.state.name, csp: window.__vg.csp };
+    // a veil nothing was made ahead for shows once its compile is over
+    let later = false;
+    const inFrames = made;
+    for (let i = 0; i < 1200 && mode === 'cold' && !later; i++) {
+      await drained();
+      layers.update(frame({ dt: 0.05, sections: at.k + 1 }));
+      layers.draw();
+      later = veil.state.drawAmount > 0;
+    }
+    return { ms, first, made: inFrames, shownAt, later, name: veil.state.name, csp: window.__vg.csp };
   }
   const rest = {}, grain = {};
   for (const kind of ['ground', 'grid']) {
@@ -168,6 +183,7 @@ CASES = """(async (withShots, mode) => {
     out.flash.early = flash.built;
     for (let i = 0; i < 8; i++) { layers.update(frame({ dt: 0.5, vj: run })); layers.draw(); }
     layers.update(frame({ dt: 0.05, vj: run, events: HALF })); layers.draw(); layers.draw();
+    for (let i = 0; i < 1200 && flash.state.warmed === 0; i++) { await drained(); layers.draw(); }
     out.flash.made = flash.state.made; out.flash.warmed = flash.state.warmed; out.flash.ahead = flash.built;
     // a world change and a long quiet leave it
     layers.build(7, 'grid');
@@ -282,22 +298,18 @@ def one_cell(cell):
             ms[mode].append(r['ms'])
             first[mode].append(r['first'])
             made[mode].append(r['made'])
-            shows = r['name'] is None and r['shownAt'] < 0 if mode == 'bare' else r['name'] == 'grain' and r['shownAt'] >= 0
+            shows = r['name'] is None and r['shownAt'] < 0 if mode == 'bare' else r['name'] == 'grain' and (r['shownAt'] < 0 and r['later'] if mode == 'cold' else r['shownAt'] >= 0)
             check(f'[{cell}] the_next_veil_is_made_ahead: the {mode} swap {"shows none" if mode == "bare" else "shows the grain"}', shows, r)
             found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
         print(f'info [{cell}] first draw after the swap, ms: cold {[round(x) for x in ms["cold"]]}, warmed {[round(x) for x in ms["warmed"]]}, '
               f'bare {[round(x) for x in ms["bare"]]}; node builds in it: cold {first["cold"]}, warmed {first["warmed"]}, bare {first["bare"]}; '
               f'in the 12 frames after: cold {made["cold"]}, warmed {made["warmed"]}, bare {made["bare"]}')
         check(f'[{cell}] the_next_veil_is_made_ahead: the swap draw builds no more with the veil made ahead than with none '
-              f'(warmed {first["warmed"]} <= bare {first["bare"]}) and a cold veil builds more (cold {first["cold"]})',
-              max(first['warmed']) <= min(first['bare']) and min(first['cold']) > max(first['bare']), [first, made])
+              f'(warmed {first["warmed"]} <= bare {first["bare"]}) nor does one that was not (cold {first["cold"]})',
+              max(first['warmed'] + first['cold']) <= min(first['bare']), [first, made])
         check(f'[{cell}] the_next_veil_is_made_ahead: the 12 frames after the swap build no more than with none '
-              f'(warmed {made["warmed"]} <= bare {made["bare"]})', max(made['warmed']) <= min(made['bare']), made)
-        faster = min(ms['warmed']) < min(ms['cold'])
-        if cell == 'webgpu':  # 0.44.0 5.5 hook (WebGPU compiles off the draw: the time is information, the build counts are the proof)
-            print(f'info [{cell}] the first draw after the swap, best warmed {min(ms["warmed"]):.0f} ms against cold {min(ms["cold"]):.0f} ms')
-        else:
-            check(f'[{cell}] the_next_veil_is_made_ahead: the first draw after the swap is faster (best {min(ms["warmed"]):.0f} against {min(ms["cold"]):.0f} ms)', faster, ms)
+              f'(warmed {made["warmed"]}, cold {made["cold"]} <= bare {made["bare"]})', max(made['warmed'] + made['cold']) <= min(made['bare']), made)
+        print(f'info [{cell}] the first draw after the swap, best warmed {min(ms["warmed"]):.0f} ms against cold {min(ms["cold"]):.0f} ms (the build counts are the proof)')
         load(b, d.url)  # 0.44.0 5.5 hook
         cases(b, cell)
         found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]

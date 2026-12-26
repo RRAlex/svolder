@@ -169,6 +169,8 @@ export const createData = () => {
   let shown = 0;
   let fx = null;
   let lastTime = null;
+  // the columns of the twin made ahead, for the build that follows
+  let kept = null;
 
   const uniforms = (ctx) => {
     if (st.U) return st.U;
@@ -358,7 +360,21 @@ export const createData = () => {
       } else {
         ctx.world.colour = plain;
       }
-      if (ctx.atlas && ctx.land?.nodes?.lattice) makeColumns(ctx);
+      if (kept) {
+        Object.assign(st, kept);
+        kept = null;
+        ctx.scene.add(st.mesh);
+      } else if (ctx.atlas && ctx.land?.nodes?.lattice) makeColumns(ctx);
+    },
+
+    /** The world made ahead on `stage` is about to be built for real: what it compiled leaves the stage for that build. */
+    handOver(stage) {
+      if (!st.mesh) return;
+      kept = { mesh: st.mesh, geometry: st.geometry, material: st.material };
+      stage.scene.remove(st.mesh);
+      st.mesh = null;
+      st.geometry = null;
+      st.material = null;
     },
 
     update(ctx, frame) {

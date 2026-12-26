@@ -18,7 +18,9 @@ const { createLayers, ORDER } = await import(new URL('layers.js', WEB).href);
 const {
   ACCENT_TOUCH, HAZE_VARY, IN_S, KINDS, SHAFT_SHARE, TINT, pickAir, roleColours, shaftsLayer,
 } = await import(new URL('layers/shafts.js', WEB).href);
-const { AIR, DRIFT, createAir } = await import(new URL('tsl/shafts.js', WEB).href);
+const {
+  AIR, DRIFT, OPEN, RAY, createAir, lightOpen, pathOpen,
+} = await import(new URL('tsl/shafts.js', WEB).href);
 
 let n = 0;
 const only = process.argv[2];
@@ -463,6 +465,151 @@ ok('a_prepare_that_wants_the_pass_on_show_makes_nothing_more_the_one_neither_wan
   shed.ctx.atmo.prepare('data', seedWith('data', true), frame());
   shed.layer.update(frame({ budget: { wfx: false } }));
   assert.equal(shed.layer.state.made, 0, 'no shafts made ahead while the budget has given them up');
+});
+
+// ---- what stands before the light stops the shafts: the shader's own rule (tsl/shafts.js `lightOpen`, `pathOpen`) run on numbers,
+// over depth pictures made up here (`depthAt(x, y)`: uv, y down, the eye distance; off the screen it is not asked for)
+const NUM = {
+  add: (a, b) => a + b, sub: (a, b) => a - b, mul: (a, b) => a * b, div: (a, b) => a / b, min: Math.min, max: Math.max,
+  smoothstep: (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); },
+};
+const FAR = 400;
+const SKY = 399.7;
+const CLEAR_SUN = { x: FAR * RAY.sky[0], y: FAR * RAY.sky[1], z: 1 };
+/** The open share of the pixel (x, y) under `light` in the depth picture `scene`: the mean over the starts of the reads (what the
+ * composite's smoothing gives), the near end of the reach left out as the shader's own factor. */
+function share(scene, light, x, y, { clear = CLEAR_SUN, reach = 90, aspect = 1.6, taps = RAY.taps } = {}) {
+  const depthAt = (px, py) => (Math.abs(px - 0.5) > 0.5 || Math.abs(py - 0.5) > 0.5 ? FAR * 5 : scene(px, py));
+  const lit = lightOpen(NUM, depthAt, light, aspect, clear);
+  let sum = 0;
+  for (let i = 0; i < 16; i++) sum += pathOpen(NUM, depthAt, { x, y }, light, scene(x, y), lit, clear, reach, (i + 0.5) / 16, taps);
+  return sum / 16;
+}
+/** Level ground under a camera 6 units up (the horizon at mid-height), sky above it. */
+const ground = (x, y) => (y > 0.5 ? Math.min(SKY, 6 / ((y - 0.5) * 1.04)) : SKY);
+/** The ground with a wall `z` away over the columns `from` to `to`, its top at `top` and its foot on the ground. */
+const wall = (z, from, to, top, under = ground) => (x, y) => (x > from && x < to && y > top ? Math.min(z, under(x, y)) : under(x, y));
+
+ok('under_an_open_sky_the_whole_picture_keeps_its_shafts_the_ground_too', () => {
+  const sun = { x: 0.6, y: 0.4 };
+  for (const [x, y] of [[0.1, 0.1], [0.9, 0.05], [0.6, 0.2], [0.2, 0.45], [0.5, 0.6], [0.7, 0.8], [0.1, 0.95]]) {
+    const s = share(ground, sun, x, y);
+    assert.ok(s > 0.97, `(${x}, ${y}): ${s.toFixed(3)}`);
+  }
+});
+
+ok('a_light_behind_a_mountain_gives_none_in_front_of_it_and_none_on_the_ground_below_and_the_shafts_start_at_the_ridge', () => {
+  // a mountain 150 units away, the sun 0.08 of the height under its ridge
+  const scene = wall(150, 0.35, 0.85, 0.3);
+  const sun = { x: 0.6, y: 0.38 };
+  for (const [x, y] of [[0.6, 0.33], [0.5, 0.42], [0.75, 0.4], [0.6, 0.6], [0.45, 0.8], [0.8, 0.95], [0.1, 0.9]]) {
+    const s = share(scene, sun, x, y);
+    assert.ok(s < 0.01, `(${x}, ${y}) in front or below: ${s.toFixed(3)}`);
+  }
+  const up = [0.29, 0.25, 0.2, 0.1, 0.02].map((y) => share(scene, sun, 0.6, y));
+  assert.ok(up[0] < 0.2, `just over the ridge they begin: ${up[0].toFixed(3)}`);
+  for (let i = 1; i < up.length; i++) assert.ok(up[i] > up[i - 1], `and rise away from it: ${up.map((v) => v.toFixed(2))}`);
+  assert.ok(up.at(-1) > 0.6, `high over it they are there: ${up.at(-1).toFixed(3)}`);
+});
+
+ok('a_far_range_past_a_nearer_hill_gets_the_suns_light_only_where_sky_lies_on_the_way', () => {
+  // a hill 60 units away before a range 250 away, the sun lower than both skylines: it stands behind the range too
+  const range = wall(250, 0, 1, 0.38);
+  const both = wall(60, 0.3, 0.9, 0.46, range);
+  const low = { x: 0.6, y: 0.52 };
+  for (const [x, y] of [[0.6, 0.42], [0.4, 0.4], [0.2, 0.45], [0.95, 0.44]]) {
+    const s = share(both, low, x, y);
+    assert.ok(s < 0.01, `(${x}, ${y}) on the range: ${s.toFixed(3)}`);
+  }
+  assert.ok(share(both, low, 0.6, 0.1) > 0.3, 'the sky over the range keeps some');
+  // a tower alone before a sun that stands over the range: the sky beside the tower lights the air before the range
+  const tower = wall(40, 0.5, 0.7, 0.05, range);
+  assert.ok(share(tower, { x: 0.6, y: 0.2 }, 0.2, 0.42) > 0.3, 'the range beside a tower');
+});
+
+ok('a_gap_lets_a_ray_through_and_its_sides_do_not', () => {
+  // two towers 40 units away with a gap about the sun's column, over the whole height
+  const scene = wall(40, 0.2, 0.56, 0, wall(40, 0.64, 1.01, 0));
+  const sun = { x: 0.6, y: 0.4 };
+  const through = share(scene, sun, 0.6, 0.05);
+  const beside = share(scene, sun, 0.4, 0.1);
+  assert.ok(through > 0.9, `through the gap: ${through.toFixed(3)}`);
+  assert.ok(beside < through * 0.5, `on the tower beside it: ${beside.toFixed(3)}`);
+  // past a tower that leaves the sun covered, the sky on its far side is lit less the more of the way the tower takes
+  const covered = wall(40, 0.5, 0.75, 0);
+  const near = share(covered, sun, 0.45, 0.4);
+  const away = share(covered, sun, 0.05, 0.4);
+  assert.ok(away > near && away > 0.6, `beside a covered sun: ${near.toFixed(2)} near the tower, ${away.toFixed(2)} away from it`);
+});
+
+ok('the_light_goes_smoothly_as_a_ridge_rises_over_it_and_a_thin_thing_before_it_does_not_put_the_fan_out', () => {
+  const sun = { x: 0.6, y: 0.38 };
+  // the ridge climbs a two-hundredth of the height at a time: no step of the ground's light is a jump
+  let last = 1;
+  for (let top = 0.5; top >= 0.28; top -= 0.005) {
+    const s = share(wall(150, 0, 1.01, top), sun, 0.5, 0.8);
+    assert.ok(s <= last + 1e-6 && last - s < 0.2, `ridge at ${top.toFixed(2)}: ${last.toFixed(3)} to ${s.toFixed(3)}`);
+    last = s;
+  }
+  assert.ok(last < 0.01);
+  // a trunk and a bird before the sun
+  const trunk = share(wall(30, 0.594, 0.606, 0.1), sun, 0.2, 0.2);
+  assert.ok(trunk > 0.8, `a trunk before the sun: ${trunk.toFixed(3)}`);
+});
+
+ok('a_light_off_the_screens_edge_or_at_the_tunnels_far_end_keeps_its_shafts', () => {
+  // the abstract worlds: a surface past the reach's own range is no cover, a tower near by is
+  const clear = { x: 90 * OPEN.from, y: 90 * OPEN.to, z: 0 };
+  const top = { x: 0.4, y: -0.14 };
+  for (const [x, y] of [[0.1, 0.2], [0.7, 0.45], [0.5, 0.55]]) assert.ok(share(ground, top, x, y, { clear }) > 0.95, `over the edge (${x}, ${y})`);
+  // the sea's surface, hung 12 units over the camera, is what the light comes through
+  const sea = (x, y) => (y < 0.5 ? Math.min(120, 12 / Math.max(1e-3, (0.5 - y) * 1.04)) : Math.min(120, 6 / ((y - 0.5) * 1.04)));
+  for (const [x, y] of [[0.2, 0.3], [0.5, 0.45], [0.7, 0.55]]) {
+    const s = share(sea, top, x, y, { clear });
+    assert.ok(s > 0.6, `under the sea's surface (${x}, ${y}): ${s.toFixed(3)}`);
+  }
+  const past = share((x, y) => (x > 0.3 && x < 0.5 && y > 0.05 && y < 0.3 ? 5 : ground(x, y)), top, 0.4, 0.6, { clear });
+  assert.ok(past > 0.5 && past < 0.75, `past a thing close by that hangs over a third of the way: ${past.toFixed(3)}`);
+  // a straight round tunnel: its wall is 6 / r away at r from the far end
+  const tube = (x, y) => Math.min(300, 3 / Math.max(1e-3, Math.hypot((x - 0.5) * 1.6, y - 0.5)));
+  for (const [x, y] of [[0.5, 0.42], [0.6, 0.5], [0.55, 0.58]]) {
+    const s = share(tube, { x: 0.5, y: 0.5 }, x, y, { clear: { ...clear, z: 1 } });
+    assert.ok(s > 0.95, `tunnel (${x}, ${y}): ${s.toFixed(3)}`);
+  }
+});
+
+ok('only_the_sky_lies_behind_the_sun_and_what_is_past_the_near_range_covers_no_other_light', () => {
+  const clearOf = (kind, dir) => {
+    // the pass's own uniform, caught as it is made: the one that starts at the sky's range
+    let got = null;
+    const ctx = Object.create(base);
+    ctx.S = { ...S, uniform: (v) => { const u = S.uniform(v); if (v instanceof T.Vector3 && v.x > 100) got = u; return u; } };
+    ctx.world = { kind };
+    ctx.chainTextures = { depth };
+    ctx.air = airOf();
+    ctx.env = { sunDir: { value: dir }, sunI: { value: 1 } };
+    const layer = shaftsLayer(ctx, { asked: 'on' });
+    layer.build(7, false);
+    layer.update(frame());
+    return { at: got.value, sun: layer.state.atSun };
+  };
+  const ahead = new T.Vector3(0, 0.1, -1).normalize();
+  const back = new T.Vector3(0, 0.1, 1).normalize();
+  const reach = (kind) => pickAir(7, kind).reach;
+  for (const kind of WORLD_KINDS) {
+    const { at, sun } = clearOf(kind, ahead);
+    if (KINDS[kind].light === 'sun') {
+      assert.equal(sun, true, kind);
+      assert.ok(at.x > 370 && at.y < 399 && at.x < at.y, `${kind}: the sky alone (${at.x}, ${at.y})`);
+      const over = clearOf(kind, back);
+      assert.equal(over.sun, false, `${kind}: the sun behind the camera`);
+      assert.ok(Math.abs(over.at.y - reach(kind) * OPEN.to) < 1e-9 && over.at.z === 0, `${kind}: then the light is overhead`);
+    } else {
+      assert.equal(sun, false, kind);
+      assert.ok(Math.abs(at.x - reach(kind) * OPEN.from) < 1e-9 && Math.abs(at.y - reach(kind) * OPEN.to) < 1e-9, `${kind}: (${at.x}, ${at.y})`);
+      assert.equal(at.z, KINDS[kind].light === 'far' ? 1 : 0, `${kind}: ahead or overhead`);
+    }
+  }
 });
 
 console.log(`${n} cases`);

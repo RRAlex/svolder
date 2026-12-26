@@ -20,6 +20,7 @@
 //                               gpuMs(), timer, lost, onLost, dispose() }`
 //   inLine(renderer, run)       run a compile once the ones queued before it settled (one at a time: the renderer keeps its
 //                               compile state in one slot)
+//   writeWhole(renderer, passes)  write the WebGL2 shaders of compute passes, each in one go (before their compile)
 //   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
 //                               at once when no compile is queued, else after the queued compiles settled
 //   keepPolled(renderer)        Firefox's WebGPU device polled (empty submits) while it draws, until
@@ -314,10 +315,33 @@ export function inLine(renderer, run, capMs = LINE_CAP_MS) { // 0.44.0 1.4 hook
   });
 }
 
+/**
+ * Write the WebGL2 shader of each compute pass in one go, a task for each. three writes one with pauses for frames in it, and
+ * names the buffers it feeds by a name kept on the buffer's node: a frame in a pause that builds a material reading the same
+ * buffer gives it another name, and the program does not compile.
+ */
+export async function writeWhole(renderer, passes) {
+  for (const pass of passes) {
+    renderer._nodes.getForCompute(pass);
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+  }
+}
+
+/** Start a compile of `scene` with what `show(true)` shows, hidden again (`show(false)`) before this returns: a compile reads the
+ * scene as it starts, so an object hidden till then is compiled and no draw meets it while its programs are still being made. */
+function compileShown(renderer, scene, camera, show) {
+  show?.(true);
+  try {
+    return renderer.compileAsync(scene, camera);
+  } finally {
+    show?.(false);
+  }
+}
+
 /** Compile `scene` once for each of `targets` (`{ target, mask }`: where a draw goes and the camera's layers it draws), one after
  * the other (a compile keeps its state in one slot of the renderer): the renderer's target and the camera's layers are set while
  * the compile starts, which is when it reads them, and put back at once. */
-async function compileInto(renderer, scene, camera, targets, still) {
+async function compileInto(renderer, scene, camera, targets, still, show) {
   for (const { target, mask } of targets) {
     // the chain may be gone between two passes: its target is not compiled into then
     if (still && !still().some((t) => t?.target === target)) continue;
@@ -327,7 +351,7 @@ async function compileInto(renderer, scene, camera, targets, still) {
     if (mask !== undefined) camera.layers.mask = mask;
     let running;
     try {
-      running = renderer.compileAsync(scene, camera);
+      running = compileShown(renderer, scene, camera, show);
     } finally {
       renderer.setRenderTarget(previous);
       camera.layers.mask = layers;
@@ -341,11 +365,11 @@ async function compileInto(renderer, scene, camera, targets, still) {
 /** Compile `scene` against the canvas (the tier that keys no pipeline by its target): a compile that ended before this one may have left
  * a pass's target on the renderer (the edge pass's, which has no depth buffer), and a scene compiled against that is built again by its
  * first draw. The renderer's target is the canvas while this compile starts, which is when it reads it, and put back at once. */
-function compileOnCanvas(renderer, scene, camera) {
+function compileOnCanvas(renderer, scene, camera, show) {
   const previous = renderer.getRenderTarget();
   renderer.setRenderTarget(null);
   try {
-    return renderer.compileAsync(scene, camera);
+    return compileShown(renderer, scene, camera, show);
   } finally {
     renderer.setRenderTarget(previous);
   }
@@ -452,12 +476,22 @@ export async function createGpu({
      * target's colour format, depth and samples, so a compile runs against each of them. */
     drawTargets: null,
 
-    /** Compile every material `camera` sees in `scene`, without drawing, against the targets the scene is drawn into: a promise. */
-    compile(scene, camera) {
+    /** Compile every material `camera` sees in `scene`, without drawing, against the targets the scene is drawn into: a promise.
+     * `show(true)` is called before the compile reads the scene and `show(false)` right after, in the same task: what it shows
+     * is compiled and never drawn before its programs are made. */
+    compile(scene, camera, show = null) {
       return inLine(renderer, () => { // 0.44.0 1.4 hook
         const targets = tier === 'webgpu' ? (gpu.drawTargets?.() ?? []).filter((t) => t?.target) : [];
-        if (targets.length === 0) return compileOnCanvas(renderer, scene, camera);
-        return compileInto(renderer, scene, camera, targets, () => gpu.drawTargets?.() ?? []);
+        if (targets.length === 0) return compileOnCanvas(renderer, scene, camera, show);
+        return compileInto(renderer, scene, camera, targets, () => gpu.drawTargets?.() ?? [], show);
+      });
+    },
+
+    /** Compile the compute passes `passes` without running them: a promise. */
+    compileCompute(passes) {
+      return inLine(renderer, async () => {
+        if (tier !== 'webgpu') await writeWhole(renderer, passes);
+        return renderer.compileComputeAsync(passes);
       });
     },
 

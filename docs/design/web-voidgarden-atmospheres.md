@@ -214,17 +214,43 @@ The underwater world's haze is a deep tone, not a veil of light (`tone` 0.05: th
 
 The shafts are a pass of their own: `createShaftsMaterial` draws soft streaks of an angular noise fanning from the light, thinning with the
 distance from it, into the half-size target `air.target` (a pixel while none shows), which the post chain calls after the scene's pass and the
-composite reads with one tap. They come on a seeded 6 visits in 10 (pure in seed and kind). The light is the sun's screen place in the
+composite reads with four taps a texel apart. They come on a seeded 6 visits in 10 (pure in seed and kind). The light is the sun's screen place in the
 worlds with a sky, the tunnel's far end, and over the top edge elsewhere. The streaks fade to nothing where the depth tap says
-geometry is near (under 8 % of the pick's reach, whole at 40 %): no shaft through a wall. The drift follows the frame's Motion level (Calm half,
+geometry is near (under 8 % of the pick's reach, whole at 40 %): no shaft through a wall. What stands before the light stops them
+(the next section). The drift follows the frame's Motion level (Calm half,
 Still and reduced motion none, a still keeps the seeded phase). The pass exists only while shown: made at the first frame the scene's depth exists,
 compiled in the background as its own draw (`air.compile`, the chain's compile line: the pipeline the draw uses, its vertex program and its target's depth, so a take and a `wfx` regain make none), kept from one visit to the next while wanted,
 made ahead for the next visit (the layer wraps `ctx.atmo.prepare`, which the world runtime calls with the next kind and seed), freed when neither visit wants it.
 The budget's `wfx` given up sheds the pass (never made ahead) and keeps the haze.
 
+**What stops the shafts.** One rule (`lightOpen` and `pathOpen` in `tsl/shafts.js`, written once: the shader runs it on nodes, the
+harness on numbers) asks two things of the scene's depth. *Does the light itself show?* 32 reads over a disc of 0.06 screen heights about
+it, in the vertex stage (three vertices a frame, so they cost nothing), the rim counting least: a ridge that rises over the sun takes
+the light evenly, a trunk or a bird before it takes a little. The same reads give the distance of what covers it. *What does the way
+on the screen from the pixel to the light cross?* 8 reads (`RAY.taps`), their start shifted by a fixed pattern of the pixel's own, whose
+grain the composite smooths with four reads of the target a texel apart. A pixel's light is the larger of two parts:
+
+- **in front of what the pixel shows**, as far as the light itself shows, and no further than the nearest thing on the way lets it: a
+  surface `z` away at the share `f` of the way shades the air past `z (1 - f)`. For a light overhead (the top edge) the way stays as far off as the pixel, so only what stands nearer than it does. Level ground under an open sun never does, so an open
+  picture keeps the fan it had; a slope beside the sun does.
+- **behind what covers the light**: a pixel that shows the sky, or land well past that cover (1.4 to 2 times its distance), has the
+  share of the way that is open to the light (for the sun the sky alone: it stands behind a further ridge too, so a range past a nearer hill has
+  its light only where sky lies between). So a sun behind a mountain gives none in front of it and none on the ground below, and the
+  shafts begin at the ridge and pass its gaps.
+
+Only the sky lies behind the sun. The other lights (the top edge, the tunnel's far end, the sun behind the camera) stand in the world: what is past
+the shafts' own near range (8 to 40 % of the reach) covers none of them. What lies off the screen counts as open.
+
+**The sun's halo in the fog** stops at the land too. The sun's disc is behind the land by its depth, and the bloom and the anamorphic streak come
+only from what is bright in the picture, but the fog's colour carried the sun's halo onto the face of a mountain that hid it. `landCover`
+(`layers/sky.js`) reads 27 heights of the ground toward the sun once a frame, on the CPU, at places fixed to the ground 12 units apart (read at
+places that move with the camera, narrow ridges slip between them and the light flickers); `env.sunShow` (1 the whole sun, 0 none) and
+`env.sunWall` (how far away the land that hides it stands) follow within a third of a second. The fog's halo falls to `sunShow` on everything
+nearer than 1.4 times that distance and is whole from twice it, so the far land still runs into the sky. Trees and towers do not count here.
+
 Screen-space limits: the haze takes the depth of the opaque geometry behind a pixel, so an additive piece (2.4's grid wire and data glyphs, rain,
-particles, stars, lasers) over a dark pixel is veiled by what is behind it (near rain over far ground is dimmed; bright light is eased out of the veil); the shafts are a 2D fan with no occlusion beyond
-the depth tap (no beams through gaps). Words: `shafts:on` / `shafts:off` keep the shafts shown or away, `haze:off` keeps the haze away, for the A/B of
+particles, stars, lasers) over a dark pixel is veiled by what is behind it (near rain over far ground is dimmed; bright light is eased out of the veil); what stops the shafts is what
+the picture shows (a tower just off the screen, or one hidden behind another, stops none). Words: `shafts:on` / `shafts:off` keep the shafts shown or away, `haze:off` keeps the haze away, for the A/B of
 their look and cost. `voidgarden-air.mjs` holds the pick and its bounds, the rows of the kinds, the fog left out, the air in the composite, the pass made
 only while shown and its compile, the palette's roles, the drift against the Motion level, the haze's level kept across a swap and the next visit's
 pass made ahead; `voidgarden_atmosphere.py` `the_air_is_in_the_picture` draws it: with both on, a black hit and a full black cover read as their colour, the

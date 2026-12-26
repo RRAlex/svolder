@@ -201,6 +201,8 @@ export const riverLayer = (ctx) => {
   // the water: one material per surface kind (water-kinds.js `k`), each built only when a seed first
   // needs it, so a surface's shading is in the graph only where that surface is shown
   const materials = new Map();
+  // the kinds made under a world that hides the river: held, and compiled by nothing yet
+  const cold = new Set();
   const makeMaterial = (k) => {
     const material = new T.MeshBasicNodeMaterial();
     material.transparent = true;
@@ -254,9 +256,11 @@ export const riverLayer = (ctx) => {
       const bounce = vec3(mirrored.x, abs(mirrored.y), mirrored.z);
       const fresnel = pow(float(1).sub(max(dot(vd.negate(), normal), 0)), 5).mul(0.98).add(0.02);
       const mirror = mix(fogCol(bounce).mul(0.4), skyBase(bounce), sst(0.02, 0.22, bounce.y));
+      // (where the land stands over the water line the depth is below 0: held at 0, for the exponential of
+      // it runs past what a half float holds within 20 metres of land)
       const body = mix(
         env.wsC.mul(max(env.sunDir.y, 0).mul(0.65).add(0.35).add(env.sunI.mul(0.3))), env.wdC,
-        float(1).sub(exp(depth.mul(-0.6))),
+        float(1).sub(exp(max(depth, 0).mul(-0.6))),
       );
       let water = mix(body, mirror.mul(0.85), fresnel.mul(0.8))
         .add(env.sunC.mul(env.sunI).mul(pow(max(dot(bounce, env.sunDir), 0), 220)).mul(2.5));
@@ -366,8 +370,7 @@ export const riverLayer = (ctx) => {
     return material;
   };
   const geometry = ribbonGeometry(T);
-  materials.set(0, makeMaterial(0));
-  const mesh = new T.Mesh(geometry, materials.get(0));
+  const mesh = new T.Mesh(geometry, null);
   mesh.frustumCulled = false;
   mesh.renderOrder = 1;
   object.add(mesh);
@@ -445,14 +448,14 @@ export const riverLayer = (ctx) => {
   };
   ctx.river = {
     pattern: () => pulses.pattern,
-    /** The mesh to compile for the water kind `seed` will wear, when no sheet of that kind exists yet (else none). */
+    /** The mesh to compile for the water kind `seed` will wear, when no sheet of that kind was compiled yet (else none). */
     warmWorld(seed) {
       releaseSpare();
       if (seed === undefined || seed === null) return [];
       const k = kindOf(seed);
-      if (materials.has(k)) return [];
-      const material = makeMaterial(k);
-      spare = { k, material };
+      if (materials.has(k) && !cold.has(k)) return [];
+      const material = materials.get(k) ?? makeMaterial(k);
+      if (!cold.delete(k)) spare = { k, material };
       const twin = new T.Mesh(geometry, material);
       twin.frustumCulled = false;
       twin.renderOrder = mesh.renderOrder;
@@ -490,6 +493,7 @@ export const riverLayer = (ctx) => {
           spare = null;
         } else {
           materials.set(k, makeMaterial(k));
+          if (ctx.world?.off?.includes('river')) cold.add(k);
         }
       }
       mesh.material = materials.get(k);

@@ -17,9 +17,10 @@
 // `ctx.world.kind` (centre.js `centreAt`); a frame that resets (the first after a build, `dt` 0: a still, a probe)
 // shows it at once. A live pick waits for the VJ's `vj-centre` event, which the conductor sends on the first downbeat
 // after the section changed, under its flash (`swap(name)`); with no VJ answering, the host takes it on the second bar
-// change after the pick moved (the VJ's own swap comes on the first). `vj-centre-warm` (`name`, or null to let go) and
-// `layers.prepare` (`prepareWorld`: the pick the next world will show) build the next kind ahead, each in a slot of
-// its own.
+// change after the pick moved (the VJ's own swap comes on the first). While the twin still compiles, a live frame keeps
+// the kind on show (`takeReady`), up to `HUNG_BARS` for a compile that never ends. `vj-centre-warm` (`name`, or null
+// to let go) and `layers.prepare` (`prepareWorld`: the pick the next world will show) build the next kind ahead, each
+// in a slot of its own.
 //
 // Warm-up is a scratch twin (as worlds/index.js `prepare`): the kind is built on a stage context (its own scene,
 // `world`, `terrain` and `land` objects layered over the live ones, so a hook it sets on `ctx.land` or `ctx.world`
@@ -75,6 +76,10 @@ export const FACTORIES = {
  * freed by the last release only. */
 const HELD = new WeakMap();
 
+/** The bars a live frame keeps the kind on show while the twin of the pick compiles: past any compile that ends
+ * (gpu.js lets the line go on after 15 s), so only one that never does is given up on. */
+const HUNG_BARS = 16;
+
 /** `scene`'s geometries, materials and the textures of its materials with `dispose` held back until the returned
  * `release()`: a retired twin's programs stay in the renderer's cache while a compile is still reading them. Only
  * what a `dispose` asked for in the meantime is freed then (a resource the twin shares with the live instance, and
@@ -119,17 +124,18 @@ function keepAlive(scene, extra = []) {
 /** A context for a twin to build on: its scene, world hooks, terrain and land mirror are scratch ones (the reads that
  * matter fall through to the live context), so nothing of the scene on show is touched. `live` false hands every
  * property back to the live context. */
-function stageFor(ctx) {
+function stageFor(ctx, fx) {
   const { T } = ctx;
   const scene = new T.Scene();
   if (ctx.scene.background?.clone) scene.background = ctx.scene.background.clone();
   const world = ctx.world ? Object.create(ctx.world) : { kind: 'prepared' };
   const terrain = ctx.terrain ? Object.create(ctx.terrain) : null;
   const land = ctx.land ? Object.create(ctx.land, { mirror: { value: null } }) : null;
+  const atmo = ctx.atmo ? Object.create(ctx.atmo, { wfx: { value: fx } }) : ctx.atmo;
   const stage = Object.create(ctx);
   stage.live = true;
   const own = {
-    scene, world, terrain, land,
+    scene, world, terrain, land, atmo,
   };
   for (const key of Object.keys(own)) {
     Object.defineProperty(stage, key, { get: () => (stage.live ? own[key] : ctx[key]), enumerable: true });
@@ -160,6 +166,12 @@ export function createCentre(ctx, {
   let pendingBar = null;
   let pendingBars = 0;
   let lastBar = 0;
+  // whether the page's budget lets the worlds' effects run (the last live frame's word), and whether this frame is
+  // a live one
+  let effects = ctx.budgetWfx !== false;
+  let looping = false;
+  // the kind a live frame asked for whose twin is still compiling (null: none)
+  let asked = null;
   // the world the next change goes to, as the last `prepareWorld` named it (`kind` null: none), and the section count
   // its pick was made for: a section change before the switch moves the pick, and the twin is made again for it
   const worldAsk = { kind: null, seed: 0, sections: 0 };
@@ -275,9 +287,27 @@ export function createCentre(ctx, {
     warm(slot, name, make, world);
   }
 
+  /** Whether a kind shown now (`world`: with the next world) has the worlds' effects (a visit begun without them stays
+   * without). */
+  const effectsOf = (world) => effects && (world || ctx.atmo?.wfx !== false);
+
+  /** The budget gave the worlds' effects up, or took them back: a twin whose materials follow them is made again. */
+  function refit() {
+    const was = seed;
+    for (const slot of ['vj', 'world']) {
+      const old = slots[slot];
+      if (old?.kind.byEffects !== true || old.effects === effectsOf(slot === 'world')) continue;
+      dropWarm(slot);
+      seed = old.seed;
+      warm(slot, old.name, factoryOf(old.name), slot === 'world');
+      seed = was;
+    }
+  }
+
   /** Make a twin with `make` in `slot` and compile it on its stage. */
   function warm(slot, name, make, world) {
-    const stage = stageFor(ctx);
+    const fx = effectsOf(world);
+    const stage = stageFor(ctx, fx);
     stage.nextWorld = world; // 0.44.0 3.2 hook (a kind wires what it warms for the next world's land hooks)
     const kind = make(stage);
     try {
@@ -289,7 +319,7 @@ export function createCentre(ctx, {
       return;
     }
     const made = {
-      name, seed, kind, stage, ready: true, done: null,
+      name, seed, kind, stage, effects: fx, ready: true, done: null,
     };
     slots[slot] = made;
     if (ctx.gpu?.compile) {
@@ -368,7 +398,7 @@ export function createCentre(ctx, {
         twin.stage.live = false;
         // a twin taken before its compile settled holds its resources from the take (adopt may dispose a variant)
         if (!twin.ready) twin.done.then(keepAlive(kind.object, kind.held?.()));
-        kind.adopt?.(ctx);
+        kind.adopt?.(ctx, !looping || effects);
       } else {
         kind = make(ctx);
         kind.build(ctx, seed);
@@ -388,6 +418,16 @@ export function createCentre(ctx, {
     }
     sphere.object.visible = active === sphere;
     shown = name;
+  }
+
+  /** The live ask for `name`: shown once its twin (made now when none was) has compiled, so no frame builds the kind.
+   * Whether the ask is done with. */
+  function takeReady(name) {
+    if (forced !== null || name === shown || !CENTRES.includes(name)) return true;
+    if (factoryOf(name) && !warmFor(name)) prepare(name);
+    if (warmFor(name)?.ready === false) return false;
+    show(name);
+    return true;
   }
 
   /** The VJ's ask: show `name` now (under its flash). False when a debug word holds one kind or the name is unknown. */
@@ -444,11 +484,17 @@ export function createCentre(ctx, {
       atSections = -1;
       atWorld = null;
       pendingBar = null;
+      asked = null;
       worldAsk.kind = null;
       seed = next;
       sphere.build(ctx, next);
     },
     update(frame) {
+      looping = frame.looping === true;
+      if (looping && frame.budget && effects !== (frame.budget.wfx !== false)) {
+        effects = !effects;
+        refit();
+      }
       const d = frame.director;
       const sections = d?.sections ?? 0;
       const world = ctx.world?.kind ?? 'ground';
@@ -475,11 +521,16 @@ export function createCentre(ctx, {
       const events = frame.events;
       for (let i = 0; events && i < events.length; i++) {
         const e = events[i];
-        if (e.type === 'vj-centre') swap(e.name);
-        else if (e.type === 'vj-centre-warm' && forced === null) prepare(e.name);
+        if (e.type === 'vj-centre') {
+          if (frame.looping === true) asked = e.name;
+          else swap(e.name);
+        }
+        if (e.type === 'vj-centre-warm' && forced === null) prepare(e.name);
       }
+      if (asked !== null && takeReady(asked)) asked = null;
       if (want !== shown) {
-        if (first || frame.dt === 0) {
+        // a still shows its pick at once; a live frame of no time (a bullet, a stutter) waits as any live frame does
+        if (first || (frame.dt === 0 && frame.looping !== true)) {
           show(want);
         } else {
           const bar = d ? Math.floor((d.beat ?? 0) / 4) : 0;
@@ -488,7 +539,9 @@ export function createCentre(ctx, {
             lastBar = bar;
           } else if (bar !== lastBar) {
             lastBar = bar;
-            if (++pendingBars >= 2) show(want);
+            pendingBars++;
+            if (pendingBars >= HUNG_BARS || (pendingBars >= 2 && frame.looping !== true)) show(want);
+            else if (pendingBars >= 2 && !takeReady(want)) asked = want;
           }
         }
       }

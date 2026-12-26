@@ -349,6 +349,23 @@ const GRADE = Object.freeze({
 /** The focus distance when nothing is in focus, world units. */
 export const FOCUS_DEFAULT = 28;
 
+/** The most light a pixel of the scene hands the chain (linear, a channel): the brightest the scenes draw is about 25 and the tone is
+ * white from about 10, so no look reaches it, and one stray pixel at it is a small glow and not a white screen. */
+export const SCENE_MAX = 64;
+
+/** The bits of a float, as a whole number. */
+const bitsOf = (v) => new Uint32Array(new Float32Array([v]).buffer)[0];
+
+/** The colour `c` of a scene pixel as the chain may spread it: each channel 0 to `SCENE_MAX`, and 0 where it is not a number (a blur
+ * spreads one such pixel over the whole of its reach, and a kept frame keeps it). On the bits, read as whole numbers: there the
+ * positive numbers stand in their own order, infinity over them, then the NaNs and all that is negative, so one min and one
+ * comparison settle it on every driver (what a min or a max of floats returns for a NaN is each driver's own). No branch: the
+ * full composite reads the scene about 30 times, and three branches a read made a software renderer build it many times slower. */
+export function soundColour(S, c) {
+  const bits = S.floatBitsToUint(c);
+  return S.uintBitsToFloat(S.min(bits, S.uvec3(bitsOf(SCENE_MAX)))).mul(S.vec3(bits.lessThanEqual(S.uvec3(bitsOf(Infinity)))));
+}
+
 /** The scene's bright pass threshold (linear), the blur's spread and the anamorphic taps. */
 const THRESHOLD = 0.9;
 const SPREAD = 1.5;
@@ -407,12 +424,15 @@ export function createPost({
   const backTarget = new T.RenderTarget(1, 1, { type: T.HalfFloatType });
   backTarget.depthTexture = new T.DepthTexture(1, 1);
   let backShare = 1;
+  let lateRuns = false; // whether the late compile (`warmLate`) is under way
   const scenePass = S.pass(scene, camera);
   scenePass.setLayers(allLayers);
   const sceneTex = scenePass.getTextureNode();
+  // a function of the shader, called at each read
+  const sound = S.Fn(([c]) => soundColour(S, c)).setLayout({ name: 'soundColour', type: 'vec3', inputs: [{ name: 'c', type: 'vec3' }] });
   const primeMaterial = new T.MeshBasicNodeMaterial();
   primeMaterial.vertexNode = vec4(S.positionGeometry.xy, 0, 1);
-  primeMaterial.colorNode = vec4(S.texture(backTarget.texture, screenUV).level(0).rgb, 1);
+  primeMaterial.colorNode = vec4(sound(S.texture(backTarget.texture, screenUV).level(0).rgb), 1);
   primeMaterial.depthNode = S.texture(backTarget.depthTexture, screenUV).level(0).x;
   primeMaterial.depthTest = true;
   primeMaterial.depthWrite = true;
@@ -424,7 +444,11 @@ export function createPost({
   prime.visible = false;
   scene.add(prime);
   let split = false;
-  const at = (tex, p) => tex.sample(p).level(0);
+  // a read of the scene is a sound colour whoever asks (the bright pass, the depth of field, the lenses, the kept frames)
+  const at = (tex, p) => {
+    const read = tex.sample(p).level(0);
+    return tex === sceneTex ? vec4(sound(read.rgb), 1) : read;
+  };
 
   const rtt = (node, scale) => S.rtt(node, null, null, { resolutionScale: scale });
   // The bloom's passes are shared by every composite (the live one, the spares made ahead, the lens plans). three's
@@ -558,7 +582,7 @@ export function createPost({
   };
   const stageParts = {
     T, S, lib, u, renderer, held, uniforms: { prevViewProj, viewProjInv, res, px, exposure }, // 0.43.0 1.5 hook
-    sceneTex, depthTex: scenePass.getTextureNode('depth'), camera, // 0.43.0 1.3 hook
+    sceneAt: (p) => at(sceneTex, p), depthTex: scenePass.getTextureNode('depth'), camera, // 0.43.0 1.3 hook
     pass: { shared, once }, // 0.46.0 3.5 hook (the fog's blur passes)
   };
   const drift = createDriftStage(stageParts);
@@ -993,6 +1017,9 @@ export function createPost({
     started: false, node: null, pipeline: null, compiled: false, drawn: false,
   };
   let disposed = false;
+  // the edge pass where SMAA drew the first picture: null (never drawn), 'making' (its compile runs: a draw of it would reach
+  // the canvas with nothing, so SMAA draws on), 'made'
+  let edge = null;
   const smaaReady = () => smaa.compiled && smaa.node._areaTexture.version > 0 && smaa.node._searchTexture.version > 0;
   const startSmaa = () => {
     if (smaa.started || renderer.backend?.isWebGPUBackend !== true) return;
@@ -1136,7 +1163,9 @@ export function createPost({
       coverOf(v.journey, coverNow, 'post'); // 0.43.0 2.1 hook; 0.43.0 L2.3 hook (an own cover draws in layers/journey-cover.js)
       cover.value = coverNow.strength;
       if (coverNow.strength > 0) coverC.value.set(coverNow.r, coverNow.g, coverNow.b);
-      for (const stage of stages) stage.update(v, frame);
+      // a stage with passes of its own rests in a live frame until the late compile has made them (the page's first seconds)
+      const early = lateRuns && frame?.looping === true;
+      for (const stage of stages) stage.update(early && stage.warmSteps ? NEUTRAL_V : v, frame);
     },
     /** The world's post hook (worlds/index.js `ctx.world.post`: `(texture) => node`): with a function other than
      * the identity (or none: `null`) each composite (full and lean) is drawn into a target of its own and the hook's
@@ -1306,9 +1335,19 @@ export function createPost({
       drawing.render(); // 0.44.0 1.2 hook
       renderer.setRenderTarget(null);
       if (dissolve?.ready) dissolve.draw(renderer, aaTarget);
-      const useSmaa = aaLevel === AA.smaa && smaaReady();
-      if (useSmaa) smaa.pipeline.render();
-      else aaPipeline.render();
+      const useSmaa = (aaLevel === AA.smaa || edge === 'making') && smaaReady();
+      if (useSmaa) {
+        smaa.pipeline.render();
+        // the edge pass has not drawn yet, and a budget may give SMAA up on any frame from here
+        if (edge === null) {
+          edge = 'making';
+          const made = () => { edge = 'made'; };
+          Promise.resolve(compileNow(() => { renderer.setRenderTarget(null); aaPipeline.render(); }, () => !disposed)).then(made, made);
+        }
+      } else {
+        aaPipeline.render();
+        edge ??= 'made';
+      }
       // the SMAA targets are held at full size only while it draws
       if (smaa.drawn && !useSmaa) smaa.node.setSize(1, 1);
       smaa.drawn = useSmaa;
@@ -1334,9 +1373,29 @@ export function createPost({
       for (const node of half) node.setResolutionScale(0.5 * share);
       for (const node of quarter) node.setResolutionScale(0.25 * share);
     },
+    /** Compile what no frame has drawn yet and an effect draws later: the copy of the scene the stages hold, and the stages' own
+     * passes. Each is compiled as its own draw makes it. Called right after the page asked for its late compile of the scene,
+     * which has the split backdrop's quad: the backdrop is not split before both have settled. */
+    warmLate() {
+      lateRuns = true;
+      const live = () => !disposed;
+      const steps = [
+        () => { renderer.setRenderTarget(held[0]); heldQuad.render(renderer); },
+        // the copy of the last picture, for a budget that keeps none at the start
+        () => { renderer.setRenderTarget(prev); copyQuad.render(renderer); },
+      ];
+      for (const stage of stages) steps.push(...(stage.warmSteps?.(renderer) ?? []));
+      // all in line at once, before what the first seconds ask for (the next world, the next centre)
+      return Promise.allSettled(steps.map((step) => compileNow(step, live))).then((ends) => {
+        lateRuns = false;
+        const failed = ends.find((end) => end.status === 'rejected');
+        if (failed && !disposed) console.info(`a late compile failed: ${failed.reason}`);
+        return ends;
+      });
+    },
     /** The backdrop's share of the canvas's resolution (1: one pass draws everything). */
     setBack(share) {
-      const next = share < 0.999;
+      const next = share < 0.999 && !lateRuns;
       if (next) backShare = share;
       if (next === split) return;
       split = next;

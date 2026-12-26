@@ -192,6 +192,9 @@ export const postLayer = (ctx) => {
   // the world's post hook (worlds/index.js `ctx.world.post`): the runtime tells the chain after a world's build
   ctx.chain = { // 0.43.0 2.1 hook
     applyWorld: () => post.setWorld(ctx.world?.post ?? null),
+    /** Compile what `draw` would draw, in line with the renderer's other compiles (unless `wanted()` says no by then): a promise. */
+    compile: (draw, wanted = null) => post.air.compile(draw, wanted),
+    warmLate: () => post.warmLate(),
     warmWorld: (hook) => post.warmWorld(hook), // 0.44.0 1.4 hook
     releaseWorld: () => post.releaseWorld(), // 0.44.0 1.4 hook
     dissolve: (state) => post.setDissolve(state),

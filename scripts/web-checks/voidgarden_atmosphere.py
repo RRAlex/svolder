@@ -25,6 +25,8 @@ engine at one tier (as voidgarden_lens.py); every cell is the software renderer.
                                      (the fold rows would stay green with the air read after the fold: the haze is folded either way; the
                                      covers, hits and blackout rows are what hold the order); the beacons' added light on the grid keeps
                                      AIR_LIGHT of itself with the air in; a wfx regain makes no pipeline of the shafts at the first shown frame
+  the_shafts_stop_at_the_land        the light the shafts' pass draws, read from its own target: over the land with the sun in the open sky,
+                                     none there with the sun behind the land, while the sky over the ridge keeps some
 With WEB_CHECK_SHOTS=<dir>, a still per atmosphere and world is written there as atmosphere-<engine>-<cell>-<name>-<world>.png.
 Usage: python3 voidgarden_atmosphere.py chromium|firefox [webgl2,webgpu]
 ATMO_FALL_ONLY=1 runs only the weather kinds (snow, ash, sandstorm): it skips the storm and noir blocks, 2.1's cases and the
@@ -727,6 +729,9 @@ AIR_WHITE = 252  # floor under a white flash's frame in every channel (253 with 
 AIR_MARGIN = 1  # 255ths of slack over the air-away frame's own grain and dither
 AIR_LIGHT = 0.57  # the share of the beacons' added light (grid, haze only) that stays with the air in: 0.56 before the ease, 0.58 after; 0.71 with the veil off on every lit pixel; the 85 % asked for is not reachable with a luminance ease (a number for the look run)
 AIR_LIT = 0.02  # the share of the frame the air may light past the fog's dim copy (the shafts in it)
+RAY_OPEN = 0.002  # linear light: floor under the shafts' mean over the land with the sun in the open sky
+RAY_LEAK = 0.03  # the share of that light the land may keep with the sun behind it (all of it before the shafts were stopped by what covers their light)
+RAY_SKY = 0.1  # the share of the sky's light that at least stays over the ridge
 AIR_FOLD = 1.0  # 255ths: the haze adds this much at most to the folds' mismatch across their line
 AIR_CASES = FALL_PRELUDE + """
   layers.update(frame({ dt: 0.05 }));
@@ -843,6 +848,58 @@ AIR_CASES = FALL_PRELUDE + """
     res.fold[form] = { on: measure[form](on.d), off: measure[form](off.d), diff: diff(on.d, off.d), onRich: measure[form](onR.d), offRich: measure[form](offR.d), shafts: onR.shafts };
     if (withShots) res.png['air-mirror-' + form] = on.c.toDataURL('image/png');
   }
+  // the shafts stop at the land: the light their pass draws (read from its own target, before the composite), the sun held in the
+  // open sky, then under the skyline (the land of (7, ground) in front of it), over the land past OPEN's near end and over the sky
+  {
+    const { T, S, camera: eye, env } = layers.ctx;
+    const { OPEN, linearDepth } = await import(base + 'tsl/shafts.js');
+    const aw = W / 2, ah = H / 2;
+    word(''); atmo.force('none'); air.force('on'); air.forceHaze?.(null);
+    layers.update(frame({ dt: 0 })); layers.build(7, 'ground');
+    // shown once this visit's pass is compiled (`state.warmed` counts every compile), then risen whole
+    const gate = performance.now();
+    const shown = () => layers.ctx.air.uniforms.shaftOn.value > 0;
+    while (!shown() && performance.now() - gate < 180000) { layers.update(frame({ dt: 0 })); layers.draw(); await new Promise((r) => setTimeout(r, 100)); }
+    for (let i = 0; i < 20; i++) layers.update(frame({ dt: 0.1 }));
+    layers.draw();
+    const read = async (target) => {
+      const px = await gpu.renderer.readRenderTargetPixelsAsync(target, 0, 0, aw, ah);
+      const out = new Float32Array(aw * ah);
+      for (let y = 0; y < ah; y++) for (let x = 0; x < aw; x++) {
+        const i = ((gpu.tier === 'webgl2' ? ah - 1 - y : y) * aw + x) * 4;
+        out[y * aw + x] = Math.max(...[0, 1, 2].map((c) => T.DataUtils.fromHalfFloat(px[i + c])));
+      }
+      return out;
+    };
+    const far = new T.NodeMaterial();
+    far.fragmentNode = S.vec4(linearDepth(S, S.texture(layers.ctx.chainTextures.depth, S.screenUV).level(0).x, eye.near, eye.far), 0, 0, 1);
+    far.depthTest = false; far.depthWrite = false;
+    const farTarget = new T.RenderTarget(aw, ah, { type: T.HalfFloatType, depthBuffer: false });
+    const quad = new T.QuadMesh(far);
+    gpu.renderer.setRenderTarget(farTarget); quad.render(gpu.renderer); gpu.renderer.setRenderTarget(null);
+    const z = await read(farTarget);
+    const isSky = (i) => z[i] > eye.far * 0.95;
+    // the skyline about the middle column: its highest and its lowest row
+    const rows = [];
+    for (let x = Math.round(aw * 0.44); x < aw * 0.56; x++) { let y = 0; while (y < ah && isSky(y * aw + x)) y++; rows.push(y / ah); }
+    const line = { top: Math.min(...rows), low: Math.max(...rows) };
+    const dir = env.sunDir.value;
+    const own = dir.set;
+    const lit = async (y) => {
+      const v = new T.Vector3(0, 1 - y * 2, 0.5).unproject(eye).sub(eye.position).normalize();
+      dir.set = own; dir.set(v.x, v.y, v.z);
+      dir.set = () => dir; // the sky's own update leaves the held place
+      layers.update(frame({ dt: 0 })); layers.draw(); layers.draw();
+      const px = await read(layers.ctx.air.target);
+      const sum = { land: 0, sky: 0, nLand: 0, nSky: 0, at: air.state.lightY };
+      const near = 130 * OPEN.to;
+      for (let i = 0; i < z.length; i++) if (isSky(i)) { sum.sky += px[i]; sum.nSky++; } else if (z[i] > near) { sum.land += px[i]; sum.nLand++; }
+      return { land: sum.land / Math.max(1, sum.nLand), sky: sum.sky / Math.max(1, sum.nSky), nLand: sum.nLand, nSky: sum.nSky, at: sum.at };
+    };
+    res.stop = { line, shown: shown(), risen: air.state.shaftK, open: await lit(Math.max(0.05, line.top - 0.15)), hidden: await lit(line.low + 0.07) };
+    delete dir.set;
+    far.dispose(); farTarget.dispose();
+  }
   word('');
   res.tier = gpu.tier;
   res.csp = window.__vg.csp;
@@ -877,6 +934,13 @@ def air_cases(b, cell, d):
           li['pixels'] > 50 and ratio >= AIR_LIGHT, li)
     check(f'[{cell}] the_air_is_in_the_picture: a wfx regain shows the shafts with {rg["made"]} pipeline of theirs made at the first shown frame (compiled ahead as drawn)',
           rg['shown'] is True and rg['warmed'] >= 1 and rg['made'] == 0, rg)
+    st = got['stop']
+    op, hi = st['open'], st['hidden']
+    print(f'info [{cell}] shafts at the land: {st}')
+    check(f'[{cell}] the_shafts_stop_at_the_land: with the sun in the open sky they stand over the land too ({op["land"]:.4f} of light over {op["nLand"]} pixels; the sky {op["sky"]:.4f})',
+          op['nLand'] > 500 and op['nSky'] > 500 and op['land'] > RAY_OPEN, st)
+    check(f'[{cell}] the_shafts_stop_at_the_land: with the sun behind the land none stands before it ({hi["land"]:.5f}), and the sky over the ridge keeps some ({hi["sky"]:.4f})',
+          hi['land'] <= op['land'] * RAY_LEAK and hi['sky'] > op['sky'] * RAY_SKY, st)
     for form, m in got['fold'].items():
         check(f'[{cell}] the_air_is_in_the_picture: the mirror\'s {form} form matches across its line with the haze in ({m["on"]:.2f}; away {m["off"]:.2f}; '
               f'the haze changes the picture by {m["diff"]:.2f}; with the reflection\'s extras and the shafts in, {m["onRich"]:.2f} against {m["offRich"]:.2f} away: info)',

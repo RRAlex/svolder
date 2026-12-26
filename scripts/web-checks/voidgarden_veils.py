@@ -72,6 +72,8 @@ CASES = """(async (withShots, mode, target) => {
   const frame = (o = {}) => ({ t: 3, dt: 0.1, cam, budget: { grit: true, bloom2: true, q: 1, wfx: true }, palette: ['#7fe0ff', '#ff7a4d'], seed: 7, director: director(o.sections ?? 0), section: 'build', events: [{ type: 'snare', amp: 1 }], vj: VJ, looping: true, ...o, u: { ...baseU, ...(o.u || {}) } });
   const grab = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'); x.drawImage(canvas, 0, 0); return [c, x.getImageData(0, 0, W, H).data]; };
   const tick = () => new Promise((r) => setTimeout(r, 0));
+  // each draw of a wait is finished before the next: a slow machine would queue them, and the compile waited for would come behind them
+  const finished = async () => { if (gpu.tier === 'webgpu') await gpu.renderer.backend.device.queue.onSubmittedWorkDone(); };
   const diff = (a, b) => { let s = 0; for (let i = 0; i < W * H * 4; i += 4) s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return s / (W * H * 3); };
   const luma = (d) => { let l = 0; for (let i = 0; i < W * H * 4; i += 4) l += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; return l / (W * H); };
   // one picture of the world `kind` of `seed` as a still: the veil forced (a name, 'none' or null), a few frames, then drawn twice and read
@@ -79,8 +81,11 @@ CASES = """(async (withShots, mode, target) => {
   const shot = async (word, { kind = 'ground', seed = 7, f = frame, still = false } = {}) => {
     veil.force(word);
     layers.update(f({ dt: 0 }));
+    const drawn = veil.state.warmed;
     if (still) layers.build(seed); else layers.build(seed, kind);
     for (let i = 0; i < 3; i++) layers.update(f({ dt: 0 }));
+    // a live frame shows a new veil once it is compiled in the background and drawn at no strength
+    for (let i = 0; i < 1200 && veil.built && veil.state.warmed === drawn; i++) { layers.draw(); await finished(); await new Promise((r) => setTimeout(r, 50)); }
     layers.draw(); layers.draw();
     const g = grab(); await tick(); return g;
   };
@@ -99,6 +104,7 @@ CASES = """(async (withShots, mode, target) => {
       // two bars in (4 s at 120 a minute), then a half bar (beat 6): the layer makes the veil ahead, the render draws it once at no strength
       for (let i = 0; i < 9; i++) { layers.update(frame({ dt: 0.5, sections: at.k })); layers.draw(); }
       layers.update(frame({ dt: 0.05, sections: at.k, events: [{ type: 'beat', beat: 6 }] })); layers.draw(); layers.draw();
+      for (let i = 0; i < 1200 && mode === 'warmed' && veil.state.warmed === 0; i++) { await new Promise((r) => setTimeout(r, 50)); layers.draw(); await finished(); }
       await new Promise((r) => setTimeout(r, 200));
     }
     if (mode === 'cold') { layers.update(frame({ dt: 0.05, sections: at.k })); layers.draw(); }
@@ -127,7 +133,17 @@ CASES = """(async (withShots, mode, target) => {
       layers.draw();
       if (shownAt < 0 && veil.state.drawAmount > 0) shownAt = i;
     }
-    return { ms, first, made, vfirst, vmade, shownAt, name: veil.state.name, csp: window.__vg.csp };
+    // a veil nothing was made ahead for shows once its compile is over
+    let later = false;
+    const inFrames = made;
+    for (let i = 0; i < 1200 && mode === 'cold' && !later; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      layers.update(frame({ dt: 0.05, sections: at.k + 1 }));
+      layers.draw();
+      await finished();
+      later = veil.state.drawAmount > 0;
+    }
+    return { ms, first, made: inFrames, vfirst, vmade, shownAt, later, name: veil.state.name, csp: window.__vg.csp };
   }
   const rest = {};
   const kept = { ground: {}, grid: {} };
@@ -351,17 +367,17 @@ def one_cell(cell):
                 first[mode].append(r['first'])
                 made[mode].append(r['made'])
                 vmade[mode].append(r['vmade'])
-                shows = r['name'] is None and r['shownAt'] < 0 if mode == 'bare' else r['name'] == name and r['shownAt'] >= 0
+                shows = r['name'] is None and r['shownAt'] < 0 if mode == 'bare' else r['name'] == name and (r['shownAt'] < 0 and r['later'] if mode == 'cold' else r['shownAt'] >= 0)
                 check(f'[{cell}] the_next_veil_is_made_ahead: the {mode} swap {"shows none" if mode == "bare" else "shows " + name}', shows, r)
                 found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
             print(f'info [{cell}] {name}: first draw after the swap, ms: cold {[round(x) for x in ms["cold"]]}, warmed {[round(x) for x in ms["warmed"]]}, '
                   f'bare {[round(x) for x in ms["bare"]]}; all node builds in it: cold {first["cold"]}, warmed {first["warmed"]}, bare {first["bare"]}; '
                   f'in the 12 frames after: cold {made["cold"]}, warmed {made["warmed"]}, bare {made["bare"]}; the veil\'s own builds there: {vmade}')
             check(f'[{cell}] the_next_veil_is_made_ahead: {name}: the swap draw builds no more with the veil made ahead than with none '
-                  f'(warmed {first["warmed"]} <= bare {first["bare"]}) and a cold veil builds more (cold {first["cold"]})',
-                  max(first['warmed']) <= min(first['bare']) and min(first['cold']) > max(first['bare']), [first, made])
+                  f'(warmed {first["warmed"]} <= bare {first["bare"]}) nor does one that was not (cold {first["cold"]})',
+                  max(first['warmed'] + first['cold']) <= min(first['bare']), [first, made])
             check(f'[{cell}] the_next_veil_is_made_ahead: {name}: the 12 frames after the swap build no more than with none '
-                  f'(warmed {made["warmed"]} <= bare {made["bare"]})', max(made['warmed']) <= min(made['bare']), made)
+                  f'(warmed {made["warmed"]}, cold {made["cold"]} <= bare {made["bare"]})', max(made['warmed'] + made['cold']) <= min(made['bare']), made)
         load(b, d.url)
         cases(b, cell)
         found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]

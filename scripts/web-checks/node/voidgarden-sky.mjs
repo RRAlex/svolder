@@ -9,7 +9,7 @@
 // Run: node voidgarden-sky.mjs
 import assert from 'node:assert/strict';
 import {
-  MOODS, MOOD_FOR, PROGRAMS, colourSpec, createMood, paletteProgram, secondSunDirection,
+  COVER, MOODS, MOOD_FOR, PROGRAMS, colourSpec, createMood, landCover, paletteProgram, secondSunDirection,
   sunDirection,
 } from '../../../bins/svolderd/web/themes/voidgarden/layers/sky.js';
 import {
@@ -255,6 +255,41 @@ ok('the_suns_colour_eases_with_the_moon_and_the_red_moon_with_no_snap_at_one_hal
   assert.ok(gap(sunAt({ moon: 1, blood: 0.49 }), sunAt({ moon: 1, blood: 0.51 })) < 0.03, 'no snap moon to red');
   assert.deepEqual(sunAt({ moon: 0 }), colourSpec(MOODS[0], p).sun, 'a day keeps the sun colour');
   assert.ok(sunAt({ moon: 1, blood: 1 })[0] < 0.05 && sunAt({ moon: 1, blood: 1 })[2] > 0.4, 'a red moon at one');
+});
+
+ok('the_land_before_the_sun_takes_its_halo_out_of_the_fog_evenly_as_the_ridge_rises_and_level_ground_takes_none', () => {
+  const cam = { x: 0, y: 8, z: 0 };
+  const dir = sunDirection(0, 0, 0.07);
+  const out = { show: 0, wall: 0 };
+  const hill = (top, at = 120, wide = 30) => ({ height: (x, z) => Math.max(0, top * (1 - Math.abs(-z - at) / wide)) });
+  assert.equal(landCover(hill(0), cam, dir, out).show, 1, 'level ground leaves the whole sun');
+  landCover(hill(60), cam, dir, out);
+  assert.equal(out.show, 0, 'a mountain takes it');
+  assert.ok(out.wall > 90 && out.wall < 150, `and stands where it stands: ${out.wall.toFixed(0)}`);
+  let last = 1;
+  for (let top = 0; top <= 40; top += 0.5) {
+    const { show } = landCover(hill(top), cam, dir, out);
+    assert.ok(show <= last + 1e-9 && last - show < 0.15, `a top of ${top}: ${last.toFixed(3)} to ${show.toFixed(3)}`);
+    last = show;
+  }
+  assert.equal(last, 0);
+  assert.equal(landCover(hill(60), cam, sunDirection(Math.PI, 0, 0.07), out).show, 1, 'a mountain on the other side takes none');
+  assert.ok(COVER.steps <= 32, 'a few heights a frame');
+  // a row of narrow ridges flown toward: the light goes and comes back at most once a ridge, no flicker
+  const rows = { height: (x, z) => (Math.abs(((z % 90) + 90) % 90 - 45) < 9 ? 22 : 0) };
+  let turns = 0;
+  let way = 0;
+  let was = null;
+  for (let z = 0; z > -360; z -= 0.4) {
+    const { show } = landCover(rows, { x: 0, y: 14, z }, dir, out);
+    const step = was === null ? 0 : Math.sign(Math.round((show - was) * 100));
+    if (step && step !== way) {
+      turns++;
+      way = step;
+    }
+    was = show;
+  }
+  assert.ok(turns <= 9, `${turns} turns over four ridges`);
 });
 
 console.log(`voidgarden-sky: ${n} passed`);

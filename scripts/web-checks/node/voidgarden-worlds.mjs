@@ -1027,6 +1027,24 @@ ok('prepare_builds_the_world_on_a_scratch_context_and_compiles_it_without_touchi
   assert.deepEqual(log, [], 'asking again for the same world does nothing');
 });
 
+ok('a_world_made_ahead_is_made_again_when_the_budget_takes_or_gives_back_its_effects', () => {
+  const { rt, log } = preparing();
+  const shed = { ...FRAME, budget: { wfx: false } };
+  assert.equal(rt.outdated(shed.budget), null, 'nothing made ahead');
+  rt.prepare('a', 7, FRAME);
+  assert.equal(rt.outdated(FRAME.budget), null);
+  assert.equal(rt.outdated(null), null, 'a frame with no budget says nothing');
+  const old = rt.outdated(shed.budget);
+  assert.deepEqual([old.kind, old.seed], ['a', 7]);
+  log.length = 0;
+  rt.prepare(old.kind, old.seed, shed);
+  assert.ok(log.some((l) => l[1] === 'update' && l[2] === false), 'made as the visit will be built: without them');
+  assert.equal(rt.outdated(shed.budget), null);
+  log.length = 0;
+  rt.prepare('a', 7, shed);
+  assert.deepEqual(log, [], 'once');
+});
+
 ok('prepare_asks_the_land_for_the_seed_unless_the_world_hides_the_land', () => {
   const { rt, ctx } = preparing();
   rt.prepare('a', 7, FRAME);
@@ -1699,7 +1717,70 @@ await okLater('the_river_layer_makes_the_sheet_ahead_the_take_builds_nothing_and
   assert.equal(again.material.disposed, 0);
 });
 
-await okLater('the_plants_warm_reaches_the_flora_layer_through_the_page_hook_and_not_through_the_first_compile', async () => {
+await okLater('a_world_taken_shows_the_very_materials_its_twin_compiled_and_frees_none_of_them_while_it_shows', async () => {
+  const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
+  const T = await import(`${R}vendor/three.webgpu.js`);
+  const S = await import(`${R}vendor/three.tsl.js`);
+  const { createLayers } = await import(`${R}layers.js`);
+  const caps = { tier: 'webgl2', compute: true, neighbours: false, timestamps: false, maxParticles: 40000 };
+  const worn = (scene, walk = 'traverse') => {
+    const all = new Set();
+    scene[walk]((o) => { if (o.material) all.add(o.material); });
+    return all;
+  };
+  const compiled = new Set();
+  const gpu = {
+    T, S, tier: 'webgl2', caps, renderer: { compute() {}, getDrawingBufferSize: (v) => v.set(1280, 800) }, render() {},
+    compile: (scene) => { for (const m of worn(scene)) compiled.add(m); return Promise.resolve(); },
+  };
+  const layers = createLayers(gpu, { seed: 1 });
+  const director = createDirector();
+  let t = 0;
+  const frames = (seed, n, wfx = true) => {
+    const rig = createRig({ seed });
+    director.state.seed = seed;
+    for (let i = 0; i < n; i++, t += 1 / 30) {
+      rig.step(i ? 1 / 30 : 0, { motion: 'full', features: {}, cues: {}, director: director.state, events: [], aspect: 1.6, terrain: layers.ctx.terrain });
+      layers.update({ t, dt: i ? 1 / 30 : 0, cam: rig.cam, u: { ...rig.u }, budget: { q: 1, wfx }, palette: null, seed, director: director.state, events: [] });
+    }
+  };
+  const bodies = {};
+  frames(1, 2);
+  // the page's late compile makes everything the first scene holds; every world's own is compiled with its twin
+  const shown = worn(layers.ctx.scene);
+  for (const [kind, seed] of [['sky', 2], ['space', 3], ['underwater', 4], ['grid', 5], ['ground', 6], ['grid', 7], ['ground', 8], ['grid', 9]]) {
+    for (const m of compiled) shown.add(m);
+    compiled.clear();
+    layers.prepare(kind, seed);
+    await settle();
+    layers.build(seed, kind);
+    const freed = [];
+    const own = T.Material.prototype.dispose;
+    T.Material.prototype.dispose = function dispose() { freed.push(this); return own.call(this); };
+    try {
+      frames(seed, 6);
+    } finally {
+      T.Material.prototype.dispose = own;
+    }
+    const now = worn(layers.ctx.scene, 'traverseVisible');
+    const fresh = [...now].filter((m) => !shown.has(m) && !compiled.has(m));
+    assert.deepEqual(fresh.map((m) => `${m.type}#${m.id}`), [], `${kind} ${seed}: nothing on show was made after the compile`);
+    assert.deepEqual(freed.filter((m) => now.has(m)).length, 0, `${kind} ${seed}: and nothing on show was freed`);
+    bodies[kind] = Math.max(bodies[kind] ?? 0, [...now].filter((m) => compiled.has(m)).length);
+  }
+  for (const kind of ['sky', 'space', 'underwater', 'grid']) assert.ok(bodies[kind] > 0, `${kind} shows what was compiled ahead`);
+  // the effects given up between the compile and the visit: the twin's extras go, its body stays
+  layers.prepare('sky', 12);
+  await settle();
+  layers.build(12, 'sky');
+  const puffs = () => layers.ctx.scene.children.filter((o) => o.isSprite).length;
+  const all = puffs();
+  frames(12, 1, false);
+  assert.equal(puffs(), all - 1, 'a visit without the effects shows no puffs');
+  layers.dispose();
+});
+
+await okLater('the_late_compile_sees_every_object_of_the_scene_for_the_moment_it_reads_it_and_the_first_compile_does_not', async () => {
   const R = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url).href;
   const T = await import(`${R}vendor/three.webgpu.js`);
   const S = await import(`${R}vendor/three.tsl.js`);
@@ -1713,14 +1794,21 @@ await okLater('the_plants_warm_reaches_the_flora_layer_through_the_page_hook_and
   layers.ctx.skyWarm(true);
   assert.equal(hidden(), 7, 'the first compile (the scene\'s skyWarm) shows none of them');
   layers.ctx.skyWarm(false);
-  assert.equal(typeof layers.ctx.plantsWarm, 'function', 'the flora layer answers the page\'s second compile');
-  layers.ctx.plantsWarm(true);
-  assert.equal(hidden(), 0, 'the second compile shows the six plant meshes and the far sprite');
-  layers.ctx.plantsWarm(false);
-  assert.equal(hidden(), 7, 'and hides them again');
+  const { scene, camera } = layers.ctx;
+  const state = () => {
+    const out = [];
+    scene.traverse((o) => out.push([o.id, o.visible, o.frustumCulled, o.layers.mask]));
+    return out;
+  };
+  const before = state();
+  assert.ok(before.some(([, visible]) => !visible) && before.some(([, , , mask]) => (mask & camera.layers.mask) === 0), 'some are hidden, and the split backdrop\'s quad is on a layer the camera leaves out');
+  layers.showAll(true);
+  scene.traverse((o) => assert.ok(o.visible && !o.frustumCulled && o.layers.test(camera.layers), `${o.name || o.type} is in the compile's sight`));
+  layers.showAll(false);
+  assert.deepEqual(state(), before, 'and each is put back as it was');
   const wire = readFileSync(new URL('../../../bins/svolderd/web/themes/voidgarden/scene-wire.js', import.meta.url), 'utf8');
-  assert.ok(/run\.draws === 1\) warmPlants\(/.test(wire) && /plants\(true\);\s*Promise\.resolve\(gpu\.compile\(/.test(wire),
-    'the page compiles again with the plants shown right after the first draw');
+  assert.ok(/run\.draws === 1\) warmLate\(/.test(wire) && /gpu\.compile\(ctx\.scene, ctx\.camera, layers\.showAll\)/.test(wire),
+    'the page compiles again with all of them shown right after the first draw');
 });
 
 await okLater('building_another_composite_leaves_the_live_bloom_passes_as_they_are', async () => {

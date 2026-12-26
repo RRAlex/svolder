@@ -105,7 +105,9 @@ CASES = """(async (withShots, mode) => {
     const plan = [3, -1, -1];
     let drew = 0;
     if (mode === 'warmed' && gpu.tier === 'webgpu') {
-      for (let i = 0; i < 900 && !P.lensReady(plan); i++) { layers.draw(); drew++; await new Promise((r) => setTimeout(r, 100)); }
+      // each draw of the wait is finished before the next: a slow machine would queue them, and the draw measured would wait behind them
+      const finished = () => gpu.renderer.backend.device.queue.onSubmittedWorkDone();
+      for (let i = 0; i < 900 && !P.lensReady(plan); i++) { layers.draw(); drew++; await finished(); await new Promise((r) => setTimeout(r, 100)); }
       await new Promise((r) => setTimeout(r, 200));
     }
     const waitMade = made - made0;

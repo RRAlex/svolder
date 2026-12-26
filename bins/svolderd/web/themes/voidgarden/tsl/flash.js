@@ -175,7 +175,24 @@ export function createCapture({ T, S, renderer }) {
   material.name = 'vg-flash-capture';
   material.fragmentNode = S.vec4(copy.rgb.mul(0), 0);
   overBlend(T, material);
-  return { material, texture: copy.getTextureForReference(renderer.getCanvasTarget()), source: frozen };
+  const texture = copy.getTextureForReference(renderer.getCanvasTarget());
+  const made = {
+    material, texture, source: frozen, copying: true,
+  };
+  const copyBefore = copy.updateBefore.bind(copy);
+  const size = new T.Vector2();
+  copy.updateBefore = (frame) => {
+    if (made.copying) {
+      copyBefore(frame);
+      return;
+    }
+    renderer.getDrawingBufferSize(size);
+    if (texture.image.width === size.x && texture.image.height === size.y) return;
+    texture.image.width = size.x;
+    texture.image.height = size.y;
+    texture.needsUpdate = true;
+  };
+  return made;
 }
 
 export function createFlashMaterial({

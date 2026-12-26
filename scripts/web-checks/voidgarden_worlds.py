@@ -65,25 +65,26 @@ ONE_FRAME = f"""(async () => {{ const d = {DRIVER}; d.freeze(); d.hold(0, 60); c
 # wave 4's land objects (4.3 beacons and crystals, 4.4 spires) are in the ground's frames, recorded at release-0.46.0 909ef247b
 # recorded again with the shorter shots (motion.js SHOT_BARS): seeds 7 and 3 are in another shot by then, 8 (at 2 s) is exact
 # the near trees stand upright (flora.js's profiles) in the frames
+# seed 8 looks at a sun behind a hill: its land no longer glows through the hill, so it is darker (seeds 7 and 3 are exact)
 BASE = {
     ('chromium', 'webgl2'): [
         {'mean': [5.891, 4.716, 29.685], 'luma': 6.769, 'lit': 963},
-        {'mean': [49.228, 17.541, 9.050], 'luma': 23.665, 'lit': 8049},
+        {'mean': [44.566, 15.710, 8.604], 'luma': 21.332, 'lit': 7029},
         {'mean': [8.154, 64.710, 74.196], 'luma': 53.371, 'lit': 10751},
     ],
     ('chromium', 'webgpu'): [
         {'mean': [5.894, 4.718, 29.686], 'luma': 6.771, 'lit': 965},
-        {'mean': [49.233, 17.544, 9.053], 'luma': 23.668, 'lit': 8050},
+        {'mean': [44.572, 15.712, 8.608], 'luma': 21.335, 'lit': 7030},
         {'mean': [8.152, 64.695, 74.179], 'luma': 53.359, 'lit': 10751},
     ],
     ('firefox', 'webgl2'): [
         {'mean': [5.913, 4.737, 29.716], 'luma': 6.790, 'lit': 969},
-        {'mean': [49.262, 17.540, 9.088], 'luma': 23.674, 'lit': 8050},
+        {'mean': [44.598, 15.709, 8.640], 'luma': 21.340, 'lit': 7032},
         {'mean': [8.151, 64.690, 74.168], 'luma': 53.354, 'lit': 10747},
     ],
     ('firefox', 'webgpu'): [
         {'mean': [5.915, 4.737, 29.723], 'luma': 6.792, 'lit': 970},
-        {'mean': [49.265, 17.541, 9.088], 'luma': 23.675, 'lit': 8050},
+        {'mean': [44.600, 15.710, 8.640], 'luma': 21.341, 'lit': 7031},
         {'mean': [8.151, 64.692, 74.171], 'luma': 53.356, 'lit': 10747},
     ],
 }
@@ -348,25 +349,24 @@ def a_still_does_not_depend_on_the_stills_before_it(b, d, cell):
     for words in [f'world:{kind}' for kind in KINDS] + ['world:tunnel,fill:off']:
         check(f'[{cell}] {words}: the scene is on the {cell} tier and drew', start(b, d, words, cell))
         seeds = [3, 7, 5, 11, 2]
-        forward = b.page(f'{STILLS}({json.dumps(seeds)})')
-        back = b.page(f'{STILLS}({json.dumps(seeds[::-1])})')[::-1]
+        # a call each: five stills drawn in software can take longer than one call may
+        forward = [b.page(f'{STILLS}([{seed}])')[0] for seed in seeds]
+        back = [b.page(f'{STILLS}([{seed}])')[0] for seed in seeds[::-1]][::-1]
         check(f'[{cell}] {words}: each still equals the same still made after other stills (the first after boot included)',
               forward == back, {'seeds': seeds, 'forward': forward, 'back': back})
         found = vb.logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
-def one_cell(cell):
+def session(cell, steps, **screen):
+    steps = [s for s in steps if (s is ground_frame_equals_base if RECORD else ONLY in (None, s.__name__))]
+    if not steps:
+        return
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = vb.make(cell)
+    b = vb.make(cell, **screen)
     try:
-        for step in (ground_frame_equals_base, every_world_kind_is_reachable, a_forced_world_is_built_once,
-                     the_chain_takes_a_world_hook_and_a_cover, the_prepare_frame_leaves_the_picture_alone,
-                     every_journey_changes_the_world, a_still_does_not_depend_on_the_stills_before_it):
-            if RECORD and step is not ground_frame_equals_base:
-                continue
-            if ONLY is None or ONLY == step.__name__:
-                step(b, d, cell)
+        for step in steps:
+            step(b, d, cell)
     finally:
         try:
             vb.forget(b, d)
@@ -376,5 +376,9 @@ def one_cell(cell):
 
 
 for one in CELLS:
-    one_cell(one)
+    session(one, (ground_frame_equals_base, every_world_kind_is_reachable, a_forced_world_is_built_once,
+                  the_chain_takes_a_world_hook_and_a_cover, the_prepare_frame_leaves_the_picture_alone,
+                  a_still_does_not_depend_on_the_stills_before_it))
+    # a small coarse picture: the journeys are read step by step, and a full one drawn in software takes seconds a step
+    session(one, (every_journey_changes_the_world,), size=(640, 400), dpr=0.6)
 vb.done('voidgarden_worlds.py')

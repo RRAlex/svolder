@@ -103,12 +103,12 @@ def poll(read, secs=10.0, every=0.1):
     return got
 
 
-def make(cell='none', size=(1280, 800), still=False, storage=True, reduced=False, touch=False):
-    """A browser of the cell with the page hook (and, as asked, the Still pref, no storage)."""
+def make(cell='none', size=(1280, 800), still=False, storage=True, reduced=False, touch=False, dpr=1):
+    """A browser of the cell with the page hook (and, as asked, the Still pref, no storage, a screen of density `dpr`)."""
     if engine == 'chromium':
-        b = common.Chromium(size=size, args=CHROMIUM_FLAGS[cell], reduced=reduced, touch=touch)
+        b = common.Chromium(size=size, args=CHROMIUM_FLAGS[cell], reduced=reduced, touch=touch, dpr=dpr)
     else:
-        b = common.Firefox(size=size, extra_prefs=FIREFOX_PREFS[cell], reduced=reduced)
+        b = common.Firefox(size=size, extra_prefs=FIREFOX_PREFS[cell], reduced=reduced, dpr=dpr)
     b.preload(HOOK + ('' if storage else NO_STORAGE) + (STILL if still and storage else ''))
     return b
 

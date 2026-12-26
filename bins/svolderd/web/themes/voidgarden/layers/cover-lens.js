@@ -35,6 +35,7 @@ import {
 } from '../tsl/cover-blend.js'; // 0.46.0 5.1 hook
 import { ASKED } from '../debug.js';
 import { isGlitchStyle } from '../vj/cadence.js'; // 0.46.0 1.1 hook
+import { createAhead } from './ahead.js';
 
 /** The bars one is held for: `[least, most]`. */
 export const COVER_BARS = Object.freeze([2, 4]);
@@ -281,6 +282,8 @@ export const coverLensLayer = (ctx) => {
   let fixture = null;
   // the pass was made and has not drawn yet (its first draw, at no strength, builds the pipeline for the canvas)
   let warmed = true;
+  const ahead = createAhead(ctx);
+  let looping = false; // whether the last update was a live frame's
   // set by the layers' `hide` (a bisect switch): the wrapped render draws nothing until the next update
   let hidden = false;
   // the texture the reflection's colour grid was read from
@@ -312,7 +315,8 @@ export const coverLensLayer = (ctx) => {
   }
 
   function drop() {
-    pass?.material.dispose();
+    const material = pass?.material;
+    if (quad) ahead.free(quad, () => material.dispose());
     pass = null;
     quad = null;
     texture = null;
@@ -354,8 +358,10 @@ export const coverLensLayer = (ctx) => {
     renderer.outputColorSpace = outputColorSpace;
   }
 
-  /** Draw the pass over what the post chain left on the canvas. A new pass first draws once at no strength (alpha 0, so
-   * unseen) on the real target, so its pipeline is built while an offer waits and not on the frame it first shows. */
+  const drawUnseen = () => drawAt(0);
+
+  /** Draw the pass over what the post chain left on the canvas. A new pass is compiled in the background (ahead.js) and first
+   * draws once at no strength (alpha 0, so unseen) on the real target: nothing of it is built on the frame it first shows. */
   function over() {
     const st = director.state;
     if (!quad || hidden) return;
@@ -363,7 +369,8 @@ export const coverLensLayer = (ctx) => {
     if (pass.tintOnly !== (director.shownName === 'tint')) return;
     if (!warmed) {
       director.place(ctx.lensState ?? null);
-      drawAt(0);
+      if (!ahead.ready(quad, drawUnseen, looping)) return;
+      drawUnseen();
       warmed = true;
     }
     if (st.amt < 0.003) return;
@@ -391,6 +398,7 @@ export const coverLensLayer = (ctx) => {
     },
     update(frame) {
       hidden = false;
+      looping = frame.looping === true;
       // a review card's still shows a picture drawn by code, never the live cover
       if (ASKED?.coverCard && !fixture && T?.CanvasTexture && globalThis.document) {
         fixture = new T.CanvasTexture(coverFixture());

@@ -41,6 +41,7 @@
 import { hashStr, mulberry } from '../rng.js';
 import { ASKED } from '../debug.js';
 import { afterCompiles } from '../gpu.js';
+import { computeAhead } from './ahead.js';
 import {
   ALL_KINDS, kindOfName, CRYSTAL_FORMS, CHIMNEY_FORMS, hazeOf, airReading, AIR_K,
 } from './beacon-kinds.js';
@@ -1577,6 +1578,8 @@ export const beaconsLayer = (ctx) => {
     sVel.element(instanceIndex).assign(vec4(0));
   })().compute(POOLS.sparks);
 
+  const bursts = computeAhead(gpu, [eruptSpawn, eruptStep, sparkSpawn, sparkStep]);
+
   const band = (pos) => mix(u.colA, u.colB, float(instanceIndex).mod(3).div(2)).mul(1.8)
     .mul(min(pos.element(instanceIndex).w, 1)).mul(0.85);
   const eruptions = ctx.sprites.make({
@@ -1748,6 +1751,10 @@ export const beaconsLayer = (ctx) => {
       bu.sH.value += dt * bu.ht.value;
       bu.sD.value += dt * bu.dn.value;
       bu.sU.value += dt * bu.sus.value;
+      // the particles' own passes first run some frames in: until they are compiled a live frame has no eruption and no spark
+      const live = frame.looping === true;
+      bursts.tick(live);
+      const flying = bursts.ready || (!live && !bursts.making);
       const passes = [...bodyPasses, ...lampPasses, ...beamPasses];
       if (state.clear) {
         passes.push(eruptClear, sparkClear);
@@ -1766,7 +1773,7 @@ export const beaconsLayer = (ctx) => {
       let burst = 0;
       let hi = 0;
       for (const e of events) {
-        if (calm) break;
+        if (calm || !flying) break;
         const gapOk = frame.t - state.spawnAt > POOLS.eruptGapS;
         if (erupts(e, { section: groove.section, gapOk })) {
           state.spawnAt = frame.t;
@@ -1799,11 +1806,11 @@ export const beaconsLayer = (ctx) => {
         state.sparksAt = (state.sparksAt + fx.sparkN.value) % counts.sparks;
         passes.push(sparkSpawn);
       }
-      if (state.pendingSpawn) {
+      if (state.pendingSpawn && flying) {
         passes.push(eruptSpawn);
         state.pendingSpawn = false;
       }
-      if (dt > 0) passes.push(eruptStep, sparkStep);
+      if (dt > 0 && flying) passes.push(eruptStep, sparkStep);
       gpu.renderer.compute(passes);
     },
     /** After every layer's update (the air's layer comes later in the order and sets its level in its own update): the beams'

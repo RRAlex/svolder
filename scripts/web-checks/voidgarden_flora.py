@@ -95,7 +95,8 @@ def every_spire_word_draws(b, d, cell):
 
 def one_cell(cell):
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = vb.make(cell)
+    # a small picture: the frames compared are drawn at a size of their own, the canvas only has to keep its pace
+    b = vb.make(cell, size=(640, 400))
     try:
         words_draw(b, d, cell, 'flora', FLORA, 'frame')
         words_draw(b, d, cell, 'water', WATER, 'frame', WET)

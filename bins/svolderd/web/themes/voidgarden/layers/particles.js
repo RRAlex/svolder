@@ -23,6 +23,7 @@
 //   trailDue(clock, dt, gap)  the trail clock: whether the histories move this step
 
 import { hashStr, mulberry } from '../rng.js';
+import { computeAhead } from './ahead.js';
 
 /** The swarm's numbers: counts (the WebGPU tier's are four times the floor's), the flock's sample
  * and radii, the weights of its three rules, the trail's length and gap in seconds. */
@@ -275,6 +276,8 @@ export const particlesLayer = (ctx) => {
   };
 
   const passes = { flock: flock ? flockPass() : null, step: stepPass(), trail: trailPass() };
+  // the flock's pass first runs with the first swarm: compiled ahead of it
+  const flocking = computeAhead(ctx.gpu, passes.flock ? [passes.flock] : []);
   const heads = swarmSprite(own.pos, 1.0, 1.0);
   const trails = own.trail.map((buffer, n) => swarmSprite(buffer, 0.8 - n * 0.15, 0.55 - n * 0.14));
   for (const s of [heads, ...trails]) object.add(s);
@@ -332,11 +335,12 @@ export const particlesLayer = (ctx) => {
       k.shift.value = state.shift;
       last = { n, weight, snap };
       setCount(weight > 0.01 ? n : 0);
+      flocking.tick(frame.looping === true);
       first = false;
       if (weight <= 0.01 && !snap) return;
       const r = ctx.gpu?.renderer;
       if (!r) return;
-      if (passes.flock && !snap) r.compute(passes.flock);
+      if (passes.flock && !snap && !flocking.making) r.compute(passes.flock);
       r.compute(passes.step);
       r.compute(passes.trail);
     },

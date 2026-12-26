@@ -39,6 +39,9 @@ const ok = async (name, fn) => { await fn(); n++; console.log('ok', name); };
 const WORLDS = ['ground', 'sky', 'space', 'underwater', 'tunnel', 'mirror', 'grid', 'data'];
 
 // ------------------------------------------------------------------------------------------------ the pick
+/** A kind taken while its twin may still compile, then a live frame (a live ask waits for that compile; the fallback does not). */
+const take = (s, name) => { s.heroLayer.centre.swap(name); s.step({ live: true }); };
+
 await ok('the_kinds_are_the_four_names_with_the_sphere_first', () => {
   assert.deepEqual([...CENTRES], ['sphere', 'ribbon', 'monolith', 'landbars']);
   assert.deepEqual([...ALTERNATIVES], ['ribbon', 'monolith', 'landbars']);
@@ -439,6 +442,55 @@ await ok('a_live_pick_waits_for_a_downbeat_or_the_vjs_ask_and_a_kind_is_built_wh
   }
 });
 
+await ok('a_live_ask_is_shown_once_its_twin_has_compiled_and_after_sixteen_bars_of_a_compile_that_never_ends', async () => {
+  const log = [];
+  host.FACTORIES.ribbon = fake('ribbon', log);
+  try {
+    const seed = 5;
+    const sections = sectionOf(seed, 'ribbon');
+    for (const settles of [true, false]) {
+      log.length = 0;
+      const s = stack('webgl2', { seed, centre: null });
+      let release;
+      const gate = new Promise((r) => { release = r; });
+      s.gpu.compile = (scene) => (scene?.name === 'vg-beacons-parked' ? Promise.resolve() : gate);
+      s.layers.ctx.gpu = s.gpu;
+      const { centre: c } = s.heroLayer;
+      s.director.state.sections = sections - 1;
+      s.director.state.beat = 1;
+      s.step({ dt: 0 });
+      const was = c.shown;
+      s.director.state.sections = sections;
+      // no warm came before it (the ask of a page's first second): the twin is made now, off the scene
+      s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+      assert.equal(log.length, 1);
+      assert.notEqual(log[0].ctx, s.layers.ctx, 'made on a stage');
+      // the last three are a bullet's, whose held time is no still
+      for (let i = 0; i < 6; i++) s.step({ live: true, dt: i < 3 ? undefined : 0 });
+      assert.equal(c.shown, was, 'the kind on show stays while the twin compiles');
+      if (settles) {
+        release();
+        await new Promise((r) => { setTimeout(r, 0); });
+        s.step({ live: true });
+      } else {
+        // a compile that never ends does not hold the section's pick for good
+        for (let bar = 1; bar < 16; bar++) {
+          s.director.state.beat = bar * 4 + 0.1;
+          s.step({ live: true });
+          assert.equal(c.shown, was, `still compiling at bar ${bar}`);
+        }
+        s.director.state.beat = 64.1;
+        s.step({ live: true });
+      }
+      assert.equal(c.shown, 'ribbon');
+      assert.equal(log.length, 1, 'the twin is the instance');
+      s.layers.dispose();
+    }
+  } finally {
+    host.FACTORIES.ribbon = REAL.ribbon;
+  }
+});
+
 await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dropped_one_is_freed_once', async () => {
   const log = [];
   host.FACTORIES.ribbon = fake('ribbon', log);
@@ -465,7 +517,7 @@ await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dr
     // taken: the twin is the instance (nothing is built, its object goes to the layer), its stage reads the live context
     const stageScene = log[0].ctx.scene;
     assert.ok(stageScene !== s.layers.ctx.scene && stageScene.children.includes(log[0].object));
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    take(s, 'ribbon');
     assert.equal(log.length, 1, 'no second build');
     assert.ok(object.children.includes(log[0].object), 'the twin\'s object is the one shown');
     assert.ok(!stageScene.children.includes(log[0].object), 'and has left the stage scene');
@@ -488,7 +540,7 @@ await ok('the_next_kind_is_built_ahead_on_a_stage_taken_as_the_instance_and_a_dr
     for (let i = 0; i < 6; i++) s.step({ live: true });
     assert.deepEqual([log[0].counts.material, log[0].counts.geometry, log[0].counts.texture, log[0].counts.freed], [1, 1, 1, 1], 'freed once');
     // a kind with no twin is built fresh on the live context
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'monolith' }] });
+    take(s, 'monolith');
     assert.equal(log.length, 2);
     assert.ok(log[1].ctx === s.layers.ctx, 'a cold take builds on the live context');
     c.swap('sphere');
@@ -739,7 +791,7 @@ await ok('two_twins_holding_one_shared_resource_free_it_once_and_leave_its_dispo
     s.step({ dt: 0 });
     const c = s.heroLayer.centre;
     c.prepare('ribbon');
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    take(s, 'ribbon');
     assert.equal(c.active, 'ribbon', 'twin A taken, lingering');
     c.prepareWorld('ground', 5, sectionOf(5, 'ribbon'));
     c.prepareWorld(null);
@@ -943,7 +995,7 @@ await ok('a_sphere_hidden_before_it_drew_is_compiled_once_held_until_it_draws_an
     assert.equal(freed, clones.length, 'freed after the live sphere has drawn');
     assert.equal(renderer.getRenderTarget(), before, 'and the target is still the renderer\'s own');
     // it has drawn: whatever takes the centre again, and the next world's pick, compile nothing for it
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    take(s, 'ribbon');
     c.prepareWorld('sky', seed, 0);
     c.prepare('sphere');
     await new Promise((r) => setTimeout(r, 0));
@@ -1425,7 +1477,7 @@ await ok('a_prepared_take_of_every_kind_shows_the_twins_objects_and_materials_fo
         assert.ok(twinParts.length > 0, `${via} ${kind}: the twin has drawn parts`);
         const twinObjects = new Set(twinParts);
         const twinMaterials = new Set(twinParts.map((o) => o.material));
-        if (via === 'vj') s.step({ live: true, events: [{ type: 'vj-centre', name: kind }] });
+        if (via === 'vj') take(s, kind);
         else {
           s.director.state.sections = sectionOf(seed + 1, kind);
           s.layers.build(seed + 1, 'ground');
@@ -1590,7 +1642,7 @@ await ok('a_twin_taken_before_its_compile_settled_and_left_is_disposed_once_afte
     s.layers.ctx.gpu = s.gpu;
     s.step({ dt: 0 });
     s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'ribbon' }] });
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'ribbon' }] });
+    take(s, 'ribbon');
     assert.equal(s.heroLayer.centre.active, 'ribbon');
     s.heroLayer.centre.swap('sphere');
     for (let i = 0; i < 8; i++) s.step({ live: true });

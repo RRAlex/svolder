@@ -143,6 +143,7 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     const { module } = current;
     module.dispose(ctx);
     current = null;
+    root.visible = true;
     atmo.name = null;
     atmo.post = IDENTITY;
     atmo.k = 0;
@@ -167,11 +168,20 @@ export const atmosphereLayer = (ctx, { asked: askedWord = ASKED?.atmo ?? null, k
     current = { name, module, seed, k: rolled ? 0 : 1, ready: compile === null };
     if (compile) {
       const mine = current;
+      // its objects are in the live scene: out of sight but for the moment the compile reads the scene, else the next draw builds them
+      const show = (on) => {
+        if (current !== mine) return;
+        root.visible = on;
+        module.warm?.(ctx, on);
+      };
       const done = () => {
         mine.ready = true;
-        if (current === mine) module.warm?.(ctx, false);
+        if (current !== mine) return;
+        root.visible = true;
+        module.warm?.(ctx, false);
       };
-      Promise.resolve(compile(ctx.scene, ctx.camera)).then(done, done);
+      show(false);
+      Promise.resolve(compile(ctx.scene, ctx.camera, show)).then(done, done);
     }
   }
 

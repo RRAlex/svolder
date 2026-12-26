@@ -83,6 +83,8 @@ export function climbMove(pose, k, reverse) {
 export const createSky = () => {
   let body = null;
   let extras = null;
+  // the sea and the puffs of the twin made ahead, for the build that follows
+  let kept = null;
   let read = false;
   let look = null;
   let centre = null;
@@ -151,6 +153,15 @@ export const createSky = () => {
       look = {
         scale: 0.8 + rng() * 0.45, amp: 0.75 + rng() * 0.25, drift: -0.5 + rng(), warm: rng(),
       };
+      read = false;
+      if (kept) {
+        ({ body, extras, centre, pairU, reachU } = kept);
+        kept = null;
+        reachU.value = NO_REACH;
+        addBody(ctx, body);
+        if (extras) addBody(ctx, extras.object);
+        return;
+      }
       const {
         Fn, float, vec2, vec3, vec4, max, normalize, dot, mix, pow, exp, length, sign, abs,
         positionGeometry, positionWorld, cameraPosition, uniform, varying,
@@ -178,8 +189,10 @@ export const createSky = () => {
       const pair = ctx.fill?.uniforms?.() ?? null;
       pairU = pair;
       // where the sea ends along the flight (world |z|): far past the rim with no fill, the next run's end plus `SEE` with one
-      reachU = uniform(NO_REACH);
-      const shown = float(1).sub(sh.sst(reachU.sub(40), reachU, abs(z)));
+      // (the shader's own name for it: a compile still running as the scene is left finds it)
+      const reach = uniform(NO_REACH);
+      reachU = reach;
+      const shown = float(1).sub(sh.sst(reach.sub(40), reach, abs(z)));
       const lane = (zz) => (ctx.land.nodes.groundX ? ctx.land.nodes.groundX(zz) : float(0));
       const isOn = (idx, i) => float(1).sub(S.step(0.5, abs(idx.sub(i))));
       let canyon = float(0);
@@ -220,7 +233,7 @@ export const createSky = () => {
           p, V, dist, vd, nrm, slope, body0, alb, wall, sun, sky, amb: greyed(env.ambC).toVar(), flash, rim: SEA.reach,
         };
         const col = pair ? blendPair(ctx, w, pair, surfaceFns) : surfaceFns[0](ctx, w);
-        const hidden = mix(col, rimColour(ctx, vd), sh.sst(reachU.sub(40), reachU, abs(p.z)));
+        const hidden = mix(col, rimColour(ctx, vd), sh.sst(reach.sub(40), reach, abs(p.z)));
         return vec4(lib.frost(hidden, u.frost).mul(u.fade), 1);
       })();
       const geometry = new T.PlaneGeometry(2, 2, SEA.grid, SEA.grid);
@@ -229,7 +242,18 @@ export const createSky = () => {
       body = mesh;
       addBody(ctx, mesh);
       extras = null;
-      read = false;
+    },
+
+    /** The world made ahead on `stage` is about to be built for real: what it compiled leaves the stage for that build. */
+    handOver(stage) {
+      if (!body) return;
+      kept = {
+        body, extras, centre, pairU, reachU,
+      };
+      stage.scene.remove(body);
+      if (extras) stage.scene.remove(extras.object);
+      body = null;
+      extras = null;
     },
 
     update(ctx, f) {
@@ -246,7 +270,12 @@ export const createSky = () => {
       }
       if (read) return;
       read = true;
-      if (f.wfx) makeExtras(ctx);
+      if (f.wfx) {
+        if (!extras) makeExtras(ctx);
+      } else if (extras) {
+        removeBody(ctx, extras.object);
+        extras = null;
+      }
     },
 
     dispose(ctx) {

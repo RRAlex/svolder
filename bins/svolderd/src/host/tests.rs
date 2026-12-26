@@ -121,6 +121,29 @@ pub(super) async fn settle() {
     }
 }
 
+/// Settle until `ready`: what a thread of the blocking pool does takes as long as a busy machine
+/// needs, and a minute is given up on. The paused clock does not move meanwhile.
+async fn settle_until(what: &str, ready: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        settle().await;
+        if ready() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+    }
+}
+
+/// Settle until the playing track has a cover other than `last`: its hash.
+async fn cover_read(service: &HostService, last: Option<&str>) -> String {
+    let read = || {
+        let cover = service.view().playing.and_then(|p| p.cover);
+        cover.filter(|hash| Some(hash.as_str()) != last)
+    };
+    settle_until("a cover is read", || read().is_some()).await;
+    read().expect("just read")
+}
+
 /// Move the paused clock on by `by`, and settle.
 pub(super) async fn pass(by: Duration) {
     tokio::time::advance(by).await;
@@ -131,7 +154,7 @@ pub(super) async fn pass(by: Duration) {
 async fn the_view_carries_the_playing_track() {
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, covers());
-    settle().await;
+    cover_read(&service, None).await;
 
     let view = service.view();
     assert!(view.available);
@@ -160,12 +183,7 @@ async fn the_view_carries_the_playing_track() {
 async fn the_cover_hash_is_the_sha_256_of_the_picture() {
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, covers());
-    settle().await;
-    let hash = service
-        .view()
-        .playing
-        .and_then(|p| p.cover)
-        .expect("a cover");
+    let hash = cover_read(&service, None).await;
     let digest = ring::digest::digest(&ring::digest::SHA256, b"file:///cover/a.png");
     let expected: String = digest.as_ref()[..8]
         .iter()
@@ -178,23 +196,13 @@ async fn the_cover_hash_is_the_sha_256_of_the_picture() {
 async fn the_cover_hash_changes_with_the_art() {
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, covers());
-    settle().await;
-    let first = service
-        .view()
-        .playing
-        .and_then(|p| p.cover)
-        .expect("a cover");
+    let first = cover_read(&service, None).await;
 
     players.set(Some(track(
         "Freddie Freeloader",
         Some("file:///cover/b.png"),
     )));
-    settle().await;
-    let second = service
-        .view()
-        .playing
-        .and_then(|p| p.cover)
-        .expect("a cover");
+    let second = cover_read(&service, Some(&first)).await;
     assert_ne!(first, second);
     assert_eq!(
         service.cover(&second).expect("served").bytes,
@@ -237,8 +245,7 @@ async fn a_cover_that_was_missing_is_read_again_a_second_later() {
     let (late, asked) = cover_from_ask(2);
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, late);
-    settle().await;
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    settle_until("the first read", || asked.load(Ordering::SeqCst) == 1).await;
     assert_eq!(service.view().playing.expect("a player").cover, None);
 
     let mut paused = track("So What", Some("file:///cover/a.png"));
@@ -252,8 +259,8 @@ async fn a_cover_that_was_missing_is_read_again_a_second_later() {
     );
 
     pass(Duration::from_millis(600)).await;
+    cover_read(&service, None).await;
     assert_eq!(asked.load(Ordering::SeqCst), 2);
-    assert!(service.view().playing.expect("a player").cover.is_some());
 }
 
 /// A picture that is still missing 1 s later is read once more 3 s after the first read, and
@@ -263,10 +270,9 @@ async fn a_cover_is_read_three_times_at_most() {
     let (never, asked) = cover_from_ask(usize::MAX);
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, never);
-    settle().await;
-    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    settle_until("the first read", || asked.load(Ordering::SeqCst) == 1).await;
     pass(Duration::from_millis(1_100)).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    settle_until("the second read", || asked.load(Ordering::SeqCst) == 2).await;
     pass(Duration::from_millis(1_800)).await;
     assert_eq!(
         asked.load(Ordering::SeqCst),
@@ -274,7 +280,8 @@ async fn a_cover_is_read_three_times_at_most() {
         "2.9 s after the first read"
     );
     pass(Duration::from_millis(200)).await;
-    assert_eq!(asked.load(Ordering::SeqCst), 3, "3.1 s after it");
+    let third = || asked.load(Ordering::SeqCst) == 3;
+    settle_until("the third read, 3.1 s after the first", third).await;
     pass(Duration::from_secs(60)).await;
     assert_eq!(asked.load(Ordering::SeqCst), 3);
     assert_eq!(service.view().playing.expect("a player").cover, None);
@@ -335,12 +342,7 @@ async fn a_press_with_no_player_is_refused() {
 async fn a_lost_player_empties_the_view() {
     let players = FakePlayers::new(Some(track("So What", Some("file:///cover/a.png"))));
     let service = service(&players, None, covers());
-    settle().await;
-    let hash = service
-        .view()
-        .playing
-        .and_then(|p| p.cover)
-        .expect("a cover");
+    let hash = cover_read(&service, None).await;
 
     players.set(None);
     settle().await;
@@ -529,7 +531,7 @@ async fn a_route_that_cannot_be_read_is_no_route() {
 async fn the_fake_host_plays_a_fixed_track_with_its_cover_and_route() {
     let service = HostService::start(&HostConfig::default(), HostMode::Fake);
     let _watcher = service.watching();
-    settle().await;
+    cover_read(&service, None).await;
     let view = service.view();
     assert!(view.available);
     let playing = view.playing.expect("the fake player");
@@ -582,8 +584,7 @@ async fn the_fake_host_can_lose_its_cover_and_then_its_player() {
     };
     let service = HostService::idle();
     service.run_with(Parts::fake(knobs));
-    settle().await;
-    assert!(service.view().playing.expect("a player").cover.is_some());
+    cover_read(&service, None).await;
 
     tokio::time::sleep(Duration::from_secs(4)).await;
     let playing = service.view().playing.expect("still playing");

@@ -156,6 +156,31 @@ await ok('a_beam_with_its_ends_at_two_depths_keeps_the_unwidened_lights_along_it
   console.log(rows.join('\n'));
 });
 
+await ok('a_beam_with_an_end_behind_the_camera_fades_out_across_and_is_not_cut_by_its_quad', async () => {
+  // a sweeping lighthouse beam (0.4 to 9 wide over 90 units, its core a third of that) that passes the camera: the pixel's size is
+  // negative at the end behind it, and the quad there was narrower than the core, so the light stopped at a hard straight edge
+  const k = 0.001;
+  const rows = [];
+  for (const [z0, z1, half0, half1, bell] of [
+    [60, -30, 0.4 / 3, 3, true], [10, -80, 0.4 / 3, 3, true], [-20, 70, 0.4 / 3, 3, true], [85, -5, 0.4 / 3, 3, true], [3, -0.6, 0.004, 0.004, false],
+  ]) {
+    const ends = [[z0, half0], [z1, half1]].map(([z, half]) => edge.streakLine(N, v(half), v(k * z), bell));
+    for (const [i, e] of ends.entries()) assert.ok(val(e.quad) >= 2 * [half0, half1][i], `end ${i} at ${[z0, z1][i]}: the quad ${val(e.quad).toFixed(3)} holds the line's ${(2 * [half0, half1][i]).toFixed(3)}`);
+    for (let t = 0; t <= 1; t += 0.02) {
+      const lerp = (a, b) => a + (b - a) * t;
+      if (lerp(z0, z1) < 0.05) continue; // behind the near plane: nothing is drawn
+      const shape = mk(ends[0].shape.c.map((c, i) => lerp(c, ends[1].shape.c[i])));
+      const peak = val(edge.lineLight(N, shape, v(0.5), bell));
+      for (const u of [0, 1]) {
+        const rim = val(edge.lineLight(N, shape, v(u), bell));
+        assert.ok(rim <= peak * 0.02, `ends ${z0}..${z1}, t ${t.toFixed(2)}: ${(rim / peak).toFixed(3)} of the peak's light stands at the quad's edge`);
+      }
+    }
+    rows.push(`ends ${z0}..${z1}: quads ${ends.map((e) => val(e.quad).toFixed(3)).join(' and ')}`);
+  }
+  console.log(rows.join('\n'));
+});
+
 await ok('rain_keeps_its_light_per_streak_head_and_tail_fades_included', async () => {
   // a streak's light is the colour's fade along it times the line's coverage along it; compare it, over the streak's whole
   // length (a streak `s` times longer is `s` times the length), to the base's 1 - 0.85 along

@@ -103,6 +103,17 @@ REC = """(() => { window.__cam = []; const d = __core.theme.driver;
   return 1; })()"""
 
 
+def longer(b, promise):
+    """The value of `promise` (a script), started in one call and asked for in others: one call may take 60 s, and dozens of frames drawn
+    in software take longer."""
+    b.page(f'(() => {{ window.__late = null; const end = (v) => {{ window.__late = v; }};'
+           f' {promise}.then((value) => end({{ value }}), (e) => end({{ error: String(e?.stack ?? e) }})); return 1; }})()')
+    late = poll(lambda: b.page('window.__late'), 900.0, 1.0)
+    if not late or 'error' in late:
+        raise RuntimeError(late['error'] if late else 'no answer in 900 s')
+    return late['value']
+
+
 def start(b, d, words, cell, step=None):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     if step is not None:
@@ -248,7 +259,7 @@ def the_lean_world_picture_is_the_full_ones(b, d, cell):
         # the shafts' light (an overlay over either composite, drifting with the clock) and the edge pass (on WebGPU the SMAA pass
         # takes it over once it has compiled, a picture 49/255 off along the edges) are no part of the composites' parity
         check(f'[{cell}] world:{word}: the scene is on the {cell} tier and drew', start(b, d, f'world:{word},shafts:off,aa:none', cell, 0))
-        got = b.page(PARITY)
+        got = longer(b, PARITY)
         check(f'[{cell}] world:{word}: the lean composite under the hook is the full one\'s picture (worst channel {got["worst"]}/255)',
               got['world'] == word and got['worst'] <= 2, got)
     found = vb.logs(b)
@@ -287,7 +298,7 @@ LENS_IN_WORLD = f"""(async () => {{ {REST_SETUP}
 
 def the_lens_composite_in_a_world_is_the_full_ones(b, d, cell):
     check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,shafts:off,aa:none', cell, 0))
-    got = b.page(LENS_IN_WORLD)
+    got = longer(b, LENS_IN_WORLD)
     if cell == 'webgl2':
         check(f'[{cell}] a forced lens reports the full composite on WebGL2', got['gl2'] == 'full', got)
     else:
@@ -314,7 +325,7 @@ def a_hit_in_a_world_does_not_hitch(b, d, cell):
         b.page(HITCH_HOOK)
         for _ in range(3):
             b.page(HITCH_REST)
-        got = b.page(HITCH)
+        got = longer(b, HITCH)
         check(f'[{cell}] world:{word}: rest draws the lean composite, the hit the full one', got['restVariant'] == 'lean' and got['hitVariant'] == 'full' and got['world'] == word, got)
         check(f'[{cell}] world:{word}: the hit\'s render is within 300 ms of the full composite\'s steady render ({got["hit"]:.0f} vs {got["median"]:.0f} ms)',
               got['hit'] <= got['median'] + 300, got)

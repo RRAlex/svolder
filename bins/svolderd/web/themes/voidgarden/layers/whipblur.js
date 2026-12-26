@@ -4,8 +4,8 @@
 // pass of its own drawn over the post chain's picture. It is the live VJ's alone (a frame with no `V`, a neutral `V`, a still
 // or a seed's frame draws nothing, and none is ever made for them). The pass is made once, at a quiet half bar (a beat event on
 // the third beat of a bar) after `LIVE_S` seconds of the VJ running, and kept until `dispose()`: it survives `build()` (a world
-// change or a new track), so no frame of a switch or of a move's start makes it. It is drawn once at no strength before it
-// shows, and a move that comes before it exists shows no blur. It draws nothing while the post chain keeps no previous picture
+// change or a new track), so no frame of a switch or of a move's start makes it. It is compiled in the background (ahead.js)
+// and drawn once at no strength before it shows, and a move that comes before that shows no blur. It draws nothing while the post chain keeps no previous picture
 // (the budget's grit rung off), and less under a frame hit, a warp or a journey (their own picture wins).
 //
 //   LIVE_S                       seconds of the VJ running before the pass is made
@@ -13,6 +13,7 @@
 
 import { FRAME_KINDS } from '../tsl/hits.js';
 import { blurOf, createBlurMaterial } from '../tsl/whipblur.js';
+import { createAhead } from './ahead.js';
 
 /** What the blur keeps of its strength under a frame hit, a warp or a journey. */
 const UNDER = 0.25;
@@ -38,9 +39,12 @@ export const blurLayer = (ctx) => {
   const state = {
     kind: -1, amount: 0, made: 0, warmed: 0, built: false,
   };
+  const ahead = createAhead(ctx);
+  let looping = false; // whether the last update was a live frame's
 
   function drop() {
-    pass?.material.dispose();
+    const material = pass?.material;
+    if (quad) ahead.free(quad, () => material.dispose());
     pass = null;
     quad = null;
     warmed = false;
@@ -60,11 +64,12 @@ export const blurLayer = (ctx) => {
     renderer.outputColorSpace = outputColorSpace;
   }
 
-  /** Draw the pass over what the chain left: once at no strength when it is new, then at the move's strength. */
+  /** Draw the pass over what the chain left: once at no strength when it is new and compiled, then at the move's strength. */
   function over() {
     if (hidden || !pass || ctx.chainTextures?.historyOn === false) return;
     if (!warmed) {
       pass.uniforms.amount.value = 0;
+      if (!ahead.ready(quad, drawNow, looping)) return;
       drawNow();
       warmed = true;
       state.warmed++;
@@ -86,6 +91,7 @@ export const blurLayer = (ctx) => {
     },
     update(frame) {
       hidden = false;
+      looping = frame.looping === true;
       const V = frame.vj ?? null;
       const live = V !== null && V.part != null && (V.level ?? 1) > 0;
       liveAge = live ? liveAge + (frame.dt ?? 0) : 0;

@@ -147,13 +147,15 @@ def the_worlds_free_what_they_made(b, d, cell):
     check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
 
 
-def one_cell(cell):
+def session(cell, steps, **screen):
+    steps = [s for s in steps if ONLY in (None, s.__name__)]
+    if not steps:
+        return
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = vb.make(cell)
+    b = vb.make(cell, **screen)
     try:
-        for step in (the_grid_world_draws_its_lines, the_data_world_draws_its_glyphs, the_worlds_free_what_they_made):
-            if ONLY is None or ONLY == step.__name__:
-                step(b, d, cell)
+        for step in steps:
+            step(b, d, cell)
     finally:
         try:
             vb.forget(b, d)
@@ -163,5 +165,7 @@ def one_cell(cell):
 
 
 for one in CELLS:
-    one_cell(one)
+    session(one, (the_grid_world_draws_its_lines, the_data_world_draws_its_glyphs))
+    # a small coarse picture: it waits for a journey, and a full one drawn in software takes seconds a step
+    session(one, (the_worlds_free_what_they_made,), size=(640, 400), dpr=0.6)
 vb.done('voidgarden_worlds_grid.py')

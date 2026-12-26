@@ -46,6 +46,8 @@
 //             hides) never depends on it, so every world is reachable on a phone
 //   journey   `{ from, kind }`: the world a continuous move leads into this one from (the ground's has none)
 //   dispose   frees what build made
+//   handOver  `(stage)`, optional: the world made ahead on `stage` is about to be built for real (the `build` of the same seed
+//             comes next); the module takes what it compiled off the stage and that build shows it instead of making it again
 //   fill      `{ surfaces, pieces, life, window } | null` (worlds/fill.js): the world's surfaces, set pieces and life,
 //             drawn by the fill kit (worlds/fill-kit.js), which this runtime builds when the world is picked, makes
 //             ahead with `prepare` and hands to the world as `ctx.fill`; null: nothing drawn
@@ -173,7 +175,7 @@ export function createWorldRuntime(ctx, modules = createModules()) {
   let wfx = null;
   // what a module's `update` is handed: the layers' frame and `wfx` (one object, rewritten each frame)
   const view = {};
-  // the world built ahead for `prepare` (null: none): `{ module, seed, stage }`
+  // the world built ahead for `prepare` (null: none): `{ module, seed, wfx, stage }`
   let ahead = null;
   // the compiles of worlds made ahead that have not settled (a build of the layers under one would read what it reads)
   let compiling = 0;
@@ -268,6 +270,8 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     if (was.stage) {
       letGo();
       was.stage.taken = !all;
+      // a world about to be built keeps the bodies its twin compiled: they leave the stage, so nothing below frees them
+      if (!all) was.module?.handOver?.(was.stage);
       const extra = [...(was.atmo?.release() ?? []), ...(was.fill?.release() ?? [])]; // 0.44.0 2.1 hook (the atmosphere's frees wait with the others), 0.44.0 4.1 hook (the fill's too)
       const kept = keepAlive(was.stage.scene, extra);
       if (was.module) was.module.dispose(was.stage);
@@ -299,7 +303,8 @@ export function createWorldRuntime(ctx, modules = createModules()) {
     /** Build the world `kind` of `seed` beside the one on show (its objects in a scratch scene, its materials and the
      * land's and the chain's for its hooks compiled without drawing), for the `select` and `build` that follow to
      * take: `frame` is the last frame the world on show was handed (the stage updates once with it, as the world's first
-     * frame will). `kind` null lets go of it. Asking again for the same world does nothing; the world on show is
+     * frame will). `kind` null lets go of it. Asking again for the same world does nothing (made for the other `wfx`, it is
+     * made again: a visit is built with the budget's, and takes no twin of the other); the world on show is
      * not prepared (the ground is, for another seed: its terrain and atmosphere are made ahead). */
     prepare(kind, seed, frame = null) {
       if (kind === null || kind === undefined) {
@@ -307,34 +312,39 @@ export function createWorldRuntime(ctx, modules = createModules()) {
         return;
       }
       const module = Object.hasOwn(modules, kind) ? modules[kind] : modules.ground;
-      if (ahead && (ahead.module ?? modules.ground) === module && ahead.seed === seed) return;
+      const effects = frame?.budget?.wfx !== false;
+      if (ahead && (ahead.module ?? modules.ground) === module && ahead.seed === seed && (!frame || ahead.wfx === effects)) return;
       dropAhead(true);
       // the world on show is not prepared again; the ground of another seed is (its terrain and atmosphere are made ahead),
       // an abstract kind holds one build at a time and is not
       if ((module === current && (module !== modules.ground || seed === builtSeed)) || !frame || !ctx.gpu?.compile || !ctx.land?.warmWorld) return;
       const stage = stageFor(); // 0.44.0 2.1 hook (the ground has a scratch scene too: the next atmosphere is built in it)
       ahead = {
-        module: module === modules.ground ? null : module, kind: module.name, seed, stage, ready: false, done: null, meshes: null, scene: null,
+        module: module === modules.ground ? null : module, kind: module.name, seed, wfx: effects, stage, ready: false, done: null, meshes: null, scene: null,
       };
       const made = ahead;
       try {
         let hooks = { vertex: IDENTITY, colour: IDENTITY, post: IDENTITY };
-        if (module !== modules.ground) {
+        const bodies = () => {
           module.build(stage, seed);
           const stageView = Object.assign({}, frame);
           stageView.wfx = frame.budget?.wfx !== false;
           stageView.dt = 0;
           module.update(stage, stageView);
           hooks = stage.world;
-        }
+        };
+        // bodies that are handed over are made after the fill and the atmosphere, as a build makes them (things at one depth
+        // draw in the order they were made); any other world is built first (the tunnel's build says whether it has a fill)
+        if (module !== modules.ground && !module.handOver) bodies();
         const fill = ctx.fill?.prepare?.(module, seed, frame, stage) ?? null; // 0.44.0 4.1 hook (the next world's fill, built on the stage)
         if (fill) made.fill = fill; // 0.44.0 4.1 hook
         const atmo = ctx.atmo?.prepare?.(module.name, seed, frame) ?? null; // 0.44.0 2.1 hook (the next atmosphere, built beside the world)
         if (atmo) {
           made.atmo = atmo;
           stage.scene.add(atmo.root);
-          hooks = { ...hooks, post: ctx.atmo.compose(hooks.post, atmo.post) };
         }
+        if (module.handOver) bodies();
+        if (atmo) hooks = { ...hooks, post: ctx.atmo.compose(hooks.post, atmo.post) };
         // a world that hides the land makes no terrain ahead for the land's cache // 0.44.0 1.4b hook
         if (ctx.fill?.warmed) { // 0.44.0 4.1 hook (the land holds one warmed set: the fill's pair set is freed after its compile, not under it)
           ctx.land.releaseWorld(ctx.fill.warmDone ?? undefined); // 0.44.0 4.1 hook
@@ -356,6 +366,11 @@ export function createWorldRuntime(ctx, modules = createModules()) {
         // a world that cannot be made ahead is built when it is shown, as without `prepare`
         dropAhead(true);
       }
+    },
+
+    /** The world made ahead when it was made for the other `wfx` than this budget's (`{ kind, seed }`), else null. */
+    outdated(budget) {
+      return ahead && budget && ahead.wfx !== (budget.wfx !== false) ? ahead : null;
     },
 
     /** Whether a world made ahead is still compiling (dropped ones too): a build of the layers waits (the caller holds it a

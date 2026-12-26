@@ -1080,8 +1080,9 @@ def cache_cases(b, d, cell):
               'mirror\'s', all(r['seam'] < 0.08 for r in t['levels']), t)
     for t in c['look']:
         check(f'[{cell}] the land shaded from the cache is the land shaded per fragment (seed {t["seed"]}): mean '
-              '|difference| per lit pixel under 5 % of its light, the fine shading kept',
-              t['n'] > 1500 and t['meanDiff'] < 0.05 * t['meanLum'] and t['grad'] >= 0.75, t)
+              '|difference| per lit pixel under 5 % of its light (in a dark scene a third of one step of the three channels\' '
+              '765), the fine shading kept',
+              t['n'] > 1500 and t['meanDiff'] < max(0.05 * t['meanLum'], 0.33) and t['grad'] >= 0.75, t)
     w = c['warm']
     check(f'[{cell}] a place reached by a streamed flight (small steps, no seek) is the cold cache\'s place: '
           'tiles were drawn, no level drawn at once, the pixels equal',

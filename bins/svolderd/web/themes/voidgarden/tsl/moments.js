@@ -836,6 +836,12 @@ export function createMomentStage(parts) {
       if (shatterQuad && strengths.shatter.value > 0) drawShatter(renderer);
       if (wireQuad && strengths.wire.value > 0) drawWire(renderer);
     },
+    /** The draws of the shards' and the wire's passes into their targets, one a function that takes nothing: each run under a
+     * compile's renderer compiles one. */
+    warmSteps: (renderer) => [[shatterRT, shatterQuad], [wireRT, wireQuad]].filter(([, quad]) => quad).map(([to, quad]) => () => {
+      renderer.setRenderTarget(to);
+      quad.render(renderer);
+    }),
     resize() {},
     dispose() {
       shatterQuad?.material?.dispose?.();

@@ -57,10 +57,10 @@ export function createFogShader(parts) {
     const sum = vec3(0).toVar();
     for (let i = -taps; i <= taps; i++) {
       const c = vec2(p.x.add(s.x.mul(i)), p.y);
-      const block = at(parts.sceneTex, c.add(tx.mul(vec2(-1, -1)))).rgb
-        .add(at(parts.sceneTex, c.add(tx.mul(vec2(1, -1)))).rgb)
-        .add(at(parts.sceneTex, c.add(tx.mul(vec2(-1, 1)))).rgb)
-        .add(at(parts.sceneTex, c.add(tx)).rgb);
+      const block = parts.sceneAt(c.add(tx.mul(vec2(-1, -1)))).rgb
+        .add(parts.sceneAt(c.add(tx.mul(vec2(1, -1)))).rgb)
+        .add(parts.sceneAt(c.add(tx.mul(vec2(-1, 1)))).rgb)
+        .add(parts.sceneAt(c.add(tx)).rgb);
       sum.addAssign(block.mul(0.25 * weights[i + taps] / total));
     }
     return vec4(sum, 1);

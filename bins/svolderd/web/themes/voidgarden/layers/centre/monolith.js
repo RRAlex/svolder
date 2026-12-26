@@ -102,6 +102,10 @@ export const monolithKind = (ctx) => {
   };
   let slabs = [];
   let mirror = null;
+  // never drawn: the copy below the water is mirrored, so its triangles wind the other way and WebGPU draws them with pipelines
+  // of their own, which three lets go when the ground dries and would make again, holding a frame, at the next water. This
+  // mesh is compiled wound that way and keeps them
+  let turned = null;
   let geometry = null;
   let specks = null;
   const variants = { glass: null, opaque: null };
@@ -240,7 +244,9 @@ export const monolithKind = (ctx) => {
     )).add(scatter);
     const seen = S.viewportTexture(at);
     seenNode = seen;
-    copies = [seen.defaultFramebuffer];
+    // this glass's own list: a compile still under way asks for its copy after the glass was let go
+    const mine = [seen.defaultFramebuffer];
+    copies = mine;
     // the copy of the framebuffer is made only while a body is shown (not for body `none`, not through the rest), and once
     // whatever the state, so the texture the program reads has been made
     const copyBefore = seen.updateBefore.bind(seen);
@@ -253,7 +259,7 @@ export const monolithKind = (ctx) => {
     const original = seen.getTextureForReference.bind(seen);
     seen.getTextureForReference = (reference = null) => {
       const t = original(reference);
-      if (!copies.includes(t)) copies.push(t);
+      if (!mine.includes(t)) mine.push(t);
       return t;
     };
     return finishMaterial(m, shade(seen.rgb));
@@ -267,6 +273,7 @@ export const monolithKind = (ctx) => {
     if (wears === name) return;
     variants[name] ??= fx ? makeGlass() : makeOpaque();
     for (const s of slabs) s.material = variants[name];
+    turned.material = variants[name];
     const other = fx ? 'opaque' : 'glass';
     if (variants[other]) {
       variants[other].dispose();
@@ -424,6 +431,11 @@ export const monolithKind = (ctx) => {
           slabs.push(slab);
           object.add(slab);
         }
+        turned = new T.Mesh(geometry, null);
+        turned.frustumCulled = false;
+        turned.scale.y = -1;
+        turned.userData.mirror = MIRROR;
+        object.add(turned);
         mirror = slabs[1];
         slabs[0].userData.mirror = 0;
         mirror.userData.mirror = MIRROR;
@@ -442,15 +454,19 @@ export const monolithKind = (ctx) => {
     },
     /** Resources outside the object's materials that a compile of it reads (the frame copy), for the host to hold. */
     held: () => copies ?? [],
-    /** Taken as built ahead: the variant is chosen again for the atmosphere the world on show has (the twin chose it for the one then). */
-    adopt() {
-      wear(ctx.atmo?.wfx !== false);
+    // the material follows the worlds' effects: a twin made for the other word is made again
+    byEffects: true,
+    /** Taken as built ahead: the variant is chosen again for the atmosphere the world on show has (the twin chose it for the one
+     * then) and the budget now (`effects`). */
+    adopt(_ctx, effects = true) {
+      wear(effects && ctx.atmo?.wfx !== false);
     },
     update(_ctx, frame) {
       const uu = frame.u ?? {};
       const time = Number.isFinite(uu.time) ? uu.time : 0;
       const sdt = lastTime === null ? 0 : clamp(time - lastTime, 0, 0.25);
       lastTime = time;
+      turned.visible = false;
       // the hero builds before the atmosphere, so `ctx.atmo.wfx` can still hold the last visit's value when the slab is
       // worn; the first frame that carries the budget sheds the glass for the opaque slab and never moves back
       if (!budgetSeen && frame.budget) {
@@ -600,6 +616,8 @@ export const monolithKind = (ctx) => {
     },
     dispose(_ctx) {
       for (const s of slabs) object.remove(s);
+      if (turned) object.remove(turned);
+      turned = null;
       slabs.length = 0;
       slabs = [];
       mirror = null;

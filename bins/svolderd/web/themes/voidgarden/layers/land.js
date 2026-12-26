@@ -31,6 +31,7 @@ import {
 import { shading } from './sky.js';
 import { drawMix, maskNode } from './ground-mix.js';
 import { reflectRgb } from '../tsl/cover-blend.js'; // 0.46.0 5.1 hook
+import { afterCompiles } from '../gpu.js';
 
 /** The water's height: land under it is river bed. */
 export const WATER_LEVEL = 0;
@@ -1438,7 +1439,9 @@ export const landLayer = (ctx) => {
       const n = 2 * Math.round((r.spec.n * Math.sqrt(share)) / 2);
       r.sp = (r.spec.sp * r.spec.n) / n;
       r.half = (n * r.sp) / 2;
-      r.mesh.geometry.dispose();
+      // a compile of a spare on this grid may still be running: its programs would be built on this frame if the grid went now
+      const old = r.mesh.geometry;
+      afterCompiles(ctx.gpu?.renderer, () => old.dispose());
       r.mesh.geometry = gridGeometry(T, n, r.sp);
     }
   };

@@ -8,6 +8,18 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.46.1
+
+Three faults in the new Void Garden, two of them seen on a phone.
+
+- **Fixed: a black box and a black bar across the scene on phones.** On a river that runs as lines
+  of light, one far point of the water could be thousands of times too bright.
+- **Fixed: light rays through mountains.** Mountains, towers and trees stop the light now: a sun
+  behind a ridge lights the air above it, not the ground in front, and a beam that passes the camera
+  has no hard edge.
+- **Fixed: short freezes in Void Garden's first minute.** A flash, a new centre or the next scene
+  held the picture for a moment the first time it showed. Each is now made ready beforehand.
+
 ## 0.46.0
 
 Void Garden, redrawn. Most of what you see is new or rebuilt: the camera, the colours, the light

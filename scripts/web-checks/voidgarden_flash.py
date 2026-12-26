@@ -6,8 +6,9 @@ are mean absolute differences of two 640 x 400 readbacks (0 to 255).
   flash_<name>_differs_from_rest   each of blinders, strobe-run, ring-burst, sweep and camflash, forced as a live hit at its crest, differs from
                                    the same picture with no hit, and from each of the others
   flash_blinders_swap_sides        the blinders light the left and the right on successive beats (the lit side's luma differs)
-  flash_hit_is_made_ahead          on pages of their own the first hit frame warms the pass (it builds nodes), and the first frame that shows
-                                   a pattern builds nothing; every other pattern drawn after it builds nothing either
+  flash_hit_is_made_ahead          on pages of their own a hit with no pass yet builds nothing on its frame: the pass is compiled in the background,
+                                   then drawn once at no strength, and the first frame that shows a pattern builds nothing; every other
+                                   pattern drawn after it builds nothing either
   flash_camflash_holds_a_frozen_frame  held (with the heavy rung), the flash fades over a copy of the finished frame: after the capture the
                                    camera moves, the held picture still matches the captured frame (about 0) and the live one differs
   flash_no_pass_at_still           no V, or the VJ at Motion Still, makes no pass and shows no light
@@ -79,6 +80,10 @@ CASES = """(async (withShots, mode) => {
   const crest = (name) => { if (name === 'sweep') return 0.5; /* mid-crossing: the bar is on screen */ let best = 0, at = 0; for (let i = 0; i <= 2000; i++) { const v = levelOf(name, i / 2000, 300 / 1024); if (v > best + 1e-9) { best = v; at = i / 2000; } } return at; };
   const hitV = (kind, p, level = 1, hold = false) => { const V = Object.assign(createV(), { level }); if (kind) Object.assign(V.hit, { kind, age: p * DUR, dur: DUR, k: 1, seed: 300, hold }); return V; };
   const fshot = async (V, n = 3) => { for (let i = 0; i < n; i++) { layers.update(frame({ dt: 0, vj: V })); layers.draw(); } const g = grab(); await tick(); return g; };
+  // a pause between two waiting frames that also lets the draws asked for run: a WebGPU queue that only grows keeps a compile behind it for minutes
+  const drained = async () => { await new Promise((r) => setTimeout(r, 50)); await gpu.renderer.backend.device?.queue.onSubmittedWorkDone(); };
+  // frames of no time while the pass of a live hit is compiled in the background, to the one that draws it at no strength
+  const settled = async (V) => { for (let i = 0; i < 1200 && flash.state.warmed === 0; i++) { await drained(); layers.update(frame({ dt: 0, vj: V })); layers.draw(); } };
   // fresh pages: what the first hit frame and the frames after it build (the draws of the world are warm first)
   if (mode) {
     layers.build(7, 'ground');
@@ -88,13 +93,14 @@ CASES = """(async (withShots, mode) => {
     nodes._createNodeBuilderState = (...a) => { built++; return was(...a); };
     const V = hitV('camflash', 0.02, 1, true);
     layers.update(frame({ dt: 0.05, vj: V }));
-    let t0 = performance.now(); layers.draw(); const warmMs = performance.now() - t0;
-    const warmBuilds = built; built = 0;
-    const warmed = flash.state.warmed, level0 = flash.state.level;
+    let t0 = performance.now(); layers.draw(); const coldMs = performance.now() - t0;
+    const coldBuilds = built, early = flash.state.warmed; built = 0;
+    await settled(V);
+    const warmed = flash.state.warmed, level0 = flash.state.level, behind = built; built = 0;
     V.hit.age = 0.1;
     layers.update(frame({ dt: 0.05, vj: V }));
     t0 = performance.now(); layers.draw(); const shownMs = performance.now() - t0;
-    out.ahead = { warmMs, warmBuilds, warmed, level0, shownMs, shownBuilds: built, shownLevel: flash.state.level, others: {} };
+    out.ahead = { coldMs, coldBuilds, early, behind, warmed, level0, shownMs, shownBuilds: built, shownLevel: flash.state.level, others: {} };
     for (const name of NAMES) {
       built = 0;
       const Vn = hitV(name, crest(name));
@@ -108,6 +114,7 @@ CASES = """(async (withShots, mode) => {
   layers.build(7, 'ground');
   const rest = await fshot(hitV(null));
   out.before = flash.built;
+  await settled(hitV(NAMES[0], crest(NAMES[0])));
   const shots = {};
   for (const name of NAMES) {
     shots[name] = await fshot(hitV(name, crest(name)));
@@ -158,10 +165,14 @@ def poll_cases(b, js, tag, limit=1500.0):
            f"(e) => {{ window.__{tag}Err = String((e && e.stack) || e); }}); return 1; }})()")
     end = time.time() + limit
     while time.time() < end:
-        err = b.page(f'window.__{tag}Err')
-        if err:
-            raise RuntimeError(err)
-        got = b.page(f'window.__{tag}Done')
+        # a page busy in long draws (the software renderer under load) can leave the call waiting past its 60 s: ask again
+        try:
+            err = b.page(f'window.__{tag}Err')
+            if err:
+                raise RuntimeError(err)
+            got = b.page(f'window.__{tag}Done')
+        except TimeoutError:
+            continue
         if got:
             return got
         time.sleep(1.0)
@@ -211,23 +222,22 @@ def one_cell(cell):
     b = make(cell)
     try:
         found = []
-        warm, shown, wb, sb, other = [], [], [], [], []
+        cold, shown, cb, sb, other = [], [], [], [], []
         for _ in range(2):
             b.goto(f'{d.url}?theme=paper', settle=1.0)
             b.page(BOOT)
             r = poll_cases(b, CASES + "(false, 'ahead')", 'ahead')['ahead']
-            warm.append(r['warmMs'])
+            cold.append(r['coldMs'])
             shown.append(r['shownMs'])
-            wb.append(r['warmBuilds'])
+            cb.append(r['coldBuilds'])
             sb.append(r['shownBuilds'])
             other += [o['builds'] for o in r['others'].values()]
-            check(f'[{cell}] flash_hit_is_made_ahead: the first hit frame draws the pass once at no strength (warmed {r["warmed"]}, level {r["level0"]})', r['warmed'] == 1 and r['level0'] == 0, r)
+            check(f'[{cell}] flash_hit_is_made_ahead: the pass is compiled off the frame of the hit ({r["behind"]} node builds behind it) and drawn once at no strength (warmed {r["early"]}, then {r["warmed"]}, level {r["level0"]})', r['early'] == 0 and r['behind'] > 0 and r['warmed'] == 1 and r['level0'] == 0, r)
             check(f'[{cell}] flash_hit_is_made_ahead: the first frame the flash shows is lit ({r["shownLevel"]:.2f})', r['shownLevel'] > 0.3, r)
             found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
-        print(f'info [{cell}] cold first draw (the warm) ms {[round(x) for x in warm]}, node builds {wb}; the first shown draw ms {[round(x) for x in shown]}, node builds {sb}; the other four patterns: builds {other}')
-        check(f'[{cell}] flash_hit_is_made_ahead: the warm draw builds nodes ({wb}) and the first shown draw builds none ({sb})', min(wb) > 0 and max(sb) == 0, [wb, sb])
+        print(f'info [{cell}] the first draw of the hit, ms {[round(x) for x in cold]}, node builds {cb}; the first shown draw ms {[round(x) for x in shown]}, node builds {sb}; the other four patterns: builds {other}')
+        check(f'[{cell}] flash_hit_is_made_ahead: the first draw of the hit builds no node ({cb}) and the first shown draw none ({sb})', max(cb) == 0 and max(sb) == 0, [cb, sb])
         check(f'[{cell}] flash_hit_is_made_ahead: no other pattern builds a node ({other})', max(other) == 0, other)
-        check(f'[{cell}] flash_hit_is_made_ahead: the first shown draw is faster than the cold one (best {min(shown):.0f} against {min(warm):.0f} ms)', min(shown) < min(warm), [warm, shown])
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)
         cases(b, cell)

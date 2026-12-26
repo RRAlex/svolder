@@ -586,7 +586,8 @@ class Chromium:
         # Taken off _live only once the process is reaped: a TERM during the close leaves it for the
         # exit handler to find.
         try:
-            self.loop.run_until_complete(self.ws.close())
+            # five seconds: a reader that a TERM broke never answers the closing handshake
+            self.loop.run_until_complete(asyncio.wait_for(self.ws.close(), 5))
         except Exception:
             pass
         _write_loaded()

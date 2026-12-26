@@ -34,6 +34,8 @@ comparisons of known colours, never golden images and never a frame rate; the bu
   no_gpu_shows_the_still_and_the_keys_write  the still SVG, the quiet line, steps still sent, the volume key writes
   the_palette_reads_as_its_hex               three palette hexes through `lib.colour`, within 2/255; raw floats are not
   a_neighbour_read_needs_the_pbo_path        `lib.neighbours` gives the neighbour sums; a plain read is the spike's WebGL2 fault
+  a_pass_made_among_frames_is_whole          a compute pass compiled ahead with a pause at every step, a frame in each building a material
+                                             on its buffers: no shader error, and both buffers hold its result
   sprites_take_a_size_per_instance           px and world sprites of 4, 8, 16, 32 give squares of those sizes
   no_console_error_warning_or_csp            every page of the cell: none
 Usage: python3 voidgarden_gpu.py chromium|firefox [webgl2,webgpu,none]"""
@@ -56,12 +58,16 @@ FIREFOX_WEBGPU = ['user_pref("dom.webgpu.enabled", true);']
 FIREFOX_NONE = ['user_pref("webgl.disabled", true);', 'user_pref("dom.webgpu.enabled", false);']
 
 # console warnings and errors, CSP violations and page errors of every page, from its first script
+# (drawn in software WebGL2 can be as slow as WebGPU at every sixth frame, a tie the page settles for WebGPU: a slowed WebGPU
+# also takes 100 ms for each thing it is sent)
 HOOK = """window.__vg = { logs: [], csp: [] };
 for (const k of ['warn', 'error']) { const o = console[k].bind(console);
   console[k] = (...a) => { window.__vg.logs.push(k + ': ' + a.map(String).join(' ').slice(0, 300)); o(...a); }; }
 addEventListener('securitypolicyviolation', (e) => window.__vg.csp.push(e.violatedDirective + ' ' + e.blockedURI));
 addEventListener('error', (e) => window.__vg.logs.push('error: ' + e.message));
-addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));"""
+addEventListener('unhandledrejection', (e) => window.__vg.logs.push('rejection: ' + e.reason));
+if (window.GPUQueue && location.search.includes('vg-probe=slow-webgpu')) { const send = GPUQueue.prototype.submit;
+  GPUQueue.prototype.submit = function (...a) { const end = performance.now() + 100; while (performance.now() < end); return send.apply(this, a); }; }"""
 
 BOOT = """import(new URL('assets/core/boot.js', document.baseURI)).then(async (m) => {
   await m.mounted; window.__core = m.core; return m.core.theme.id; })"""
@@ -96,13 +102,13 @@ def poll(read, secs=8.0, every=0.2):
     return got
 
 
-def make(cell):
+def make(cell, size=(1280, 800)):
     if engine == 'chromium':
         args = {'webgpu': CHROMIUM_WEBGPU, 'none': CHROMIUM_NONE}.get(cell, [])
-        b = common.Chromium(size=(1280, 800), args=args)
+        b = common.Chromium(size=size, args=args)
     else:
         prefs = {'webgpu': FIREFOX_WEBGPU, 'none': FIREFOX_NONE}.get(cell, [])
-        b = common.Firefox(size=(1280, 800), extra_prefs=prefs)
+        b = common.Firefox(size=size, extra_prefs=prefs)
     b.preload(HOOK)
     return b
 
@@ -292,8 +298,8 @@ LIVE_VJ = '?theme=voidgarden&vg-debug=moment:shatter,hit:white,warp:drift'
 
 
 def the_frame_ignores_the_live_vj(b, d, cell):
-    """The live VJ (forced moment, hit and warp) plays for 30 s of the page's clock; a frame of a seed
-    read before and after is the same, the live scene's own state is not the frame's."""
+    """The live VJ (forced moment, hit and warp) plays for 30 s of the page's clock and 10 draws (drawn in software those
+    can take longer); a frame of a seed read before and after is the same, the live scene's own state is not the frame's."""
     load(b, d, LIVE_VJ)
     scene_tier(b)
     b.page(HIDE)
@@ -301,6 +307,7 @@ def the_frame_ignores_the_live_vj(b, d, cell):
     before = stats_of(b, 7, 2)
     b.page(SHOW)
     time.sleep(30.0)
+    poll(lambda: b.page(f'{DRIVER}.perf().draws') > 10, 90.0, 1.0)
     drawn = b.page(f'{DRIVER}.perf().draws')
     b.page(HIDE)
     time.sleep(1.5)
@@ -314,7 +321,7 @@ def the_frame_ignores_the_live_vj(b, d, cell):
 
 # the ladder as the page sees it, recorded in the page itself (a poll over the browser's channel can
 # miss a step of one second on a loaded machine): every change of the budget's levels, until `steps`
-RECORD = """new Promise(async (resolve) => { const seen = []; const end = performance.now() + 60000;
+RECORD = """new Promise(async (resolve) => { const seen = []; const end = performance.now() + 120000;
   // from the top at 60: High held for a moment, then Auto goes on from there
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   __core.theme.driver.forceDrawMs(28);
@@ -358,14 +365,19 @@ def ladder(step, base=1.0):
 
 def the_budget(b, cell):
     b.page(f"localStorage.removeItem('{STATE}')")
-    seen = b.page(RECORD.replace('STEPS', str(VJ_STEPS + 8)))
+    # the way down takes a software page over a minute at times, longer than the browser channel waits for one answer: it is
+    # left to run and asked for
+    b.page('(() => { window.__seen = null; ' + RECORD.replace('STEPS', str(VJ_STEPS + 8)) + '.then((v) => { window.__seen = v; }); return 1; })()')
+    seen = poll(lambda: b.page('window.__seen'), 150.0, 0.5) or []
     steps = [r[2] for r in seen]
     check(f'[{cell}] forced 28 ms (neither 60 nor 30 is held) steps down to 8 backdrop steps or beyond (a slow draw may take two)',
-          all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= VJ_STEPS + 8, seen)
+          bool(steps) and all(a < b for a, b in zip(steps, steps[1:])) and steps[-1] >= VJ_STEPS + 8, seen)
     check(f'[{cell}] every step is the ladder\'s: the SMAA rung and the live VJ\'s six first, then the backdrop (the sky, the water, the land, the trees, its share), in order',
           all(r[0] == ladder(r[2]) for r in seen), seen)
     check(f'[{cell}] the particles, the post, the effects, the hero and the frame are untouched while the backdrop\'s steps are spent (the target stays 60)',
           all(r[0][6:12] == [1, 1, True, True, 1, 1] and r[1] is False for r in seen if r[2] <= VJ_STEPS + 8), seen)
+    if not steps:
+        return
     top = steps[-1]
     # a step comes back after 12 s of calm draws, and the draws of a loaded software page are seconds apart: the page is asked
     # again (each ask waits 30 s, under the browser channel's own limit) until the step has fallen
@@ -554,6 +566,40 @@ GPU_CASES = """(async () => {
     return { got, want: Array.from({ length: N }, (_, i) => v(i + 1) + v(i - 1)) };
   };
   out.neighbourTwice = { cpu: await twice('cpu'), computed: await twice('computed') };
+  // a pass compiled ahead while each frame builds a material that reads its buffers: three writes a pass with pauses for frames
+  // (here at every step) and keeps the name a pass feeds a buffer by on the buffer's node
+  {
+    const inp = lib.cpuBuffer(N); lib.upload(inp, [1, 2, 3, 4, 5, 6, 7, 8]);
+    const twiceIn = lib.computeBuffer(N); const plusOne = lib.computeBuffer(N);
+    const pass = S.Fn(() => {
+      const i = S.instanceIndex;
+      twiceIn.element(i).assign(inp.element(i).mul(2));
+      plusOne.element(i).assign(inp.element(i).add(1));
+    })().compute(N);
+    const clock = performance.now; let skipped = 0;
+    const error = console.error; const logged = [];
+    let live = true; let frames = 0;
+    const draw = () => {
+      if (!live) return;
+      frames++;
+      const m = new T.MeshBasicNodeMaterial();
+      let moved = S.float(0);
+      for (let k = 0; k <= frames % 5; k++) moved = moved.add(S.uniform(k));
+      m.positionNode = S.positionLocal.add(S.vec3(moved, plusOne.element(S.instanceIndex), twiceIn.element(S.instanceIndex)).mul(0.001));
+      const scene = new T.Scene(); const mesh = new T.InstancedMesh(new T.PlaneGeometry(1, 1), m, N); mesh.frustumCulled = false; scene.add(mesh);
+      gpu.render(scene, cam);
+      requestAnimationFrame(draw);
+    };
+    try {
+      performance.now = () => clock.call(performance) + (skipped += 20);
+      console.error = (...a) => { logged.push(a.map(String).join(' ').slice(0, 400)); };
+      requestAnimationFrame(draw);
+      await gpu.compileCompute([pass]);
+    } finally { live = false; delete performance.now; console.error = error; }
+    await gpu.renderer.computeAsync(pass);
+    const read = async (buffer) => Array.from(new Float32Array(await gpu.renderer.getArrayBufferAsync(buffer.value))).slice(0, N);
+    out.madeAmongFrames = { frames, logged, twiceIn: await read(twiceIn), plusOne: await read(plusOne) };
+  }
   // the audio the shaders read, uploaded twice with other values, read at k != 0 in a render of 32
   // pixels (one k each) and compared with the SECOND upload
   const aud = lib.audio();
@@ -629,6 +675,10 @@ def gpu_cases(b, d, cell):
           'threw' in nt['cpu'], nt['cpu'])
     check(f'[{cell}] a neighbour read of a compute-written buffer follows the second upload',
           nt['computed']['got'] == nt['computed']['want'], nt['computed'])
+    am = got['madeAmongFrames']
+    check(f'[{cell}] a compute pass compiled while frames build materials on its buffers is whole and runs',
+          am['frames'] > 0 and am['logged'] == [] and am['twiceIn'] == [2, 4, 6, 8, 10, 12, 14, 16]
+          and am['plusOne'] == [2, 3, 4, 5, 6, 7, 8, 9], am)
     for mode in ('px', 'world'):
         s = got['sprites'][mode]
         sizes = [4, 8, 16, 32]
@@ -636,28 +686,12 @@ def gpu_cases(b, d, cell):
             abs(w - z) <= 1 for w, z in zip(s['widths'], sizes)) and abs(s['lit'] - sum(z * z for z in sizes)) <= 40, s)
 
 
-def one_cell(cell):
+def session(cell, steps, **screen):
     d = common.Daemon('gungnir2-v2', host='fake')
-    b = make(cell)
+    b = make(cell, **screen)
     try:
-        if cell == 'none':
-            load(b, d)
-            no_gpu(b, d)
-        else:
-            load(b, d)
-            the_tier(b, d, cell)
-            if cell == 'webgpu':
-                the_probe(b, d, cell)
-                the_row_switches(b, d, cell)
-            the_palette(b, cell)
-            the_black(b, d, cell)
-            the_frame(b, cell)
-            the_frame_ignores_the_live_vj(b, d, cell)
-            the_analysis(b, cell)
-            the_budget(b, cell)
-            gpu_cases(b, d, cell)
-            the_composite(b, d, cell)
-            the_composite(b, d, cell, resize=True)
+        load(b, d)
+        steps(b, d, cell)
         found = logs(b)
         check(f'[{cell}] no console error or warning, no CSP violation, no page error', found == [], found[:4])
     finally:
@@ -667,6 +701,34 @@ def one_cell(cell):
         finally:
             b.close()
             d.stop()
+
+
+def the_choice(b, d, cell):
+    the_probe(b, d, cell)
+    the_row_switches(b, d, cell)
+
+
+def the_scene(b, d, cell):
+    the_tier(b, d, cell)
+    the_palette(b, cell)
+    the_black(b, d, cell)
+    the_frame(b, cell)
+    the_frame_ignores_the_live_vj(b, d, cell)
+    the_analysis(b, cell)
+    the_budget(b, cell)
+    gpu_cases(b, d, cell)
+    the_composite(b, d, cell)
+    the_composite(b, d, cell, resize=True)
+
+
+def one_cell(cell):
+    if cell == 'none':
+        session(cell, lambda b, d, _: no_gpu(b, d))
+        return
+    session(cell, the_scene)
+    if cell == 'webgpu':
+        # a small picture: the probe counts the draws of a second, and a full one drawn in software takes seconds a draw
+        session(cell, the_choice, size=(640, 400))
 
 
 for cell in CELLS:

@@ -285,7 +285,7 @@ ok('the plants past the trees: their own far sprites and near meshes show only w
   assert.ok(/set\.sprite\.visible = n > 0/.test(src), 'the far plants show while they have instances');
 });
 
-ok('the plants past the trees stay out of the first compile and are shown for a second one (ctx.plantsWarm), then hidden unless planted', () => {
+ok('the plants past the trees stay out of the first compile (the page compiles them after its first draw)', () => {
   // stand-ins for the GPU side (a TSL node, a buffer) that read as 0
   const quiet = () => new Proxy(function standIn() {}, {
     get: (_, key) => (key === 'then' ? undefined : key === Symbol.toPrimitive ? () => 0 : quiet()),
@@ -304,7 +304,6 @@ ok('the plants past the trees stay out of the first compile and are shown for a 
   };
   const layer = floraLayer(ctx);
   const plants = layer.object.children.filter((o) => o instanceof Mesh && !o.visible);
-  const trees = layer.object.children.filter((o) => o instanceof Mesh && o.visible);
   assert.equal(plants.length, 6, 'the plants\' meshes start hidden (mushroom, lightpost, cactus turned; kelp, cable, cactus ribbons)');
   assert.equal(far.length, 2, 'the trees\' and the plants\' far sprites');
   assert.deepEqual([far[0].visible, far[1].visible], [true, false]);
@@ -313,13 +312,6 @@ ok('the plants past the trees stay out of the first compile and are shown for a 
   assert.ok(plants.every((m) => !m.visible) && !far[1].visible, 'the first compile shows no plant mesh and not the plants\' far sprite');
   ctx.skyWarm(false);
   assert.deepEqual(warms, [true, false]);
-  ctx.plantsWarm(true);
-  assert.ok(plants.every((m) => m.visible) && far[1].visible, 'the second compile sees every plant mesh and the plants\' far sprite');
-  assert.ok(trees.every((m) => m.visible), 'and the trees as they were');
-  plants[0].count = 12;
-  ctx.plantsWarm(false);
-  assert.ok(plants[0].visible, 'a plant planted meanwhile stays shown');
-  assert.ok(plants.slice(1).every((m) => !m.visible) && !far[1].visible, 'the others are hidden again, as before the compile');
 });
 
 // ---------------------------------------------------------------- the rock spires

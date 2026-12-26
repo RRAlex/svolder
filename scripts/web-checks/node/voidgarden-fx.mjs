@@ -10,7 +10,7 @@
 // within the pool), the integers packed for the compute passes, the heights table an eruption
 // lands on, and the particle counts under the budget and the caps. Run: node voidgarden-fx.mjs
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { page as domPage } from './dom.mjs';
 import { wireScene } from '../../../bins/svolderd/web/themes/voidgarden/scene-wire.js';
 import { createBudget } from '../../../bins/svolderd/web/themes/voidgarden/budget.js';
@@ -829,6 +829,45 @@ ok('the blackout cue is in the exposure only under the word light:blackout: a dr
   const quiet = dark(null, 'blackout');
   assert.deepEqual([quiet.lo, quiet.hi], [1, 1], 'the cue plays, the default exposure stays at 1 through a drop\'s blackouts');
   assert.deepEqual([cueOf(0.3, 'sky'), cueOf(0.3, null), cueOf(0.3, 'blackout')], [1, 1, 0.3]);
+});
+
+ok('a colour of the scene is 0 to the limit in each channel and 0 where it is not a number, on its bits and with no branch', () => {
+  // three numbers that answer as a node does, their bits as whole numbers; a float maths a driver answers in its own way for a NaN
+  // (a min, a max, a clamp), and a select (a branch at each read of the scene), are not there
+  const cast = (From, To) => (v) => vec([...new To(new From(v.x).buffer)]);
+  const vec = (x) => ({
+    x,
+    mul: (b) => vec(x.map((v, i) => v * b.x[i])),
+    lessThanEqual: (b) => vec(x.map((v, i) => v <= b.x[i])),
+  });
+  const S = {
+    floatBitsToUint: cast(Float32Array, Uint32Array),
+    uintBitsToFloat: cast(Uint32Array, Float32Array),
+    min: (a, b) => { assert.ok(a.x.every(Number.isInteger), 'a min of bits, never of floats'); return vec(a.x.map((v, i) => Math.min(v, b.x[i]))); },
+    uvec3: (n) => vec([n, n, n]),
+    vec3: (b) => vec(b.x.map(Number)),
+  };
+  const of = (...c) => POST.soundColour(S, vec(c)).x.map((v) => v + 0);
+  const { SCENE_MAX } = POST;
+  assert.deepEqual(of(0.25, 1, 25), [0.25, 1, 25], 'a colour of the scenes is kept');
+  assert.deepEqual(of(60000, Infinity, SCENE_MAX), [SCENE_MAX, SCENE_MAX, SCENE_MAX]);
+  assert.deepEqual(of(NaN, 0.5, -Infinity), [0, 0.5, 0]);
+  assert.deepEqual(of(-1, -0, 0), [0, 0, 0]);
+  assert.ok(SCENE_MAX > 26 && SCENE_MAX < 1000, `the limit ${SCENE_MAX} is over the brightest look and far under a half float's`);
+});
+
+ok('nothing in the chain reads the scene past that: one sampler, no other read of its texture', () => {
+  const dir = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
+  const code = (f) => readFileSync(new URL(f, dir), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+  const post = code('tsl/post.js');
+  assert.match(post, /return tex === sceneTex \? vec4\(sound\(read\.rgb\), 1\) : read;/);
+  assert.match(post, /const sound = S\.Fn\(\(\[c\]\) => soundColour\(S, c\)\)\.setLayout\(/, 'one function of the shader, not a copy at each read');
+  for (const f of readdirSync(new URL('tsl/', dir)).filter((x) => x.endsWith('.js'))) {
+    const src = code(`tsl/${f}`);
+    assert.ok(!/sceneTex\s*\.\s*(sample|level)|texture\(\s*sceneTex/.test(src), `${f} reads the scene's texture itself`);
+    // a file that names the texture reads it with the sampler it was handed, not one of its own
+    if (f !== 'post.js' && /\bsceneTex\b/.test(src)) assert.ok(!/const at = \(tex/.test(src), `${f} has a sampler of its own`);
+  }
 });
 
 console.log(`voidgarden-fx.mjs: ${n} passed`);

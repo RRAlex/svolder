@@ -483,6 +483,12 @@ export const createFilm = () => {
     tv.screenMesh.renderOrder = 3;
   }
 
+  /** The TV materials are made with the mount's other materials (the held targets exist by the first update), also while the
+   * layer is shed: the background compile sees them, and a budget that takes the layer back builds nothing on that frame. */
+  function warmTvs() {
+    if (!tv.tex && ctx.held?.[0]?.texture) makeTvs(ctx.held);
+  }
+
   // ---- update
 
   /** The bike: its lights and the wall behind it. */
@@ -793,8 +799,7 @@ export const createFilm = () => {
     show.tower = out.vis('tower') > 0.002;
     show.tvs = out.vis('tvs') > 0.002;
     show.car = out.vis('car') > 0.002;
-    // the TV materials are made with the mount's other materials (the held targets exist by the first update)
-    if (!tv.tex && ctx.held?.[0]?.texture) makeTvs(ctx.held);
+    warmTvs();
     // the marks layer leaves a track's title to the tower while this holds (it reads it the next frame)
     ctx.towerTitle = show.tower && out.vis('tower') > 0.25 && lv > 0;
     const r = out.react;
@@ -829,7 +834,9 @@ export const createFilm = () => {
     probe: () => probe,
     /** The layer sheds or is switched off: no tower is up, so the marks layer shows the title. */
     shed() {
-      if (ctx) ctx.towerTitle = false;
+      if (!ctx) return;
+      ctx.towerTitle = false;
+      warmTvs();
     },
     dispose() {
       for (const t of tables) t.dispose();

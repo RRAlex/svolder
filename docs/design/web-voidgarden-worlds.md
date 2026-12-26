@@ -36,8 +36,7 @@ the camera, river and land in [web-voidgarden-flight.md](web-voidgarden-flight.m
   and updates once on a scratch context (its own scene, hooks, terrain and land mirror; every other read falls through
   to the real one), the land wires one material per ring and the chain one pipeline for the hooks it made
   (`ctx.land.warmWorld`, `ctx.river.warmWorld`: the seed's water-kind sheet, taken by the river's `build` and freed by `releaseWorld` after the compile, `ctx.chain.warmWorld`) and all of it compiles in a scratch scene without drawing. On WebGPU the scene compiles once against each draw target of the post chain, with the camera's layers that target draws (`gpu.drawTargets`, `gpu.js` `compileInto`: the scene pass's target with every layer, the backdrop's target too where its formats differ), because a pipeline is keyed by its target's colour format, depth and samples; the canvas composites are keyed by the working colour space for the same reason. WebGL2 compiles as before. The `build`
-  that follows for the same world and seed frees the scratch module at once and builds the module again for real (its
-  node materials too, in JS); the programs and pipelines are found by their shader code in the renderer's cache, kept
+  that follows for the same world and seed takes the bodies of a module that has `handOver(stage)` (the sky, space, the sea, the grid's horizon quad, the data columns: compiled materials that would cost a frame their shader build if made again; the twin makes them after the fill and the atmosphere, as a build does), frees the rest of the scratch module at once and builds the module for real; the programs and pipelines are found by their shader code in the renderer's cache, kept
   alive by the scratch twin's resources for 3 updates (the ground's frames count too: the layers tick the linger when the ground shows), and the land and the chain take what was warmed for their hooks (a
   swap of materials). The land also makes the seed's terrain ahead and fills the cache's second set from it
   (not for a world that hides the land); the `build` adopts that terrain and the cache swaps the set in. Any other `select` or `build` frees it all. The compiles of the renderer run one at a time
@@ -168,7 +167,7 @@ has a `word`.
   that glows), 12 cactus (a column with two ribbon arms). Each is one instanced mesh like the trees (lathe or
   ribbons, `STEMS` names a turned kind's stem rings) and a silhouette in the far sprites. The plants' silhouettes
   are a far-sprite mesh of their own, and their near meshes start hidden: both are visible only while a world
-  plants them and for a second compile the page makes after its first draw (`ctx.plantsWarm`; the first compile holds none of them), so the first world that plants one builds nothing at its first frame, and the trees' sprite shader holds none of their shapes. Rows: mushroom glade, kelp forest, cable
+  plants them and for a second compile the page makes after its first draw (`layers.showAll`; the first compile holds none of them), so the first world that plants one builds nothing at its first frame, and the trees' sprite shader holds none of their shapes. Rows: mushroom glade, kelp forest, cable
   thicket, lamplit lanes, cactus flats (`flora:mushrooms|kelp|cables|lightposts|cacti`).
 - **Kelp is the underwater world's**: `KELP = { kind, word, row }` is exported by `flora-kinds.js`; the world
   reads it by name and draws kind 9 as its plants.

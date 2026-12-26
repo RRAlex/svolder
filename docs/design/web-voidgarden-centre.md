@@ -109,7 +109,7 @@ The VJ swaps on a downbeat behind a flash. Each step the conductor's `centreStep
 The host takes `vj-centre` as `swap(name)`. With no VJ answering (a frame without events, the VJ off), a pick that
 differs from the kind on show is taken on the second bar change after it moved (`floor(beat / 4)`; the VJ's ask comes on
 the first, so a swap is never made before its flash peaks), under no flash. The flash draws from a stream of its own, so a
-swap moves no other VJ pick. A frame that resets (the first after a build, `dt` 0) shows the pick at once.
+swap moves no other VJ pick. A frame that resets (the first after a build, a still's `dt` 0) shows the pick at once; a live frame whose time a moment holds (`dt` 0 too) does not.
 
 **Warm-up is a scratch twin** (as the worlds' `prepare`). The kind is built on a stage context (`stageFor`: its own scene,
 `world`, `terrain` and `land` objects layered over the live ones), so a hook it sets on `ctx.land` or `ctx.world` (the
@@ -246,7 +246,8 @@ Through the rest, and for body `none`, no frame copy is made (the node's own upd
 is drawn (the draw range is empty; the object stays compiled). The two are separate materials, built when first wanted: the one not worn is never compiled, and the glass
 variant is the only owner of the frame copy. The variant is chosen once, at `build`, from `ctx.atmo.wfx` (the atmosphere keeps a
 visit's `wfx`), so a kind built ahead and the swap that takes its place agree; the budget's `wfx` changing mid-visit changes
-nothing until the next visit.
+nothing on show until the next visit. A twin is made for the word its take will read (the budget's for the next world's, both words
+for this visit's), and made again when the budget changes it first (`byEffects`), so a take never swaps to a material no compile saw.
 
 The frame copy's textures (the node's own, and one per render target it was asked about) are made outside any material, so
 `free()` disposes them: the host calls it once a warm's compile has settled (or when the kind leaves), `dispose()` leaves

@@ -3,9 +3,9 @@
 // The scene's flash layer: the live VJ's flash patterns (`blinders`, `strobe-run`, `ring-burst`, `sweep`, `camflash`;
 // vj/state.js HITS) drawn by one pass of their own, a full-screen quad added over the post chain's picture (tsl/flash.js).
 // The pass is made once at a quiet point, the first half bar (the third beat of a bar) `QUIET_BARS` bar after the live VJ
-// began to run, and drawn once at no strength; it is kept until `dispose()` (a world change, a rebuild or a long quiet
-// leaves it), so a flash hit's own frames build nothing. An idle pass draws nothing. A flash hit that comes before the
-// quiet point makes the pass on its own first frame (drawn at no strength first): the one case that builds on a hit.
+// began to run, compiled in the background (ahead.js) and then drawn once at no strength; it is kept until `dispose()` (a
+// world change, a rebuild or a long quiet leaves it), so a flash hit's own frames build nothing. An idle pass draws nothing.
+// A flash hit that comes before the quiet point makes the pass and is seen from the moment it is compiled, if it still runs.
 // Nothing of it is in the post composite or the hits stage. It is the live VJ's alone: a still, or a frame of a seed,
 // carries no `V`, so nothing is made or drawn.
 //
@@ -25,6 +25,7 @@ import { // 0.44.0 5.4 hook (darkOf, createCapture)
   FLASH_NAMES, createFlashMaterial, createCapture, levelOf, darkOf, BODIES,
 } from '../tsl/flash.js';
 import { JERKY } from '../vj/state.js'; // 0.44.0 5.4 hook
+import { createAhead } from './ahead.js';
 
 export const QUIET_BARS = 1;
 
@@ -46,12 +47,13 @@ export const flashLayer = (ctx, { bodies = BODIES } = {}) => {
   const state = {
     kind: null, level: 0, made: 0, warmed: 0, built: false, captured: 0, cx: 0.5, cy: 0.5,
   };
+  const ahead = createAhead(ctx);
+  let looping = false; // whether the last update was a live frame's
 
   function drop() {
-    pass?.material.dispose();
-    cap?.material.dispose();
-    cap?.texture.dispose();
-    cap?.source.dispose();
+    const gone = [pass?.material, cap?.material, cap?.texture, cap?.source];
+    if (capQuad) ahead.free(capQuad, () => {});
+    if (quad) ahead.free(quad, () => { for (const r of gone) r?.dispose(); });
     pass = null;
     quad = null;
     cap = null;
@@ -90,11 +92,23 @@ export const flashLayer = (ctx, { bodies = BODIES } = {}) => {
     renderer.outputColorSpace = outputColorSpace;
   }
 
-  /** Draw the pass over what the chain left: once at no strength when it is new, then at the pattern's strength. */
+  /** Whether both quads are compiled. The copy takes nothing from the canvas meanwhile: outside a frame the canvas holds no
+   * finished picture, and asking WebGPU for it there shows an empty one. */
+  function compiled() {
+    if (cap) cap.copying = !looping;
+    const shows = ahead.ready(quad, drawNow, looping);
+    const copies = !capQuad || ahead.ready(capQuad, drawNow, looping);
+    if (!shows || !copies) return false;
+    if (cap) cap.copying = true;
+    return true;
+  }
+
+  /** Draw the pass over what the chain left: once at no strength when it is new and compiled, then at the pattern's strength. */
   function over() {
     if (hidden || !pass) return;
     if (!warmed) {
       pass.uniforms.level.value = 0;
+      if (!compiled()) return;
       if (capQuad) drawNow(capQuad); // sizes the copy: the pipeline of both is built on a frame that shows nothing
       drawNow(quad);
       warmed = true;
@@ -125,6 +139,7 @@ export const flashLayer = (ctx, { bodies = BODIES } = {}) => {
     },
     update(frame) {
       hidden = false;
+      looping = frame.looping === true;
       const V = frame.vj ?? null;
       const hit = V?.hit;
       // a jerky pattern stops when Motion drops to Calm in its length, as the hits stage does for 0.43.0's strobe

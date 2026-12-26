@@ -76,10 +76,11 @@ export const wrapWidth = (S, t, n) => S.min(S.fwidth(t), S.fwidth(S.fract(t.div(
  * `bell` 0 is a flat line (box-filtered edges, half width at least `MIN_PX / 2` pixels), 1 a bell that falls from its peak
  * to nothing at `half` (at least `MIN_PX` pixels, so its width at half the peak is at least 1.5). The quad is the line plus a
  * pixel either side; `shape` (x: the half width, y: the quad, z: one pixel's size, all world units) goes to the fragment as a
- * varying, which divides by the fragment's own pixel size. */
+ * varying, which divides by the fragment's own pixel size. An end behind the camera has a negative pixel's size: it stays so in
+ * `shape` (linear along the line, so right in front of the camera), and the quad there is the line's own width. */
 export function streakLine(S, half, px, bell) {
-  const h = S.max(half.div(px), bell ? MIN_PX : MIN_PX * 0.5);
-  const quad = h.mul(px).mul(2).add(px.mul(2));
+  const ahead = S.max(px, 0);
+  const quad = S.max(half, ahead.mul(bell ? MIN_PX : MIN_PX * 0.5)).add(ahead).mul(2);
   return { quad, shape: S.varying(S.vec3(half, quad, px), 'lineShape') };
 }
 

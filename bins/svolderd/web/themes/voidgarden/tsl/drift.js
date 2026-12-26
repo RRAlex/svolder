@@ -5,10 +5,10 @@
 // the new world's motion; a keyframe snap or an ease-out resolves it. A stage of the post chain
 // (tsl/post.js), made once with the chain.
 //
-//   createDriftStage(parts)   `parts`: `{ T, S, lib, u, renderer, held, uniforms, sceneTex, depthTex, camera }`
+//   createDriftStage(parts)   `parts`: `{ T, S, lib, u, renderer, held, uniforms, sceneAt, depthTex, camera }`
 //                             (`held` is the chain's pair of half-float targets, `uniforms` its
-//                             `prevViewProj`, `viewProjInv`, `res`, `px`; `sceneTex` and `depthTex` the
-//                             scene pass's colour and depth; `camera` the scene's). Without `held` the
+//                             `prevViewProj`, `viewProjInv`, `res`, `px`; `sceneAt(p)` reads the scene
+//                             pass's colour, `depthTex` is its depth; `camera` the scene's). Without `held` the
 //                             stage is neutral (the seams' fake parts); with `held` and no `depthTex` it
 //                             throws (a wiring break must show). Returns `{ strengths, uv(node) -> node,
 //                             color(node, uvNode) -> node, update(V, frame), setLevel(n), resize(w, h),
@@ -183,7 +183,7 @@ function neutralStage(S) {
 }
 
 export function createDriftStage({
-  T, S, renderer, held, uniforms, sceneTex, depthTex, camera,
+  T, S, renderer, held, uniforms, sceneAt, depthTex, camera,
 }) {
   if (!held) return neutralStage(S);
   if (!depthTex) throw new Error('drift stage: held targets without the scene depth');
@@ -252,7 +252,7 @@ export function createDriftStage({
       float(0),
     );
     const old = at(oldTex, src.clamp(0, 1)).rgb;
-    const fresh = at(sceneTex, screenUV).rgb;
+    const fresh = sceneAt(screenUV).rgb;
     const rate = max(outside, smoothstep(EDGE_PX, EDGE_FULL_PX, diverge).mul(EDGE_RATE));
     return vec4(mix(old, fresh, rate), 1);
   })();
@@ -329,6 +329,11 @@ export function createDriftStage({
     strengths.bleed.value = env.bleed;
   };
   stage.resize = () => {};
+  /** The draws of the stage's two passes, as `render` makes them, one a function: each run under a compile's renderer compiles one. */
+  stage.warmSteps = () => [[field, fieldQuad], [held[1], advectQuad]].map(([to, quad]) => () => {
+    renderer.setRenderTarget(to);
+    quad.render(renderer);
+  });
   stage.render = () => {
     if (!running || strengths.drift.value <= 0) return;
     const jumped = jumpedNow();

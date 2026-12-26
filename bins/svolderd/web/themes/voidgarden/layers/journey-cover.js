@@ -4,7 +4,8 @@
 // rise) runs, it is drawn here (tsl/cover.js). The glyph rise's is one full-screen quad in the scene, its glyphs in the
 // palette's two colours, thickening to hide the world's switch and thinning away after it. The dissolve's lines read the
 // finished picture, so they are a pass of the post chain's (`ctx.chain.dissolve`): this layer hands it what to draw. The
-// quad and the pass exist only while their journey runs, so the scene at rest has nothing of them.
+// quad is made once and hidden but while its journey runs, so the scene at rest draws nothing of it and a journey's first
+// frame builds nothing (scene-wire.js `warmLate` compiles it after the first picture).
 // The module's contract is layers.js's: `{ name, group, object, build(seed), update(frame), dispose() }`.
 //
 // The glyph rise's strength is the journey's (vj/journey.js `coverOf`); the dissolve's times are its own (tsl/cover.js
@@ -46,12 +47,15 @@ export function journeyCoverLayer(ctx) {
     if (kind === 'dissolve') ctx.chain?.dissolve?.(null);
     kind = null;
     strength = 0;
-    if (!mesh) return;
-    group.remove(mesh);
-    geometry.dispose();
-    mesh.material.dispose();
-    mesh = null;
-    geometry = null;
+    if (mesh) mesh.visible = false;
+  };
+  const make = () => {
+    geometry = new T.PlaneGeometry(1, 1);
+    mesh = new T.Mesh(geometry, coverMaterial(T, S, 'glyph-rise', U, { a: ctx.u.colA, b: ctx.u.colB }));
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 10000;
+    group.add(mesh);
   };
   const start = (k) => {
     kind = k;
@@ -63,18 +67,14 @@ export function journeyCoverLayer(ctx) {
     clock = 0;
     last = null;
     if (k === 'dissolve') return;
-    geometry = new T.PlaneGeometry(1, 1);
-    mesh = new T.Mesh(geometry, coverMaterial(T, S, k, U, { a: ctx.u.colA, b: ctx.u.colB }));
-    mesh.frustumCulled = false;
-    mesh.renderOrder = 10000;
-    group.add(mesh);
+    mesh.visible = true;
   };
 
   ctx.journeyCover = {
     force(J) { forced = J; },
     /** For the checks: the kind drawn now, the journeys it has covered, the variant and the uniforms in hand. */
     probe: () => ({
-      kind, count, variant: { ...variant }, strength, take: kind === 'dissolve' ? lines.take : 1, t: clock, quad: Boolean(mesh),
+      kind, count, variant: { ...variant }, strength, take: kind === 'dissolve' ? lines.take : 1, t: clock, quad: mesh?.visible === true,
     }),
   };
 
@@ -85,6 +85,7 @@ export function journeyCoverLayer(ctx) {
     // a world change builds the layers under a running cover: the quad and its compiled material stay, only the seed moves
     build(next) {
       seed = next; // 0.44.0 1.4 hook
+      if (!mesh) make();
     },
     update(frame) {
       const J = forced ?? frame.vj?.journey ?? null;
@@ -114,6 +115,13 @@ export function journeyCoverLayer(ctx) {
     },
     dispose() {
       stop();
+      if (mesh) {
+        group.remove(mesh);
+        geometry.dispose();
+        mesh.material.dispose();
+        mesh = null;
+        geometry = null;
+      }
       ctx.journeyCover = null;
     },
   };

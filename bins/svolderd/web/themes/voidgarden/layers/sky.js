@@ -16,6 +16,7 @@
 //   shading(ctx)               the shared uniforms and TSL nodes (`ctx.env` holds the uniforms):
 //                              `{ env, sst, hs2, nd2, skyBase, fogCol, mistI, fog, sync, reset }`;
 //                              `sync(frame)` writes the light (every land layer's update calls it)
+//   COVER, landCover(terrain, cam, dir, out)   how much of the sun the ground leaves to the camera, and how far away that ground is
 //   skyLayer(ctx)              the layer factory
 
 import { ASKED } from '../debug.js';
@@ -235,6 +236,29 @@ export function secondSunDirection(s, out = [0, 0, 0]) {
   return sunDirection(ya, 0, el, out);
 }
 
+/** The land before the sun (`landCover`): `steps` heights are read toward it, `gap` units apart and none nearer than `from`, `soft` is
+ * the slope either side of the ridge over which the sun goes, `rate` how fast the light follows (per second). */
+export const COVER = Object.freeze({ from: 2, gap: 12, steps: 27, soft: 0.03, rate: 3 });
+
+/** How much of the sun in the direction `dir` (a unit vector) the ground of `terrain` leaves to a camera at `cam`: `out.show` (1 the
+ * whole sun, 0 none) and `out.wall`, how far away the ground that stands highest before it is. The places read are fixed to the
+ * ground, not to the camera: a flight does not sweep them over the ridges, so the light does not flicker. Allocates nothing. */
+export function landCover(terrain, cam, dir, out) {
+  let over = -Infinity;
+  const along = (cam.x * dir[0] + cam.z * dir[2]) / Math.max(1e-3, Math.hypot(dir[0], dir[2]));
+  const first = Math.ceil((along + COVER.from) / COVER.gap) * COVER.gap - along;
+  for (let i = 0; i < COVER.steps; i++) {
+    const s = first + i * COVER.gap;
+    const k = (terrain.height(cam.x + dir[0] * s, cam.z + dir[2] * s, 3) - cam.y) / s - dir[1];
+    if (k > over) {
+      over = k;
+      out.wall = s;
+    }
+  }
+  out.show = 1 - sstJs(-COVER.soft, COVER.soft, over);
+  return out;
+}
+
 /** The depth the dome is drawn at, as a share of the far plane's: behind every fragment of the land
  * up to the far plane (a 24-bit depth at 400 units reads under 1 - 3e-7), in front of the clear. */
 const SKY_DEPTH = 0.9999999;
@@ -270,6 +294,8 @@ export function shading(ctx) {
     wsC: colour(),
     wdC: colour(),
     sunI: uniform(1),
+    sunShow: uniform(1), // how much of the sun the land leaves to the camera, and how far away the land before it stands
+    sunWall: uniform(1e4),
     sunDisc: uniform(1), // 0.43.0 3.6 hook (an eclipse fades the sky's own sun disc: 1 at rest)
     glowI: uniform(1),
     fogD: uniform(0.005),
@@ -316,8 +342,8 @@ export function shading(ctx) {
     return vec3(value, grad.x, grad.y);
   });
 
-  /** The colour of the sky in direction `d` (unit). */
-  const skyBase = (d) => {
+  /** The colour of the sky in direction `d` (unit), its sun's halo at the share `lit`. */
+  const skyBase = (d, lit = null) => {
     const sd = max(dot(d, env.sunDir), 0);
     const side = normalize(vec3(env.sunDir.z.negate(), 0, env.sunDir.x).add(1e-4));
     const az = dot(normalize(vec3(d.x, 0, d.z).add(1e-4)), side);
@@ -326,10 +352,10 @@ export function shading(ctx) {
     c = mix(c, env.zenC, sst(0.07, 0.32, d.y));
     c = mix(c, hor.mul(0.5), sst(0, -0.2, d.y));
     const glow = pow(sd, 5).mul(0.3).add(pow(sd, 48).mul(0.6));
-    return c.add(env.sunC.mul(env.sunI).mul(env.glowI).mul(glow));
+    return c.add(env.sunC.mul(env.sunI).mul(env.glowI).mul(lit ? glow.mul(lit) : glow));
   };
-  const fogCol = (d) => {
-    const c = skyBase(vec3(d.x, max(d.y, 0).mul(0.4).add(0.01), d.z)).mul(0.5);
+  const fogCol = (d, lit = null) => {
+    const c = skyBase(vec3(d.x, max(d.y, 0).mul(0.4).add(0.01), d.z), lit).mul(0.5);
     // the fog cue turns the fog to its own colour at the sky's brightness
     return mix(c, env.fogT.mul(dot(c, vec3(0.2126, 0.7152, 0.0722))), env.fogK);
   };
@@ -349,20 +375,22 @@ export function shading(ctx) {
 
   /** Fog, height mist and the sun's haze over `col` seen along `V` (the camera to the point, length
    * `dist`, at height `y`); a changed path thickens the fog (`u.haze`). `mist` is the height mist
-   * when it was summed already (a vertex's, its noise being tens of units across). */
+   * when it was summed already (a vertex's, its noise being tens of units across). The sun's halo in the fog stops at the land
+   * that stands before it, as the light shafts do (tsl/shafts.js): what lies well past that land keeps it. */
   const fog = (col, V, dist, y, mist = null) => {
     const vd = V.div(dist);
     const fh = exp(max(y, 0).mul(-0.04));
     const thick = float(1).add(u.haze.mul(1.5));
     let fa = float(1).sub(exp(dist.mul(env.fogD).mul(thick).mul(fh.mul(0.7).add(0.3)).negate()));
     fa = max(fa, sst(1, 12, dist).mul(0.07));
-    const fc = fogCol(vd);
+    const lit = mix(env.sunShow, 1, sst(env.sunWall.mul(1.4), env.sunWall.mul(2), dist));
+    const fc = fogCol(vd, lit);
     let c = mix(col, fc, fa);
     const low = clampNode(
       env.mist.mul(exp(max(y, 0).mul(-0.6))).mul(float(1).sub(exp(dist.mul(-0.012)))), 0, 0.7,
     );
     c = mix(c, fc.mul(1.1), low);
-    c = c.add(env.sunC.mul(env.sunI).mul(pow(max(dot(vd, env.sunDir), 0), 7)).mul(fa).mul(0.22));
+    c = c.add(env.sunC.mul(env.sunI).mul(pow(max(dot(vd, env.sunDir), 0), 7)).mul(fa).mul(0.22).mul(lit));
     return mix(c, fc.mul(1.3).add(env.sunC.mul(env.sunI).mul(0.03)), mist ?? mistI(V, dist));
   };
 
@@ -371,7 +399,7 @@ export function shading(ctx) {
   const light = {
     mood: createMood({ seed: 0 }), yaw: null, last: null, program: PROGRAMS[0], rig: createLightRig({ seed: 0 }),
     seed: 0, events: null, input: { section: 'build', events: null, loud: 0, level: 1, vj: null }, sun: [0, 0],
-    dir: [0, 0, 0], dir2: [0, 0, 0],
+    dir: [0, 0, 0], dir2: [0, 0, 0], cover: { show: 1, wall: 1e4 },
   };
   const tint = new T.Color();
   const hsl = { h: 0, s: 0, l: 0 };
@@ -463,10 +491,20 @@ export function shading(ctx) {
     const t = ctx.terrain;
     const target = t ? Math.atan2(t.riverX(cam.z - 150) - t.riverX(cam.z), 150) : 0;
     const follow = 1 - Math.exp(-sdt * 0.1);
-    light.yaw = light.yaw === null ? target : light.yaw + (target - light.yaw) * follow;
+    const fresh = light.yaw === null;
+    light.yaw = fresh ? target : light.yaw + (target - light.yaw) * follow;
     const at = sunOf(M.az, M.el, L, light.sun);
     const dir = sunDirection(light.yaw, at[0], at[1], light.dir);
     env.sunDir.value.set(dir[0], dir[1], dir[2]);
+    // the land before the sun (only in the worlds that draw it), followed within a third of a second, at once at a visit's start
+    const kind = ctx.world?.kind ?? 'ground';
+    const landed = t?.height && (kind === 'ground' || kind === 'mirror');
+    if (fresh || sdt > 0) { // once a frame: the other layers' calls find the time unchanged
+      if (landed) landCover(t, cam, dir, light.cover);
+      const k = fresh ? 1 : 1 - Math.exp(-sdt * COVER.rate);
+      env.sunShow.value += ((landed ? light.cover.show : 1) - env.sunShow.value) * k;
+      env.sunWall.value += ((landed ? light.cover.wall : 1e4) - env.sunWall.value) * k;
+    }
     const dir2 = secondSunDirection(dir, light.dir2);
     env.sun2Dir.value.set(dir2[0], dir2[1], dir2[2]);
   };

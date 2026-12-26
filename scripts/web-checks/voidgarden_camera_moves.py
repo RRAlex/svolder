@@ -7,9 +7,9 @@ readbacks (0 to 255).
   whip_blur_differs_from_rest        a live whip (the rig's `u.whip`) over the ground differs from the same frame at rest
   race_streaks_differ_from_rest      a race's charge (`u.race`) differs from rest
   the_blur_pass_exists_only_while_near   none before a move is near, one once armed, let go after a quiet spell, none with no V or at Still
-  the_blur_pass_is_warmed            made on the arming frame and drawn once at no strength; the draw at strength builds no node
-  the_blur_first_draw_is_cheaper_warmed   on a page of its own (as cold as the control): the first draw of a fresh pass builds nodes
-                                     and takes longer than the first shown draw of a pass armed ahead, which builds none
+  the_blur_pass_is_warmed            made on the arming frame, drawn once at no strength once compiled; the draw at strength builds no node
+  the_blur_builds_nothing_on_a_frame   on pages of their own: neither the frame that arms the pass nor the first that shows it builds a node
+                                     (it is compiled in the background)
   a_still_is_deterministic           a still of a seed with the VJ at rest and with a whip running draws the same pixels twice
 With WEB_CHECK_SHOTS=<dir>, a still per move is written there as camera-<engine>-<cell>-<name>.png.
 Usage: python3 voidgarden_camera_moves.py chromium|firefox [webgl2,webgpu]"""
@@ -93,12 +93,16 @@ CASES = """(async (withShots, mode) => {
   // a pass made ahead (warmed); each on a page of its own
   const live = async () => { for (let i = 0; i < 5; i++) { step({ dt: 0.5 }); await new Promise((r) => setTimeout(r, 60)); } };
   const half = { dt: 0.5, events: [{ type: 'beat', beat: 6 }] };
+  // a pause between two waiting frames that also lets the draws asked for run: a WebGPU queue that only grows keeps a compile behind it for minutes
+  const drained = async () => { await new Promise((r) => setTimeout(r, 50)); await gpu.renderer.backend.device?.queue.onSubmittedWorkDone(); };
+  // frames of no time until the pass is compiled and drawn at no strength
+  const settled = async () => { for (let i = 0; i < 1200 && blur.built && blur.state.warmed === 0; i++) { await drained(); step({ dt: 0 }); } };
   const only = mode && mode.startsWith('move:') ? mode.slice(5) : null;
   if (mode && !only) {
     await live();
     if (mode === 'warmed') {
       step(half);
-      await new Promise((r) => setTimeout(r, 200));
+      await settled();
       // the chain's own passes may compile on the first frame after the arm (WebGPU, lazily): a plain frame takes those, then the whip's
       step({ dt: 0.05 });
       await new Promise((r) => setTimeout(r, 200));
@@ -122,7 +126,9 @@ CASES = """(async (withShots, mode) => {
     await live();
     built = 0;
     step(half);
-    out.arm = { made: blur.state.made, warmed: blur.state.warmed, amount: blur.state.amount, built: blur.built };
+    const armBuilds = built;
+    await settled();
+    out.arm = { builds: armBuilds, made: blur.state.made, warmed: blur.state.warmed, amount: blur.state.amount, built: blur.built };
     // the draw at strength after the warm builds no node
     built = 0;
     step({ dt: 0.05, u: { whip: 1 } });
@@ -198,6 +204,7 @@ CASES = """(async (withShots, mode) => {
     // the first run of a page, to the move's last frame: pipelines and worlds finish compiling in it, and every run
     // after it starts from the same state
     await simulate(spec, false, [Math.max(...spec.at, ...spec.strip)]);
+    await settled();
     const frames = [...new Set([...spec.at, ...spec.strip])];
     const idx = [...new Set([...frames, 30])].sort((x, y) => x - y);
     const a = await simulate(spec, false, idx);
@@ -280,7 +287,7 @@ def cases(b, cell):
           and k['built'] is True and k['made'] == 1 and k['warmedAgain'] == 1 and got['neutral'] is False, got)
     a = got['arm']
     check(f'[{cell}] the_blur_pass_is_warmed: made {a["made"]}, drawn once at no strength ({a["warmed"]}, amount {a["amount"]}), then the draw at strength builds {got["whipBuilds"]} nodes at amount {got["whipAmount"]:.2f}',
-          a['made'] == 1 and a['warmed'] == 1 and a['amount'] == 0 and got['whipBuilds'] == 0 and got['whipAmount'] > 0.5, got)
+          a['made'] == 1 and a['warmed'] == 1 and a['amount'] == 0 and a['builds'] == 0 and got['whipBuilds'] == 0 and got['whipAmount'] > 0.5, got)
     for name, d in got['still'].items():
         check(f'[{cell}] a_still_is_deterministic: with the VJ {name}, twice differs by {d:.4f}', d < 0.01, d)
     # every forced word through the real rig and timewarp, mid-move, differs from the same run with it off by more than the run differs from itself
@@ -323,8 +330,8 @@ def one_cell(cell):
             found += list(b.page('window.__vg.logs') or []) + [f'csp: {c}' for c in b.page('window.__vg.csp') or []]
         print(f'info [{cell}] first draw of the blur pass, ms: cold {[round(x) for x in ms["cold"]]}, warmed {[round(x) for x in ms["warmed"]]}; '
               f'node builds in it: cold {builds["cold"]}, warmed {builds["warmed"]}')
-        check(f'[{cell}] the_blur_first_draw_is_cheaper_warmed: the first shown draw of a pass armed ahead builds no node (warmed {builds["warmed"]}, cold {builds["cold"]})',
-              max(builds['warmed']) == 0 and min(builds['cold']) > 0, builds)
+        check(f'[{cell}] the_blur_builds_nothing_on_a_frame: neither the first shown draw of a pass armed ahead nor the draw that arms it builds a node (warmed {builds["warmed"]}, cold {builds["cold"]})',
+              max(builds['warmed'] + builds['cold']) == 0, builds)
         print(f'info [{cell}] the first draw armed ahead against cold, best ms: {min(ms["warmed"]):.0f} against {min(ms["cold"]):.0f} (numbers, not a check: the node builds are the proof)')
         b.goto(f'{d.url}?theme=paper', settle=1.0)
         b.page(BOOT)

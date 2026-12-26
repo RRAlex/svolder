@@ -147,6 +147,8 @@ export const createGrid = () => {
   let fx = null;
   // the horizon of the last build made on a stage: `{ seed, horizon }`
   let staged = null;
+  // the horizon's quad of the twin made ahead, for the build that follows
+  let kept = null;
   let lastTime = null;
 
   /** The uniforms, made on the first build of the mount. */
@@ -313,7 +315,11 @@ export const createGrid = () => {
         if (staged.seed === st.seed) visit.horizon = staged.horizon;
         staged = null;
       }
-      if (GRID_HORIZONS[visit.horizon] !== 'none') makeHorizon(ctx, GRID_HORIZONS[visit.horizon]);
+      if (kept) {
+        Object.assign(visit, kept);
+        kept = null;
+        ctx.scene.add(visit.mesh);
+      } else if (GRID_HORIZONS[visit.horizon] !== 'none') makeHorizon(ctx, GRID_HORIZONS[visit.horizon]);
       // the camera, the beacons and the hero stand on the ground the land shows, at the dissolve's live mix
       const mirror = ctx.land?.mirror ?? null;
       if (mirror) {
@@ -379,6 +385,15 @@ export const createGrid = () => {
       pulse.r += dt * GRID.pulseSpeed;
       if (pulse.age > GRID.pulseLife || level === 0 || !fx) pulse.s = 0;
       U.pulse.value.set(pulse.x, pulse.z, pulse.r, pulse.s * (1 - sst(0, GRID.pulseLife, pulse.age)));
+    },
+
+    /** The world made ahead on `stage` is about to be built for real: what it compiled leaves the stage for that build. */
+    handOver(stage) {
+      if (!visit.mesh) return;
+      kept = { mesh: visit.mesh, geometry: visit.geometry };
+      stage.scene.remove(visit.mesh);
+      visit.mesh = null;
+      visit.geometry = null;
     },
 
     dispose(ctx) {

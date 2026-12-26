@@ -5,6 +5,7 @@ next world ahead (`vj-prepare`), which compiles it against the targets the draw 
 (the switch step and the one on each side) finds every pipeline made. `GPUDevice.createRenderPipeline` and
 `createRenderPipelineAsync` are counted per step in one SwiftShader Chromium on the WebGPU tier (640x360).
   a_warmed_centre_swap_creates_no_pipeline  a centre kind of its own (one box) warmed by `vj-centre-warm`, then swapped by `vj-centre`: the swap frame makes none (a cold swap makes one)
+  a_late_centre_swap_waits_for_its_compile_and_creates_no_pipeline  the same with no warming: the live frame keeps the kind on show and makes none, the first frame after the compile shows the new one and makes none
   an_adopted_atmosphere_makes_no_pipeline  world:grid prepared with a storm, then taken (a draw after each update): none (the river's double-sided sheet is warmed ahead too; the veil layer is set to none, its pass quad is not built ahead); the cold take and the cold centre swap each make at least one
   a_flip_makes_no_composite_pipeline_from_the_prepare_to_its_end  with `flip` named: no RenderPipeline_* made by a draw from the prepare to the journey's end
   a_spare_composite_build_makes_no_bloom_pass_pipeline  (default cell `bloom`) a spare composite (and its lens plan) is built beside the live chain with a world hook and compiled, then 5 frames of the live chain are drawn: no renderPipeline_RTT_* is made by those draws and none of the nine bloom quads' materials is made again (version unchanged)
@@ -17,7 +18,7 @@ next world ahead (`vj-prepare`), which compiles it against the targets the draw 
   no_pipeline_made_ahead_is_made_again_at_the_take  (both engines, cell `world-take`) a world prepared ahead (underwater from grid, tunnel from ground with `piece:testcube`, the sponge corridor from ground with `tube:sponge`: its one raymarch pass is made once) is taken with one update after the build, then drawn twice: of the render pipelines the draws make synchronously, none has the programs (vertex and fragment ids) of one the prepare made. WebGPU's pipeline key holds the colour space of the target, so a compile into another target than the draw's makes every scene pipeline twice. The pipelines whose programs the prepare never built are printed as info (hero-layer pieces and the over-pass quad: a gap of the prepare, not of this check)
 The default journeys are approach and dissolve; `flip` (the mirror world) is asked for by name. The default `bloom` cell is the gate's proof that a composite build never remakes the live bloom passes.
 The journeys and swap cells are Chromium only (Firefox's WebGPU has no pipeline counter to wrap at the device here); the `world-take` cell wraps the renderer's backend and runs on both.
-Usage: python3 voidgarden_prepare_pipelines.py chromium|firefox [approach,dissolve,...|-] [centre-cold,centre-warm,atmo-cold,atmo-prepared,bloom,null-target,aa-toggle,wfx-flip|-] [underwater:grid:,tunnel:ground:piece:testcube,tunnel:ground:tube:sponge|-]"""
+Usage: python3 voidgarden_prepare_pipelines.py chromium|firefox [approach,dissolve,...|-] [centre-cold,centre-warm,centre-late,atmo-cold,atmo-prepared,bloom,null-target,aa-toggle,wfx-flip|-] [underwater:grid:,tunnel:ground:piece:testcube,tunnel:ground:tube:sponge|-]"""
 import sys
 import time
 
@@ -46,7 +47,7 @@ PRELOAD = '''(() => { window.__pipes = 0; window.__labels = [];
     const o = GPUDevice.prototype[k]; GPUDevice.prototype[k] = function (...a) {
       window.__labels.push((k === 'createRenderPipeline' ? 's:' : 'a:') + String(a[0] && a[0].label || '')); window.__pipes = window.__labels.length;
       return o.apply(this, a); }; } })();'''
-SWAP_MODES = (sys.argv[3] if len(sys.argv) > 3 else 'centre-cold,centre-warm,atmo-cold,atmo-prepared,bloom,null-target,aa-toggle,wfx-flip').split(',')
+SWAP_MODES = (sys.argv[3] if len(sys.argv) > 3 else 'centre-cold,centre-warm,centre-late,atmo-cold,atmo-prepared,bloom,null-target,aa-toggle,wfx-flip').split(',')
 SWAP_MODES = tuple(m for m in SWAP_MODES if m != '-') if engine == 'chromium' else ()
 # the world-take cases `to:from:word` (the word is a debug word, `piece:testcube` is the tunnel's one-box piece)
 TAKES = tuple(c.split(':', 2) for c in (sys.argv[4] if len(sys.argv) > 4 else 'underwater:grid:,tunnel:ground:piece:testcube,tunnel:ground:tube:sponge').split(',') if c != '-')
@@ -185,7 +186,7 @@ SWAPS = """(async (mode) => {
     for (let i = 0; i < 3; i++) { both(); await tick(120); }
     device.createRenderPipeline = make;
     out = { nullTarget: true, settled };
-  } else if (mode === 'centre-warm' || mode === 'centre-cold') {
+  } else if (mode === 'centre-warm' || mode === 'centre-late' || mode === 'centre-cold') {
     if (mode === 'centre-warm') {
       layers.update(frame({ events: [{ type: 'vj-centre-warm', name: 'ribbon' }] }));
       await wait(() => hero.centre.warm && hero.centre.warm.ready);
@@ -193,10 +194,17 @@ SWAPS = """(async (mode) => {
     } else out = { warmed: false };
     layers.draw(); await tick(50);
     device.createRenderPipeline = (...a) => { labels.push(String((a[0] && a[0].label) || '')); return make(...a); };
-    layers.update(frame({ events: [{ type: 'vj-centre', name: 'ribbon' }] }));
+    // cold: a frame that is not the live loop's shows the kind at once, compiled or not
+    layers.update(frame({ events: [{ type: 'vj-centre', name: 'ribbon' }], looping: mode !== 'centre-cold' }));
     layers.draw();
-    device.createRenderPipeline = make;
     out.shown = hero.centre.shown;
+    if (mode === 'centre-late') {
+      await wait(() => hero.centre.warm && hero.centre.warm.ready);
+      layers.update(frame());
+      layers.draw();
+      out.after = hero.centre.shown;
+    }
+    device.createRenderPipeline = make;
   } else {
     atmo.force(mode === 'atmo-prepared' ? 'storm' : 'none'); layers.update(frame());
     layers.prepare('grid', 11);
@@ -305,7 +313,9 @@ def take_cell(b, to, frm, w):
 
 
 d = common.Daemon('gungnir2-v2', host='fake')
-b = common.Chromium(size=(640, 360), args=FLAGS) if engine == 'chromium' else common.Firefox(size=(640, 360), extra_prefs=FIREFOX_WEBGPU)
+# a coarse picture: this check counts pipelines over many steps, not pixels
+b = (common.Chromium(size=(640, 360), args=FLAGS, dpr=0.6) if engine == 'chromium'
+     else common.Firefox(size=(640, 360), extra_prefs=FIREFOX_WEBGPU, dpr=0.6))
 try:
     if engine == 'chromium':
         b.preload(PRELOAD)
@@ -363,6 +373,9 @@ try:
             check('a_cold_atmosphere_take_makes_a_pipeline', len(done['atmo-cold']['labels']) >= 1, done['atmo-cold'])
             r = done['centre-warm']
             check('a_warmed_centre_swap_creates_no_pipeline', r['warmed'] and r['shown'] == 'ribbon' and not r['labels'], r)
+            if 'centre-late' in done:
+                r = done['centre-late']
+                check('a_late_centre_swap_waits_for_its_compile_and_creates_no_pipeline', r['shown'] != 'ribbon' and r['after'] == 'ribbon' and not r['labels'], r)
             r = done['atmo-prepared']
             check('an_adopted_atmosphere_makes_no_pipeline', r['name'] == 'storm' and not r['labels'], r)
         for cell in ('bloom', 'null-target'):

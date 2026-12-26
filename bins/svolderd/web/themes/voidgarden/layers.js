@@ -159,6 +159,7 @@ export function createLayers(gpu, {
     scene.add(layer.object);
     if (BACKDROP.includes(layer.name)) layer.object.traverse((o) => o.layers.set(BACK_LAYER));
   }
+  let shownAll = []; // while `showAll` is on: `[object, visible, frustumCulled, layers.mask]` as each was
   let userOff = new Set(off);
   let hidden = userOff;
   // the passes drawn over the post chain's picture (a layer's `over()`), one wrapper, in the layers' order and not the
@@ -240,6 +241,27 @@ export function createLayers(gpu, {
     /** Whether the world made ahead for `kind` and `seed` is still compiling (worlds/index.js `waiting`). */
     waiting: (nextSeed, nextKind) => worlds.waiting(nextKind, nextSeed) || centreOf()?.worldWaiting(nextSeed) === true, // 0.44.0 1.4 hook
 
+    /** Show a compile what it would skip: `showAll(true)` puts every object of the scene in its sight (the hidden, the ones out
+     * of view, the ones on a layer the camera leaves out), `showAll(false)` puts each back as it was. For the moment a compile
+     * reads the scene (`gpu.compile`), never over a draw. */
+    showAll(on) {
+      if (!on) {
+        for (const [o, visible, culled, mask] of shownAll) {
+          o.visible = visible;
+          o.frustumCulled = culled;
+          o.layers.mask = mask;
+        }
+        shownAll = [];
+        return;
+      }
+      scene.traverse((o) => {
+        shownAll.push([o, o.visible, o.frustumCulled, o.layers.mask]);
+        o.visible = true;
+        o.frustumCulled = false;
+        if (!o.layers.test(camera.layers)) o.layers.enable(0);
+      });
+    },
+
     /** The bisect switches: the names of the layers to leave out. */
     setOff(names) {
       userOff = new Set(names);
@@ -260,6 +282,9 @@ export function createLayers(gpu, {
       } else {
         worlds.tick();
       }
+      // the budget let go of the worlds' effects, or took them back, after the next world was made: made again as it will be built
+      const old = worlds.outdated(frame.budget);
+      if (old && frame.looping === true) api.prepare(old.kind, old.seed);
       for (const layer of list) {
         if (!hidden.has(layer.name)) layer.update({ ...frame, camera, caps: gpu.caps });
       }

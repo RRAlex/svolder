@@ -81,6 +81,9 @@ function stack(tier, { seed = 5, centre = null, world = null, light = 1, scope =
 }
 
 // ----------------------------------------------------------------------------------------------- the spot
+/** A kind taken while its twin may still compile, then a live frame (a live ask waits for that compile; the fallback does not). */
+const take = (s, name) => { s.heroLayer.centre.swap(name); s.step({ live: true }); };
+
 await ok('the_spot_is_23_units_down_the_flight_line_at_the_height_the_shots_count_on', () => {
   const terrain = { height: (x, z) => 2 + 0.1 * z * 0, flightX: (z) => 0.5 * z * 0.01, tube: false };
   const out = spotOf({ x: 1, y: 9, z: -40 }, terrain, { x: 0, y: 0, z: 0 });
@@ -282,6 +285,27 @@ await ok('the_frame_copy_of_each_render_target_is_kept_and_freed_and_the_node_me
   }
 });
 
+await ok('a_compile_still_under_way_gets_its_frame_copy_after_the_glass_was_let_go', () => {
+  const made = spy();
+  try {
+    const s = stack('webgl2', { centre: 'monolith' });
+    s.layers.ctx.atmo.wfx = true;
+    s.step({ dt: 0 });
+    const kind = made.monolith.at(-1);
+    const { seen: glass } = kind.probe();
+    kind.adopt(s.layers.ctx, false);
+    assert.equal(kind.probe().wears, 'opaque');
+    assert.equal(kind.probe().copies, null);
+    const target = {};
+    const late = glass.getTextureForReference(target);
+    assert.ok(late?.isFramebufferTexture, 'the build that still reads the glass ends');
+    assert.equal(glass.getTextureForReference(target), late);
+    assert.equal(kind.probe().copies, null, 'and brings back no copy of the glass let go');
+  } finally {
+    unspy();
+  }
+});
+
 // ------------------------------------------------------------------------------------ the shots keep it in frame
 /** The fraction of `points` (world places) in the frustum of the layers' camera, and whether `at` is in it. */
 function seen(camera, points, at) {
@@ -472,7 +496,7 @@ await ok('warming_a_kind_on_the_real_host_builds_it_once_on_a_stage_and_the_swap
       assert.ok(!s.heroLayer.object.children.includes(made[name][0].object), 'not in the live layer');
       s.step({ live: true, events: [{ type: 'vj-centre-warm', name }] });
       assert.equal(made[name].length, 1, 'asking again builds nothing');
-      await Promise.resolve();
+      await new Promise((r) => { setTimeout(r, 0); });
       s.step({ live: true, events: [{ type: 'vj-centre', name }] });
       assert.equal(made[name].length, 1, 'the swap builds nothing: the twin is the instance');
       assert.ok(s.heroLayer.object.children.includes(made[name][0].object), 'its object is the layer\'s');
@@ -498,12 +522,52 @@ await ok('a_monolith_taken_as_a_twin_wears_the_variant_of_the_atmosphere_on_show
       assert.equal(twin.probe().wears, fx ? 'glass' : 'opaque', 'the twin wore the variant of its warm');
       await Promise.resolve();
       s.layers.ctx.atmo.wfx = !fx;
-      s.step({ live: true, events: [{ type: 'vj-centre', name: 'monolith' }] });
+      take(s, 'monolith');
       assert.equal(made.monolith.length, 1, 'the twin is the instance');
       const p = twin.probe();
       assert.equal(p.wears, fx ? 'opaque' : 'glass', `taken under wfx ${!fx}`);
       assert.ok(fx ? (p.variants.opaque && !p.variants.glass) : (p.variants.glass && !p.variants.opaque), 'the other variant is let go');
       assert.equal(p.copies === null, fx, 'the frame copy is freed with the glass, made with it');
+      s.layers.dispose();
+    } finally {
+      unspy();
+    }
+  }
+});
+
+await ok('a_monolith_made_ahead_is_made_again_when_the_budget_gives_the_effects_up_so_its_take_changes_no_material', async () => {
+  for (const next of [false, true]) {
+    const made = spy();
+    try {
+      const s = warmStack(() => Promise.resolve());
+      s.layers.ctx.atmo.wfx = true;
+      const full = { live: true, budget: { q: 1, wfx: true } };
+      const shed = { live: true, budget: { q: 1, wfx: false } };
+      let sections = 1;
+      while (centreAt(5, sections, 'ground') !== 'monolith') sections++;
+      if (next) s.director.state.sections = sections - host.landsIn({ ...s.director.state, sections: 0 });
+      s.step(full);
+      // the VJ's ask of this visit, or the pick of the next world
+      if (next) s.heroLayer.centre.prepareWorld('ground', 5, sections);
+      else s.step({ ...full, events: [{ type: 'vj-centre-warm', name: 'monolith' }] });
+      const twins = () => made.monolith.length;
+      assert.equal(made.monolith.at(-1).probe().wears, 'glass');
+      const was = twins();
+      s.step(full);
+      assert.equal(twins(), was, 'the same budget makes nothing');
+      s.step(shed);
+      assert.equal(twins(), was + 1, 'the twin is made again');
+      const twin = made.monolith.at(-1);
+      assert.equal(twin.probe().wears, 'opaque');
+      const worn = twin.probe().variants.opaque;
+      await new Promise((r) => { setTimeout(r, 0); });
+      if (!next) {
+        s.step({ ...shed, events: [{ type: 'vj-centre', name: 'monolith' }] });
+        s.step(shed);
+        assert.equal(twins(), was + 1, 'the take builds nothing');
+        assert.equal(twin.probe().variants.opaque, worn, 'and wears the material that was compiled');
+        assert.equal(twin.probe().variants.glass, null, 'no glass is made on the way');
+      }
       s.layers.dispose();
     } finally {
       unspy();
@@ -532,7 +596,7 @@ await ok('a_monolith_twin_taken_before_its_compile_settled_keeps_its_variant_unt
       let copyDisposed = 0;
       for (const c of copies) c.addEventListener('dispose', () => copyDisposed++);
       s.layers.ctx.atmo.wfx = !fx;
-      s.step({ live: true, events: [{ type: 'vj-centre', name: 'monolith' }] });
+      take(s, 'monolith');
       s.step({ live: true, budget: { q: 1, wfx: !fx } });
       assert.equal(twin.probe().wears, fx ? 'opaque' : 'glass', `worn under wfx ${!fx}`);
       assert.equal(disposed, 0, 'its material waits for the compile');
@@ -561,7 +625,7 @@ await ok('a_dropped_warm_frees_its_own_frame_copy_and_never_the_live_kinds', asy
     s.step({ dt: 0 });
     const c = s.heroLayer.centre;
     s.step({ live: true, events: [{ type: 'vj-centre-warm', name: 'monolith' }] });
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'monolith' }] });
+    take(s, 'monolith');
     assert.equal(made.monolith.length, 1, 'the twin is the live kind');
     const live = made.monolith[0].probe();
     assert.ok(live.copies?.length >= 1, 'the live glass has its copy');
@@ -576,7 +640,7 @@ await ok('a_dropped_warm_frees_its_own_frame_copy_and_never_the_live_kinds', asy
     let release2;
     const gate2 = new Promise((r) => { release2 = r; });
     s.gpu.compile = () => gate2;
-    s.step({ live: true, events: [{ type: 'vj-centre', name: 'monolith' }] });
+    take(s, 'monolith');
     const live2 = made.monolith.at(-1).probe();
     counts.clear();
     count('live', live2.copies);

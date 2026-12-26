@@ -65,6 +65,8 @@ export const createSpace = () => {
   let look = null;
   let domes = [];
   let nebulaOf = null;
+  // the domes, the stars and the dust of the twin made ahead, for the build that follows
+  let kept = null;
   // the moods' weights: the uniform the dome reads, the weights now and wanted, the visit's first pair, whether the first update has run
   let weights = null;
   const have = [1, 0, 0, 0];
@@ -108,6 +110,12 @@ export const createSpace = () => {
     dust.seed(look.glow * 7);
     extras = [second, dust.object];
     for (const e of extras) addBody(ctx, e);
+  };
+  /** Let go of a twin's extras (a visit without the effects). */
+  const dropExtras = (ctx) => {
+    for (const e of extras) removeBody(ctx, e);
+    extras = [];
+    domes.length = 1;
   };
   return Object.freeze({
     name: 'space',
@@ -153,6 +161,15 @@ export const createSpace = () => {
       first.b = first.off ? 0 : start.b;
       first.snap = true;
       have.fill(0);
+      read = false;
+      if (kept) {
+        ({
+          bodies, fields, extras, domes, weights, nebulaOf,
+        } = kept);
+        kept = null;
+        for (const b of [...bodies, ...extras]) addBody(ctx, b);
+        return;
+      }
       weights = uniform(new T.Vector4());
       const wU = weights;
       const surfaceFns = Object.values(fill.surfaces);
@@ -221,8 +238,18 @@ export const createSpace = () => {
       bodies = [...domes, ...fields.map((f) => f.object)];
       for (const b of bodies) addBody(ctx, b);
       extras = [];
-      read = false;
       nebulaOf = nebula;
+    },
+
+    /** The world made ahead on `stage` is about to be built for real: what it compiled leaves the stage for that build. */
+    handOver(stage) {
+      if (!bodies.length) return;
+      kept = {
+        bodies, fields, extras, domes, weights, nebulaOf,
+      };
+      for (const b of [...bodies, ...extras]) stage.scene.remove(b);
+      bodies = [];
+      extras = [];
     },
 
     update(ctx, f) {
@@ -232,7 +259,8 @@ export const createSpace = () => {
       easeMoods(ctx, f); // 0.44.0 4.7 hook
       if (read) return;
       read = true;
-      if (f.wfx) makeExtras(ctx, c);
+      if (!f.wfx) dropExtras(ctx);
+      else if (!extras.length) makeExtras(ctx, c);
     },
 
     dispose(ctx) {
