@@ -18,7 +18,7 @@ use svolder_ipc::{
 };
 use svolder_profiles::{Profile, Registry};
 
-use super::{DeviceRow, Failure, Identified, Update, WriteError, refused};
+use super::{DeviceRow, Failure, Identified, Stepped, Update, WriteError, refused};
 use crate::recovery::{Kind, next_step};
 
 /// How long the daemon is given to answer the question about a device's passphrase note, which a
@@ -371,8 +371,51 @@ impl RemoteBackend {
         }
     }
 
-    /// One write over the daemon: the reading it confirmed, nothing for a no-wait, or the
-    /// code and words it refused with, which become this process's exit code unchanged.
+    /// Ask the daemon to set the control `key` to `value`, a literal or `up`/`down` by `step`,
+    /// which it resolves against the readings it holds.
+    pub(super) async fn set(
+        &mut self,
+        key: &str,
+        value: &str,
+        step: i64,
+        no_wait: bool,
+    ) -> Result<Option<ValueObject>, WriteError> {
+        self.write(Request::Set {
+            device: self.device.clone(),
+            key: key.to_string(),
+            value: value.to_string(),
+            step,
+            no_wait,
+            early: false,
+        })
+        .await
+    }
+
+    /// [`RemoteBackend::set`] without waiting for the echo, answered at once where the write waits
+    /// for the device to say where the volume stands.
+    pub(super) async fn send(
+        &mut self,
+        key: &str,
+        value: &str,
+        step: i64,
+    ) -> Result<Stepped, WriteError> {
+        let request = Request::Set {
+            device: self.device.clone(),
+            key: key.to_string(),
+            value: value.to_string(),
+            step,
+            no_wait: true,
+            early: true,
+        };
+        match self.client.request(request).await {
+            Ok(Response::Value(_) | Response::Ack) => Ok(Stepped::Sent),
+            Ok(Response::Waiting) => Ok(Stepped::Waits),
+            failed => Err(write_failure(failed)),
+        }
+    }
+
+    /// One write over the daemon: the reading it confirmed, nothing for a no-wait, or the code and
+    /// words it refused with, which become this process's exit code unchanged.
     pub(super) async fn write(
         &mut self,
         request: Request,
@@ -385,23 +428,27 @@ impl RemoteBackend {
     }
 
     /// Ask the daemon to write the step `raw` of the level `key`, a raise only while the level
-    /// still heads for `from`: the reading of one it did not write, nothing for one it sent. A
-    /// daemon that does not know the request is sent the step as a plain no-wait set.
+    /// still heads for `from`: what became of it, `drag` telling the steps of one hold of the bar
+    /// from another's. A daemon that does not know the request is sent the step as a plain no-wait
+    /// set.
     pub(super) async fn set_from(
         &mut self,
         key: &str,
         raw: i64,
         from: i64,
-    ) -> Result<Option<ValueObject>, WriteError> {
+        drag: u64,
+    ) -> Result<Stepped, WriteError> {
         let request = Request::SetFrom {
             device: self.device.clone(),
             key: key.to_string(),
             raw,
             from,
+            drag: Some(drag),
         };
         match self.client.request(request).await {
-            Ok(Response::Value(vo)) => Ok(Some(vo)),
-            Ok(Response::Ack) => Ok(None),
+            Ok(Response::Value(vo)) => Ok(Stepped::Instead(Box::new(vo))),
+            Ok(Response::Ack) => Ok(Stepped::Sent),
+            Ok(Response::Waiting) => Ok(Stepped::Waits),
             Ok(Response::Error { code, message, .. })
                 if is_unknown_request(None, code, &message, "set_from") =>
             {
@@ -411,8 +458,10 @@ impl RemoteBackend {
                     value: raw.to_string(),
                     step: 1,
                     no_wait: true,
+                    early: false,
                 })
                 .await
+                .map(|_| Stepped::Sent)
             }
             failed => Err(write_failure(failed)),
         }
@@ -822,6 +871,7 @@ pub(super) fn device_row(info: &DeviceInfo) -> DeviceRow {
         product: info.product.clone(),
         connected: Some(info.connected),
         retry_in_secs: info.retry_in_secs,
+        unreachable: info.unreachable.clone(),
         signal: info.signal,
         profile: Some(info.profile.clone()),
         product_id: Some(info.product_id),

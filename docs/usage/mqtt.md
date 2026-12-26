@@ -283,14 +283,26 @@ command longer than 4096 bytes is dropped unread.
 No message goes over 256 KiB either way. A longer one of svolder's own (a list of thousands of
 scenes) is not published, and the daemon's log names its topic. A longer one from the broker ends
 the connection; the MQTT client then comes back without its discovery subscription, which only
-serves to clear old entries. If such a message still returns (a retained one on a command topic),
-remove it on the broker: the waits between attempts grow to a minute.
+serves to clear old entries.
+
+When a second one in a row ends the connection, which is what a retained message on a command topic
+does, the MQTT client takes no more commands: it no longer subscribes to the command topics, and
+every entity that takes commands shows unavailable in Home Assistant (with discovery on, they then
+depend on `B/bridge/H/commands` as well, which says `offline`). Sensors and the state topics go on
+as before. The daemon's log says so once, and `svolder daemon status` and `svolder doctor` say why.
+To take commands again, remove the retained message on the broker (it is on a topic ending in `/set`
+under your base topic; its exact name is not known, since the message is never read), then restart
+svolderd, or change something in `[mqtt]` and reload: that also clears `B/bridge/H/commands`. A
+single such message, or two with a connection lost for another reason between them, changes nothing.
 
 Commands for different controls reach the device in the order they arrive, and a command that has to
 wait for the one in flight on its control is not overtaken by a later command for another control: a
 volume and a `mute ON` published after it are written in that order, even while an earlier volume is
-still in flight, and a newer slider value takes the place of the one it replaces in that order. A
-preset recall is the exception: it can start ahead of a command waiting on another control. Above
+still in flight, and a newer slider value takes the place of the one it replaces in that order. Two
+things are exceptions. A preset recall can start ahead of a command waiting on another control. And
+just after the device is switched on, or on a new link, a lower volume waits until the device has
+said where its volume is: a mute, a balance or an input published after it goes out before it, while
+a `mute OFF`, a higher gain or a power-on goes out behind it. Above
 three quarters of its range the volume climbs rather than jumps, as the TUI's bar does: from below
 three quarters, a command above it writes three quarters of the range at once — at most that, for a
 volume the daemon has not read yet — and then climbs; from above it nothing is written at once and
@@ -565,7 +577,9 @@ null), and, once there has been one, `outcome` and `saved`. `outcome` is the las
 through Home Assistant: `{name, parts, seq}` with each part's `who`, `status` (`done`, `partial`,
 `left` or `failed`) and `notes`, or `{name, error, seq}` when the daemon refused it. `saved` is the
 last save made through the text: `{name, seq}`, or `{name, error, seq}` when refused. `seq` rises
-with every answer, so a repeated answer still changes the attributes. A recall from another front
+with every answer, so a repeated answer still changes the attributes. No path of this computer goes
+to the broker: when the configuration file is the trouble, or the words would name a path, `error`
+(or the note) is a fixed sentence, and the daemon's log says the whole of it. A recall from another front
 end changes `recalled` and the state but not `outcome`, and `outcome` and `saved` are forgotten when
 the daemon restarts.
 
@@ -589,7 +603,8 @@ HOST:PORT` while an attempt is under way, and `mqtt: connecting to HOST:PORT (re
 it waits between attempts; `mqtt: not connected to HOST:PORT: WHY (retry in N s)` once an attempt
 has failed in a way with words (the login refused, nothing answering, a TLS port); or `mqtt:
 connected to HOST:PORT (read-only)` or `(commands on)` (see ["daemon
-status"](daemon.md#daemon-status)). A broker that answers the connect with "bad user name or
+status"](daemon.md#daemon-status)), and in place of those words why it takes no commands when a
+message too long to read keeps coming back. A broker that answers the connect with "bad user name or
 password" or "not authorized" is a refused login; one that does not answer at all, or whose name
 does not resolve, is not reachable; and one that accepts the connection and drops it on port 8883 is
 a TLS listener spoken to in plain text.

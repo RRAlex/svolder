@@ -802,6 +802,28 @@ fn an_empty_device_list_says_nothing_is_configured() {
     assert!(rows[4].trim_matches(|c| c == '│' || c == ' ').is_empty());
 }
 
+/// Where svolder was told this computer only, the empty list says that and how to add a
+/// device; a configured device takes the words away.
+#[test]
+fn an_empty_device_list_says_this_computer_only_where_it_was_chosen() {
+    let mut app = app(vec![]);
+    app.session.device_name = String::new();
+    app.take_config(&svolder_ipc::Config::parse("computer_only = true\n").expect("a config"));
+    let rows = text(&frame(&app, 80, 24));
+    assert!(
+        rows[3].starts_with("│   Using this computer only - n adds a device"),
+        "{:?}",
+        rows[3]
+    );
+    app.take_config(&svolder_ipc::Config::default());
+    let rows = text(&frame(&app, 80, 24));
+    assert!(
+        rows[3].starts_with("│   No devices configured - n adds one"),
+        "{:?}",
+        rows[3]
+    );
+}
+
 /// A device that is open with no entry in the configuration (the fake transport's) is listed
 /// under the message as a row that says it is not configured.
 #[test]

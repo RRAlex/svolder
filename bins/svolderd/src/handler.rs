@@ -38,7 +38,7 @@ use crate::mcp::tools::Floors;
 use crate::mqtt_bridge::Bridge;
 use crate::scanner::Scanner;
 use crate::web::WebServer;
-use crate::writer::{Mode, Origin, Outcome};
+use crate::writer::{Mode, Options, Origin, Outcome};
 use svolder_ipc::{
     CODE_LINK, CODE_NOT_FOUND, CODE_TIMEOUT, CODE_USAGE, JOB_STOP_BOUND, Reason, WRITE_SETTLE_BOUND,
 };
@@ -324,7 +324,8 @@ impl Daemon {
     /// each time, so a dongle that came back under another `hciN` is followed there; one that did
     /// not change is waited for no longer than [`LOOK_BOUND`]. Nothing happens when the adapter
     /// did not change, or when the one named cannot be opened (said in the log; the daemon stays
-    /// on the adapter it has and tries again at the next reload).
+    /// on the adapter it has and tries again at the next reload). A daemon that runs without
+    /// Bluetooth looks for the adapter named instead ([`Daemon::look_for_adapter`]).
     pub(crate) async fn adapter_to(&self, wanted: Option<&str>, registry: &Registry) {
         let Some(switch) = self.adapter_switch.get() else {
             return;
@@ -332,11 +333,16 @@ impl Daemon {
         let mut current = switch.current.lock().await;
         let pinned = switch.pinned.then(|| current.clone());
         let wanted = pinned.as_ref().map_or(wanted, |named| named.as_deref());
+        if self.transport.missing().is_some() {
+            return self
+                .look_for_adapter(switch, &mut current, wanted, registry)
+                .await;
+        }
         let unchanged = current.as_deref() == wanted;
         if unchanged && !wanted.is_some_and(|a| svolder_ble::adapters::is_address(a.trim())) {
             return;
         }
-        let opening = (switch.open)(wanted, registry);
+        let opening = (switch.open)(wanted, registry, crate::transport::IfOff::Start);
         let opened = match unchanged {
             true => tokio::time::timeout(LOOK_BOUND, opening)
                 .await
@@ -372,6 +378,12 @@ impl Daemon {
             "adapter changed to {}: every device connects again through it",
             next.adapter().or(wanted).unwrap_or("(the first)")
         ));
+        self.move_to(switch, next).await;
+    }
+
+    /// Point everything at `next` and have every device connect again through it. Called with the
+    /// lock on the adapter asked for held, as every swap is.
+    async fn move_to(&self, switch: &AdapterSwitch, next: Arc<dyn Transport>) {
         switch.switch.swap(next);
         let devices = self.devices();
         futures::future::join_all(
@@ -389,8 +401,9 @@ impl Daemon {
 
     /// Make `address` the adapter every device connects through: written into the configuration
     /// file as `adapter`, then followed as a reload follows it. A daemon its command line pins
-    /// refuses in words, and so does one that is still on another adapter afterwards (it could
-    /// not open the one named), so a walk never goes on over an adapter it did not reach.
+    /// refuses in words, and so does one that is still on another adapter afterwards, or still
+    /// without Bluetooth (it could not open the one named), so a walk never goes on over an adapter
+    /// it did not reach.
     pub(crate) async fn switch_adapter_to(&self, address: &str, name: &str) -> Result<(), String> {
         if let Some(switch) = self.adapter_switch.get()
             && switch.pinned
@@ -409,6 +422,11 @@ impl Daemon {
         .map_err(|e| e.to_string())?;
         // Waited for to its end, unlike after other writes: what the daemon is on is read next.
         self.reload_all().await?;
+        // A file that named the adapter already gave the reload nothing to look for.
+        if !self.take_up_bluetooth().await {
+            let why = self.transport.missing().unwrap_or_default();
+            return Err(svolder_ipc::no_bluetooth(&why));
+        }
         match self.adapter_in_use() {
             Some(now) if now != name => Err(format!(
                 "the daemon stays on {now}: it could not use {name} (see its log)"
@@ -810,9 +828,14 @@ impl Daemon {
                 self.stop(handle).await;
             }
         }
-        if next.is_empty() {
-            log::warn(&format!(
-                "{NO_DEVICES_CONFIGURED} in {}; serving scan and devices only",
+        if next.is_empty() && config.uses_computer_only() {
+            log::info(&format!(
+                "using this computer only, as {} says",
+                self.config_path.display()
+            ));
+        } else if next.is_empty() {
+            log::info(&format!(
+                "{NO_DEVICES_CONFIGURED} in {}; serving the computer only",
                 self.config_path.display()
             ));
         }
@@ -1047,6 +1070,9 @@ impl Daemon {
     /// Every device seen within `window`, one row each, first sighting per unit. A window
     /// longer than [`MAX_SCAN_WINDOW`] is listened for that long.
     async fn scan(&self, window: Duration) -> Response {
+        if let Some(why) = self.transport.missing() {
+            return device::without_bluetooth(&why);
+        }
         let window = window.min(MAX_SCAN_WINDOW);
         let adverts = match self.listen_all(window, &|_| {}).await {
             Ok(adverts) => adverts,
@@ -1096,7 +1122,7 @@ impl Daemon {
                 devices: self
                     .devices()
                     .iter()
-                    .map(|device| device.describe())
+                    .map(|device| self.row_of(device))
                     .collect(),
             },
             Request::Scan { window_ms } => self.scan(Duration::from_millis(window_ms)).await,
@@ -1156,6 +1182,7 @@ impl Daemon {
                 value,
                 step,
                 no_wait,
+                early,
             } => {
                 let command = Command::Set {
                     key,
@@ -1163,16 +1190,24 @@ impl Daemon {
                     step,
                     no_wait,
                 };
-                self.write(origin, device.as_deref(), command).await
+                let options = Options {
+                    early,
+                    ..Mode::Ordered.into()
+                };
+                self.through_writer(device.as_deref(), |writer| {
+                    writer.submit(origin, command, options)
+                })
+                .await
             }
             Request::SetFrom {
                 device,
                 key,
                 raw,
                 from,
+                drag,
             } => {
                 self.through_writer(device.as_deref(), |writer| {
-                    writer.set_from(origin, key, raw, from)
+                    writer.set_from(origin, key, raw, from, drag)
                 })
                 .await
             }
@@ -1515,6 +1550,7 @@ pub(crate) fn silence(name: &str) -> String {
 }
 
 mod autoeq;
+mod bluetooth;
 mod computer;
 mod config_write;
 mod device_config;

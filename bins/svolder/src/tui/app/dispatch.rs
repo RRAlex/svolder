@@ -16,6 +16,9 @@ use crate::tui::screens::{help, menu};
 
 use super::{App, FocusMemory, Intent, Screen, ToneRow, stepped};
 
+/// What a key that acts on a device says with none open.
+const NO_DEVICE: &str = "No device is open";
+
 impl App {
     /// The writes one key press asks for, with the row the cursor left noted for its trail.
     ///
@@ -404,6 +407,14 @@ impl App {
         let intents = match code {
             KeyCode::Char('q') => self.quit(),
             KeyCode::Char('r') => vec![Intent::Refresh],
+            // With no device open there is none for these to act on; the Devices list still
+            // names one of its rows to `b`.
+            KeyCode::Char('i' | 'o') if self.session.holding.is_some() => self.no_device(),
+            KeyCode::Char('b')
+                if self.session.holding.is_some() && self.screen != Screen::Devices =>
+            {
+                self.no_device()
+            }
             KeyCode::Char('b') => self.identify_key(),
             KeyCode::Char('m') => self.mute(),
             KeyCode::Char('i') => self.flip_key("phase"),
@@ -427,8 +438,13 @@ impl App {
                 Vec::new()
             }
             KeyCode::Char('c') => self.go(Screen::Device),
+            KeyCode::Char('C') if self.shows_it_from_here() => {
+                let intents = self.flip_side();
+                self.show(Screen::Device);
+                intents
+            }
             KeyCode::Char('e') if self.tone_spec().is_some() => self.go(Screen::Tone),
-            KeyCode::Char('t') => self.go(Screen::Telemetry),
+            KeyCode::Char('t') if self.device_known() => self.go(Screen::Telemetry),
             KeyCode::Char('d') => self.go(Screen::Devices),
             KeyCode::Char('v') => self.go(Screen::Visualizer),
             KeyCode::Char('s') => {
@@ -446,6 +462,12 @@ impl App {
             _ => return None,
         };
         Some(intents)
+    }
+
+    /// Say that no device is open, and ask for nothing.
+    fn no_device(&mut self) -> Vec<Intent> {
+        self.notify(NO_DEVICE);
+        Vec::new()
     }
 
     /// What `b` asks for: the device on show to show itself, and on the Devices list the device

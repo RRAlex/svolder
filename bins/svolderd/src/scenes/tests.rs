@@ -245,6 +245,7 @@ pub(crate) fn stand(profile: &str, name: &str, unit: &str, extra: &[(&str, i64)]
         tokio::spawn(async move {
             let mut seen = 0;
             while let Some((command, reply)) = inbox.recv().await {
+                let command = command.into_set();
                 gate.acquire().await.expect("the gate is open").forget();
                 if applied(&profile, &command).is_some() {
                     seen += 1;

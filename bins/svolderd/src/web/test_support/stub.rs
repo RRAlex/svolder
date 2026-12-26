@@ -10,11 +10,12 @@ use tower::ServiceExt;
 
 use super::{get, open, web};
 use crate::device::Feed;
-use crate::fleet::{Fleet, Watched};
+use crate::fleet::{Fleet, HostWatch, Watched};
 use crate::recall::Recalled;
 use crate::web::router::router;
 use crate::writer::{ClimbView, Glided};
 use svolder_ipc::CODE_LINK;
+use svolder_ipc::host::HostView;
 
 /// The readings of a device that had a link: the volume at step 40.
 pub(crate) fn had_a_link(profile: &svolder_profiles::Profile) -> Vec<svolder_proto::Message> {
@@ -34,6 +35,10 @@ pub(crate) struct Stub {
     pub(crate) climb: tokio::sync::watch::Sender<Option<ClimbView>>,
     pub(crate) recalled: tokio::sync::watch::Sender<Option<String>>,
     pub(crate) watches: std::sync::atomic::AtomicUsize,
+    /// The computer's player and route; none until a test sends one.
+    pub(crate) host: tokio::sync::watch::Sender<HostView>,
+    /// Whether the daemon lists another device, a DAC, that is connected.
+    pub(crate) other_dac: std::sync::atomic::AtomicBool,
 }
 
 impl Stub {
@@ -57,16 +62,23 @@ impl Stub {
             recalled: None,
             key_readings: Vec::new(),
             adapter_hint: None,
+            unreachable: None,
         };
         let feed = Feed {
             heard_at: Default::default(),
             kept: Default::default(),
+            overtaken: Default::default(),
+            recounted: Default::default(),
             name: "dac".into(),
             unit: info.unit.clone(),
             profile: seen.then(|| Arc::new(profile.clone())),
             firmware: None,
             signal: None,
             connected,
+            links: u64::from(connected),
+            unheard: false,
+            mute_unheard: false,
+            power_offs: 0,
             // A device seen and not connected had a link once: its last readings stay.
             readings: if seen && !connected {
                 had_a_link(&profile)
@@ -80,6 +92,8 @@ impl Stub {
             climb: tokio::sync::watch::channel(None).0,
             recalled: tokio::sync::watch::channel(None).0,
             watches: std::sync::atomic::AtomicUsize::new(0),
+            host: tokio::sync::watch::channel(HostView::default()).0,
+            other_dac: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -224,6 +238,19 @@ impl Fleet for Stub {
 
     fn profile(&self, _device: &svolder_ipc::DeviceInfo) -> Option<svolder_profiles::Profile> {
         None
+    }
+
+    fn dac_connected(&self) -> bool {
+        self.info.lock().unwrap().connected
+            || self.other_dac.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn host_view(&self) -> HostView {
+        self.host.borrow().clone()
+    }
+
+    fn host_watch(&self, _route: bool) -> Option<HostWatch> {
+        Some(HostWatch::following(self.host.subscribe()))
     }
 
     fn watch(&self, _device: &svolder_ipc::DeviceInfo) -> Option<Watched> {

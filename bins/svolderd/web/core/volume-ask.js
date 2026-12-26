@@ -65,14 +65,19 @@ export function shownRaw(volume, view) {
 /**
  * The step a change by `delta` starts from: a raise from the step asked while it is the one shown
  * (else from the climb's target, else the level), a lowering from the lower of that step and the
- * level (a lower step ends a climb where the device is). Once the device has been at the step asked
- * (`seen`) or has answered it, a raise starts no higher than where the device is or climbs to: what it
- * reads since may be another hand's.
+ * level (a lower step ends a climb where the device is), or from the step asked where the reading is
+ * from before it by the page's own steps and no climb can be on. Once the device has been at the step
+ * asked (`seen`) or has answered it, a raise starts no higher than where the device is or climbs to:
+ * what it reads since may be another hand's.
  */
 export function baseOf(volume, view, delta) {
   const asked = view.asked && shownRaw(volume, view) === view.asked.raw ? view.asked : null;
   const device = heading(volume);
-  if (delta < 0) return Math.min(asked?.raw ?? volume.raw, volume.raw);
+  if (delta < 0) {
+    const own = device === volume.raw && asked?.before?.includes(volume.raw);
+    if (own && !mayClimb(volume, asked.raw)) return asked.raw;
+    return Math.min(asked?.raw ?? volume.raw, volume.raw);
+  }
   if (asked === null) return device;
   return asked.seen || over(asked, view.now) ? Math.min(asked.raw, device) : asked.raw;
 }
@@ -174,11 +179,14 @@ export function askExpiry({ view, now, redraw, signal }) {
  * behind it, newest wins). An ask queued behind a run, this asker's or another's, waits for that
  * run's answer, which is its last write's: the ask stands for the step that write sent. A write the
  * core dropped ends its ask.
+ * `grip` asks for the step a pointer takes hold of, or has `moved` to; where that asks nothing, the
+ * level being that step, the core is told so with `hold`, once while the pointer stays on it, for
+ * the drag's next steps to be judged from there.
  * The step is held to the range and the cap here; the core's `setVolume` clamps again, as the last
  * guard before the daemon, which enforces the rule.
  */
 export function createVolumeAsker({
-  view, signal, volume, inert, refuse, write, show = () => {}, expiry = null, now,
+  view, signal, volume, inert, refuse, write, hold = () => {}, show = () => {}, expiry = null, now,
   shown = () => undefined, counted = true,
 }) {
   async function send(step, device, from) {
@@ -210,15 +218,16 @@ export function createVolumeAsker({
     else expiry?.arm(LATE_MS);
   }
 
-  /** Ask for step `raw`: rounded, held to the range and the cap, shown at once, and sent. */
+  /** Ask for step `raw`: rounded, held to the range and the cap, shown at once, and sent. The step
+   * where it is skipped. */
   function ask(raw, device = shown(), from = undefined) {
     const v = volume();
-    if (!v || v.raw === null || v.raw === undefined) return;
+    if (!v || v.raw === null || v.raw === undefined) return null;
     let step = Math.min(v.hi, Math.max(v.lo, Math.round(raw)));
     if (v.cap !== null && v.cap !== undefined && step > v.cap) step = v.cap;
     if (inert()) {
       refuse(step, device);
-      return;
+      return null;
     }
     const at = now();
     const last = view.asked;
@@ -232,7 +241,7 @@ export function createVolumeAsker({
     const heard = last && (last.acked || last.read !== undefined);
     const fresh = last && last.raw === step && at - last.at < ASK_MS
       && (!(over(last, at) || last.seen) || v.raw === step) && !(heard && step < v.raw);
-    if (fresh || (!flying && step === v.raw && !gliding(v))) return;
+    if (fresh || (!flying && step === v.raw && !gliding(v))) return step;
     // what a late reading may still say: the steps before this one, or where the reading is
     let before = counted ? [heading(v)] : [];
     if (counted && last && at - last.at < ASK_MS && !over(last, at)) {
@@ -242,6 +251,16 @@ export function createVolumeAsker({
     expiry?.arm();
     show();
     send(step, device, from).catch(() => {});
+    return null;
+  }
+
+  // The step the core knows the pointer of the drag at.
+  let known = null;
+  /** A pointer takes hold of the level at step `raw`, for a drag, or has `moved` to it. */
+  function grip(raw, device = shown(), moved = false) {
+    const skipped = ask(raw, device);
+    if (skipped !== null && !(moved && skipped === known)) hold(skipped, device);
+    known = skipped ?? view.asked?.raw;
   }
 
   /** The step a change by `delta` starts from (`baseOf`), on the asker's clock. The theme's view is
@@ -258,5 +277,5 @@ export function createVolumeAsker({
     ask(from + delta, device, from);
   }
 
-  return { ask, nudge, base };
+  return { ask, grip, nudge, base };
 }

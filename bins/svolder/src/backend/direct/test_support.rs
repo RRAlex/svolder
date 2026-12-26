@@ -133,6 +133,30 @@ impl FakeGate {
         device.reading(FunctionId::one(10))?.as_i64()
     }
 
+    /// The device answers this many milliseconds late from now on.
+    pub(super) fn answer_late(&self, ms: u64) {
+        self.inner.answer_late(Duration::from_millis(ms));
+    }
+
+    /// What the device answers from now on is lost on its way. What it reports on its own arrives.
+    pub(super) fn lose_answers(&self) {
+        self.inner.lose_answers(true);
+    }
+
+    /// The device is muted at its own buttons, or no longer, and says so.
+    pub(super) fn mute(&self, on: bool) {
+        self.set_raw(FunctionId::one(5), Value::Bool(on));
+        self.inner
+            .push(&[Message::status(FunctionId::one(5), Value::Bool(on))]);
+    }
+
+    /// Whether the device is muted.
+    pub(super) fn muted(&self) -> bool {
+        let device = self.inner.device();
+        let device = device.lock().expect("the device");
+        device.reading(FunctionId::one(5)) == Some(Value::Bool(true))
+    }
+
     /// The advertisement the fake device broadcasts.
     pub(super) fn advertisement(&self) -> Advertisement {
         self.inner.advertisement()
@@ -420,6 +444,8 @@ pub(in crate::backend) async fn fake_backend_unread_over(
         sent: HashMap::new(),
         warnings: Vec::new(),
         heard_ms: Some(0),
+        waiting: None,
+        behind: VecDeque::new(),
     };
     (backend, gate)
 }

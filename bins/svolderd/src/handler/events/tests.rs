@@ -74,6 +74,7 @@ impl Rig {
                     value: value.into(),
                     step: 1,
                     no_wait: false,
+                    early: false,
                 },
             )
             .await;

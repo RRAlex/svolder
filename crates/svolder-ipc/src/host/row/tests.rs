@@ -495,6 +495,14 @@ fn the_computer_screen_has_two_hops_and_no_dac_values() {
         vec![word("48 kHz", Tone::Dim), word("config 1", Tone::Warn)]
     );
     assert_eq!(row.label.tone, Tone::Warn);
+    // Nothing past the computer's output was judged, and the label says so.
+    assert_eq!(
+        path_row(&line, None).label,
+        RowLabel {
+            tone: Tone::Good,
+            words: "Path: untouched up to the computer's output".into()
+        }
+    );
 }
 
 #[test]

@@ -1097,6 +1097,7 @@ impl Tools {
                 value,
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
         {
@@ -1115,7 +1116,7 @@ impl Tools {
     async fn glide_set(&self, info: &DeviceInfo, control: &Control, target: i64) -> Done {
         match self.fleet.glide(info, &control.key, target).await {
             Glided::Landed(Response::Value(vo)) => Ok(reply(info, control, &vo)),
-            Glided::Climbing { .. } => {
+            Glided::Climbing { .. } | Glided::Waiting { .. } => {
                 let until = Instant::now() + CLIMB_WAIT;
                 if let Some(watched) = self.fleet.watch(info) {
                     let over = self.climb_over(info, control, target, watched.climb);

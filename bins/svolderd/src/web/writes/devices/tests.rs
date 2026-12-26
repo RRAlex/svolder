@@ -57,17 +57,21 @@ async fn devices_are_listed_added_edited_made_default_and_removed_from_the_page(
         &web,
         post(
             "/api/v1/devices/amp/edit",
-            r#"{"name":"desk amp","profile":"gungnir2-v2","passphrase":"none"}"#,
+            r#"{"name":"desk amp","passphrase":"none"}"#,
         ),
     )
     .await;
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
     assert_eq!(answered(&reply.body), ["dac", "desk amp"]);
-    let edited = &said(&reply.body)["devices"][1];
-    assert_eq!(edited["profile"], "gungnir2-v2");
-    assert_eq!(edited["passphrase"], "none");
+    assert_eq!(said(&reply.body)["devices"][1]["passphrase"], "none");
 
-    // A name with a blank in it travels in the path, and `profile: null` takes the pin off.
+    // A pin, on the device that has been heard.
+    let pin = r#"{"profile":"gungnir2-v2"}"#;
+    let reply = call(&web, post("/api/v1/devices/dac/edit", pin)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!(said(&reply.body)["devices"][0]["profile"], "gungnir2-v2");
+
+    // A name with a blank in it travels in the path, and `profile: null` takes a pin off.
     let reply = call(
         &web,
         post("/api/v1/devices/desk%20amp/edit", r#"{"profile":null}"#),
@@ -111,11 +115,8 @@ fn offered(body: &str) -> Vec<(String, serde_json::Value)> {
 /// user's folder is in the next list and pins from then on.
 #[tokio::test]
 async fn the_devices_answer_names_the_profiles_an_edit_takes() {
-    let dac = fake_daemon("gungnir2-v2", "dac").await;
+    let dac = fake_daemon("bifrost3", "dac").await;
     let web = web(open(), Arc::clone(&dac.fleet));
-    let body = format!(r#"{{"unit":"{AMP}","name":"amp"}}"#);
-    let reply = call(&web, post("/api/v1/devices", &body)).await;
-    assert_eq!(reply.status, Code::OK, "{}", reply.body);
     let reply = call(&web, get("/api/v1/devices")).await;
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
     let profiles = offered(&reply.body);
@@ -130,7 +131,7 @@ async fn the_devices_answer_names_the_profiles_an_edit_takes() {
 
     let edit = |profile: &str| {
         post(
-            "/api/v1/devices/amp/edit",
+            "/api/v1/devices/dac/edit",
             &format!(r#"{{"profile":"{profile}"}}"#),
         )
     };
@@ -139,11 +140,9 @@ async fn the_devices_answer_names_the_profiles_an_edit_takes() {
     assert_eq!(said(&reply.body)["reason"], "invalid");
     assert!(said(&reply.body).get("profiles").is_none());
 
-    for name in ["bifrost3", "dac-common"] {
-        let reply = call(&web, edit(name)).await;
-        assert_eq!(reply.status, Code::OK, "{name}: {}", reply.body);
-        assert_eq!(offered(&reply.body), profiles, "a write's answer");
-    }
+    let reply = call(&web, edit("bifrost3")).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+    assert_eq!(offered(&reply.body), profiles, "a write's answer");
 
     let folder = dac.dir.join("profiles");
     std::fs::create_dir_all(&folder).unwrap();
@@ -159,7 +158,7 @@ async fn the_devices_answer_names_the_profiles_an_edit_takes() {
     assert_eq!(added["display"], "Desk DAC");
     let reply = call(&web, edit("desk-dac")).await;
     assert_eq!(reply.status, Code::OK, "{}", reply.body);
-    assert_eq!(said(&reply.body)["devices"][1]["profile"], "desk-dac");
+    assert_eq!(said(&reply.body)["devices"][0]["profile"], "desk-dac");
     dac.stop().await;
 }
 
@@ -516,6 +515,58 @@ async fn a_pin_made_from_the_terminal_stays_when_the_page_edits_the_device() {
         (entry.name.as_str(), entry.profile.as_deref()),
         ("desk", Some("freya"))
     );
+    saga.stop().await;
+}
+
+/// A device not heard since the daemon started takes no pin from the page: the words say why and what to do.
+/// The terminal pins it all the same, and the page takes the pin off and leaves it as it is.
+#[tokio::test]
+async fn the_page_cannot_pin_a_device_svolder_has_not_heard() {
+    const AWAY: &str = "a1a2a3a4a5a6a7a8";
+    let saga = fake_daemon("saga2", "saga").await;
+    let web = web(open(), Arc::clone(&saga.fleet));
+    let add = format!(r#"{{"unit":"{AWAY}","name":"away","profile":"freya"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &add)).await;
+    assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    assert_eq!(config(&saga).devices.len(), 1);
+    let add = format!(r#"{{"unit":"{AWAY}","name":"away"}}"#);
+    let reply = call(&web, post("/api/v1/devices", &add)).await;
+    assert_eq!(reply.status, Code::OK, "{}", reply.body);
+
+    let pin = r#"{"profile":"saga2"}"#;
+    let reply = call(&web, post("/api/v1/devices/away/edit", pin)).await;
+    assert_eq!(reply.status, Code::CONFLICT, "{}", reply.body);
+    let answer = said(&reply.body);
+    assert_eq!(answer["reason"], "not_found_yet");
+    let words = answer["error"].as_str().unwrap();
+    assert!(
+        words.contains("has not heard this device since it started")
+            && words.contains("Switch the device on"),
+        "{words}"
+    );
+    assert_eq!(config(&saga).devices[1].profile, None);
+
+    let op = svolder_ipc::DeviceConfigOp::Update {
+        device: "away".into(),
+        name: None,
+        profile: Some(Some("saga2".into())),
+        passphrase: None,
+    };
+    let answer = saga
+        .daemon
+        .handle_from(
+            crate::writer::Origin::Socket,
+            svolder_ipc::Request::DeviceConfig { op },
+        )
+        .await;
+    assert!(
+        matches!(answer, svolder_ipc::Response::DeviceConfig { .. }),
+        "{answer:?}"
+    );
+    for body in [pin, r#"{"profile":null}"#] {
+        let reply = call(&web, post("/api/v1/devices/away/edit", body)).await;
+        assert_eq!(reply.status, Code::OK, "{body}: {}", reply.body);
+    }
     saga.stop().await;
 }
 

@@ -411,8 +411,11 @@ fn mqtt_row(
         );
     }
     match reported {
-        Some(status @ MqttStatus::Connected { .. }) => row(
-            State::Pass,
+        Some(status @ MqttStatus::Connected { commands_off, .. }) => row(
+            match commands_off {
+                Some(_) => State::Warn,
+                None => State::Pass,
+            },
             mqtt_line(status).trim_start_matches("mqtt: ").to_string(),
         ),
         Some(status @ MqttStatus::Connecting { .. }) => row(

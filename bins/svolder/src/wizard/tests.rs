@@ -787,21 +787,96 @@ async fn a_walk_started_at_the_scan_cannot_go_back_from_its_first_step() {
     assert!(!wizard.can_go_back(), "the device is written");
 }
 
-/// The first step ends with a choice that leaves the walk for later, which writes nothing and
-/// ends the walk with nothing left to ask.
+/// The first step ends with the choice of this computer only, which writes the key and goes on
+/// to the daemon step; after the last step the walk ends for the interface.
 #[tokio::test]
-async fn the_first_step_offers_later_as_its_last_choice_and_choosing_it_ends_the_walk() {
-    let fx = FakeEffects::healthy();
+async fn the_first_step_offers_this_computer_only_as_its_last_choice() {
+    let dir = crate::test_support::temp_dir("wizard-computer-only");
+    let path = dir.join("config.toml");
+    let fx = FakeEffects::healthy().writing_into(path.clone());
     let mut wizard = Wizard::new(fx.clone());
     let health = wizard.prompt().await.unwrap();
-    assert_eq!(health.choices.last().map(String::as_str), Some(LATER));
-    assert_eq!(LATER, "Later: open svolder without a device");
+    assert_eq!(
+        health.choices.last().map(String::as_str),
+        Some(COMPUTER_ONLY)
+    );
+    assert_eq!(COMPUTER_ONLY, "Use svolder with this computer only");
     assert!(wizard.offers_later());
     wizard.answer(health.choices.len() - 1, None).await.unwrap();
-    assert!(wizard.is_later());
+    assert!(fx.written_computer_only());
+    assert!(
+        svolder_ipc::Config::load_from(&path)
+            .unwrap()
+            .uses_computer_only()
+    );
+    assert_eq!(fx.reloads(), 1, "a running daemon reads the file");
+    let daemon = wizard.prompt().await.unwrap();
+    assert_eq!(daemon.step, Step::Daemon);
+    assert_eq!(
+        daemon.body[0],
+        "The daemon feeds the visualizer and can serve the web page: `svolder web on`."
+    );
+    assert!(!wizard.can_go_back(), "the answer is written");
+    wizard.answer(daemon.default, None).await.unwrap();
+    let done = wizard.prompt().await.unwrap();
+    assert_eq!(done.step, Step::Done);
+    assert_eq!(done.body[0], "svolder will use this computer only.");
+    wizard.answer(done.default, None).await.unwrap();
     assert!(wizard.prompt().await.is_none(), "nothing is left to ask");
+    assert!(wizard.is_later());
     assert!(wizard.added().is_none());
     assert!(fx.written_device().is_none());
+    assert!(fx.daemon_installed());
+}
+
+/// With a device in the file, which wins over the key, the first step has one way on: to the
+/// scan, with the file left as it was.
+#[tokio::test]
+async fn a_configured_device_leaves_no_computer_only_choice() {
+    let dir = crate::test_support::temp_dir("wizard-computer-only-device");
+    let path = dir.join("config.toml");
+    let text = "[[device]]\nname = \"dac\"\nudid = \"0102030405060708\"\n";
+    std::fs::write(&path, text).unwrap();
+    let fx = FakeEffects::healthy()
+        .with_taken(["dac"])
+        .writing_into(path.clone());
+    let mut wizard = Wizard::new(fx.clone());
+    let health = wizard.prompt().await.unwrap();
+    wizard.answer(health.choices.len() - 1, None).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert!(!fx.written_computer_only());
+    assert!(!wizard.is_later());
+    assert_eq!(wizard.prompt().await.unwrap().step, Step::Scan);
+    assert_eq!(health.choices, ["Continue"]);
+}
+
+/// A choice of this computer only that cannot be written is said on the first step, which is
+/// asked again.
+#[tokio::test]
+async fn this_computer_only_that_cannot_be_written_stays_on_the_first_step() {
+    let fx = FakeEffects::healthy().unwritable();
+    let mut wizard = Wizard::new(fx.clone());
+    let health = wizard.prompt().await.unwrap();
+    let failure = wizard
+        .answer(health.choices.len() - 1, None)
+        .await
+        .unwrap_err();
+    assert!(failure.to_string().contains("read-only"), "{failure}");
+    assert!(!wizard.is_later());
+    assert_eq!(wizard.stopped(), None);
+    assert_eq!(wizard.prompt().await.unwrap().step, Step::Health);
+}
+
+/// Leaving the first step for later, as `Esc` does, writes nothing.
+#[tokio::test]
+async fn leaving_the_first_step_writes_nothing() {
+    let fx = FakeEffects::healthy();
+    let mut wizard = Wizard::new(fx.clone());
+    wizard.prompt().await.unwrap();
+    wizard.leave_for_later();
+    assert!(wizard.is_later());
+    assert!(wizard.prompt().await.is_none());
+    assert!(!fx.written_computer_only());
     assert_eq!(OPEN_AGAIN, "Run svolder again to open the interface.");
 }
 
@@ -817,7 +892,7 @@ async fn later_is_the_first_steps_alone() {
             .await
             .unwrap()
             .choices
-            .contains(&LATER.to_string())
+            .contains(&COMPUTER_ONLY.to_string())
     );
 }
 
@@ -934,7 +1009,7 @@ fn daemon_lines_in_a_container_say_the_shared_container_sentence() {
         container: true,
         ..Default::default()
     });
-    let lines = daemon_lines(&boxed);
+    let lines = daemon_lines(&boxed, false);
     assert!(
         lines.iter().any(|l| l.contains(CONTAINER_DAEMON)),
         "{lines:?}"

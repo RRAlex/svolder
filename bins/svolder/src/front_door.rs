@@ -21,10 +21,11 @@ mod tests;
 
 /// What `svolder` with no verb does.
 ///
-/// On a terminal it opens the TUI on the configured devices, or the guided first run when
-/// there are none to open it on. Off one — a script, a shell over SSH — it prints the summary
-/// [`summary::print`] draws and exits 0, because a program whose output is being read has no
-/// business taking the screen or asking a question.
+/// On a terminal it opens the TUI on the configured devices, or on this computer where the
+/// configuration says there is none to have (`computer_only`); else the guided first run. Off
+/// one — a script, a shell over SSH — it prints the summary [`summary::print`] draws and exits 0,
+/// because a program whose output is being read has no business taking the screen or asking a
+/// question.
 pub(crate) async fn front_door(g: &Globals<'_>) -> Result<ExitCode, String> {
     // A verb refuses a `--transport` naming nowhere to run before doing anything; with no verb
     // the refusal has to come first too, or a mistyped transport gets a summary instead.
@@ -66,7 +67,7 @@ pub(crate) async fn front_door(g: &Globals<'_>) -> Result<ExitCode, String> {
 /// Where the front door leads on a terminal, with the note the daemon check left.
 #[derive(Debug, PartialEq, Eq)]
 enum Door {
-    /// The setup wizard: nothing is configured.
+    /// The setup wizard: nothing is configured, and svolder was not told this computer only.
     Wizard(Option<String>),
     /// The interface.
     Tui(Option<String>),
@@ -80,7 +81,7 @@ async fn choose_door(
     probe: impl std::future::Future<Output = Option<String>>,
 ) -> Door {
     let note = probe.await;
-    match config.devices.is_empty() {
+    match config.devices.is_empty() && !config.uses_computer_only() {
         true => Door::Wizard(note),
         false => Door::Tui(note),
     }

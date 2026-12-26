@@ -400,6 +400,56 @@ fn a_selected_device_is_found_and_written_under_one_lock() {
     assert_eq!(config.default_device, None);
 }
 
+/// The `computer_only` key is written and taken out again with every other line as it was.
+#[test]
+fn computer_only_round_trips_and_leaves_the_rest() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    let original = "# mine\nschema = 1\nadapter = \"hci1\" # dongle\n\n[tui]\npalette = \"ice\"\n";
+    std::fs::write(&path, original).unwrap();
+    assert!(!Config::parse(original).unwrap().computer_only);
+
+    Config::set_computer_only(&path, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(Config::parse(&text).unwrap().computer_only, "{text}");
+    assert!(Config::parse(&text).unwrap().uses_computer_only(), "{text}");
+    assert_eq!(text.replace("computer_only = true\n", ""), original);
+
+    // Taken out, the key leaves its commented default where it stood, as every top-level key
+    // does.
+    Config::set_computer_only(&path, false).unwrap();
+    let off = std::fs::read_to_string(&path).unwrap();
+    assert!(!Config::parse(&off).unwrap().computer_only, "{off}");
+    assert_eq!(off.replace("# computer_only = false\n", ""), original);
+}
+
+/// A first write makes the file from the template, with the live key where its commented line
+/// stood, and taking it out puts that line back.
+#[test]
+fn computer_only_stands_where_the_templates_line_did() {
+    let dir = temp_dir("config-writer");
+    let path = dir.join("config.toml");
+    Config::set_computer_only(&path, true).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        text,
+        Config::template().replace("# computer_only = false\n", "computer_only = true\n")
+    );
+    Config::set_computer_only(&path, false).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), Config::template());
+}
+
+/// A configured device wins over the key, which stays in the file.
+#[test]
+fn a_device_wins_over_computer_only() {
+    let config = Config::parse(
+        "computer_only = true\n[[device]]\nname = \"dac\"\nudid = \"0102030405060708\"\n",
+    )
+    .unwrap();
+    assert!(config.computer_only);
+    assert!(!config.uses_computer_only());
+}
+
 /// A device's four digits written into a file others can read narrow it to 0600 and the writer
 /// says so; `auto` and `none`, and an edit that leaves the digits as they were, keep the mode.
 #[test]

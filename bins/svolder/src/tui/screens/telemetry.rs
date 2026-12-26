@@ -90,6 +90,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme, hits: &mut 
         &Rule::Tabs {
             current: Screen::Telemetry,
             has_tone: app.tone_spec().is_some(),
+            has_telemetry: app.device_known(),
         },
         hits,
     );

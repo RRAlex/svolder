@@ -39,6 +39,9 @@
 //! that is up ([`Feed::current`]). A reading kept from before a lost link is none: a relative step
 //! is then the actor's to refuse, a glide goes by the rule of a volume never read, and a recall
 //! writes what it cannot tell is there.
+//! What they were worked out from goes to the actor with a climb's step, a lowering and a press
+//! ([`Command::Step`]), since the device may report less before the step is written: a press is
+//! then counted again from that report, and the next one goes on from there ([`Feed::recounted`]).
 //!
 //! A glide ([`Writer::glide`]) is judged by the shared rule ([`safety::judge`]): a level that may
 //! land at once is written at once; a volume above three quarters of its range climbs, one step
@@ -47,6 +50,12 @@
 //! mute, a power-off, a reading the climb did not write, a lost link or a changed profile ends
 //! it, and ends a climb whose first step is still on its way before it starts: a first step still
 //! waiting in the line is then not sent, and its glide is answered with the reading.
+//!
+//! A lowering of the volume that comes before the device has said where the volume stands, on a new
+//! link or once it is back on, would be a rise where it stands lower. The session refuses it
+//! ([`BleError::Unheard`]), and the writer keeps it outside the line until the device says so,
+//! [`LEVEL_WAIT`] at most ([`Task::settle_waiting`]): the newest lowering alone, and the volume is
+//! left at the lower of the two levels. No other write waits behind it.
 //!
 //! A band write may ask to switch a tone control that reads Flat to EQ once it goes through
 //! ([`Options::flat_to_eq`]).
@@ -67,6 +76,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use svolder_ble::{Basis, BleError, LEVEL_WAIT};
 use svolder_ipc::{Response, ValueObject};
 use svolder_profiles::device_presets;
 use svolder_profiles::roles;
@@ -77,7 +87,7 @@ use svolder_proto::{FunctionId, Value, ValueType};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::device::{Command, Feed};
+use crate::device::{Command, Feed, not_connected};
 use crate::log;
 use crate::recall::{self, Applied, Recalled};
 pub use slots::Mode;
@@ -167,6 +177,11 @@ pub enum Glided {
         /// Where the climb heads.
         target: i64,
     },
+    /// It is written once the device has said where the volume stands ([`Writer::drag`]).
+    Waiting {
+        /// The level asked for.
+        target: i64,
+    },
     /// It could not start: why.
     Refused(Response),
     /// A newer write to the same control took its place before it was sent.
@@ -239,6 +254,10 @@ pub struct Options {
     /// is heard ([`Task::switch_to_eq`]). MQTT and the web ask for it; the socket does not, the
     /// TUI switching itself.
     pub flat_to_eq: bool,
+    /// Whether a lowering that waits for the level, or a write held behind one ([`Task::hold`]), is
+    /// answered [`Response::Waiting`] at once, and nothing once it goes out: for a front end that
+    /// sends its next write only after the answer to this one, so a mute never waits behind it.
+    pub early: bool,
 }
 
 impl From<Mode> for Options {
@@ -247,6 +266,7 @@ impl From<Mode> for Options {
         Options {
             mode,
             flat_to_eq: false,
+            early: false,
         }
     }
 }
@@ -258,7 +278,7 @@ enum Ask {
         command: Command,
         options: Options,
         /// The level the write was worked out from ([`Writer::set_from`]).
-        from: Option<i64>,
+        from: Option<Named>,
         done: oneshot::Sender<Outcome>,
     },
     Recall {
@@ -288,11 +308,14 @@ enum Ask {
         origin: Origin,
         key: String,
         raw: i64,
-        /// How far the press went that came to `raw` ([`Writer::press`]).
-        by: Option<i64>,
+        /// What came to `raw`.
+        hand: Hand,
         mode: Mode,
         glided: oneshot::Sender<Glided>,
     },
+    /// The pointer of the drag `drag` took hold of the level `key` where it is shown, or came down
+    /// to it there, at raw step `raw`.
+    Hold { key: String, raw: i64, drag: u64 },
     /// A front end recalled this preset by its own writes.
     Recalled(String),
     #[cfg(test)]
@@ -380,15 +403,20 @@ impl Writer {
     /// Write the level `key` to raw step `raw` for `origin`, worked out while it read `from`,
     /// without waiting for its echo, ordered as [`Writer::submit`] orders. A raise is sent only
     /// while `from` still holds ([`Task::strays`]), and one that is not sent is answered with the
-    /// level's reading; any other step always goes out, held to where the level is heading
-    /// ([`Task::held_down`]). Both are judged as the write arrives and again as it goes out. How a
-    /// front end that paces its own climb steps the volume.
+    /// level's reading; any other step is held to where the level is heading ([`Task::held_down`]).
+    /// Both are judged as the write arrives and again as it goes out, and once more by the session
+    /// as it is written ([`svolder_ble::Session::set_step`]). A lowering of a volume the device has
+    /// not said the level of yet is written later ([`Task::settle_waiting`]): the newest of the
+    /// steps with one `drag` number, and the lowest of others. One with a number is answered
+    /// [`Response::Waiting`] at once, any other once it is over. How a front end that paces its own
+    /// climb steps the volume.
     pub fn set_from(
         &self,
         origin: Origin,
         key: String,
         raw: i64,
         from: i64,
+        drag: Option<u64>,
     ) -> oneshot::Receiver<Outcome> {
         let (done, answer) = oneshot::channel();
         self.ask(Ask::Submit {
@@ -400,7 +428,13 @@ impl Writer {
                 no_wait: true,
             },
             options: Mode::Ordered.into(),
-            from: Some(from),
+            from: Some(Named {
+                from,
+                raw,
+                drag,
+                others: None,
+                waited: false,
+            }),
             done,
         });
         answer
@@ -438,7 +472,30 @@ impl Writer {
         raw: i64,
         mode: Mode,
     ) -> oneshot::Receiver<Glided> {
-        self.ask_glide(origin, key, raw, None, mode)
+        self.ask_glide(origin, key, raw, Hand::Value, mode)
+    }
+
+    /// [`Writer::glide`] for a step of the drag `drag`, a number its front end picks for it. One
+    /// that has to wait for the device to say where the volume stands is answered
+    /// [`Glided::Waiting`] at once, and the next step of the drag takes its place. While the level
+    /// reads less than the pointer stands at, and not by the drag's own doing, no step of it is
+    /// written ([`Dragged`]).
+    pub fn drag(
+        &self,
+        origin: Origin,
+        key: String,
+        raw: i64,
+        drag: u64,
+        mode: Mode,
+    ) -> oneshot::Receiver<Glided> {
+        self.ask_glide(origin, key, raw, Hand::Drag(drag), mode)
+    }
+
+    /// The pointer of the drag `drag` took hold of the level `key` where its front end shows it, or
+    /// came down to it there, at raw step `raw`: nothing is asked for and nothing written, but the
+    /// steps of that drag which follow are judged from there ([`Writer::drag`]).
+    pub fn hold(&self, key: String, raw: i64, drag: u64) {
+        self.ask(Ask::Hold { key, raw, drag });
     }
 
     /// [`Writer::glide`] for a press of `by` steps that comes to `raw` where its front end counted it
@@ -455,7 +512,7 @@ impl Writer {
         by: i64,
         mode: Mode,
     ) -> oneshot::Receiver<Glided> {
-        self.ask_glide(origin, key, raw, Some(by), mode)
+        self.ask_glide(origin, key, raw, Hand::Press(by), mode)
     }
 
     fn ask_glide(
@@ -463,7 +520,7 @@ impl Writer {
         origin: Origin,
         key: String,
         raw: i64,
-        by: Option<i64>,
+        hand: Hand,
         mode: Mode,
     ) -> oneshot::Receiver<Glided> {
         let (glided, answer) = oneshot::channel();
@@ -471,7 +528,7 @@ impl Writer {
             origin,
             key,
             raw,
-            by,
+            hand,
             mode,
             glided,
         });
@@ -633,18 +690,190 @@ struct Pending {
     switch: Option<(Origin, u64)>,
     /// The level the write was worked out from ([`Writer::set_from`]), judged again by
     /// [`Task::strays`] and [`Task::held_down`] as it is sent.
-    from: Option<i64>,
+    from: Option<Named>,
+    /// Whether it asks for the volume as such, at or below the one shown while the device had not
+    /// said where the volume stands: a lowering, whatever is heard before it is sent.
+    lowers: bool,
+    /// Whether its front end is told at once where it waits ([`Options::early`]).
+    early: bool,
+}
+
+impl Pending {
+    /// The drag it is written for.
+    fn drag(&self) -> Option<u64> {
+        match &self.answer {
+            Answer::First(Start { drag, .. }) | Answer::Step { drag, .. } => return *drag,
+            _ => {}
+        }
+        let glide = self.glide.as_ref().and_then(|glide| glide.drag);
+        glide.or_else(|| self.from.as_ref()?.drag)
+    }
+}
+
+/// The level a write was worked out from, kept with it.
+struct Named {
+    /// That level.
+    from: i64,
+    /// The step asked for, before anything held it lower.
+    raw: i64,
+    /// The drag it is a step of, as its front end numbers it.
+    drag: Option<u64>,
+    /// The deepest level of another hand that waited in the line before it ([`Lowers::others`]).
+    others: Option<i64>,
+    /// Whether it has waited as long as it may for the device to say where the volume stands.
+    waited: bool,
+}
+
+/// What a glide's level comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hand {
+    /// A level asked for as such.
+    Value,
+    /// A press of that many steps ([`Writer::press`]).
+    Press(i64),
+    /// A step of the drag of that number ([`Writer::drag`]).
+    Drag(u64),
+}
+
+/// A lowering as asked for, kept until its write is answered: one the device has to say its level
+/// for first is asked again from this ([`Task::settle_waiting`]).
+struct Lowers {
+    /// The front end it came from.
+    origin: Origin,
+    /// The level's key.
+    key: String,
+    /// The step asked for, before anything held it lower.
+    raw: i64,
+    /// The drag it is a step of.
+    drag: Option<u64>,
+    /// Whether its front end named the level it was worked out from ([`Writer::set_from`]).
+    named: bool,
+    /// The deepest level of another hand that waited before it, where it is `named`: no step of its
+    /// drag takes that back.
+    others: Option<i64>,
+    /// Whether it is sent without waiting for the echo.
+    no_wait: bool,
+    /// Whether its front end is told at once that it waits ([`Options::early`]).
+    early: bool,
+    /// The link it was sent on ([`Feed::links`]).
+    link: u64,
+    /// The step handed to the actor before it ([`Task::sent`]), which is still the last one sent
+    /// where this one has to wait.
+    sent_before: Option<(i64, Instant, bool)>,
+}
+
+impl Lowers {
+    /// Whether this one, asked for after `before`, is written in its place. A front end that named
+    /// the level it goes from saw no lowering but its own, so a step of another drag does not take
+    /// back `before`.
+    fn replaces(&self, before: &Lowers) -> bool {
+        !self.named || (self.drag.is_some() && self.drag == before.drag)
+    }
+}
+
+/// The lowering that waits for the device to say where the volume stands.
+struct Waiting {
+    /// The volume's function.
+    id: FunctionId,
+    /// The lowering, the newest one asked for.
+    lowers: Lowers,
+    /// Who is told how it ends; nobody where the front end was told that it waits.
+    answer: Option<Answer>,
+    /// When it is written whatever the device has said.
+    until: Instant,
+    /// [`Feed::power_offs`] as it was asked for, once a power-off the writer sent before it has
+    /// been read back: one more, and the device has been off since, which drops it.
+    offs: Option<u64>,
+}
+
+impl Waiting {
+    /// Tell who is still to be told how it ends, `response`.
+    fn answer(self, response: Response) {
+        if let Some(answer) = self.answer {
+            answer.send(Outcome::Done(response));
+        }
+    }
+}
+
+/// A write that lets sound through, held behind the lowering asked for before it ([`Task::hold`]).
+struct Behind {
+    /// The function it writes, which stays in flight in the line meanwhile.
+    id: FunctionId,
+    /// The write.
+    pending: Pending,
+    /// The link it was asked for on ([`Feed::links`]).
+    link: u64,
+    /// Whether the device was last heard muted or off: `None` until it has said so, since it came
+    /// back on and since a mute the writer sent before this one.
+    silent: Option<bool>,
+    /// Whether the device turned from not muted to muted, or off, while this was held: a newer hand
+    /// silenced it.
+    silenced: bool,
+}
+
+/// How many drags are remembered ([`Task::drags`]).
+const DRAGS: usize = 8;
+
+/// A drag of the volume by a front end that numbers its steps ([`Writer::drag`]), remembered over a
+/// power-off and a lost link. The pointer has the volume while the level read is the drag's own
+/// doing. Where another hand, or the device as it comes back, leaves it below the pointer, a
+/// pointer that moves down would raise it, so the drag writes nothing above it until the pointer
+/// has come down to it. A lower level another hand asks svolder for counts from then on.
+struct Dragged {
+    /// The number its front end gave it.
+    number: u64,
+    /// The volume's function.
+    id: FunctionId,
+    /// The steps written for it that the device has yet to read back, a climb's among them, each
+    /// for [`ASKED_LIFETIME`] at most.
+    wrote: Vec<(i64, Instant)>,
+    /// The level last read, once one was.
+    read: Option<i64>,
+    /// The last level another hand asked for since the pointer took hold, or that was not read back
+    /// by then, and when; until the device reads it back, the pointer is at it or below, or
+    /// [`ASKED_LIFETIME`] passes.
+    other: Option<(i64, Instant)>,
+    /// Where the pointer stands: the step last asked for, or shown where it asked for nothing.
+    at: i64,
+    /// Whether the pointer has the volume.
+    holds: bool,
+}
+
+impl Dragged {
+    /// The device reads `raw`.
+    fn heard(&mut self, raw: i64) {
+        self.other.take_if(|(other, _)| *other == raw);
+        if self.read == Some(raw) {
+            return;
+        }
+        self.wrote.retain(|(_, at)| at.elapsed() < ASKED_LIFETIME);
+        let own = self.wrote.iter().position(|&(step, _)| step == raw);
+        if let Some(last) = own {
+            self.wrote.drain(..=last);
+        }
+        self.holds = own.is_some() || self.at <= raw;
+        self.read = Some(raw);
+    }
+
+    /// The step `raw` was handed to the actor for it.
+    fn wrote(&mut self, raw: i64) {
+        self.wrote.push((raw, Instant::now()));
+    }
 }
 
 /// The level a glide asked for, kept with the step that lands at once for it.
 struct Meant {
     /// The raw level asked for.
     raw: i64,
-    /// Whether it was asked for as a lowering of a reading kept from before the link: the step
-    /// sent never raises the volume the device has reported by then.
-    lowering: bool,
+    /// For a level that is no press, what it is looked at once more by as it is written
+    /// ([`Task::basis`]): a lowering is never sent above what the device has reported by then, and
+    /// the first step of a raise is not written once the device has reported less than it was
+    /// worked out from. `None` for a raise that lands at once, which goes out as asked.
+    basis: Option<Basis>,
     /// How far the press went that came to `raw` ([`Writer::press`]).
     by: Option<i64>,
+    /// The drag it is a step of ([`Writer::drag`]).
+    drag: Option<u64>,
 }
 
 /// A relative step worked out to an absolute one when it arrived.
@@ -665,6 +894,9 @@ enum Answer {
     Landed(oneshot::Sender<Glided>),
     /// A glide's first step: the climb it starts from its echo ([`Task::first_answered`]).
     First(Start),
+    /// Who asked for a lowering and for its echo, which went out without waiting for one since the
+    /// device had said nothing for as long: told that nothing has confirmed it.
+    Unheard(Box<Answer>),
     /// A climb's own step, which nobody waits for; its answer must be an echo of the step
     /// ([`Task::answered`]).
     Step {
@@ -675,6 +907,8 @@ enum Answer {
         /// The reading the step was taken from: while it waits, the volume reads this or the
         /// step, and anything else is a change the climb did not write.
         before: i64,
+        /// The drag the climb is for ([`Climbing::drag`]).
+        drag: Option<u64>,
     },
 }
 
@@ -688,6 +922,8 @@ struct Start {
     target: i64,
     /// The step written at once: the climb starts only from an echo of it.
     step: i64,
+    /// The drag the glide is a step of.
+    drag: Option<u64>,
     /// [`Task::epoch`] when the step went out: the climb starts only if it has not moved since.
     epoch: u64,
 }
@@ -708,6 +944,28 @@ impl Answer {
                     }
                 });
             }
+            Answer::Unheard(waiter) => waiter.send(match outcome {
+                Outcome::Done(Response::Ack) => Outcome::Done(Response::error(
+                    CODE_TIMEOUT,
+                    BleError::Timeout(LEVEL_WAIT).to_string(),
+                )),
+                outcome => outcome,
+            }),
+            Answer::Step { .. } => {}
+        }
+    }
+
+    /// Tell the front end that its lowering to `target` waits for the device to say where the
+    /// volume stands.
+    fn waits(self, target: i64) {
+        match self {
+            Answer::Write(waiter) => {
+                let _ = waiter.send(Outcome::Done(Response::Waiting));
+            }
+            Answer::Landed(glided) | Answer::First(Start { glided, .. }) => {
+                let _ = glided.send(Glided::Waiting { target });
+            }
+            Answer::Unheard(waiter) => waiter.waits(target),
             Answer::Step { .. } => {}
         }
     }
@@ -717,6 +975,8 @@ impl Answer {
 struct Climbing {
     /// The front end whose glide it is.
     owner: Origin,
+    /// The drag that glide is a step of, the last one to steer it.
+    drag: Option<u64>,
     /// The volume's function and key.
     id: FunctionId,
     key: String,
@@ -734,10 +994,10 @@ struct Climbing {
 }
 
 impl Climbing {
-    /// A climb of `control` toward `target` for `owner`, from `written`, the step last written or
-    /// asked, while the volume may show `shows`; `None` for a control with no range.
+    /// A climb of `control` toward `target` for `owner` and its drag, from `written`, the step last
+    /// written or asked, while the volume may show `shows`; `None` for a control with no range.
     fn new(
-        owner: Origin,
+        (owner, drag): (Origin, Option<u64>),
         control: &Control,
         target: i64,
         written: i64,
@@ -745,6 +1005,7 @@ impl Climbing {
     ) -> Option<Climbing> {
         Some(Climbing {
             owner,
+            drag,
             id: control.id,
             key: control.key.clone(),
             range: control.range?,
@@ -810,7 +1071,7 @@ struct Pick {
 }
 
 /// An answer on its way back from the actor: the function the write was keyed on, the step it
-/// asked of it, who waits, and the answer.
+/// asked of it, who waits, the answer, and for a lowering what it asked for.
 type Reply = BoxFuture<
     'static,
     (
@@ -820,6 +1081,7 @@ type Reply = BoxFuture<
         Response,
         Option<(Origin, u64)>,
         Option<Echo>,
+        Option<Lowers>,
     ),
 >;
 
@@ -974,6 +1236,20 @@ struct Task {
     /// ([`Unsure::Recall`], never replaced by the other), since one late echo cannot be told from
     /// the other.
     unsure: HashMap<FunctionId, Unsure>,
+    /// The lowering that waits for the device to say where the volume stands, outside the line, so
+    /// that no other write waits behind it.
+    waiting: Option<Waiting>,
+    /// The last [`DRAGS`] drags of the volume.
+    drags: VecDeque<Dragged>,
+    /// The volume while a lowering of it is with the actor, which may answer that the device has to
+    /// say its level first, or while the one that waited is on its way there.
+    lowering: Option<FunctionId>,
+    /// The writes that let sound through asked for behind a lowering that waits or is with the
+    /// actor, in the order asked, one for a function.
+    behind: VecDeque<Behind>,
+    /// The gain last handed to the actor and its step, which stands for the one shown until it is
+    /// read back.
+    gain_sent: Option<(FunctionId, i64)>,
 }
 
 impl Task {
@@ -1012,6 +1288,11 @@ impl Task {
             after_recall: Vec::new(),
             echoing: HashMap::new(),
             unsure: HashMap::new(),
+            waiting: None,
+            drags: VecDeque::new(),
+            lowering: None,
+            behind: VecDeque::new(),
+            gain_sent: None,
         }
     }
 
@@ -1046,6 +1327,7 @@ impl Task {
     async fn run(mut self, mut inbox: mpsc::UnboundedReceiver<Ask>) {
         loop {
             let echo_due = self.echo_due();
+            let level_due = self.level_due();
             tokio::select! {
                 ask = inbox.recv() => match ask {
                     Some(ask) => {
@@ -1055,9 +1337,18 @@ impl Task {
                     }
                     None => break,
                 },
-                Some((id, asked, answer, response, switch, echo)) = self.replies.next(),
+                Some((id, asked, answer, response, switch, echo, lowers)) = self.replies.next(),
                     if !self.replies.is_empty() => {
+                    let lowered = id.is_some() && self.lowering == id;
+                    self.not_written(id, asked, &response);
+                    let answer = self.level_awaited(id, answer, &response, lowers);
+                    if lowered {
+                        // Before the line moves on, whose next step may be a lowering again.
+                        self.lowering = None;
+                        self.lowered(&response).await;
+                    }
                     self.answered(id, asked, answer, response, switch, echo).await;
+                    self.settle_waiting().await;
                 }
                 Some((done, response, stepped)) = self.recalls.next(),
                     if !self.recalls.is_empty() => {
@@ -1072,6 +1363,8 @@ impl Task {
                 changed = self.feed.changed(), if self.feed_open => match changed {
                     Ok(()) => {
                         self.feed_changed();
+                        self.note_silence();
+                        self.settle_waiting().await;
                         self.release_echoes().await;
                     }
                     Err(_) => {
@@ -1085,13 +1378,24 @@ impl Task {
                 () = tokio::time::sleep_until(echo_due), if !self.echoing.is_empty() => {
                     self.release_echoes().await;
                 }
+                () = tokio::time::sleep_until(level_due.unwrap_or(echo_due)),
+                    if level_due.is_some() => {
+                    self.settle_waiting().await;
+                }
             }
+            self.release().await;
             self.show_climb();
             self.show_busy();
         }
         self.end_climb("the device's writer stopped");
         self.show_climb();
         self.show_busy();
+        if let Some(answer) = self.waiting.take().and_then(|waiting| waiting.answer) {
+            answer.send(Outcome::Cancelled(STOPPED));
+        }
+        for held in self.behind.drain(..) {
+            held.pending.answer.send(Outcome::Cancelled(STOPPED));
+        }
         let (writes, picks) = self.slots.drain();
         for pending in writes {
             pending.answer.send(Outcome::Cancelled(STOPPED));
@@ -1110,8 +1414,8 @@ impl Task {
                 from,
                 done,
             } => {
-                if let Some(from) = from
-                    && let Some(answer) = self.unwelcome(&command, from)
+                if let Some(named) = &from
+                    && let Some(answer) = self.unwelcome(&command, named.from)
                 {
                     let _ = done.send(Outcome::Done(answer));
                     return;
@@ -1133,6 +1437,8 @@ impl Task {
                     glide: None,
                     switch,
                     from,
+                    lowers: false,
+                    early: options.early,
                 };
                 self.submit(pending, options.mode).await;
             }
@@ -1156,6 +1462,7 @@ impl Task {
                                 || self.slots.pending(id)
                                 || self.slots.holds(id)
                                 || self.echoing.contains_key(&id)
+                                || self.waiting.as_ref().is_some_and(|on| on.id == id)
                                 || self.unheard(id, feed.heard_at.get(&id).copied())
                         }
                         None => true,
@@ -1181,10 +1488,28 @@ impl Task {
                 origin,
                 key,
                 raw,
-                by,
+                hand,
                 mode,
                 glided,
-            } => self.glide(origin, key, (raw, by), mode, glided).await,
+            } => self.glide(origin, key, (raw, hand), mode, glided).await,
+            Ask::Hold { key, raw, drag } => {
+                self.note_heard();
+                let known = self.drags.iter().any(|on| on.number == drag);
+                let control = self.control_named(&key);
+                if let Some(control) = control.as_ref().filter(|_| known) {
+                    self.above_level(drag, control.id, raw);
+                } else if let Some(control) = control {
+                    let heard = self.volume_heard(control.id);
+                    let holds = heard.is_some_and(|heard| raw <= heard);
+                    self.take_hold(drag, control.id, raw, holds);
+                    // The level shown as it took hold may be from before one already asked for.
+                    let asked = self.asked.get(&control.id);
+                    let asked = asked.map(|&(asked, at, _)| (asked, at));
+                    if let Some(on) = self.drags.iter_mut().find(|on| on.number == drag) {
+                        on.other = on.other.or(asked);
+                    }
+                }
+            }
             Ask::Recalled(name) => {
                 self.recalled.send_replace(Some(name));
             }
@@ -1289,20 +1614,27 @@ impl Task {
         &mut self,
         id: Option<FunctionId>,
         asked: Option<i64>,
-        answer: Answer,
+        answer: Option<Answer>,
         response: Response,
         switch: Option<(Origin, u64)>,
         echo: Option<Echo>,
     ) {
         let answered_with_value = matches!(&response, Response::Value(_));
         let landing = Landing::of(&response);
+        let asked = id.map_or(asked, |id| self.recounted(id, asked));
         if let Some(id) = id {
             self.settle_asked(id, asked, &response);
-            self.settle_sent(id, asked, &response);
+            if !unheard(&response) {
+                // One turned away was never the last step sent ([`Task::level_awaited`]).
+                self.settle_sent(id, asked, &response);
+            }
+            if answered_with_value && self.turned_meanwhile(id) {
+                self.end_climb("a reading it did not write");
+            }
         }
         match answer {
-            Answer::First(start) => self.first_answered(id, start, response),
-            Answer::Step { step, epoch, .. } => {
+            Some(Answer::First(start)) => self.first_answered(id, start, response),
+            Some(Answer::Step { step, epoch, .. }) => {
                 let echoed =
                     matches!(&response, Response::Value(vo) if vo.raw.as_i64() == Some(step));
                 if epoch == self.epoch {
@@ -1312,7 +1644,8 @@ impl Task {
                     }
                 }
             }
-            answer => answer.send(Outcome::Done(response)),
+            Some(answer) => answer.send(Outcome::Done(response)),
+            None => {}
         }
         if let Some(id) = id {
             // The echo is noted before the line moves on, so a recall behind the write sees it.
@@ -1391,8 +1724,35 @@ impl Task {
             glide: None,
             switch: None,
             from: None,
+            lowers: false,
+            early: false,
         };
         self.submit(pending, Mode::Ordered).await;
+    }
+
+    /// The step a write that handed function `id` step `asked` to the actor was written as: another
+    /// one for a press the session counted again ([`Feed::recounted`]). That is where the function
+    /// is heading then, for the next step to be worked out from, but for one that waits already: it
+    /// was asked for on top of `asked`, and is worked out again as it goes out.
+    fn recounted(&mut self, id: FunctionId, asked: Option<i64>) -> Option<i64> {
+        let recounted = self.feed.borrow().recounted.get(&id).copied();
+        let written = recounted.filter(|(handed, _)| Some(*handed) == asked);
+        let Some((handed, written)) = written else {
+            return asked;
+        };
+        // A knob turned to the very step handed over reads like its echo, which forgets the step.
+        let sent = self.sent.entry(id);
+        let sent = sent.or_insert_with(|| (handed, Instant::now(), true));
+        if sent.0 == handed {
+            sent.0 = written;
+        }
+        if self.slots.waiting_for(id).next().is_none()
+            && let Some(asked) = self.asked.get_mut(&id)
+            && asked.0 == handed
+        {
+            asked.0 = written;
+        }
+        Some(written)
     }
 
     /// A write that asked function `id` for step `asked` was answered. While that is still the
@@ -1431,6 +1791,7 @@ impl Task {
             owner,
             target,
             step,
+            drag,
             epoch,
         } = start;
         let current = epoch == self.epoch;
@@ -1449,7 +1810,7 @@ impl Task {
         let climbing = id
             .filter(|_| current && echo == Some(step))
             .and_then(|id| self.control_at(id))
-            .and_then(|control| Climbing::new(owner, &control, target, step, vec![step]));
+            .and_then(|control| Climbing::new((owner, drag), &control, target, step, vec![step]));
         match climbing {
             Some(climbing) => {
                 self.climb = Some(climbing);
@@ -1466,16 +1827,16 @@ impl Task {
     }
 
     /// Judge setting the level `key` to `raw` for `origin` by [`Rules::writer`], and land it,
-    /// start a climb, or steer `origin`'s own. With `by`, `raw` is what a press of that many steps
-    /// came to ([`Writer::press`]).
+    /// start a climb, or steer `origin`'s own. `hand` says what came to `raw`.
     async fn glide(
         &mut self,
         origin: Origin,
         key: String,
-        (raw, by): (i64, Option<i64>),
+        (raw, hand): (i64, Hand),
         mode: Mode,
         glided: oneshot::Sender<Glided>,
     ) {
+        self.note_heard();
         let Some(control) = self
             .control_named(&key)
             .filter(|control| control.kind == ControlKind::Level)
@@ -1486,6 +1847,28 @@ impl Task {
             )));
             return;
         };
+        let (by, drag) = match hand {
+            Hand::Value => (None, None),
+            Hand::Press(by) => (Some(by), None),
+            Hand::Drag(drag) => (None, Some(drag)),
+        };
+        let known = drag.is_some_and(|drag| self.drags.iter().any(|on| on.number == drag));
+        let level = drag.and_then(|drag| self.above_level(drag, control.id, raw));
+        if let Some(level) = level
+            && self.volume_heard(control.id).is_some()
+            && self.climbing_id() != Some(control.id)
+            && self
+                .planned(control.id)
+                .is_none_or(|planned| planned <= level)
+            && let Some(reading) = self.current(control.id)
+        {
+            let _ = glided.send(Glided::Landed(reading));
+            return;
+        }
+        // What the drag has waiting or on its way, or its climb, is taken back to that level, which
+        // is then no step of the drag's.
+        let raw = level.unwrap_or(raw);
+        let drag = drag.filter(|_| level.is_none());
         let reading = self.reading(control.id);
         if by.is_some() && reading.is_none() {
             let _ = glided.send(Glided::Refused(no_reading(&key)));
@@ -1505,6 +1888,19 @@ impl Task {
             asked_db: None,
         };
         let motion = safety::judge(&control, &situation, raw, &Rules::writer()).motion;
+        // A volume at or below the one shown is a lowering until the device says where the volume
+        // stands, though svolder has written a lower one since.
+        let unheard = self.volume_heard(control.id).is_none();
+        let shown = self
+            .shown_volume(control.id)
+            .filter(|_| unheard && by.is_none());
+        // So is every step of a drag but its first: the pointer moved while nothing says from
+        // where.
+        let waits = shown.is_some_and(|shown| raw <= shown || known);
+        let motion = match waits {
+            true => Motion::Now(raw),
+            false => motion,
+        };
         let owned = self
             .climb
             .as_ref()
@@ -1522,9 +1918,19 @@ impl Task {
                     command: set_to(&control.key, step),
                     answer: Answer::Landed(glided),
                     relative: None,
-                    glide: None,
+                    // A press is counted again as it goes out, as one that lands at once is.
+                    glide: Some(Meant {
+                        raw,
+                        basis: base
+                            .map(|from| Basis::Climb { from })
+                            .filter(|_| by.is_none()),
+                        by,
+                        drag,
+                    }),
                     switch: None,
                     from: None,
+                    lowers: false,
+                    early: false,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1543,11 +1949,14 @@ impl Task {
                     relative: None,
                     glide: Some(Meant {
                         raw,
-                        lowering: false,
+                        basis: by.is_none().then_some(Basis::Lowering),
                         by,
+                        drag,
                     }),
                     switch: None,
                     from: None,
+                    lowers: false,
+                    early: false,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1561,6 +1970,7 @@ impl Task {
             Motion::Glide { target, .. } if owned => {
                 if let Some(climbing) = self.climb.as_mut() {
                     climbing.climb.steer(target);
+                    climbing.drag = drag;
                 }
                 let _ = glided.send(Glided::Climbing {
                     first: None,
@@ -1585,12 +1995,15 @@ impl Task {
                         owner: origin,
                         target,
                         step,
+                        drag,
                         epoch: self.epoch,
                     }),
                     relative: None,
                     glide: None,
                     switch: None,
                     from: None,
+                    lowers: false,
+                    early: false,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1601,7 +2014,7 @@ impl Task {
                 self.end_climb("a new glide");
                 let climbing = self.planned(control.id).and_then(|written| {
                     let shows = self.shows(control.id, reading, written);
-                    Climbing::new(origin, &control, target, written, shows)
+                    Climbing::new((origin, drag), &control, target, written, shows)
                 });
                 match climbing {
                     Some(climbing) => {
@@ -1621,6 +2034,10 @@ impl Task {
                 if self.climbing_id() == Some(control.id) {
                     self.end_climb("a glide that lands at once");
                 }
+                // Above a deeper level that lands first it is a raise from that one.
+                let from = base.or(situation.kept);
+                let below = by.is_none() && from.is_some_and(|from| raw <= from);
+                let lowering = waits || (below && !self.waits_below(control.id, raw));
                 let pending = Pending {
                     origin,
                     command: set_to(&control.key, target),
@@ -1628,12 +2045,14 @@ impl Task {
                     relative: None,
                     glide: Some(Meant {
                         raw,
-                        // Only such a lowering lands at a step below the one asked for.
-                        lowering: target < raw,
+                        basis: lowering.then_some(Basis::Lowering),
                         by,
+                        drag,
                     }),
                     switch: None,
                     from: None,
+                    lowers: false,
+                    early: false,
                 };
                 self.submit(pending, mode).await;
             }
@@ -1703,11 +2122,14 @@ impl Task {
                         step,
                         epoch: self.epoch,
                         before,
+                        drag: climbing.drag,
                     },
                     relative: None,
                     glide: None,
                     switch: None,
                     from: None,
+                    lowers: false,
+                    early: false,
                 };
                 self.climb = Some(climbing);
                 self.submit(pending, Mode::Latest).await;
@@ -1715,8 +2137,9 @@ impl Task {
         }
     }
 
-    /// The feed changed: forget what a reading now shows, and end the climb on a lost link or a
-    /// profile that changed.
+    /// The feed changed: forget what a reading now shows, and end the climb on a reading it did not
+    /// write, a lost link or a profile that changed. A reading is judged here as it comes, not only
+    /// when the climb is next paid: a step still on its way may land before that and hide it.
     fn feed_changed(&mut self) {
         let feed = self.feed.borrow();
         let now = Instant::now();
@@ -1734,7 +2157,7 @@ impl Task {
         let connected = feed.connected;
         let profile = feed.profile.clone();
         let silenced = silent(&feed);
-        let strange = self.starting_strangely(&feed);
+        let strange = self.starting_strangely(&feed) || self.climbing_strangely(&feed);
         drop(feed);
         if strange {
             self.end_climb("a reading it did not write");
@@ -1765,6 +2188,36 @@ impl Task {
         })
     }
 
+    /// Whether the volume reads, in `feed`, something the climb on it did not write: while a write
+    /// to it is unanswered, a value the climb disowns ([`Climbing::disowns`]); else anything but the
+    /// step last written.
+    fn climbing_strangely(&self, feed: &Feed) -> bool {
+        self.climb.as_ref().is_some_and(|climbing| {
+            let reading = feed.current(climbing.id);
+            match self.slots.pending(climbing.id) {
+                true => climbing.disowns(reading),
+                false => reading.is_some_and(|reading| reading != climbing.climb.written()),
+            }
+        })
+    }
+
+    /// Whether the volume `id`, a write to which was just answered with a value, was changed by
+    /// another hand as that write was on its way, which its echo has hidden ([`Feed::overtaken`]): it
+    /// read something the climb on it disowns, or, while a glide's first step is on its way, less
+    /// than anything it may show (a device may report levels it passes on its way up to a step).
+    fn turned_meanwhile(&self, id: FunctionId) -> bool {
+        let feed = self.feed.borrow();
+        let Some(read) = feed.overtaken.get(&id) else {
+            return false;
+        };
+        let climbing = self.climb.as_ref().filter(|climbing| climbing.id == id);
+        let starting = self.starting.as_ref().filter(|starting| starting.id == id);
+        climbing.is_some_and(|on| read.iter().any(|raw| on.disowns(Some(*raw))))
+            || starting
+                .and_then(|on| on.shows.iter().min())
+                .is_some_and(|lowest| read.iter().any(|raw| raw < lowest))
+    }
+
     /// Whether the reading now is a change that the climb the step `pending` on `id` belongs to
     /// did not write: the check [`Task::feed_changed`] and [`Task::climb_tick`] make as the feed
     /// changes and the climb is paid, made again as the step is sent, for the order in which the
@@ -1778,6 +2231,7 @@ impl Task {
                 step,
                 epoch,
                 before,
+                ..
             } if *epoch == self.epoch => unwritten(self.reading(id), *before, *step),
             _ => false,
         }
@@ -1834,10 +2288,11 @@ impl Task {
 
     /// `pending` for function `id`, a step that was no raise from the level it was worked out at
     /// ([`Writer::set_from`]), as it may be written now: never above [`Task::lowering_limit`], so
-    /// it always goes out and never undoes a deeper lowering, one whose answer was lost included.
+    /// it never undoes a deeper lowering, one whose answer was lost included.
     /// Any other write as it is.
     fn held_down(&mut self, id: FunctionId, pending: Pending) -> Pending {
-        let (Some(from), Some(raw)) = (pending.from, self.asked_of(id, &pending.command)) else {
+        let from = pending.from.as_ref().map(|named| named.from);
+        let (Some(from), Some(raw)) = (from, self.asked_of(id, &pending.command)) else {
             return pending;
         };
         let limit = self.lowering_limit(id);
@@ -1948,21 +2403,29 @@ impl Task {
         !self.stepped.contains_key(&id) && self.planned(id).is_some_and(|step| step > target)
     }
 
+    /// The step of every write that waits in the line for function `id` and will be sent.
+    fn waiting(&self, id: FunctionId) -> impl Iterator<Item = i64> {
+        self.slots
+            .waiting_for(id)
+            .filter(|pending| !self.outlived(pending))
+            .filter_map(move |pending| self.asked_of(id, &pending.command))
+    }
+
+    /// Whether a write below `raw` waits in the line for function `id`.
+    fn waits_below(&self, id: FunctionId, raw: i64) -> bool {
+        self.waiting(id).any(|step| step < raw)
+    }
+
     /// What the readings of function `id` may show while a glide's first step, `step`, is on its
     /// way: the `reading`, where the function is heading, the step itself, the step last handed to
     /// the actor and the step of every write that waits for it and will be sent, whose echoes can
     /// come first.
     fn shows(&self, id: FunctionId, reading: Option<i64>, step: i64) -> Vec<i64> {
-        let waiting = self
-            .slots
-            .waiting_for(id)
-            .filter(|pending| !self.outlived(pending))
-            .filter_map(|pending| self.asked_of(id, &pending.command));
         [reading, self.planned(id), Some(step)]
             .into_iter()
             .flatten()
             .chain(self.fresh_sent(id).map(|(raw, _)| raw))
-            .chain(waiting)
+            .chain(self.waiting(id))
             .collect()
     }
 
@@ -2039,7 +2502,25 @@ impl Task {
             self.send(None, pending).await;
             return;
         };
-        let pending = self.held_down(id, pending);
+        let outdated = self.outdate(id, &pending.command);
+        self.act(outdated).await;
+        if let Some(raw) = self.asked_of(id, &pending.command) {
+            let drag = pending.drag();
+            let others = |on: &&mut Dragged| on.id == id && drag != Some(on.number);
+            for on in self.drags.iter_mut().filter(others) {
+                on.other = Some((raw, Instant::now()));
+            }
+        }
+        let mut pending = self.held_down(id, pending);
+        let drag = pending.from.as_ref().and_then(|named| named.drag);
+        let others = self.others_in_line(id, drag);
+        if let Some(named) = &mut pending.from {
+            named.others = others;
+        }
+        let pending = Pending {
+            lowers: self.volume_heard(id).is_none() && self.asks_no_more(id, &pending),
+            ..pending
+        };
         if let Some(raw) = self.asked_of(id, &pending.command) {
             self.asked.insert(id, (raw, Instant::now(), relative));
             match &pending.answer {
@@ -2228,7 +2709,7 @@ impl Task {
     /// actor to step from what the device says on the new link, or to refuse; one that raised goes as
     /// no step at all, since nothing has judged how loud it would land.
     fn rejudged(&mut self, id: FunctionId, pending: Pending) -> Pending {
-        let Some(Meant { raw, lowering, by }) = pending.glide else {
+        let Some(Meant { raw, basis, by, .. }) = pending.glide else {
             return pending;
         };
         let (Some(control), Some(asked)) =
@@ -2268,8 +2749,9 @@ impl Task {
                 .map_or(safety::safe_step(range), |base| base.min(asked)),
             Motion::Nothing => safety::safe_step(range),
         };
-        let limit = match (lowering, situation.base) {
-            (true, Some(base)) => limit.min(base),
+        // A step asked for later is worked out from this one, and is no limit to it.
+        let limit = match (basis, level) {
+            (Some(Basis::Lowering), Some(level)) => limit.min(level),
             _ => limit,
         };
         let step = asked.min(limit);
@@ -2290,6 +2772,13 @@ impl Task {
     async fn act(&mut self, actions: Vec<Action<Pending, Pick>>) {
         let mut todo: VecDeque<_> = actions.into();
         while let Some(action) = todo.pop_front() {
+            let action = match self.goes_before(&action, &todo) {
+                Some(at) => {
+                    todo.push_front(action);
+                    todo.remove(at + 1).expect("a write in the line")
+                }
+                None => action,
+            };
             if let Action::Send(id, pending) = &action
                 && self.knob_turned(*id, pending)
             {
@@ -2309,11 +2798,24 @@ impl Task {
                         None => Outcome::Cancelled("the climb ended"),
                     };
                     pending.answer.send(ended);
+                    if self.lowering == Some(id) {
+                        self.lowering = None;
+                    }
                     for released in self.slots.answered(id).into_iter().rev() {
                         todo.push_front(released);
                     }
                 }
+                Action::Send(id, pending)
+                    if self.level_open() && self.lets_through(id, &pending.command) =>
+                {
+                    for released in self.hold(id, pending).into_iter().rev() {
+                        todo.push_front(released);
+                    }
+                }
                 Action::Send(id, pending) => {
+                    for released in self.outdate(id, &pending.command) {
+                        todo.push_back(released);
+                    }
                     let pending = self.refreshed(id, pending);
                     self.send(Some(id), pending).await;
                 }
@@ -2352,9 +2854,9 @@ impl Task {
     /// Whether `pending`, written to `id`, was worked out from a level that no longer holds
     /// ([`Task::strays`]).
     fn strayed(&self, id: FunctionId, pending: &Pending) -> bool {
-        pending.from.is_some_and(|from| {
+        pending.from.as_ref().is_some_and(|named| {
             self.asked_of(id, &pending.command)
-                .is_some_and(|raw| self.strays(id, raw, from))
+                .is_some_and(|raw| self.strays(id, raw, named.from))
         })
     }
 
@@ -2369,10 +2871,63 @@ impl Task {
         Some(Response::Value(shown))
     }
 
+    /// What the step `pending` of the level `id` was worked out from, for the actor to look at once
+    /// more as it writes it ([`Command::Step`]), which may be behind another control's write: a
+    /// step up of a climb, the writer's own or a front end's ([`Writer::set_from`]), a lowering, a
+    /// volume asked for as such at or below the one shown, or a press. `None` for a raise to a
+    /// level asked for as such that lands at once, which goes out as asked, and for a step over a
+    /// level never read on this link.
+    fn basis(&self, id: FunctionId, pending: &Pending) -> Option<Basis> {
+        let climb = |from| Some(Basis::Climb { from });
+        match &pending.answer {
+            Answer::Step { before, .. } => return climb(*before),
+            Answer::First(Start { epoch, .. }) if *epoch == self.epoch => {
+                self.reading(id)?;
+                return climb(*self.starting.as_ref()?.shows.iter().min()?);
+            }
+            _ => {}
+        }
+        let step = self.asked_of(id, &pending.command)?;
+        if let Some(named) = &pending.from {
+            return match step > named.from {
+                true => climb(named.from),
+                false if named.waited => Some(Basis::Waited),
+                false => Some(Basis::Lowering),
+            };
+        }
+        let glide = pending.glide.as_ref();
+        if let Some(basis) = glide.and_then(|glide| glide.basis) {
+            return Some(basis);
+        }
+        if pending.lowers {
+            return Some(Basis::Lowering);
+        }
+        if self.asks_no_more(id, pending) {
+            return Some(Basis::Asked);
+        }
+        let relative = pending.relative.as_ref().map(|relative| relative.delta);
+        let by = relative.or_else(|| glide?.by)?;
+        let sent = self.fresh_sent(id).map(|(raw, _)| raw);
+        let from = [self.reading(id)?].into_iter().chain(sent).min()?;
+        Some(Basis::Press { from, by })
+    }
+
     /// Hand `pending` to the actor, in the order of these calls, and wait for the answer on
     /// [`Task::replies`]: the actor's, or why there is none.
     async fn send(&mut self, id: Option<FunctionId>, pending: Pending) {
-        let relative = pending.relative.is_some();
+        let basis = id.and_then(|id| self.basis(id, &pending));
+        let mut lowers = id
+            .filter(|_| matches!(basis, Some(Basis::Lowering | Basis::Asked)))
+            .and_then(|id| self.lowers(id, &pending));
+        if let Some(volume) = id.filter(|id| self.is_volume(*id)) {
+            self.lowering = turns_down(basis).then_some(volume);
+        }
+        let as_asked = basis.is_none() && id.is_some_and(|id| self.names_step(id, &pending));
+        if as_asked && let Some(before) = self.waiting.take_if(|on| Some(on.id) == id) {
+            // A level that goes out as asked is newer than the one that waits.
+            self.give_way(before);
+        }
+        let (relative, drag) = (pending.relative.is_some(), pending.drag());
         let Pending {
             command,
             answer,
@@ -2381,6 +2936,7 @@ impl Task {
         } = pending;
         if let Some(id) = id {
             self.note_recall(id);
+            self.note_gain(id, &command);
         }
         let no_wait = matches!(
             &command,
@@ -2405,7 +2961,19 @@ impl Task {
         let device = self.name();
         let asked = id.and_then(|id| self.asked_of(id, &command));
         if let Some((id, raw)) = id.zip(asked) {
-            self.sent.insert(id, (raw, Instant::now(), relative));
+            // What reads by now is no doing of this step, and a step held to the level read is no
+            // step of the drag's.
+            self.note_heard();
+            let on = |on: &&mut Dragged| Some(on.number) == drag && on.id == id;
+            if let Some(drag) = self.drags.iter_mut().find(on)
+                && drag.read != Some(raw)
+            {
+                drag.wrote(raw);
+            }
+            let before = self.sent.insert(id, (raw, Instant::now(), relative));
+            if let Some(lowers) = &mut lowers {
+                lowers.sent_before = before;
+            }
             // A glide's first step or a climb's step handed to the actor goes to the device
             // whatever the epoch does: it is where its function is heading again.
             let stepped = match &answer {
@@ -2419,6 +2987,23 @@ impl Task {
                 self.stepped.remove(&id);
             }
         }
+        let command = match (basis, command) {
+            (
+                Some(basis),
+                Command::Set {
+                    key,
+                    value,
+                    no_wait,
+                    ..
+                },
+            ) => Command::Step {
+                key,
+                value,
+                no_wait,
+                basis,
+            },
+            (_, command) => command,
+        };
         let (reply, answered) = oneshot::channel();
         let handed =
             tokio::time::timeout(WRITE_DEADLINE, self.commands.send((command, reply))).await;
@@ -2432,8 +3017,534 @@ impl Task {
                 Some(failed) => failed,
                 None => wait(&device, answered).await,
             };
-            (id, asked, answer, response, switch, echo)
+            (id, asked, answer, response, switch, echo, lowers)
         }));
+    }
+
+    /// Whether `id` is the volume.
+    fn is_volume(&self, id: FunctionId) -> bool {
+        self.control_at(id).as_ref().is_some_and(roles::is_volume)
+    }
+
+    /// The volume's reading as it is shown, kept from before the link or not, when `id` is the
+    /// volume.
+    fn shown_volume(&self, id: FunctionId) -> Option<i64> {
+        self.control_at(id).filter(roles::is_volume)?;
+        let feed = self.feed.borrow();
+        let shown = feed.readings.iter().find(|m| m.id == id)?;
+        shown.value.as_i64()
+    }
+
+    /// Whether `pending` names a step of the level `id`, and is no press.
+    fn names_step(&self, id: FunctionId, pending: &Pending) -> bool {
+        self.asked_of(id, &pending.command).is_some()
+    }
+
+    /// Whether `pending` asks for the volume `id` as such, at or below the one shown.
+    fn asks_no_more(&self, id: FunctionId, pending: &Pending) -> bool {
+        let set = matches!(pending.command, Command::Set { .. });
+        let as_such =
+            set && pending.relative.is_none() && pending.glide.is_none() && pending.from.is_none();
+        let step = self.asked_of(id, &pending.command).filter(|_| as_such);
+        step.is_some_and(|step| self.shown_volume(id).is_some_and(|shown| step <= shown))
+    }
+
+    /// The deepest step of the level `id` that waits in the line and is not one of the drag `drag`:
+    /// another hand's, which a front end that names the level it goes from has not seen.
+    fn others_in_line(&self, id: FunctionId, drag: Option<u64>) -> Option<i64> {
+        let deepest = |waiting: &Pending| {
+            let named = waiting.from.as_ref();
+            match drag.is_some() && named.is_some_and(|named| named.drag == drag) {
+                true => named?.others,
+                false => self.asked_of(id, &waiting.command),
+            }
+        };
+        self.slots.waiting_for(id).filter_map(deepest).min()
+    }
+
+    /// What the lowering `pending` of the level `id` asks for.
+    fn lowers(&self, id: FunctionId, pending: &Pending) -> Option<Lowers> {
+        let Command::Set { key, no_wait, .. } = &pending.command else {
+            return None;
+        };
+        let (named, glide) = (pending.from.as_ref(), pending.glide.as_ref());
+        let raw = named
+            .map(|named| named.raw)
+            .or_else(|| glide.map(|glide| glide.raw))
+            .or_else(|| self.asked_of(id, &pending.command))?;
+        Some(Lowers {
+            origin: pending.origin,
+            key: key.clone(),
+            raw,
+            drag: named.and_then(|named| named.drag).or_else(|| glide?.drag),
+            named: named.is_some(),
+            others: named.and_then(|named| named.others),
+            no_wait: *no_wait,
+            early: pending.early,
+            link: self.feed.borrow().links,
+            sent_before: None,
+        })
+    }
+
+    /// Take the actor's answer to a write of function `id` that was the lowering `lowers`. Where
+    /// the device has to say its level first, the lowering waits for that, in place of the one that
+    /// waited ([`Lowers::replaces`]) and no longer than that one had left: a front end that sends
+    /// the steps of a drag, or asks for it ([`Options::early`]), is told so at once, any other once
+    /// it is over. Where it was answered otherwise, it takes the place of the one that waits.
+    /// `answer` comes back while its front end is still to be told.
+    fn level_awaited(
+        &mut self,
+        id: Option<FunctionId>,
+        answer: Answer,
+        response: &Response,
+        lowers: Option<Lowers>,
+    ) -> Option<Answer> {
+        let (Some(id), Some(mut lowers)) = (id, lowers) else {
+            return Some(answer);
+        };
+        self.note_heard();
+        let mut before = self.waiting.take();
+        if !unheard(response) {
+            match before {
+                Some(before) if lowers.replaces(&before.lowers) => self.give_way(before),
+                before => self.waiting = before,
+            }
+            return Some(answer);
+        }
+        // It was not sent, so what went out before it is still the last step on its way.
+        match lowers.sent_before.take() {
+            Some(before) => self.sent.insert(id, before),
+            None => self.sent.remove(&id),
+        };
+        let mut until = Instant::now() + LEVEL_WAIT;
+        if let Some(before) = before.take_if(|before| before.lowers.link != lowers.link) {
+            before.answer(not_connected());
+        }
+        if let Some(before) = before {
+            if lowers.named {
+                let waited = match lowers.replaces(&before.lowers) {
+                    true => before.lowers.others,
+                    false => Some(before.lowers.raw),
+                };
+                lowers.others = lowers.others.into_iter().chain(waited).min();
+            }
+            until = before.until;
+            self.give_way(before);
+        }
+        if let Some(most) = lowers.others {
+            lowers.raw = lowers.raw.min(most);
+        }
+        log::debug(&format!(
+            "{}: a lowering waits for the device to say where the volume stands",
+            self.name()
+        ));
+        let answer = match lowers.drag.is_some() || lowers.early {
+            true => {
+                answer.waits(lowers.raw);
+                None
+            }
+            false => Some(answer),
+        };
+        self.waiting = Some(Waiting {
+            id,
+            lowers,
+            answer,
+            until,
+            offs: None,
+        });
+        self.note_silence();
+        None
+    }
+
+    /// A newer write took the place of the lowering `before`, which waited.
+    fn give_way(&self, before: Waiting) {
+        log::debug(&format!(
+            "{}: a {} lowering that waited gives way to a newer write",
+            self.name(),
+            before.lowers.origin.word()
+        ));
+        if let Some(answer) = before.answer {
+            answer.send(Outcome::Superseded);
+        }
+    }
+
+    /// When the lowering that waits is written whatever the device has said: `None` with none that
+    /// waits, or while a newer write of the volume is in the line, whose answer comes first.
+    fn level_due(&self) -> Option<Instant> {
+        let waiting = self.waiting.as_ref()?;
+        let newer = self.slots.pending(waiting.id) || self.slots.holds(waiting.id);
+        (!newer).then_some(waiting.until)
+    }
+
+    /// Carry out the lowering that waits, where it is time to. Once the device has said where the
+    /// volume stands, the lower of the two is what the volume is left at: a level above the one
+    /// heard writes nothing, and is answered with the reading. But a louder step on its way lands
+    /// after what was heard, so the level heard is written then, behind that step. After
+    /// [`LEVEL_WAIT`] without a level heard the lowering goes out all the same, as
+    /// [`Basis::Waited`], and waits for no echo: the device has said nothing for as long as one is
+    /// waited for, and a mute would wait behind it. On a link that is lost it is dropped, whatever
+    /// level the device comes back at, and so it is where the device has been switched off since.
+    async fn settle_waiting(&mut self) {
+        self.note_heard();
+        let Some(due) = self.level_due() else {
+            return;
+        };
+        let Some(waiting) = self.waiting.take() else {
+            return;
+        };
+        let heard = self.volume_heard(waiting.id);
+        let linked = {
+            let feed = self.feed.borrow();
+            feed.connected && feed.links == waiting.lowers.link
+        };
+        if !linked {
+            waiting.answer(not_connected());
+            return;
+        }
+        let offs = self.feed.borrow().power_offs;
+        if waiting.offs.is_some_and(|before| before != offs) {
+            waiting.answer(switched_off());
+            return self.drop_all(switched_off()).await;
+        }
+        if heard.is_none() && Instant::now() < due {
+            self.waiting = Some(waiting);
+            return;
+        }
+        let sent = self.fresh_sent(waiting.id).map(|(step, _)| step);
+        let louder = heard.is_some_and(|heard| sent.is_some_and(|sent| sent > heard));
+        if heard.is_some_and(|heard| heard <= waiting.lowers.raw)
+            && !louder
+            && let Some(reading) = self.current(waiting.id)
+        {
+            log::debug(&format!(
+                "{}: not written: the volume stands no higher than the level asked for",
+                self.name()
+            ));
+            waiting.answer(reading);
+            return;
+        }
+        let Waiting {
+            id: waiting_id,
+            lowers,
+            answer,
+            ..
+        } = waiting;
+        let raw = heard.map_or(lowers.raw, |heard| heard.min(lowers.raw));
+        // Nobody reads the answer of one whose front end was told that it waits.
+        let answer = answer.unwrap_or_else(unread);
+        let answer = match heard {
+            None if !lowers.no_wait => Answer::Unheard(Box::new(answer)),
+            _ => answer,
+        };
+        let pending = Pending {
+            origin: lowers.origin,
+            command: Command::Set {
+                key: lowers.key,
+                value: raw.to_string(),
+                step: 1,
+                no_wait: lowers.no_wait || heard.is_none(),
+            },
+            answer,
+            relative: None,
+            glide: None,
+            switch: None,
+            from: Some(Named {
+                from: heard.unwrap_or(raw),
+                raw,
+                drag: lowers.drag,
+                others: lowers.others,
+                waited: heard.is_none(),
+            }),
+            lowers: false,
+            early: false,
+        };
+        self.lowering = Some(waiting_id);
+        self.submit(pending, Mode::Ordered).await;
+    }
+
+    /// Whether a lowering of the volume waits, or may have to once the actor answers it.
+    fn level_open(&self) -> bool {
+        self.waiting.is_some() || self.lowering.is_some()
+    }
+
+    /// Where in `line` the volume is turned down, when `action` is an unmute or a higher gain that
+    /// goes out at the same moment: the lower volume goes before it, though asked for after it.
+    fn goes_before(
+        &self,
+        action: &Action<Pending, Pick>,
+        line: &VecDeque<Action<Pending, Pick>>,
+    ) -> Option<usize> {
+        let Action::Send(id, pending) = action else {
+            return None;
+        };
+        if line.is_empty() || self.powers(*id) || !self.lets_through(*id, &pending.command) {
+            return None;
+        }
+        line.iter().position(|next| match next {
+            Action::Send(id, next) => self.is_volume(*id) && turns_down(self.basis(*id, next)),
+            _ => false,
+        })
+    }
+
+    /// Whether `command`, a write of function `id`, may let sound through
+    /// ([`safety::may_let_sound_through`]).
+    fn lets_through(&self, id: FunctionId, command: &Command) -> bool {
+        let feed = self.feed.borrow();
+        let Some(profile) = feed.profile.as_deref() else {
+            return false;
+        };
+        let Some((control, value)) = written(profile, command) else {
+            return false;
+        };
+        let sent = self.gain_sent.filter(|(gain, _)| *gain == id);
+        let unread = self.unheard(id, feed.heard_at.get(&id).copied());
+        let from = match sent.filter(|_| unread) {
+            Some((_, step)) => Some(step),
+            None => feed.current_step(id),
+        };
+        safety::may_let_sound_through(control, &value, from)
+    }
+
+    /// Keep the step `command` sets function `id` to, where that is a gain ([`Task::gain_sent`]).
+    fn note_gain(&mut self, id: FunctionId, command: &Command) {
+        let step = {
+            let feed = self.feed.borrow();
+            let set = feed
+                .profile
+                .as_deref()
+                .and_then(|profile| written(profile, command));
+            set.filter(|(control, _)| control.output_gain)
+                .and_then(|(_, value)| value.as_i64())
+        };
+        if let Some(step) = step {
+            self.gain_sent = Some((id, step));
+        }
+    }
+
+    /// Hold `pending`, a write of function `id` that lets sound through, behind the lowering asked
+    /// for before it: it goes out once that one is written, or is not needed ([`Task::release`]),
+    /// so no sound comes at a level above the one asked for. It stays in flight in the line, and a
+    /// newer write of its function that waits there takes its place at once: the answer is what can
+    /// go then.
+    fn hold(&mut self, id: FunctionId, mut pending: Pending) -> Vec<Action<Pending, Pick>> {
+        if self.slots.waiting_for(id).next().is_some() {
+            pending.answer.send(Outcome::Superseded);
+            return self.slots.answered(id);
+        }
+        log::debug(&format!(
+            "{}: a {} write that lets sound through waits behind a lowering",
+            self.name(),
+            pending.origin.word()
+        ));
+        if pending.early {
+            let waiter = std::mem::replace(&mut pending.answer, unread());
+            waiter.waits(0);
+        }
+        let link = self.feed.borrow().links;
+        self.behind.push_back(Behind {
+            id,
+            pending,
+            link,
+            silent: None,
+            silenced: false,
+        });
+        self.note_silence();
+        Vec::new()
+    }
+
+    /// Keep whether the device is muted or off for what is held and has yet to know
+    /// ([`Behind::silent`]), and how often it has been off for the lowering that waits
+    /// ([`Waiting::offs`]).
+    fn note_silence(&mut self) {
+        let (known, offs) = {
+            let feed = self.feed.borrow();
+            let read = !self.silence_unread(&feed);
+            let known = (read && !feed.mute_unheard).then(|| silent(&feed));
+            (known, read.then_some(feed.power_offs))
+        };
+        if let Some(waiting) = &mut self.waiting {
+            waiting.offs = waiting.offs.or(offs);
+        }
+        for held in &mut self.behind {
+            if let Some(known) = known {
+                held.silenced |= known && held.silent == Some(false);
+                held.silent = Some(known);
+            }
+        }
+    }
+
+    /// Whether a write to a control that mutes the device or powers it went out without waiting and
+    /// has not been read back in `feed`.
+    fn silence_unread(&self, feed: &Feed) -> bool {
+        let controls = feed.profile.iter().flat_map(|profile| &profile.controls);
+        controls
+            .filter(|control| control.mutes_output || control.powers_output)
+            .any(|control| self.unheard(control.id, feed.heard_at.get(&control.id).copied()))
+    }
+
+    /// Drop the writes held behind a lowering that `command`, a newer write of function `id`, takes
+    /// the place of: the one of the same function, all of them where it switches the device off,
+    /// and all but a power-on where it mutes it. One that switches it off drops the lowering that
+    /// waits as well. The answer is what can go in the line then.
+    fn outdate(&mut self, id: FunctionId, command: &Command) -> Vec<Action<Pending, Pick>> {
+        if !self.level_open() && self.behind.is_empty() {
+            return Vec::new();
+        }
+        let silences = {
+            let feed = self.feed.borrow();
+            let profile = feed.profile.as_deref();
+            profile.is_some_and(|profile| silences(profile, command))
+        };
+        let off = silences && self.powers(id);
+        if let Some(waiting) = self.waiting.take_if(|_| off) {
+            waiting.answer(switched_off());
+        }
+        self.drop_held(|task, held| held.id == id || off || (silences && !task.powers(held.id)))
+    }
+
+    /// Whether the control `id` powers the device.
+    fn powers(&self, id: FunctionId) -> bool {
+        self.control_at(id)
+            .is_some_and(|control| control.powers_output)
+    }
+
+    /// Drop the writes held behind a lowering that `goes` picks. The answer is what can go in the
+    /// line then.
+    fn drop_held(&mut self, goes: impl Fn(&Task, &Behind) -> bool) -> Vec<Action<Pending, Pick>> {
+        let mut actions = Vec::new();
+        for held in std::mem::take(&mut self.behind) {
+            if !goes(self, &held) {
+                self.behind.push_back(held);
+                continue;
+            }
+            log::debug(&format!(
+                "{}: a {} write held behind a lowering gives way to a newer one",
+                self.name(),
+                held.pending.origin.word()
+            ));
+            held.pending.answer.send(Outcome::Superseded);
+            actions.extend(self.slots.answered(held.id));
+        }
+        actions
+    }
+
+    /// A lowering was answered with `response`. What is held behind it goes out, but where the
+    /// device was not written: then it would let sound through at the level from before, and is
+    /// answered as the lowering was.
+    async fn lowered(&mut self, response: &Response) {
+        let failed = matches!(response, Response::Error { .. }) && !timed_out(response);
+        if !failed || self.level_open() {
+            return self.release().await;
+        }
+        self.drop_all(response.clone()).await;
+    }
+
+    /// Answer everything held behind a lowering with `response` in place of sending it.
+    async fn drop_all(&mut self, response: Response) {
+        for held in std::mem::take(&mut self.behind) {
+            held.pending.answer.send(Outcome::Done(response.clone()));
+            let actions = self.slots.answered(held.id);
+            self.act(actions).await;
+        }
+    }
+
+    /// Send what is held behind a lowering, in the order it was asked for, once none waits and none
+    /// is with the actor. On a link that is lost it is dropped, as the lowering is, and so is what
+    /// was asked for before somebody muted the device or switched it off at the device itself.
+    async fn release(&mut self) {
+        self.note_silence();
+        while !self.level_open()
+            && let Some(held) = self.behind.pop_front()
+        {
+            let dropped = {
+                let feed = self.feed.borrow();
+                match feed.connected && feed.links == held.link {
+                    false => Some(Outcome::Done(not_connected())),
+                    true if held.silenced => Some(Outcome::Superseded),
+                    true => None,
+                }
+            };
+            let Some(outcome) = dropped else {
+                let pending = self.refreshed(held.id, held.pending);
+                self.send(Some(held.id), pending).await;
+                continue;
+            };
+            held.pending.answer.send(outcome);
+            let actions = self.slots.answered(held.id);
+            self.act(actions).await;
+        }
+    }
+
+    /// What the device has said the volume `id` is at since it came back on, on the link that is
+    /// up.
+    fn volume_heard(&self, id: FunctionId) -> Option<i64> {
+        let feed = self.feed.borrow();
+        feed.current(id).filter(|_| !feed.unheard)
+    }
+
+    /// Tell the drags what the volume reads ([`Dragged::heard`]).
+    fn note_heard(&mut self) {
+        let feed = self.feed.borrow();
+        for drag in &mut self.drags {
+            if let Some(raw) = feed.current(drag.id).filter(|_| !feed.unheard) {
+                drag.heard(raw);
+            }
+        }
+    }
+
+    /// Forget the step `asked` of the level `id` as one a drag wrote, where `response` says that it
+    /// was not: the device reading it later is no doing of the drag's.
+    fn not_written(&mut self, id: Option<FunctionId>, asked: Option<i64>, response: &Response) {
+        let not = match response {
+            Response::Value(vo) => vo.raw.as_i64() != asked,
+            Response::Error { code, .. } => unheard(response) || *code != CODE_TIMEOUT,
+            _ => false,
+        };
+        for drag in self.drags.iter_mut().filter(|on| not && Some(on.id) == id) {
+            let step = |&(step, _): &(i64, Instant)| Some(step) == asked;
+            if let Some(at) = drag.wrote.iter().rposition(step) {
+                drag.wrote.remove(at);
+            }
+        }
+    }
+
+    /// Remember the drag `number` of the level `id`, where that is the volume and it is not known.
+    /// Its pointer is at `at`, and has the volume or not as `holds` says.
+    fn take_hold(&mut self, number: u64, id: FunctionId, at: i64, holds: bool) {
+        let known = self.drags.iter().any(|on| on.number == number);
+        if known || !self.is_volume(id) {
+            return;
+        }
+        self.drags.push_back(Dragged {
+            number,
+            id,
+            wrote: Vec::new(),
+            other: None,
+            read: self.volume_heard(id),
+            at,
+            holds,
+        });
+        if self.drags.len() > DRAGS {
+            self.drags.pop_front();
+        }
+    }
+
+    /// The level the volume `id` reads, or a lower one another hand has asked for, where the drag
+    /// `number` may not take it to `raw`: its pointer is above that level, which is not the drag's
+    /// own doing ([`Dragged`]). The first step of a drag may.
+    fn above_level(&mut self, number: u64, id: FunctionId, raw: i64) -> Option<i64> {
+        let heard = self.volume_heard(id);
+        self.take_hold(number, id, raw, heard.is_some());
+        let of = |on: &&mut Dragged| on.number == number && on.id == id;
+        let drag = self.drags.iter_mut().find(of)?;
+        drag.at = raw;
+        let over =
+            |(other, at): &mut (i64, Instant)| raw <= *other || at.elapsed() >= ASKED_LIFETIME;
+        drag.other.take_if(over);
+        let other = drag.other.map(|(other, _)| other);
+        let level = heard.into_iter().chain(other).min()?;
+        drag.holds |= heard.is_some() && raw <= level;
+        (other.is_some() || !drag.holds).then_some(level)
     }
 
     /// Whether function `id` is a control a recall of a device slot changes.
@@ -2817,15 +3928,25 @@ fn set_to(key: &str, raw: i64) -> Command {
     }
 }
 
-/// Whether `command` silences the device: a `mutes_output` toggle set on, or a
-/// `powers_output` toggle set off.
-fn silences(profile: &Profile, command: &Command) -> bool {
-    let (control, value) = match command {
+/// The answer for a lowering that waited, or a write held behind it, on a device that was switched
+/// off meanwhile.
+fn switched_off() -> Response {
+    let words = "not written: the device was switched off meanwhile";
+    Response::error(CODE_LINK, words.to_string())
+}
+
+/// The waiter of a write whose answer nobody reads.
+fn unread() -> Answer {
+    Answer::Write(oneshot::channel().0)
+}
+
+/// The control `command` writes and the value it writes to it; `None` for a value the control does
+/// not take, and for anything but a `set` or a `raw`.
+fn written<'a>(profile: &'a Profile, command: &Command) -> Option<(&'a Control, Value)> {
+    match command {
         Command::Set { key, value, .. } => {
-            let Some(control) = profile.control_by_key(key) else {
-                return false;
-            };
-            (control, intent(profile, key, value).ok().map(|m| m.value))
+            let control = profile.control_by_key(key)?;
+            Some((control, intent(profile, key, value).ok()?.value))
         }
         Command::Raw {
             id,
@@ -2833,27 +3954,32 @@ fn silences(profile: &Profile, command: &Command) -> bool {
             value,
             ..
         } => {
-            let Some(control) = id.parse().ok().and_then(|id| profile.control_by_id(id)) else {
-                return false;
-            };
-            let value = value_type
-                .parse::<ValueType>()
-                .ok()
-                .and_then(|value_type| Value::from_text(value_type, value).ok());
-            (control, value)
+            let control = profile.control_by_id(id.parse().ok()?)?;
+            let value_type: ValueType = value_type.parse().ok()?;
+            Some((control, Value::from_text(value_type, value).ok()?))
         }
-        _ => return false,
-    };
-    let Some(value) = value else {
-        return false;
-    };
-    (control.mutes_output && control.reads_true(&value))
-        || (control.powers_output && !control.reads_true(&value))
+        _ => None,
+    }
+}
+
+/// Whether `command` silences the device: a `mutes_output` toggle set on, or a
+/// `powers_output` toggle set off.
+fn silences(profile: &Profile, command: &Command) -> bool {
+    written(profile, command).is_some_and(|(control, value)| safety::silences(control, &value))
 }
 
 /// The answer for a level with no reading to judge a glide from.
 fn no_reading(key: &str) -> Response {
     Response::error(CODE_TIMEOUT, format!("no current value for {key}"))
+}
+
+/// Whether a step of the volume worked out from `basis` turns it down.
+fn turns_down(basis: Option<Basis>) -> bool {
+    match basis {
+        Some(Basis::Lowering | Basis::Asked | Basis::Waited) => true,
+        Some(Basis::Press { by, .. }) => by < 0,
+        _ => false,
+    }
 }
 
 /// Whether the device reads its output muted (a `mutes_output` toggle on) or off (a
@@ -2962,6 +4088,13 @@ fn timed_out(response: &Response) -> bool {
         return false;
     };
     message.starts_with("sent, not confirmed") || message.contains(" did not answer within ")
+}
+
+/// Whether `response` says that a lowering was not sent because the device has not said where the
+/// volume stands ([`BleError::Unheard`]).
+fn unheard(response: &Response) -> bool {
+    matches!(response, Response::Error { code: CODE_TIMEOUT, message, .. }
+        if *message == BleError::Unheard.to_string())
 }
 
 /// The answer for a device whose actor has stopped.

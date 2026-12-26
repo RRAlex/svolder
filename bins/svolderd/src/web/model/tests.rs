@@ -8,7 +8,7 @@ use serde_json::{Value as Json, json};
 use svolder_ipc::config::{WebConfig, WebGuest};
 use svolder_ipc::{Config, DeviceInfo, HostView, Request, Response};
 use svolder_profiles::tone::preset::Preset;
-use svolder_profiles::{Profile, roles};
+use svolder_profiles::{Family, Profile, roles};
 use svolder_proto::{Message, Value};
 use tower::ServiceExt;
 
@@ -126,6 +126,12 @@ impl Fleet for Listed {
 
     fn profile(&self, device: &DeviceInfo) -> Option<Profile> {
         Some(profile_named(&device.profile))
+    }
+
+    fn dac_connected(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.connected && profile_named(&device.profile).family == Family::Dac)
     }
 
     fn config(&self) -> Result<Arc<Config>, String> {
@@ -730,6 +736,89 @@ async fn a_route_not_read_is_null_in_the_model() {
     device.stop().await;
 }
 
+#[tokio::test]
+async fn the_hosts_card_has_a_path_only_with_no_device_shown_and_no_dac_connected() {
+    let path_of = |connected: bool, shown: bool| async move {
+        let device = DeviceInfo {
+            connected,
+            profile: "gungnir2-v2".to_string(),
+            ..info("Gungnir 2")
+        };
+        let (host, _) = tokio::sync::watch::channel(HostView {
+            available: true,
+            route: Some(bifrost_route(false)),
+            ..HostView::default()
+        });
+        let fleet = Listed {
+            devices: vec![device.clone()],
+            config: Config::default(),
+            host,
+        };
+        let web = web(open(), Arc::new(fleet));
+        // A sound plays with no MPRIS player, so the card has something to judge.
+        let shown = shown.then_some(&device);
+        json_of(&page::host_model(&web, GUEST, shown).await.expect("a host"))["path"].clone()
+    };
+    assert!(path_of(false, false).await.is_object());
+    assert_eq!(path_of(true, false).await, Json::Null);
+    assert_eq!(path_of(false, true).await, Json::Null);
+}
+
+/// The model of a DAC that is away judges the computer's output only while the daemon lists no
+/// connected DAC; a connected amp is none.
+#[tokio::test]
+async fn an_away_dacs_model_judges_the_output_only_while_no_dac_is_connected() {
+    let path_beside = |profile: &'static str| async move {
+        let row = |name: &str, profile: &str, connected: bool| DeviceInfo {
+            connected,
+            profile: profile.to_string(),
+            ..info(name)
+        };
+        let (host, view) = tokio::sync::watch::channel(HostView {
+            available: true,
+            // One stream, so there is a path to judge with no MPRIS player.
+            route: Some(svolder_host::RouteFacts {
+                others_mixing: 0,
+                ..bifrost_route(false)
+            }),
+            ..HostView::default()
+        });
+        let away = row("Office", "bifrost3", false);
+        let fleet = Listed {
+            devices: vec![away.clone(), row("Living", profile, true)],
+            config: Config::default(),
+            host,
+        };
+        let web = web(open(), Arc::new(fleet));
+        let loaded = Loaded {
+            info: away,
+            feed: Feed::default(),
+            climb: None,
+            presets: Vec::new(),
+            writable: Ok(()),
+            host: view.borrow().clone(),
+        };
+        let model = json_of(&device_model(&screen(&loaded.snapshot(&web, OPEN))));
+        model["playing"]["path"].clone()
+    };
+    let path = path_beside("gungnir2-v2").await;
+    assert_eq!(path["verdict"], "not_this_dac", "{path}");
+    let path = path_beside("fake-amp").await;
+    assert_eq!(path["hops"].as_array().map(Vec::len), Some(2), "{path}");
+}
+
+/// The daemon's own fleet says a DAC is connected for a DAC and not for an amp.
+#[tokio::test]
+async fn a_connected_dac_counts_and_a_connected_amp_does_not() {
+    let dac = fake_daemon("gungnir2-v2", "Living").await;
+    assert!(dac.fleet.dac_connected());
+    dac.stop().await;
+    let amp = fake_daemon("fake-amp", "Amp").await;
+    assert!(amp.fleet.resolve(None).expect("the amp").connected);
+    assert!(!amp.fleet.dac_connected());
+    amp.stop().await;
+}
+
 #[test]
 fn a_sink_without_a_description_is_named_by_its_node_name() {
     let mut route = bifrost_route(false);
@@ -805,4 +894,25 @@ fn an_unreadable_host_eq_file_gives_no_name() {
     let eq = eq_state("alsa_output.usb-Schiit", true, Some("x"));
     eq.save(&broken).unwrap();
     assert_eq!(page::host_eq_state(&broken), Some(eq));
+}
+
+/// The card a page with no device carries says this computer only where the configuration does.
+#[tokio::test]
+async fn a_page_for_this_computer_only_says_so() {
+    for (text, wanted) in [
+        (
+            "computer_only = true\n",
+            "Using this computer only. `svolder setup` adds a device.",
+        ),
+        ("", "No devices yet. `svolder setup` adds one."),
+    ] {
+        let fleet = Listed {
+            devices: Vec::new(),
+            config: Config::parse(text).expect("a configuration"),
+            host: Default::default(),
+        };
+        let page = call(&web(open(), Arc::new(fleet)), get("/")).await.body;
+        let model = crate::web::test_support::page_model(&page);
+        assert_eq!(model["card"]["detail"], wanted, "{text:?}");
+    }
 }

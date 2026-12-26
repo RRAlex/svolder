@@ -113,13 +113,21 @@ await ok('the_page_holds_the_wave_analysis_once_and_its_capture_reaches_the_dash
   mounted.unmount();
 });
 
-await ok('up_and_down_step_the_dac_by_one_from_its_reading', async () => {
+await ok('up_steps_the_dac_by_one_from_its_reading_and_a_down_right_after_takes_that_step_back', async () => {
   const r = rig();
   const mounted = theme.mount(r.root, r.core);
   const up = r.press('ArrowUp');
   r.press('ArrowDown');
-  assert.deepEqual(r.did.slice(2), [['setVolume', 41, 'dac'], ['setVolume', 39, 'dac']]);
+  assert.deepEqual(r.did.slice(2), [['setVolume', 41, 'dac'], ['setVolume', 40, 'dac']]);
   assert.equal(up.defaultPrevented, true, 'the page does not scroll');
+  mounted.unmount();
+});
+
+await ok('down_alone_steps_the_dac_by_one_from_its_reading', async () => {
+  const r = rig();
+  const mounted = theme.mount(r.root, r.core);
+  r.press('ArrowDown');
+  assert.deepEqual(r.did.slice(2), [['setVolume', 39, 'dac']]);
   mounted.unmount();
 });
 

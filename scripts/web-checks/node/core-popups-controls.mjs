@@ -525,9 +525,8 @@ await ok('a_stepper_pressed_again_before_the_model_answers_goes_on_from_the_step
   const raw = byName.dac.page.device.volume.raw;
   await r.tap('[data-act="volume-up"]');
   await r.tap('[data-act="volume-up"]');
-  // a lowering never starts above the reading
   await r.tap('[data-act="volume-down"]');
-  assert.deepEqual(r.calls.map((c) => c[1]), [raw + 1, raw + 2, raw - 1]);
+  assert.deepEqual(r.calls.map((c) => c[1]), [raw + 1, raw + 2, raw + 1]);
   // the model has moved: the next step starts from what it says
   const device = structuredClone(byName.dac.page.device);
   device.volume = { ...device.volume, raw: raw + 5 };
@@ -987,8 +986,8 @@ await ok('the_driver_reaches_operates_reads_and_states_the_devices_targets', asy
   assert.equal(await c.operate({ control: 'volume' }, { step: 1 }), true);
   assert.deepEqual(r.calls, [['setVolume', raw + 1, { ...DEVICE, from: raw }]]);
   assert.equal(await c.operate({ control: 'volume' }, { step: -1 }), true);
-  assert.deepEqual(r.calls.at(-1), ['setVolume', raw - 1, { ...DEVICE, from: raw }],
-    'a step down starts from the reading, and names it');
+  assert.deepEqual(r.calls.at(-1), ['setVolume', raw, { ...DEVICE, from: raw + 1 }],
+    'a step down starts from the step asked, and names it');
   assert.equal(await c.operate({ control: 'mute' }, { on: true }), true);
   assert.deepEqual(r.calls.at(-1), ['setControl', 'mute', { value: true }, DEVICE]);
   assert.equal(await c.operate({ control: 'input' }, { value: 'USB 2' }), true);

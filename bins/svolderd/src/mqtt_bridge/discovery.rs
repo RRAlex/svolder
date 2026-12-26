@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use serde_json::{Value as Json, json};
 use svolder_ipc::config::MqttConfig;
 use svolder_mqtt::topics;
 use svolder_profiles::Profile;
@@ -148,6 +149,19 @@ impl BridgeTask {
             published.feed.borrow().name
         ));
     }
+}
+
+/// A discovery config's payload as it is announced. With `commands_off`, the topic that says no
+/// command is taken, an entity that takes commands depends on it as well as on what it did.
+pub(super) fn config_body(mut payload: Json, commands_off: Option<&str>) -> String {
+    if let Some(topic) = commands_off
+        && payload.get("command_topic").is_some()
+        && let Some(availability) = payload.get_mut("availability").and_then(Json::as_array_mut)
+    {
+        availability.push(json!({ "topic": topic }));
+        payload["availability_mode"] = "all".into();
+    }
+    payload.to_string()
 }
 
 /// Every filter the bridge subscribes to for one device: the one that matches every discovery

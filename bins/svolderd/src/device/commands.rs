@@ -7,14 +7,16 @@
 //! Every command answers at once when the link is down, so a front end is never left waiting on
 //! a device that is away.
 
-use svolder_ble::{BleError, DeviceState};
+use svolder_ble::{Basis, BleError, DeviceState};
 use svolder_ipc::Response;
 use svolder_profiles::roles;
 use svolder_profiles::{ControlKind, EqMode, EqParam, ProfileError, intent};
 use svolder_proto::function::IDENTIFY;
 use svolder_proto::{FunctionId, Message, ProtoError, Value, ValueType};
 
-use super::answers::{Refused, error_for, no_eq, not_connected, usage, usage_error};
+use super::answers::{
+    Refused, error_for, no_eq, not_connected, usage, usage_error, without_bluetooth,
+};
 use super::{Actor, Command};
 use crate::log;
 use crate::writer::ASKED_LIFETIME;
@@ -30,7 +32,7 @@ impl Actor {
         // on that list, so its refusal of a protected function id stands whether the device
         // is there or not; `send` still turns it away for want of a link.
         if command.needs_link() && !self.linked() {
-            return not_connected();
+            return self.no_link();
         }
         match command {
             Command::State => self.state_values(),
@@ -42,7 +44,7 @@ impl Actor {
                 step,
                 no_wait,
             } => match self.build_set(&key, &value, step) {
-                Ok(message) => self.send(message, no_wait).await,
+                Ok((message, basis)) => self.send(message, no_wait, basis).await,
                 Err(refused) => {
                     if refused.code == CODE_TIMEOUT
                         && let Some(session) = self.session.as_mut()
@@ -53,13 +55,22 @@ impl Actor {
                     refused.into()
                 }
             },
+            Command::Step {
+                key,
+                value,
+                no_wait,
+                basis,
+            } => match intent(&self.profile, &key, &value) {
+                Ok(message) => self.send(message, no_wait, Some(basis)).await,
+                Err(e) => usage_error(&e.to_string()),
+            },
             Command::Raw {
                 id,
                 value_type,
                 value,
                 no_wait,
             } => match build_raw(&id, &value_type, &value) {
-                Ok(message) => self.send(message, no_wait).await,
+                Ok(message) => self.send(message, no_wait, None).await,
                 Err(refused) => refused.into(),
             },
             Command::EqSet {
@@ -68,11 +79,11 @@ impl Actor {
                 value,
                 no_wait,
             } => match self.build_eq_set(band, &param, value) {
-                Ok(message) => self.send(message, no_wait).await,
+                Ok(message) => self.send(message, no_wait, None).await,
                 Err(refused) => refused.into(),
             },
             Command::EqMode { mode, no_wait } => match self.build_eq_mode(&mode) {
-                Ok(message) => self.send(message, no_wait).await,
+                Ok(message) => self.send(message, no_wait, None).await,
                 Err(refused) => refused.into(),
             },
             Command::Passphrase { digits } => self.passphrase(&digits).await,
@@ -98,26 +109,44 @@ impl Actor {
     /// Every frame the daemon produces passes the one refusal check here, before the session
     /// is even reached: the firmware-update family and the passphrase function are turned
     /// away, so the session's own codec check is a second line of defence, not the first.
-    pub(super) async fn send(&mut self, message: Message, no_wait: bool) -> Response {
+    ///
+    /// With a `basis` the message is a level's step ([`Command::Step`]), which the session looks at
+    /// once more: one it does not write is answered with the level's reading, or refused while there
+    /// is none to go by, and one it counts again is what the answer and the feed tell.
+    pub(super) async fn send(
+        &mut self,
+        mut message: Message,
+        no_wait: bool,
+        basis: Option<Basis>,
+    ) -> Response {
         if let Some(refusal) = refuse(message.id) {
             return refusal;
         }
         if !self.linked() {
-            return not_connected();
+            return self.no_link();
         }
         log::message("->", &self.name, &message);
         // An action has no echo and no reading: it is sent as a write that waits for nothing, and
         // nothing of it is published or folded as a status, however the command asked.
         let no_wait = no_wait || self.profile.action_of(message.id).is_some();
-        let step = self.level_step(&message);
+        let handed = self.level_step(&message);
         let outcome = {
             let session = self.session.as_mut().expect("a link implies a session");
-            if no_wait {
-                session.set_no_wait(message).await.map(|()| None)
-            } else {
-                session.set(message).await.map(Some)
+            match (no_wait, basis) {
+                (true, None) => {
+                    let sent = session.set_no_wait(message.clone()).await;
+                    sent.map(|()| None)
+                }
+                (true, Some(basis)) => {
+                    let sent = session.set_step_no_wait(&mut message, basis).await;
+                    sent.map(|()| None)
+                }
+                (false, None) => session.set(message.clone()).await.map(Some),
+                (false, Some(basis)) => session.set_step(&mut message, basis).await.map(Some),
             }
         };
+        let step = self.level_step(&message);
+        self.note_recounted(handed, step);
         if let Some((id, raw)) = step {
             match &outcome {
                 Ok(Some(_)) => {
@@ -134,6 +163,17 @@ impl Actor {
                 Err(_) => {}
             }
         }
+        if let (Some((id, _)), Ok(Some(_)) | Err(BleError::Overtaken)) = (step, &outcome) {
+            self.note_overtaken(id);
+        }
+        if step != handed {
+            log::debug(&format!(
+                "{}: a step written lower than handed over: the level reads lower, or not yet",
+                self.name
+            ));
+            // The next press is worked out from the feed, once this one is answered.
+            self.refresh_feed();
+        }
         match outcome {
             Ok(None) => Response::Ack,
             Ok(Some(confirmed)) => {
@@ -146,9 +186,69 @@ impl Actor {
             }
             Err(e) => {
                 self.judge_passphrase();
-                error_for(&e)
+                if let (BleError::Unread, Some((id, _))) = (&e, step) {
+                    return self.unread(id);
+                }
+                if matches!(e, BleError::Unheard) {
+                    if let Some(session) = self.session.as_mut() {
+                        session.ask_again();
+                    }
+                    // Who waits for the level sees in the feed that it is still to come.
+                    self.refresh_feed();
+                }
+                let reading = step
+                    .filter(|_| matches!(e, BleError::Overtaken))
+                    .and_then(|(id, _)| self.state_of().current(id));
+                let Some(reading) = reading else {
+                    return error_for(&e);
+                };
+                log::debug(&format!(
+                    "{}: not written: the level reads lower",
+                    self.name
+                ));
+                // Who works out the next change from the feed, once this is answered, goes from here.
+                self.refresh_feed();
+                Response::Value(self.value_object(reading))
             }
         }
+    }
+
+    /// Note in the feed what the level `id` read as a write to it went out, and what else the device
+    /// reported of it before the echo ([`Feed::overtaken`](super::Feed::overtaken)). The feed's
+    /// watchers are not woken: the echo's own reading follows.
+    fn note_overtaken(&self, id: FunctionId) {
+        let read = self.session.iter().flat_map(|session| session.overtaken());
+        let overtaken = read.filter_map(|m| m.value.as_i64()).collect();
+        self.feed.send_if_modified(|feed| {
+            feed.overtaken.insert(id, overtaken);
+            false
+        });
+    }
+
+    /// Note in the feed that the step `handed` over for a level was written as `step`, or, where the
+    /// two are one, that the level's last write was no press counted again
+    /// ([`Feed::recounted`](super::Feed::recounted)). The feed's watchers are not woken.
+    fn note_recounted(&self, handed: Option<(FunctionId, i64)>, step: Option<(FunctionId, i64)>) {
+        let Some(((id, handed), (_, step))) = handed.zip(step) else {
+            return;
+        };
+        self.feed.send_if_modified(|feed| {
+            match handed == step {
+                true => feed.recounted.remove(&id),
+                false => feed.recounted.insert(id, (handed, step)),
+            };
+            false
+        });
+    }
+
+    /// The answer to a press of the level `id` while the device has not said where that stands: the
+    /// level is asked for, so that the next press has it.
+    fn unread(&mut self, id: FunctionId) -> Response {
+        if let Some(session) = self.session.as_mut() {
+            session.ask_again();
+        }
+        let key = self.profile.control_by_id(id).map(|c| c.key.as_str());
+        no_current_value(key.unwrap_or("the level")).into()
     }
 
     /// Ask the device to show itself, through the session's one send per gap, unless its profile
@@ -159,7 +259,7 @@ impl Actor {
             return usage_error(&format!("{} offers no identify", self.name));
         }
         if !self.linked() {
-            return not_connected();
+            return self.no_link();
         }
         let session = self.session.as_mut().expect("a link implies a session");
         match session.identify().await {
@@ -195,9 +295,22 @@ impl Actor {
         self.advert.is_some()
     }
 
+    /// The answer for anything that would need a link the actor does not have, with the missing
+    /// Bluetooth named when that is why.
+    pub(super) fn no_link(&self) -> Response {
+        match self.transport.missing() {
+            Some(why) => without_bluetooth(&why),
+            None => not_connected(),
+        }
+    }
+
     /// The answer for a read of a device the daemon has never found: code 3, in words that say
-    /// the daemon is still looking, which a front end tells from a link that was lost.
+    /// the daemon is still looking, which a front end tells from a link that was lost, or that it
+    /// has no Bluetooth to look with.
     pub(super) fn not_found(&self) -> Response {
+        if let Some(why) = self.transport.missing() {
+            return without_bluetooth(&why);
+        }
         Response::error(CODE_LINK, svolder_ipc::not_found_yet(&self.name))
             .with_reason(Reason::NotFoundYet)
     }
@@ -269,13 +382,25 @@ impl Actor {
     }
 
     /// The command one `set` asks for: a literal through `intent`, or a step from the
-    /// control's current raw value.
-    pub(super) fn build_set(&self, key: &str, value: &str, step: i64) -> Result<Message, Refused> {
-        match value.to_ascii_lowercase().as_str() {
-            "up" => self.build_relative(key, step),
-            "down" => self.build_relative(key, step.saturating_neg()),
-            _ => intent(&self.profile, key, value).map_err(|e| usage(e.to_string())),
-        }
+    /// control's current raw value, with what that was worked out from.
+    pub(super) fn build_set(
+        &self,
+        key: &str,
+        value: &str,
+        step: i64,
+    ) -> Result<(Message, Option<Basis>), Refused> {
+        let by = match value.to_ascii_lowercase().as_str() {
+            "up" => step,
+            "down" => step.saturating_neg(),
+            _ => {
+                let message = intent(&self.profile, key, value);
+                return message
+                    .map(|message| (message, None))
+                    .map_err(|e| usage(e.to_string()));
+            }
+        };
+        let (message, from) = self.build_relative(key, by)?;
+        Ok((message, Some(Basis::Press { from, by })))
     }
 
     /// The level `message` writes, under the id the session reports it by, and the raw step.
@@ -293,16 +418,16 @@ impl Actor {
         }
     }
 
-    /// The command that nudges a level control from what the device last reported on this link, or
-    /// from the step last written to it while that is lower and not read back: the writer's own rule
-    /// for a lowering on its way, for the steps it could not work out itself. A reading kept from
-    /// before the link is no reading to step from, since a knob turned meanwhile would make a `down`
-    /// from it a rise.
+    /// The command that nudges a level control, and the raw step it goes from: what the device last
+    /// reported on this link, or the step last written to it while that is lower and not read back:
+    /// the writer's own rule for a lowering on its way, for the steps it could not work out itself.
+    /// A reading kept from before the link is no reading to step from, since a knob turned meanwhile
+    /// would make a `down` from it a rise.
     ///
     /// A control that cannot be stepped is turned away before the current value is looked
     /// up, as it is on the CLI's direct path, so `set mute up` complains about the control
     /// (code 1) rather than about a reading a boolean was never going to supply (code 4).
-    pub(super) fn build_relative(&self, key: &str, delta: i64) -> Result<Message, Refused> {
+    pub(super) fn build_relative(&self, key: &str, delta: i64) -> Result<(Message, i64), Refused> {
         let current = self.profile.control_by_key(key).and_then(|control| {
             let reading = self.state_of().current(control.id)?.value.as_i64()?;
             let written = self
@@ -313,10 +438,8 @@ impl Actor {
         });
         roles::relative_step(&self.profile, key, current, delta)
             .map_err(|e| usage(e.to_string()))?
-            .ok_or_else(|| Refused {
-                code: CODE_TIMEOUT,
-                message: format!("no current value for {key}"),
-            })
+            .zip(current)
+            .ok_or_else(|| no_current_value(key))
     }
 
     /// The command that sets one band parameter; `band` is 1-based, as on the wire.
@@ -342,6 +465,14 @@ impl Actor {
             .parse()
             .map_err(|e: ProfileError| usage(e.to_string()))?;
         svolder_profiles::eq_mode(&self.profile, mode).map_err(|e| usage(e.to_string()))
+    }
+}
+
+/// The refusal of a step of the level `key` with no reading to go from.
+fn no_current_value(key: &str) -> Refused {
+    Refused {
+        code: CODE_TIMEOUT,
+        message: format!("no current value for {key}"),
     }
 }
 

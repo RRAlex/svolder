@@ -47,6 +47,24 @@ pub trait Probes {
     fn rfkill(&self) -> Vec<RfkillFacts> {
         Vec::new()
     }
+
+    /// What became of a look at PipeWire, `None` when nobody looked.
+    fn pipewire(&self) -> Option<PipewireFacts> {
+        None
+    }
+}
+
+/// Whether the computer's own sound can be reached through PipeWire and its tools.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipewireFacts {
+    /// `SVOLDER_HOST=off` holds host audio off for this process.
+    Off,
+    /// The tools svolder runs that are not on this computer, by name.
+    Missing(Vec<String>),
+    /// Every tool is there and PipeWire did not answer them.
+    Silent,
+    /// PipeWire answers.
+    Answers,
 }
 
 /// What BlueZ says over the system bus.

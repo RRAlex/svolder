@@ -61,7 +61,7 @@ CORE_COMPUTER = ['addAt', 'bypassOf', 'drawable', 'eqOf', 'flip', 'kept', 'level
                  'repick', 'resync', 'side', 'switchOf', 'tone', 'toneOf', 'track', 'view',
                  'volumeOf']
 CORE_ACTIONS = ['applySetting', 'autoEqImport', 'autoEqPreview', 'autoEqSearch', 'autoEqUpload',
-                'canWrite', 'computer', 'connect', 'deletePreset', 'hops', 'identify',
+                'canWrite', 'computer', 'connect', 'deletePreset', 'holdVolume', 'hops', 'identify',
                 'makeDefault', 'overwritePreset', 'press', 'recallPreset', 'recallSlot', 'refuse',
                 'removeDevice', 'renameDevice', 'renamePreset', 'savePreset', 'saveSlot',
                 'setBand', 'setControl', 'setLoudness', 'setMode', 'setPassphrase', 'setProfile',

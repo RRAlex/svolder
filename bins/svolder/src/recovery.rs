@@ -187,11 +187,13 @@ const NOT_FOUND_STEP: &str =
 
 /// The step an error the daemon answered with calls for: a usage step for a request it refused
 /// with code 1 (a value it cannot read, a read-only control), the one for a device it has not
-/// found yet, else the one every daemon error gets.
+/// found yet, a missing adapter's for a daemon that runs without Bluetooth, else the one every
+/// daemon error gets.
 pub fn daemon_step(code: u8, message: &str, reason: Option<Reason>) -> &'static str {
     match (code, reason_of(code, message, reason)) {
         (CODE_USAGE, _) => next_step(Kind::Usage),
         (_, Some(Reason::NotFoundYet)) => NOT_FOUND_STEP,
+        (_, Some(Reason::NoBluetooth)) => next_step(Kind::AdapterMissing),
         (CODE_TIMEOUT, _) if message.starts_with("sent, not confirmed") => UNCONFIRMED_STEP,
         (CODE_TIMEOUT, _) if message.starts_with("not sent") => next_step(Kind::Dropped),
         _ => next_step(Kind::DaemonError),
@@ -233,7 +235,7 @@ pub const INSPECT: &str = "Run `svolder inspect` to see what the device sends";
 /// has no terminal to print on, and one that does prints at its own boundary through
 /// [`Failure::report`]. The code travels with the words so that whichever of them a caller
 /// uses, the other is the one this failure earned.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Failure {
     /// The exit code this failure earns.
     pub code: u8,
@@ -425,7 +427,11 @@ fn ble_next_step(err: &BleError) -> &'static str {
         BleError::Connection(_) | BleError::NotSent(_) | BleError::Bootloader => {
             next_step(Kind::Dropped)
         }
-        BleError::Proto(_) | BleError::Profile(_) => INSPECT,
+        BleError::Overtaken
+        | BleError::Unread
+        | BleError::Unheard
+        | BleError::Proto(_)
+        | BleError::Profile(_) => INSPECT,
     }
 }
 
@@ -437,7 +443,12 @@ pub fn code_for(err: &BleError) -> u8 {
         | BleError::Bootloader
         | BleError::PassphraseRejected
         | BleError::Adapter(_) => CODE_LINK,
-        BleError::Timeout(_) | BleError::Unconfirmed { .. } | BleError::NotSent(_) => CODE_TIMEOUT,
+        BleError::Timeout(_)
+        | BleError::Unconfirmed { .. }
+        | BleError::NotSent(_)
+        | BleError::Overtaken
+        | BleError::Unread
+        | BleError::Unheard => CODE_TIMEOUT,
         BleError::Proto(_) | BleError::Profile(_) => CODE_USAGE,
     }
 }
@@ -658,6 +669,20 @@ mod tests {
         assert_eq!(lost.next, next_step(Kind::DaemonError));
         let other = Failure::from_daemon(5, "amp has not been found yet", None);
         assert_eq!(other.next, next_step(Kind::DaemonError));
+    }
+
+    /// A daemon that runs without Bluetooth sends the user to the checks that name the fault, as a
+    /// direct session with a missing adapter does, and not to the daemon's log.
+    #[test]
+    fn a_daemon_without_bluetooth_sends_to_doctor() {
+        let words = svolder_ipc::no_bluetooth("the Bluetooth service is not running");
+        let failure = Failure::from_daemon(3, words, Some(Reason::NoBluetooth));
+        assert_eq!(failure.code, 3);
+        assert_eq!(
+            failure.to_string(),
+            "Bluetooth cannot be reached: the Bluetooth service is not running. Run `svolder doctor`"
+        );
+        assert_eq!(failure.next, next_step(Kind::AdapterMissing));
     }
 
     /// Only the daemon's answer for a device it has never found reads as one: its code and its

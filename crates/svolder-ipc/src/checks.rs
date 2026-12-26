@@ -32,8 +32,10 @@ use crate::config::Config;
 
 use bluetooth::{adapters, bluetooth_service, bluetoothd_plugins, extended_advertising};
 use daemon::{daemon, other_daemons, runtime};
-use environment::{config, container, wireplumber};
-pub use facts::{AdapterFacts, BluezFacts, EnvFacts, Probes, RfkillFacts, SystemdFacts, UnitFacts};
+use environment::{config, container, pipewire, wireplumber};
+pub use facts::{
+    AdapterFacts, BluezFacts, EnvFacts, PipewireFacts, Probes, RfkillFacts, SystemdFacts, UnitFacts,
+};
 
 /// The service that must answer before anything else can work.
 pub const BLUETOOTH_SERVICE: &str = "Bluetooth service";
@@ -47,6 +49,12 @@ pub const DAEMON: &str = "Daemon";
 pub(crate) const OTHER_DAEMONS: &str = "Other daemons";
 /// The config file and what it names.
 pub const CONFIG: &str = "Config";
+/// PipeWire and its tools, for a computer svolder is used on with no device.
+pub const PIPEWIRE: &str = "PipeWire";
+/// The packages the tools of PipeWire svolder runs come in, on the distributions it names.
+pub const PIPEWIRE_PACKAGES: &str = "pipewire-bin and wireplumber (Debian, Ubuntu), \
+                                     pipewire-utils and wireplumber (Fedora) or pipewire and \
+                                     wireplumber (Arch)";
 /// What a container needs from its host.
 pub const CONTAINER: &str = "Container";
 /// Whether two adapters can advertise beyond the legacy 31 bytes.
@@ -159,7 +167,33 @@ pub fn run(probes: &dyn Probes, socket: &Path, dev: bool) -> Vec<Outcome> {
         outcomes.push(bluetoothd_plugins(&systemd));
         outcomes.push(wireplumber(&env));
     }
+    if let Some(Ok(config)) = &config
+        && config.uses_computer_only()
+    {
+        note_what_computer_only_does_without(&mut outcomes, &bluez);
+        outcomes.extend(probes.pipewire().map(|facts| pipewire(&facts, config)));
+    }
     outcomes
+}
+
+/// Where svolder was told this computer only, a missing device and Bluetooth that is missing, off
+/// or blocked are facts to note, with nothing to fix. What could not be found out stays as it is.
+fn note_what_computer_only_does_without(outcomes: &mut [Outcome], bluez: &BluezFacts) {
+    let read = bluez.unreadable.is_none();
+    for outcome in outcomes {
+        let done_without = match outcome.check {
+            // With no device configured, the file's one warning is that there is none.
+            CONFIG => outcome.state == State::Warn,
+            BLUETOOTH_SERVICE | ADAPTERS | CONTAINER => {
+                read && matches!(outcome.state, State::Warn | State::Fail)
+            }
+            _ => false,
+        };
+        if done_without {
+            outcome.state = State::Note;
+            outcome.fix = None;
+        }
+    }
 }
 
 /// The first line of a message, for a reason that is read as one line.

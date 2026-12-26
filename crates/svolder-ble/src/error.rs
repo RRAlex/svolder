@@ -35,6 +35,19 @@ pub enum BleError {
     /// A set command was never written: the wait for the write spacing outlasted the timeout.
     #[error("not sent: the link was busy for {0:?}")]
     NotSent(Duration),
+    /// A step was never written: the device no longer reports the level the step was worked out
+    /// from, or a higher one ([`Session::set_step`](crate::Session::set_step)).
+    #[error("not sent: the level is no longer the one the step was worked out from")]
+    Overtaken,
+    /// A press was never written: the device has not said where the level it steps stands
+    /// ([`Session::set_step`](crate::Session::set_step)).
+    #[error("not sent: the device has not said where the level stands")]
+    Unread,
+    /// A lowering of the volume was not written yet: the device has not said where the volume
+    /// stands since it came back on, or on this link. It waits for that,
+    /// [`LEVEL_WAIT`](crate::LEVEL_WAIT) at most ([`Session::set_step`](crate::Session::set_step)).
+    #[error("not sent yet: the device has not said where the volume stands")]
+    Unheard,
     /// The Bluetooth adapter is missing, powered off, or refused access.
     #[error("adapter unavailable: {0}")]
     Adapter(String),

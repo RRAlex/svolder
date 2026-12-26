@@ -17,6 +17,10 @@
 //! publishes `offline` for every device and for the bridge before disconnecting. A daemon that
 //! dies without one leaves the broker to publish the bridge's last will, also `offline`.
 //!
+//! When a message too large to read on a command topic has ended the connection twice in a row,
+//! the bridge takes no more commands until it is started again: the entities that take commands
+//! say unavailable, the rest goes on being published, and [`Bridge::status`] says why.
+//!
 //! With `commands = true` it also subscribes to each device's command topics and writes what
 //! arrives there through the device's actor as a `set` request: parsed against the device's
 //! profile, volume capped at `max_volume_db`, then the actor's own validation and refusals; the
@@ -65,7 +69,7 @@ mod scenes;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use svolder_ipc::config::MqttConfig;
@@ -168,6 +172,8 @@ pub struct Bridge {
     ops: mpsc::UnboundedSender<Op>,
     /// Where the connection stands, as the client reports it.
     link: watch::Receiver<Link>,
+    /// Why no command is taken, once the task has given up on them.
+    commands_off: Arc<OnceLock<String>>,
     task: JoinHandle<()>,
 }
 
@@ -229,7 +235,9 @@ impl Bridge {
         let link = client.watch_link();
         let (ops, ops_rx) = mpsc::unbounded_channel();
         let (changes_tx, changes) = mpsc::unbounded_channel();
+        let commands_off = Arc::new(OnceLock::new());
         let mut task = BridgeTask {
+            commands_off: Arc::clone(&commands_off),
             config: config.clone(),
             client,
             devices: BTreeMap::new(),
@@ -248,6 +256,11 @@ impl Bridge {
             scenes: None,
             me,
         };
+        if config.commands {
+            // A run that ended without a stop may have left it saying `offline`.
+            let topic = topics::commands_availability(&config.base_topic, task.me.id());
+            task.client.clear(topic);
+        }
         if let Some(link) = computer {
             let scenes = link.scenes.clone();
             task.follow_computer(link);
@@ -260,6 +273,7 @@ impl Bridge {
             config: config.clone(),
             ops,
             link,
+            commands_off,
             task,
         };
         bridge.devices(devices);
@@ -279,6 +293,7 @@ impl Bridge {
                     host,
                     port,
                     commands: self.config.commands,
+                    commands_off: self.commands_off.get().cloned(),
                 };
             }
             Link::Connecting { after } => (after, None),
@@ -373,6 +388,8 @@ fn address(host: &str, port: u16) -> String {
 
 /// The bridge's own task and everything it keeps.
 struct BridgeTask {
+    /// Set, with why, when the bridge stops taking commands; shared with [`Bridge::status`].
+    commands_off: Arc<OnceLock<String>>,
     config: MqttConfig,
     client: Client,
     /// Every device published, by unit id.

@@ -6,7 +6,7 @@
 // the reading, not the ask, once the device has answered and another hand moved it.
 // Run: node core-volume-ask.mjs
 import { createStore } from '../../../bins/svolderd/web/core/store.js';
-import { createVolumeActions } from '../../../bins/svolderd/web/core/volume-actions.js';
+import { createHold, createVolumeActions } from '../../../bins/svolderd/web/core/volume-actions.js';
 import { createWrites } from '../../../bins/svolderd/web/core/write.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -557,7 +557,7 @@ await ok('asker_a_nudge_names_the_step_it_was_counted_from_and_a_level_asked_for
   vol.raw = 51;
   r.asker.nudge(-1);
   r.asker.ask(70);
-  assert.deepEqual(r.sent, [[51, 'dac', 50], [52, 'dac', 51], [50, 'dac', 51], [70, 'dac']]);
+  assert.deepEqual(r.sent, [[51, 'dac', 50], [52, 'dac', 51], [51, 'dac', 52], [70, 'dac']]);
   // a raise during a climb is counted from where that goes, a lowering from where the device is
   const climb = askerRig(reading(82, { target: 95 }));
   climb.asker.nudge(1);
@@ -574,7 +574,18 @@ await ok('asker_nudge_starts_from_the_ask_and_the_clock_is_handed_in', () => {
   r.asker.nudge(1);
   assert.deepEqual(r.sent.map(([s]) => s), [51, 52], 'a raise goes on from the step asked');
   r.asker.nudge(-1);
-  assert.equal(r.sent.at(-1)[0], 49, 'a lowering goes from the level');
+  assert.equal(r.sent.at(-1)[0], 51, 'and so does a lowering, while the reading is from before the presses');
+  // another hand's level, or a step that may be a climb's target: from the lower of the two
+  const vol = reading(50);
+  const other = askerRig(vol);
+  other.asker.nudge(1);
+  vol.raw = 45;
+  noteReading(other.view, 45);
+  other.asker.nudge(-1);
+  assert.equal(other.sent.at(-1)[0], 44, 'another hand\'s level');
+  const high = askerRig(reading(74));
+  for (const by of [1, 1, -1]) high.asker.nudge(by);
+  assert.deepEqual(high.sent.map(([s]) => s), [75, 76, 73], 'above three quarters');
   const none = askerRig({ raw: null });
   none.asker.nudge(1);
   none.asker.ask(5);
@@ -803,6 +814,42 @@ await ok('asker_presses_over_the_real_actions_go_on_from_the_reading_after_anoth
     await tick();
     assert.deepEqual(posts.at(-1), { raw: 21, from: 20 }, `answered first: ${answered}`);
   }
+});
+
+await ok('actions_a_level_asked_for_goes_with_the_number_of_the_pointers_hold', async () => {
+  const window = new EventTarget();
+  const say = (name, isPrimary = true) => window.dispatchEvent(Object.assign(new Event(name), { isPrimary }));
+  const posts = [];
+  const store = createStore({
+    shown: 'A', viewer: { signed_in: true, writes: true },
+    device: { url: 'A', volume: { raw: 40, lo: 0, hi: 100, cap: 100, target: null } },
+  }, { fetch: async () => ({ status: 200, json: async () => ({}) }), signedOut() {} });
+  store.setState('open');
+  const actions = createVolumeActions({
+    store, toast() {}, writes: createWrites({ store, post: async () => ({}), toast() {} }), held: createHold(window),
+    post: async (path, body) => { posts.push(body); return { status: 200, waiting: { raw: body.raw } }; },
+  });
+  const ask = async (raw, from) => {
+    const answer = await actions.setVolume(raw, { device: 'A', from });
+    assert.equal(answer.ok, true);
+    return posts.at(-1).drag;
+  };
+  assert.equal(await ask(30), undefined, 'nothing held yet');
+  say('pointerdown');
+  const first = await ask(39);
+  assert.ok(Number.isSafeInteger(first) && first >= 0, `${first}`);
+  say('pointerdown', false);
+  say('keydown');
+  assert.equal(await ask(20), first, 'another finger and a key change nothing while it is held');
+  assert.equal(await ask(21, 20), undefined, 'a press is no step of a drag');
+  say('pointerup');
+  assert.equal(await ask(25), first, 'nor does letting go: its last step comes then');
+  say('pointerdown');
+  const second = await ask(24);
+  assert.notEqual(second, first);
+  say('pointercancel');
+  say('keydown');
+  assert.equal(await ask(35), undefined, 'a level typed is no step of a drag');
 });
 
 console.log(`${n} core-volume-ask checks passed`);

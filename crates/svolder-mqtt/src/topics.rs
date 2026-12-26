@@ -29,6 +29,12 @@ pub fn computer_unit(host_id: &str) -> String {
     format!("computer_{host_id}")
 }
 
+/// `<base>/bridge/<host_id>/commands`: `offline` while one computer's bridge takes no commands
+/// though it was asked to. Only then do the entities that take commands depend on it.
+pub fn commands_availability(base_topic: &str, host_id: &str) -> String {
+    format!("{base_topic}/bridge/{host_id}/commands")
+}
+
 /// `<base>/<unit_id>/availability`: `online` while the daemon holds the device's link, else
 /// `offline`, retained.
 pub fn device_availability(base_topic: &str, unit_id: &str) -> String {

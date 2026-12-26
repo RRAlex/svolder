@@ -181,11 +181,12 @@ rule Home Assistant's slider does (see
   Saga 2) still lets the page turn the volume down: a lowering lands on the quietest step, and a
   raise from a known volume is refused, naming the cap. A touch on the dial during a climb, or a
   write at the current level, is not a raise either and also lands on the quietest step.
-- A volume at or below three quarters of the range is written as asked. A raise above three quarters
-  climbs: from below, three quarters of the range is written at once and the volume climbs a tenth
-  of the range a second from there; from above, nothing is written at once and the climb starts from
-  the reading. The knob shows the climb, a dotted arc from the level to its target, the target tick
-  and a note.
+- A volume at or below three quarters of the range is written as asked, but a lower one is not
+  written over the device's own knob turned below it meanwhile. A raise above three quarters climbs:
+  from below, three quarters of the range is written at once and the volume climbs a tenth of the
+  range a second from there; from above, nothing is written at once and the climb starts from the
+  reading. The knob shows the climb, a dotted arc from the level to its target, the target tick and
+  a note.
 - A touch on the dial stops a climb the daemon paces, whoever started it, and so does Mute. The
   terminal paces the climb of its own volume bar: any change of the volume and Mute stop that one
   too, a mere touch does not.
@@ -193,10 +194,19 @@ rule Home Assistant's slider does (see
   reading arrives the knob is inert and reads `–`.
 - Right after a lost link comes back, the page shows the volume from before it until the device
   reports again, and the device's own knob may have been turned meanwhile. A press of one step is
-  refused until then, a level below the one shown goes to three quarters of the range at most, and
-  one above it to three quarters first.
+  refused until then, and so is a drag round Ember's dial, which goes in steps. A level above the
+  one shown goes out as asked, to three quarters of the range first where it is above that; just
+  after the device is switched on such a one is not written, so ask again once the page shows the
+  level. A level below it waits for the report, about a third of a second, and leaves the volume at
+  the lower of the two. After two seconds without a report the level asked for is written, three
+  quarters of the range at most. The same holds just after the device is switched on.
+- A finger on Paper's ruler or Signal's track may find the volume below it: the device came back
+  quieter, or its knob or another front end turned it down. Moving on, it raises nothing until it
+  has come down to that level, and from there the volume follows it again, up and down. Another
+  press asks for the level it is at, as always.
 - Unmuting, powering a device on and raising a gain are not guarded here, as on the TUI and in Home
-  Assistant (see "Home Assistant's mute, power and gain are not guarded" in `docs/known-issues.md`).
+  Assistant (see "Home Assistant's mute, power and gain are not guarded" in `docs/known-issues.md`),
+  but asked for while a lower level waits they go out behind it.
 
 ### Behind a proxy
 
@@ -235,7 +245,8 @@ write, a Try now button that ends the wait; `Looking for NAME…` for a device w
 this daemon's run (a daemon restart included: it shows no knob until the link is back), which
 carries the same `Next attempt in N s.`, countdown and Try now while an attempt is scheduled;
 `NAME refused its passphrase`, which says to run `svolder doctor`; and, with no device configured,
-`No devices yet. svolder setup adds one.` Active faults show as one card, `Fault` or `N faults`,
+`No devices yet. svolder setup adds one.` (`Using this computer only. svolder setup adds a device.`
+with [`computer_only`](config.md#the-computer_only-key) set). Active faults show as one card, `Fault` or `N faults`,
 with a line for each: its name and the profile's advice. It is the same on every device, an amp
 with no power button included, and the amp's Power section lists none.
 
@@ -274,24 +285,25 @@ chip: the rate once (`48 kHz`, or `44.1 → 48 kHz` when the computer resamples)
 and a chip with a yellow word has a yellow border: that includes the last chip when its values
 carry one, since the DAC's volume below 0 dB or its tone control changes the sound. A format that
 merely differs (`S16LE` into `S32LE`) stays plain and is not on the row; the label's tooltip and
-screen-reader words say the whole (`Path: untouched end to end`, `Path: the DAC changes the
-sound`, `Path: the PipeWire config check failed`), and a hop with something not read has a dim
-`?`. The label is a button that opens the PipeWire config popup, but only when the daemon sent a
-config check (a DAC's sink); for another sink or a route not read it is plain text. Signal draws
-the same verdict as before, its colour taken from the end-to-end result; when only the DAC
-changes the sound its Path words are the label's words without `Path: ` (`the DAC changes the
-sound`), in yellow. Where a chip wraps onto a new line it starts bare and the chip before it ends
-with the arrow; a value (`44.1 → 48 kHz`, `volume -24.1 dB`) never breaks and no line starts with
-`·`. The row with no hops (`route not read`, `no MPRIS player`, another sink or input)
-is plain, as in the terminal. Ember's chips name each change in short (`resampled`, `volume 54 %`,
-`EQ`, `2 other sounds mixing`, `cut to 16 bits`, `dither`, `channels remapped`, `reads 44.1 kHz`);
-the judge's full words below are what Signal and Paper show and what `svolder host check` and MCP
-say. The judge says `untouched` only when every hop is known to leave the signal alone: the stream
-and the sink at one rate, both at 100 % and not muted, no filter chain (EQ, loudness, crossfeed,
-virtual speakers) in the path, nothing else mixing in, the sink at least as wide as the stream, no
-dither, no channel mix or remap, no filter graph in a converter, no ALSA `plug` or `dmix` and no
-card that converts, and the rate the DAC reads equal to the one the computer sends. Otherwise it
-names what changes it (`resampled 44.1 → 48 kHz`, `resampled 44.1 → 48 kHz (rate forced)` when a
+screen-reader words say the whole (`Path: untouched end to end`, or `Path: untouched up to the
+computer's output` with no DAC hop, `Path: the DAC changes the sound`, `Path: the PipeWire config
+check failed`), and a hop with something not read has a dim `?`. The label is a button that opens
+the PipeWire config popup, but only when the daemon sent a config check: for the connected DAC's
+sink, and for whatever output plays while no DAC is connected; for another sink or a route not read
+it is plain text. Signal draws the same verdict as before, its colour taken from the end-to-end
+result; when only the DAC changes the sound its Path words are the label's words without `Path: `
+(`the DAC changes the sound`), in yellow. Where a chip wraps onto a new line it starts bare and the
+chip before it ends with the arrow; a value (`44.1 → 48 kHz`, `volume -24.1 dB`) never breaks and no
+line starts with `·`. The row with no hops (`route not read`, `no MPRIS player`, another sink or
+input) is plain, as in the terminal. Ember's chips name each change in short (`resampled`, `volume
+54 %`, `EQ`, `2 other sounds mixing`, `cut to 16 bits`, `dither`, `channels remapped`, `reads 44.1
+kHz`); the judge's full words below are what Signal and Paper show and what `svolder host check` and
+MCP say. The judge says `untouched` only when every hop is known to leave the signal alone: the
+stream and the sink at one rate, both at 100 % and not muted, no filter chain (EQ, loudness,
+crossfeed, virtual speakers) in the path, nothing else mixing in, the sink at least as wide as the
+stream, no dither, no channel mix or remap, no filter graph in a converter, no ALSA `plug` or `dmix`
+and no card that converts, and the rate the DAC reads equal to the one the computer sends. Otherwise
+it names what changes it (`resampled 44.1 → 48 kHz`, `resampled 44.1 → 48 kHz (rate forced)` when a
 forced clock rate causes the resample, `computer volume 54 %`, `host EQ on`, `loudness on`,
 `crossfeed on`, `virtual speakers on`, `EQ pass-through` for the flat chain kept while a stream
 plays, `cut to 16 bits (S32 → S16)`, `dither on (triangular)`, `channels 6 → 2 (mixed)`, `channels
@@ -313,7 +325,10 @@ enters the computer's audio pipeline from the player's stream, the computer and 
 player changes before its stream, such as loudness normalization, ReplayGain or its own EQ and
 volume (and whether the music is a local file or streamed), happens where svolder cannot look, and
 the untouched sentence (`svolder host check`, MCP) says so, and that svolder judges up to 24 bits. A
-DAC's page has a path line; an amp's or a preamp's has none. On a desktop the card's height is
+DAC's page has a path line; an amp's or a preamp's has none. While no DAC is connected and another
+output plays, the line and its config check judge that output, with no DAC hop, on the page of a DAC
+that is away and on the page with no device; with one of several DACs connected, the page of one
+that is away only names the sink (`→ NAME`). On a desktop the card's height is
 fixed, so a path with more to say than fits shows a chip of three dots in place of the hops it
 leaves out (the label first, always; the chips unchanged go first, then the changed ones, and the
 DAC's chip, with the values, last; the dots' tooltip lists the hops left out, and a screen reader
@@ -333,8 +348,8 @@ judges nothing. When the path changes the sound, a `What changes the sound` sect
 seven lines has one row per hop that does (the player, the computer, the DAC) with its words in
 the same yellow as the Path row, so a yellow row always has its reason in the popup (a config
 that fails alone is explained by its lines); an untouched path has no such section. There is no
-chip while no route is read, on an amp's page, when the default sink is not the DAC, or while
-nothing is judged; the popup then says `config not read`.
+chip while no route is read, on an amp's page, when the default sink is not the connected DAC, or
+while nothing is judged; the popup then says `config not read`.
 
 **The visualizer.** Beside Now playing (the band's right half on a desktop, a 180 px card under the
 volume on a phone, under the meters on an amp's page) the page draws what the computer plays, live,
@@ -1527,12 +1542,16 @@ refusal (the daemon's, a volume rule's, a configuration file that cannot be writ
 value that is not a number in its unit, a name a preset or a hop cannot have or a hop that cannot
 take that edit, and `204` for a write a newer one replaced. Every error body is `{"error":"…"}`.
 
-`POST api/v1/devices/DEVICE/volume` takes `{"raw", "from"?}`: `raw` is the device's step to go to.
+`POST api/v1/devices/DEVICE/volume` takes `{"raw", "from"?, "drag"?, "hold"?}`: `raw` is the
+device's step to go to.
 With `from`, the step the change was counted from, `raw - from` is a press up or down: `from` is the
 step the volume was at, or the one asked for just before, or for a press up during a climb the step
 it climbs to. If the volume has moved since, it goes no further than that press from where the volume
 is now, or from the target of a climb that is still on, and it is refused (`409`) while the device
-has not reported its volume since it connected.
+has not reported its volume since it connected. `drag` is a number the page picks for each drag and
+sends with every step of it. With `"hold":true` nothing is written: `raw` is where the finger took
+hold, or came down to the volume, the step the page shows, and the steps of the drag are judged from
+there.
 
 `POST api/v1/host/speakers` is a write like the others and changes the computer's virtual speakers
 (No room · HRTF, With room · BRIR): `{"on"?, "set"?, "done"?}`, where `set` is the id of a fetched
@@ -1671,10 +1690,12 @@ empty while a file in the profiles folder cannot be read, and every pin is refus
 is also the scale the volume is read on, so a device that has advertised a product with a profile of
 its own is pinned from the page only to a profile for that product, or to a base profile that reads
 the volume as the product's own does; any other is refused as `other_product`, and the TUI's device
-editor still takes it. A device svolder has not heard yet takes any. A
+editor still takes it. A device svolder has not heard since it started is pinned to none from the
+page: it is refused as `not_found_yet`, and the words under the picker say to switch the device on
+and pick again once svolder has found it. A
 passphrase travels in a request's body only, and no answer carries one. A refusal is
 `{"error":"…","reason":"…"}`: `422` for `taken` and `invalid`, `404` for `missing`, `409` for
-`read_only`, `file_busy` and `other_product`, `503` for `stopping`. While the daemon's `config.toml` is gone a write
+`read_only`, `file_busy`, `other_product` and `not_found_yet`, `503` for `stopping`. While the daemon's `config.toml` is gone a write
 is a `409` `read_only` too, and the page shows the daemon's missing-file words in place of the
 read-only sentence. A body that is not what a route takes is a `400` with no `reason`, whose words
 name the key at fault and never what the body held; a body over 4 KB is a `413` in plain text, which

@@ -31,12 +31,13 @@ mod ring;
 
 #[cfg(test)]
 pub(crate) use answers::error_for;
-pub use answers::{Refused, code_for};
+pub(crate) use answers::not_connected;
+pub use answers::{Refused, code_for, without_bluetooth};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use svolder_ble::{Advertisement, DeviceState, Episode, Session, Transport};
+use svolder_ble::{Advertisement, Basis, DeviceState, Episode, Session, Transport};
 use svolder_ipc::config::DeviceConfig;
 use svolder_ipc::{Event, PassphraseNote, Response};
 use svolder_profiles::history::Window;
@@ -103,6 +104,22 @@ pub enum Command {
         /// Send without waiting for the echoed status.
         no_wait: bool,
     },
+    /// Set a level to a step the writer worked out as `basis` says, looked at once more as it goes
+    /// out ([`svolder_ble::Session::set_step`]): a climb's step and a lowering that no longer hold
+    /// are not written, and answered with the reading, but for a lowering with a louder step on its
+    /// way, which is written as the reading; a press is counted again from the reading. While the
+    /// device has not said where the level stands a press is refused, and a lowering of the volume
+    /// goes to three quarters of its range at most.
+    Step {
+        /// The level's profile key.
+        key: String,
+        /// The raw step to write, as [`Command::Set`] takes a value.
+        value: String,
+        /// Send without waiting for the echoed status.
+        no_wait: bool,
+        /// What the step was worked out from.
+        basis: Basis,
+    },
     /// Set one function id directly.
     Raw {
         /// The dotted function id.
@@ -159,6 +176,25 @@ pub enum Command {
 }
 
 impl Command {
+    /// A worked out step as the plain set it is, for a test's stand-in device; any other as it is.
+    #[cfg(test)]
+    pub fn into_set(self) -> Command {
+        match self {
+            Command::Step {
+                key,
+                value,
+                no_wait,
+                ..
+            } => Command::Set {
+                key,
+                value,
+                step: 1,
+                no_wait,
+            },
+            command => command,
+        }
+    }
+
     /// Whether this command has to reach the device to mean anything. Reads answer from the
     /// last known state, and `Raw` carries its own function id, so neither is on the list.
     /// `Identify` is not on it either: it is a cue, not a change, so it never ends the wait
@@ -167,6 +203,7 @@ impl Command {
         matches!(
             self,
             Command::Set { .. }
+                | Command::Step { .. }
                 | Command::EqSet { .. }
                 | Command::EqMode { .. }
                 | Command::Passphrase { .. }
@@ -249,6 +286,17 @@ pub struct Feed {
     pub signal: Option<svolder_ipc::Signal>,
     /// True while the actor holds a link.
     pub connected: bool,
+    /// How many links the actor has held: the number of the one that is up.
+    pub links: u64,
+    /// Whether the device has yet to say where its volume stands, since it came back on or on the
+    /// link that is up: what the volume reads until then is from before
+    /// ([`Session::unheard`](svolder_ble::Session::unheard)).
+    pub unheard: bool,
+    /// The same of a control that mutes the device ([`Session::said`](svolder_ble::Session::said)).
+    pub mute_unheard: bool,
+    /// How many times the device has gone from on to standby, off or warming up
+    /// ([`Session::power_offs`](svolder_ble::Session::power_offs)).
+    pub power_offs: u64,
     /// Every reading the device has confirmed, in function-id order: what `state` answers
     /// with.
     pub readings: Vec<Message>,
@@ -260,6 +308,16 @@ pub struct Feed {
     /// reading's `heard_at_ms` is answered from. A reading kept from before a disconnect keeps
     /// its stamp.
     pub heard_at: BTreeMap<FunctionId, u64>,
+    /// What each level read as the last waited write to it went out, and what else than the value
+    /// written the device reported of it before the echo: a knob turned while a write was on its
+    /// way. The echo has replaced them in [`Feed::readings`], so who follows a level through its own
+    /// writes finds them here. For a step that was not written ([`Command::Step`]), what the device
+    /// had reported of the level by then. In place before the write is answered.
+    pub overtaken: BTreeMap<FunctionId, Vec<i64>>,
+    /// The levels whose last write was a press the session counted again ([`Command::Step`]): the
+    /// raw step it was handed over as, then the one it was written as. In place before the write is
+    /// answered.
+    pub recounted: BTreeMap<FunctionId, (i64, i64)>,
 }
 
 impl Feed {
@@ -470,6 +528,7 @@ impl DeviceHandle {
             signal: info.signal,
             key_readings: self.key_readings(),
             adapter_hint: info.adapter_hint,
+            unreachable: None,
         }
     }
 }

@@ -535,6 +535,8 @@ async fn judged_backend(
         sent: HashMap::new(),
         warnings: Vec::new(),
         heard_ms: None,
+        waiting: None,
+        behind: VecDeque::new(),
     };
     // The firmware answers a link that was not refused brings come before anything a case sends.
     let asked = match backend.session.as_ref().is_some_and(|s| s.refused()) {
@@ -849,41 +851,33 @@ async fn a_step_after_a_lowering_sent_without_waiting_starts_from_the_lowering()
 }
 
 /// Two quick steps after a lowering sent without waiting never undo it: the second goes on from
-/// the first, so the two move two steps, never louder than the lowering plus two.
+/// the first, so the two move two steps, never louder than the lowering plus two. Once the
+/// lowering has been read back, a `down` goes below it.
 #[tokio::test]
 async fn two_quick_steps_after_a_lowering_sent_without_waiting_never_undo_it() {
-    for (first, second, expected) in [
-        ("down", "down", [50, 49, 48]),
-        ("up", "up", [50, 51, 52]),
-        ("down", "up", [50, 49, 50]),
-        ("up", "down", [50, 51, 50]),
+    for (first, second, unheard, heard) in [
+        ("down", "down", [50, 49, 48], [50, 49, 48]),
+        ("up", "up", [50, 51, 52], [50, 51, 52]),
+        ("down", "up", [50, 49, 50], [50, 49, 50]),
+        ("up", "down", [50, 51, 50], [50, 51, 49]),
     ] {
-        let (mut backend, _gate) = fake_backend().await;
-        backend
-            .set("volume", "120", 1, false)
-            .await
-            .expect("the device echoes");
-        for way in ["50", first, second] {
+        for (deaf, expected) in [(true, unheard), (false, heard)] {
+            let (mut backend, gate) = fake_backend().await;
             backend
-                .set("volume", way, 1, true)
+                .set("volume", "120", 1, false)
                 .await
-                .expect("a write that waits for nothing");
-        }
-        let mut volume = Vec::new();
-        while volume.len() < 3 {
-            let status = tokio::time::timeout(
-                Duration::from_secs(2),
-                backend.session.as_mut().expect("a session").next_status(),
-            )
-            .await
-            .expect("an echo in time")
-            .expect("the link holds")
-            .expect("a status");
-            if status.id.as_slice() == [10] {
-                volume.push(status.value.as_i64().expect("a number"));
+                .expect("the device echoes");
+            gate.hear_nothing(deaf);
+            let mut volume = Vec::new();
+            for way in ["50", first, second] {
+                backend
+                    .set("volume", way, 1, true)
+                    .await
+                    .expect("a write that waits for nothing");
+                volume.push(gate.volume().expect("a volume"));
             }
+            assert_eq!(volume, expected, "{first}, {second}, deaf {deaf}");
         }
-        assert_eq!(volume, expected, "{first}, {second}");
     }
 }
 
@@ -907,26 +901,25 @@ async fn volume_echoes(backend: &mut DirectBackend, count: usize) -> Vec<i64> {
 }
 
 /// Quick steps before any echo chain: each goes on from the step before it, held at two steps
-/// above the reading, as the daemon's writer chains them.
+/// above the reading, as the daemon's writer chains them. With the echoes in, each counts.
 #[tokio::test]
 async fn two_quick_steps_on_a_direct_session_move_two_steps() {
-    for (steps, expected) in [(2, vec![64, 65]), (4, vec![64, 65, 66, 66])] {
-        let (mut backend, _gate) = fake_backend().await;
+    for (deaf, expected) in [(true, [64, 65, 66, 66]), (false, [64, 65, 66, 67])] {
+        let (mut backend, gate) = fake_backend().await;
         backend
             .set("volume", "63", 1, false)
             .await
             .expect("the device echoes");
-        for _ in 0..steps {
+        gate.hear_nothing(deaf);
+        let mut volume = Vec::new();
+        for _ in expected {
             backend
                 .set("volume", "up", 1, true)
                 .await
                 .expect("a write that waits for nothing");
+            volume.push(gate.volume().expect("a volume"));
         }
-        assert_eq!(
-            volume_echoes(&mut backend, steps).await,
-            expected,
-            "{steps}"
-        );
+        assert_eq!(volume, expected, "deaf {deaf}");
     }
 }
 
@@ -1076,6 +1069,14 @@ async fn a_step_does_not_go_from_a_reading_kept_from_before_the_link() {
     assert!(!kept(&backend));
 }
 
+/// The level a step that was not written is answered with.
+fn instead(step: Stepped) -> Option<i64> {
+    match step {
+        Stepped::Instead(vo) => vo.raw.as_i64(),
+        _ => None,
+    }
+}
+
 /// A step worked out from a level the device has left since, by its knob, is not taken for a raise
 /// or a lowering of that level: a raise is not written and is answered with the reading, and a
 /// lowering goes no higher than the knob.
@@ -1089,20 +1090,78 @@ async fn a_step_from_a_level_the_knob_has_left_never_raises_the_volume() {
             .await
             .expect("an echo");
         let sent = backend.set_from("volume", 104, 103).await.expect("sent");
-        assert_eq!(sent, None, "from the level it reads");
+        assert_eq!(sent, Stepped::Sent, "from the level it reads");
         assert_eq!(read_volume(&mut backend, 1).await, [104]);
         gate.turn_knob(40);
         assert_eq!(read_volume(&mut backend, 1).await, [40]);
         let answer = backend.set_from("volume", raw, 103).await;
-        let answer = answer.expect("taken");
-        assert_eq!(answer.and_then(|vo| vo.raw.as_i64()), back, "{raw}");
+        assert_eq!(instead(answer.expect("taken")), back, "{raw}");
         assert_eq!(gate.volume(), Some(written), "{raw}");
     }
 }
 
+/// A knob turned down whose report has arrived and is not read yet counts by the time a step goes out:
+/// a press goes from there, and so does the one after it; a climb's step up and a lowering that is
+/// above it are not written, and are answered with it.
+#[tokio::test(start_paused = true)]
+async fn a_step_is_looked_at_once_more_as_it_goes_out() {
+    let raw = |answer: Option<ValueObject>| answer.and_then(|vo| vo.raw.as_i64());
+    for no_wait in [false, true] {
+        for (way, landed) in [("up", [11, 12]), ("down", [9, 8])] {
+            let (mut backend, gate) = fake_backend().await;
+            backend
+                .set("volume", "63", 1, false)
+                .await
+                .expect("an echo");
+            gate.turn_knob(10);
+            for landed in landed {
+                let answer = backend.set("volume", way, 1, no_wait).await;
+                let answer = raw(answer.expect("a step"));
+                assert_eq!(answer, (!no_wait).then_some(landed), "{way}, {no_wait}");
+                assert_eq!(gate.volume(), Some(landed), "{way}, no wait {no_wait}");
+            }
+        }
+    }
+    for step in [104, 102] {
+        let (mut backend, gate) = fake_backend().await;
+        backend
+            .set("volume", "103", 1, false)
+            .await
+            .expect("an echo");
+        gate.turn_knob(40);
+        let answer = backend.set_from("volume", step, 103).await;
+        assert_eq!(instead(answer.expect("taken")), Some(40), "{step}");
+        assert_eq!(gate.volume(), Some(103), "nothing is written for {step}");
+    }
+}
+
+/// A press behind others whose echoes are not read yet goes as far as it was asked to go from a
+/// knob turned down after them, above the level last read or below it: they are not counted once
+/// more.
+#[tokio::test(start_paused = true)]
+async fn a_press_after_a_knob_turned_down_does_not_count_the_ones_before_it_again() {
+    for (by, knob) in [(1, 65), (1, 40), (10, 84), (10, 40)] {
+        for no_wait in [false, true] {
+            let (mut backend, gate) = fake_backend().await;
+            backend
+                .set("volume", "63", 1, false)
+                .await
+                .expect("an echo");
+            for _ in 0..3 {
+                backend.set("volume", "up", by, true).await.expect("a step");
+            }
+            gate.turn_knob(knob);
+            let pressed = backend.set("volume", "up", by, no_wait).await;
+            pressed.expect("a step");
+            let case = format!("by {by}, knob at {knob}, no wait {no_wait}");
+            assert_eq!(gate.volume(), Some(i64::from(knob) + by), "{case}");
+        }
+    }
+}
+
 /// Nor is one from a level kept from before a lost link: until the device reports, a raise is not
-/// written and is answered with the reading, said to be kept, and a lowering goes to three quarters
-/// at most.
+/// written and is answered with the reading, said to be kept, and a lowering waits. It goes out two
+/// seconds later where the device says nothing, to three quarters at most.
 #[tokio::test(start_paused = true)]
 async fn a_step_from_a_level_kept_from_before_the_link_is_no_raise_of_it() {
     let (mut backend, gate) = fake_backend().await;
@@ -1115,13 +1174,306 @@ async fn a_step_from_a_level_kept_from_before_the_link_is_no_raise_of_it() {
     for _ in 0..2 {
         backend.next_status().await.expect("an update");
     }
-    let raise = backend.set_from("volume", 104, 103).await.expect("taken");
-    let raise = raise.expect("not written");
+    let raise = backend.set_from("volume", 104, 103).await;
+    let Ok(Stepped::Instead(raise)) = raise else {
+        panic!("written: {raise:?}");
+    };
     assert_eq!((raise.raw.as_i64(), raise.kept), (Some(103), true));
     assert_eq!(gate.volume(), Some(103));
-    let lowering = backend.set_from("volume", 102, 103).await.expect("sent");
-    assert_eq!(lowering, None);
+    let lowering = backend.set_from("volume", 102, 103).await;
+    assert_eq!(lowering.expect("taken"), Stepped::Waits);
+    updates(&mut backend, 1900).await;
+    assert_eq!(gate.volume(), Some(103), "still waiting");
+    updates(&mut backend, 200).await;
     assert_eq!(gate.volume(), Some(95));
+}
+
+/// A backend whose volume read 100 before its link was lost, on a new link on which the device has
+/// not said that it stands at `stands`.
+async fn back_at(stands: u8) -> (DirectBackend, Arc<FakeGate>) {
+    back_muted(stands, false).await
+}
+
+/// The same, muted or not, which it has said before its link was lost.
+async fn back_muted(stands: u8, muted: bool) -> (DirectBackend, Arc<FakeGate>) {
+    back_over(fake_backend().await, stands, muted).await
+}
+
+/// The same over the backend `of`.
+async fn back_over(
+    of: (DirectBackend, Arc<FakeGate>),
+    stands: u8,
+    muted: bool,
+) -> (DirectBackend, Arc<FakeGate>) {
+    let (mut backend, gate) = of;
+    let mute = if muted { "on" } else { "off" };
+    for (key, value) in [("volume", "100"), ("mute", mute)] {
+        let set = backend.set(key, value, 1, false).await;
+        set.expect("an echo");
+    }
+    gate.hear_nothing(true);
+    gate.sever();
+    for _ in 0..2 {
+        backend.next_status().await.expect("an update");
+    }
+    gate.set_raw(FunctionId::one(10), Value::U8(stands));
+    gate.hear_nothing(false);
+    (backend, gate)
+}
+
+/// The updates of the next `span`, read as the terminal reads them.
+async fn updates(backend: &mut DirectBackend, span: u64) {
+    let until = tokio::time::Instant::now() + Duration::from_millis(span);
+    while let Ok(update) = tokio::time::timeout_at(until, backend.next_status()).await {
+        update.expect("an update");
+    }
+}
+
+/// A lowering that waits is written once the device has said where the volume stands, and only
+/// where that is louder: the volume is left at the lower of the two, and the newest step counts
+/// alone.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_that_waits_leaves_the_volume_at_the_lower_level() {
+    for (stands, steps, ends) in [
+        (40, vec![90], 40),
+        (40, vec![30], 30),
+        (90, vec![60, 30], 30),
+        (90, vec![30, 60], 60),
+    ] {
+        let (mut backend, gate) = back_at(stands).await;
+        for step in &steps {
+            let waits = backend.set_from("volume", *step, 100).await;
+            assert_eq!(waits.expect("taken"), Stepped::Waits, "{steps:?}");
+        }
+        assert_eq!(gate.volume(), Some(i64::from(stands)), "nothing before");
+        updates(&mut backend, 100).await;
+        let case = format!("{steps:?} on {stands}");
+        assert_eq!(gate.volume(), Some(ends), "{case}");
+        updates(&mut backend, 3000).await;
+        assert_eq!(gate.volume(), Some(ends), "{case}, later");
+    }
+}
+
+/// The device's first report may be from before a louder level that went out meanwhile: a lowering
+/// that waited for it is not lost by it, and the volume is left at the level heard.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_that_waited_takes_back_a_louder_level_on_its_way() {
+    let (mut backend, gate) = back_at(40).await;
+    gate.hear_nothing(true);
+    let raise = backend.set("volume", "110", 1, true).await;
+    raise.expect("sent");
+    assert_eq!(gate.volume(), Some(110));
+    let waits = backend.set_from("volume", 60, 100).await;
+    assert_eq!(waits.expect("taken"), Stepped::Waits);
+    // What the device answers for now is lost, and the first level heard is from before.
+    updates(&mut backend, 100).await;
+    gate.hear_nothing(false);
+    gate.turn_knob(40);
+    updates(&mut backend, 3000).await;
+    assert_eq!(gate.volume(), Some(40));
+}
+
+/// A volume at or below the one shown that goes as a plain set of the terminal's waits as well, and
+/// one above it goes out as asked. Both are answered at once.
+#[tokio::test(start_paused = true)]
+async fn a_volume_the_terminal_sends_as_a_plain_set_waits_for_the_level_too() {
+    for (raw, told, ends) in [
+        ("60", Stepped::Waits, 40),
+        ("30", Stepped::Waits, 30),
+        ("110", Stepped::Sent, 110),
+    ] {
+        let (mut backend, gate) = back_at(40).await;
+        let answer = backend.send_now("volume", raw, 1).await;
+        assert_eq!(answer.expect("taken"), told, "{raw}");
+        updates(&mut backend, 3000).await;
+        assert_eq!(gate.volume(), Some(ends), "{raw}");
+    }
+}
+
+/// A newer level takes the place of the one that waits, which is not written after it: one asked
+/// for as such, at once, and a lowering, which waits no longer than the first one had left.
+#[tokio::test(start_paused = true)]
+async fn a_newer_level_takes_the_place_of_a_lowering_that_waits() {
+    for silent in [false, true] {
+        let (mut backend, gate) = back_at(90).await;
+        gate.answer_late(300);
+        gate.hear_nothing(silent);
+        let waits = backend.set_from("volume", 60, 100).await;
+        assert_eq!(waits.expect("taken"), Stepped::Waits);
+        backend.set("volume", "30", 1, true).await.expect("sent");
+        for _ in 0..3000 {
+            updates(&mut backend, 1).await;
+            assert_eq!(gate.volume(), Some(30), "silent {silent}");
+        }
+    }
+
+    let (mut backend, gate) = back_at(90).await;
+    gate.hear_nothing(true);
+    for raw in [60, 50] {
+        let waits = backend.set_from("volume", raw, 100).await;
+        assert_eq!(waits.expect("taken"), Stepped::Waits);
+        updates(&mut backend, 990).await;
+        assert_eq!(gate.volume(), Some(90), "{raw} waits");
+    }
+    updates(&mut backend, 100).await;
+    assert_eq!(gate.volume(), Some(50), "two seconds after the first");
+}
+
+/// The answer to the ask on a new link is lost: the level is asked for once more, and the lowering
+/// is not written over a device that is lower.
+#[tokio::test(start_paused = true)]
+async fn a_level_whose_answer_is_lost_is_asked_for_once_more() {
+    let (mut backend, gate) = back_at(40).await;
+    gate.hear_nothing(true);
+    let waits = backend.set_from("volume", 60, 100).await;
+    assert_eq!(waits.expect("taken"), Stepped::Waits);
+    updates(&mut backend, 900).await;
+    gate.hear_nothing(false);
+    updates(&mut backend, 5000).await;
+    assert_eq!(gate.volume(), Some(40));
+}
+
+/// A lowering that waits goes with its link: the device that comes back keeps its level.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_that_waits_is_dropped_with_its_link() {
+    let (mut backend, gate) = back_at(90).await;
+    let waits = backend.set_from("volume", 30, 100).await;
+    assert_eq!(waits.expect("taken"), Stepped::Waits);
+    gate.sever();
+    updates(&mut backend, 10_000).await;
+    let session = backend.session.as_ref().expect("a new link");
+    assert!(session.state().current(FunctionId::one(10)).is_some());
+    assert_eq!(gate.volume(), Some(90));
+}
+
+/// A backend whose device is back muted at `stands`, and whose bar has been asked for 30: that
+/// waits.
+async fn muted_with_a_lowering_that_waits(stands: u8) -> (DirectBackend, Arc<FakeGate>) {
+    let (mut backend, gate) = back_muted(stands, true).await;
+    let waits = backend.set_from("volume", 30, 100).await;
+    assert_eq!(waits.expect("taken"), Stepped::Waits);
+    assert!(gate.muted());
+    (backend, gate)
+}
+
+/// The levels the volume is at with the sound on over the next `span`, read as the terminal reads
+/// its updates.
+async fn heard_at(backend: &mut DirectBackend, gate: &FakeGate, span: u64) -> Vec<i64> {
+    let mut heard = Vec::new();
+    for _ in 0..span {
+        updates(backend, 1).await;
+        let volume = gate.volume().expect("a volume");
+        if !gate.muted() && heard.last() != Some(&volume) {
+            heard.push(volume);
+        }
+    }
+    heard
+}
+
+/// An unmute asked for while a lowering waits goes out behind it, whether the device says where the
+/// volume stands or says nothing for two seconds. The key that asked for it is answered at once.
+#[tokio::test(start_paused = true)]
+async fn an_unmute_goes_out_behind_a_lowering_that_waits() {
+    for silent in [false, true] {
+        for (stands, ends) in [(100, 30), (20, 20)] {
+            let (mut backend, gate) = muted_with_a_lowering_that_waits(stands).await;
+            gate.hear_nothing(silent);
+            let told = backend.set("mute", "off", 1, true).await.expect("taken");
+            assert_eq!(told, None);
+            assert!(gate.muted(), "nothing is written yet");
+            if silent {
+                let heard = heard_at(&mut backend, &gate, 1900).await;
+                assert!(heard.is_empty(), "{stands}: {heard:?} before two seconds");
+            }
+            // With nothing heard the level asked for is written, as at any time.
+            let ends = if silent { 30 } else { ends };
+            let heard = heard_at(&mut backend, &gate, 300).await;
+            assert_eq!(heard, [ends], "from {stands}, silent {silent}");
+        }
+    }
+}
+
+/// A mute goes out at once and drops the unmute held behind a lowering, and so does a lost link. An
+/// unmute with no lowering that waits goes out at once.
+#[tokio::test(start_paused = true)]
+async fn an_unmute_that_is_held_gives_way_to_a_mute_and_goes_with_its_link() {
+    for cut in [false, true] {
+        let (mut backend, gate) = muted_with_a_lowering_that_waits(100).await;
+        backend.set("mute", "off", 1, true).await.expect("taken");
+        match cut {
+            true => gate.sever(),
+            false => drop(backend.set("mute", "on", 1, true).await.expect("sent")),
+        }
+        let heard = heard_at(&mut backend, &gate, 6000).await;
+        assert!(heard.is_empty(), "cut {cut}: {heard:?}");
+        backend.set("mute", "off", 1, true).await.expect("sent");
+        assert!(!gate.muted(), "cut {cut}");
+    }
+}
+
+/// A device muted at its own buttons after the unmute was asked for stays muted.
+#[tokio::test(start_paused = true)]
+async fn an_unmute_that_is_held_gives_way_to_a_mute_at_the_device() {
+    let (mut backend, gate) = back_at(100).await;
+    gate.lose_answers();
+    gate.mute(false);
+    let waits = backend.set_from("volume", 30, 100).await;
+    assert_eq!(waits.expect("taken"), Stepped::Waits);
+    backend.set("mute", "off", 1, true).await.expect("taken");
+    updates(&mut backend, 50).await;
+    assert_eq!(gate.volume(), Some(100), "still waiting");
+    gate.mute(true);
+    let heard = heard_at(&mut backend, &gate, 6000).await;
+    assert!(heard.is_empty(), "{heard:?}");
+    assert_eq!(gate.volume(), Some(30));
+}
+
+/// A device that has said it is on and is switched off during the wait, at its own button or by the
+/// terminal, drops what waits, also where it is on again before the two seconds are over: it comes
+/// back at its own level, still muted.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_that_waits_is_dropped_when_the_device_is_switched_off() {
+    let switch = FunctionId::one(60);
+    // The device says how its power stands, and no more.
+    let says = async |backend: &mut DirectBackend, gate: &FakeGate, on, span| {
+        gate.hear_nothing(false);
+        gate.push(&[Message::status(switch, Value::Bool(on))]);
+        updates(backend, span).await;
+        gate.hear_nothing(true);
+    };
+    let registry = Registry::builtin().expect("the built-in profiles load");
+    let mut profile = registry.get("gungnir2-v2").expect("a profile").clone();
+    let powered = registry.get("freya2").expect("a profile");
+    let mut power = powered.control_by_key("power").expect("a switch").clone();
+    power.id = switch;
+    profile.controls.push(power);
+    for by_key in [false, true] {
+        for on_again in [false, true] {
+            let case = format!("by the key {by_key}, on again {on_again}");
+            let mut of = fake_backend_over(profile.clone(), Duration::from_millis(50)).await;
+            of.1.set_raw(switch, Value::Bool(true));
+            says(&mut of.0, &of.1, true, 100).await;
+            of.1.hear_nothing(false);
+            let (mut backend, gate) = back_over(of, 100, true).await;
+            gate.hear_nothing(true);
+            updates(&mut backend, 10).await;
+            says(&mut backend, &gate, true, 1).await;
+            let waits = backend.set_from("volume", 30, 100).await;
+            assert_eq!(waits.expect("taken"), Stepped::Waits);
+            backend.set("mute", "off", 1, true).await.expect("taken");
+            updates(&mut backend, 500).await;
+            if by_key {
+                backend.set("power", "off", 1, true).await.expect("sent");
+            }
+            says(&mut backend, &gate, false, 200).await;
+            if on_again {
+                says(&mut backend, &gate, true, 1).await;
+            }
+            let heard = heard_at(&mut backend, &gate, 3000).await;
+            assert!(heard.is_empty(), "{case}: {heard:?}");
+            assert_eq!(gate.volume(), Some(100), "{case}");
+        }
+    }
 }
 
 /// A write that fails on a lost link never reached the device, so the lowering sent before it is

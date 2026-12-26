@@ -630,6 +630,7 @@ async fn a_device_added_later_lowers_the_floor() {
             value: "10".into(),
             step: 1,
             no_wait: false,
+            early: false,
         })
         .await;
     for _ in 0..200 {

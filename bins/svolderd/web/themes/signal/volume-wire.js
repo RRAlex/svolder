@@ -47,12 +47,13 @@ export function wireVolume({
     refuse: (step, device) => core.actions.setVolume(step, { device }),
     write: (step, device, from) => act.act('volume', step,
       (actions) => actions.setVolume(step, { device, from })),
+    hold: (step, device) => core.actions.holdVolume(step, { device }),
     show,
     expiry,
     now: Date.now,
     shown: () => store.shown(),
   });
-  const { ask, nudge } = asker;
+  const { ask, grip, nudge } = asker;
 
   live.onReading('volume', () => {
     if (noteReading(view, volume()?.raw, volume()?.target)) show();
@@ -77,11 +78,11 @@ export function wireVolume({
       device = store.shown();
       if (climbing(v)) core.actions.stopClimb();
       keep.take();
-      ask(rawAt(v, at), device);
+      grip(rawAt(v, at), device);
     },
     onMove(at) {
       const v = volume();
-      if (gripped && v) ask(rawAt(v, at), device);
+      if (gripped && v) grip(rawAt(v, at), device, true);
     },
     onEnd() {
       if (!gripped) return;

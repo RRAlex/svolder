@@ -10,7 +10,9 @@
 use svolder_host::eq::{EqView, HAND, PointView, hold};
 use svolder_ipc::HostEqOp;
 
-use super::{App, ControlsCursor, Intent, Screen, ToneRow};
+use crate::tui::host::HOST_OFF;
+
+use super::{App, ControlsCursor, Holding, Intent, Screen, ToneRow};
 
 /// Which side is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -39,9 +41,54 @@ pub(crate) const SWITCH_ROW: svolder_proto::FunctionId =
 
 impl App {
     /// Whether the switch is drawn: the computer's controls are there to flip to, or say why
-    /// they are not.
+    /// they are not. Its volume alone is enough with no device open, as the computer is then all
+    /// there is to show, and while its side is the one shown, so the volume keys never pass to a
+    /// device that opens behind it.
     pub fn computer_offered(&self) -> bool {
-        self.tui.host_audio && self.host.computer.offered()
+        let shown = self.session.holding.is_some() || self.side == Side::Computer;
+        let volume_alone = shown && self.host.computer.volume.is_some();
+        self.tui.host_audio && (self.host.computer.offered() || volume_alone)
+    }
+
+    /// Whether the device screen shows the computer alone: the computer's side with no device
+    /// open. Where this does not hold, a screen with no device open draws the waiting panel.
+    pub(crate) fn computer_alone(&self) -> bool {
+        self.session.holding.is_some() && self.on_computer()
+    }
+
+    /// Whether there is a device to speak of: one open or waited for, or one in the device list.
+    pub(crate) fn device_known(&self) -> bool {
+        !matches!(self.session.holding, Some(Holding::Nothing { .. }))
+            || !self.devices.rows.is_empty()
+    }
+
+    /// Whether the switch between a device and the computer has two sides to offer.
+    pub(crate) fn switch_shown(&self) -> bool {
+        self.computer_offered() && self.device_known()
+    }
+
+    /// Whether what is on screen is from before the link dropped: never of the computer shown
+    /// with no device.
+    pub(crate) fn stale(&self) -> bool {
+        !self.session.connected && !self.computer_alone()
+    }
+
+    /// Why the computer's EQ cannot be used, while the computer is shown alone: said where its
+    /// table would be, since no switch may be there to say it.
+    pub(crate) fn eq_refused(&self) -> Option<&str> {
+        self.host
+            .computer
+            .unavailable()
+            .filter(|_| self.computer_alone())
+    }
+
+    /// The tone control the Controls screen draws its Tone pane for: the open device's, and with
+    /// the computer alone the computer's ([`App::preset_spec`]).
+    pub(crate) fn shown_eq(&self) -> Option<&svolder_profiles::EqSpec> {
+        match self.computer_alone() {
+            true => self.tone_spec(),
+            false => self.profile.eq.as_ref(),
+        }
     }
 
     /// The tone control the shared preset list is built for: the device's own, and on the
@@ -99,7 +146,7 @@ impl App {
     /// Whether the computer's controls are there and can be used, so the screens lay a switch
     /// out: the reason line stands in its place otherwise.
     pub fn switch_offered(&self) -> bool {
-        self.computer_offered() && self.host.computer.unavailable().is_none()
+        self.switch_shown() && self.host.computer.unavailable().is_none()
     }
 
     /// Whether the switch is a row the keys can be on: the computer's controls are there and can
@@ -277,6 +324,59 @@ impl App {
         self.side == Side::Computer && self.computer_offered()
     }
 
+    /// Take away the words of a landing that found no device where that is no failure: there is
+    /// none anywhere ([`DevicesScreen::none_to_open`](super::DevicesScreen::none_to_open)) and the
+    /// computer can be used.
+    pub(crate) fn settle_no_device(&mut self) {
+        if self.devices.none_to_open
+            && self.host.computer.usable()
+            && let Some(Holding::Nothing { why }) = &mut self.session.holding
+        {
+            *why = None;
+        }
+    }
+
+    /// Why there is nothing to use, and what to do about it, where svolder is used with this
+    /// computer only and the computer's controls cannot be used: what the Devices and Controls
+    /// screens say then in place of a device to add or open.
+    pub(crate) fn computer_failure(&self) -> Option<(String, String)> {
+        let alone = self.devices.computer_only && self.devices.none_to_open;
+        let nothing = matches!(self.session.holding, Some(Holding::Nothing { .. }));
+        let computer = &self.host.computer;
+        if !alone || !nothing || (self.asks_host() && computer.usable()) {
+            return None;
+        }
+        let why = computer.unavailable().unwrap_or(HOST_OFF);
+        let next = match why == HOST_OFF {
+            true => "Turn on Host audio in Settings (s) and `enabled` under [host] in \
+                     config.toml, and run svolderd in your session without SVOLDER_HOST=off. \
+                     `svolder doctor` checks PipeWire."
+                .to_string(),
+            false => format!(
+                "Install {}, then run `svolder daemon restart`. `svolder doctor` says what is \
+                 missing.",
+                svolder_ipc::checks::PIPEWIRE_PACKAGES
+            ),
+        };
+        Some((why.to_string(), next))
+    }
+
+    /// Show the computer's side as a start would have, for a computer that host audio turned on in
+    /// Settings has brought: with no device open, no side the user went to and no choice between
+    /// several devices to make. The screen stays.
+    pub(crate) fn begin_on_computer(&mut self) {
+        let to_pick = matches!(self.session.holding, Some(Holding::Nothing { .. }))
+            && self.devices.rows.len() > 1
+            && self.devices.default_device.is_none();
+        if self.session.holding.is_some()
+            && !self.side_picked
+            && !to_pick
+            && self.host.computer.usable()
+        {
+            self.side = Side::Computer;
+        }
+    }
+
     /// The computer EQ as last heard.
     pub(crate) fn computer_eq(&self) -> Option<&EqView> {
         self.host.computer.eq.as_deref()
@@ -398,14 +498,23 @@ impl App {
     }
 
     /// Flip to the other side, writing nothing but the last value of a computer drag in progress.
-    /// Where the computer's controls are not there, the
-    /// toast says why.
+    /// Where the computer's controls are not there, or cannot be used beside an open device, the
+    /// toast says why and the device's side stays. From the computer's side there is always the
+    /// way to a device, and with none open the computer is shown for its volume alone.
     pub(crate) fn flip_side(&mut self) -> Vec<Intent> {
         if !self.computer_offered() {
             self.warn("computer controls are not available here");
             return Vec::new();
         }
-        if let Some(why) = self.host.computer.unavailable().map(str::to_string) {
+        // With no device anywhere the computer's side is the only one.
+        if self.on_computer() && !self.device_known() {
+            return Vec::new();
+        }
+        let alone = self.session.holding.is_some() && self.host.computer.usable();
+        if !self.on_computer()
+            && !alone
+            && let Some(why) = self.host.computer.unavailable().map(str::to_string)
+        {
             self.warn(why);
             return Vec::new();
         }
@@ -434,6 +543,8 @@ impl App {
             Side::Dac => Side::Computer,
             Side::Computer => Side::Dac,
         };
+        self.side_picked = true;
+        self.note_shown();
         self.tone.row = match (self.side, self.tone.row) {
             (Side::Computer, ToneRow::Band | ToneRow::Loudness) => ToneRow::Point(self.tone.point),
             (
@@ -454,6 +565,43 @@ impl App {
         self.settle_screen();
         self.frame_flags.screen_changed = true;
         intents
+    }
+
+    /// Say that the device which was waited for is open behind the computer's side, and that `C`
+    /// shows it; nothing where its own side is the one shown.
+    pub(crate) fn say_here(&mut self) {
+        if self.side != Side::Computer {
+            return;
+        }
+        self.session.behind = true;
+        self.notify(self.here_words());
+    }
+
+    /// The words of [`App::say_here`].
+    fn here_words(&self) -> String {
+        format!("{} is here: C shows it", self.session.device_name)
+    }
+
+    /// A side was flipped to: the device that opened behind the computer's is not behind it any
+    /// more, and the toast that says so goes. No side has come up by itself any more either.
+    fn note_shown(&mut self) {
+        self.session.behind = false;
+        self.session.came_up = None;
+        if self
+            .toast()
+            .is_some_and(|toast| toast.text == self.here_words())
+        {
+            self.dismiss_toast();
+        }
+    }
+
+    /// Whether `C` goes to the device from the screen being shown, which has no side of its own:
+    /// while the device that opened behind the computer's side has not been shown.
+    pub(super) fn shows_it_from_here(&self) -> bool {
+        self.session.behind
+            && self.session.holding.is_none()
+            && self.on_computer()
+            && !matches!(self.screen, Screen::Device | Screen::Tone)
     }
 
     /// Focus point `index` of the computer's table.

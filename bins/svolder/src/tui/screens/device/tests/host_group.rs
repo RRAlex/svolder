@@ -1718,3 +1718,152 @@ fn the_cursor_shows_on_the_button_the_player_is_on() {
         );
     }
 }
+
+/// A route on an HDMI output, the player at the output's own rate.
+pub(super) fn hdmi_route() -> svolder_host::RouteFacts {
+    gungnir_route(|route| {
+        let sink = route.sink.as_mut().expect("a sink");
+        sink.name = "alsa_output.pci-0000_00_1f.3.hdmi-stereo".into();
+        sink.description = "DELL S2721QS".into();
+        sink.usb_vendor_id = None;
+        sink.usb_product = None;
+    })
+}
+
+/// `app` with no device open, waiting for one.
+pub(super) fn with_none_open(mut app: App) -> App {
+    app.session.holding = Some(crate::tui::app::Holding::Nothing { why: None });
+    app.session.connected = false;
+    app
+}
+
+/// With no device open the Path row judges whatever output plays.
+#[test]
+fn with_no_device_open_the_path_row_judges_the_computers_output() {
+    let app = with_none_open(daemon_hosting(hdmi_route()));
+    let line = app.host_path().expect("a path");
+    assert_eq!(line, svolder_ipc::host::computer_line(&hdmi_route()));
+    assert!(!line.words_line().contains("HDMI") && !line.words_line().contains('\u{2192}'));
+}
+
+/// `app` with no device open, waiting for the one named `name`.
+fn waiting_for(app: App, name: &str) -> App {
+    let mut app = with_none_open(app);
+    app.session.holding = Some(crate::tui::app::Holding::Waiting {
+        since: std::time::SystemTime::UNIX_EPOCH,
+        why: None,
+    });
+    app.session.device_name = name.into();
+    app
+}
+
+/// A row of the device list as the daemon gives it: `name` read through the built-in `profile`,
+/// its link up or down.
+pub(super) fn listed(name: &str, profile: &str, connected: bool) -> crate::backend::DeviceRow {
+    crate::backend::DeviceRow {
+        product: Some(profile_named(profile).display),
+        profile: Some(profile.into()),
+        connected: Some(connected),
+        ..crate::backend::DeviceRow::for_test(name)
+    }
+}
+
+/// An open DAC whose link is down judges the output that plays, with its config check.
+#[test]
+fn an_open_dac_whose_link_is_down_judges_the_computers_output() {
+    let mut route = hdmi_route();
+    route.setup = Some(super::setup_box::clean_setup());
+    let mut app = daemon_hosting(route.clone());
+    app.session.connected = false;
+    assert!(app.session.holding.is_none());
+    let line = app.host_path().expect("a path");
+    assert_eq!(line, svolder_ipc::host::computer_line(&route));
+    assert!(app.path_setup().is_some());
+}
+
+/// While another DAC in the list is connected, the one that is away says only where the sound
+/// goes, open from old readings or waited for, and with no device open there is no row. A
+/// connected amp changes nothing.
+#[test]
+fn a_dac_that_is_away_judges_nothing_while_another_is_connected() {
+    let mut route = hdmi_route();
+    route.setup = Some(super::setup_box::clean_setup());
+    let mut open = daemon_hosting(route.clone());
+    open.session.connected = false;
+    open.session.device_name = "Office".into();
+    let waited = waiting_for(daemon_hosting(route.clone()), "Office");
+    let none = with_none_open(daemon_hosting(route));
+    let beside = |app: &mut App, profile: &str| {
+        app.devices.rows = vec![
+            listed("Office", "bifrost3", false),
+            listed("Living", profile, true),
+        ];
+    };
+    for mut app in [open, waited] {
+        beside(&mut app, "gungnir2-v2");
+        let line = app.host_path().expect("a path");
+        assert_eq!(line.words_line(), "\u{2192} DELL S2721QS");
+        assert!(app.path_setup().is_none());
+        beside(&mut app, "fake-amp");
+        assert_eq!(app.host_path().expect("a path").hops.len(), 2);
+        assert!(app.path_setup().is_some());
+    }
+    let mut none = none;
+    beside(&mut none, "gungnir2-v2");
+    assert!(none.host_path().is_none());
+    assert!(none.path_setup().is_none());
+    beside(&mut none, "fake-amp");
+    assert_eq!(none.host_path().expect("a path").hops.len(), 2);
+}
+
+/// The open DAC's own row in the list can be older than its link: a link that is down counts as
+/// down whatever the row says.
+#[test]
+fn the_open_dacs_own_row_does_not_count_as_another_dac() {
+    let mut app = daemon_hosting(hdmi_route());
+    app.session.connected = false;
+    app.devices.rows = vec![listed(&app.session.device_name, "gungnir2-v2", true)];
+    assert_eq!(app.host_path().expect("a path").hops.len(), 2);
+}
+
+/// A waited DAC that is the computer's sink (Bluetooth down, the cable in) is judged as the
+/// DAC, whose input and rate were never read: no green label. It is known by the name it is
+/// listed under, or by the product name the daemon has for it. With no device to wait for, the
+/// same sink is the computer's output.
+#[test]
+fn a_waited_dac_that_is_the_sink_is_not_called_untouched() {
+    let plain = |app: &App| {
+        let row = app.path_row().expect("a path");
+        assert_eq!(row.hops.len(), 3, "{row:?}");
+        assert_eq!(row.label.tone, svolder_ipc::host::Tone::Plain, "{row:?}");
+        assert_eq!(row.label.words, "Path: not everything could be read");
+    };
+    plain(&waiting_for(
+        daemon_hosting(gungnir_route(|_| {})),
+        "Gungnir 2",
+    ));
+    let mut named = waiting_for(daemon_hosting(gungnir_route(|_| {})), "Living");
+    named.devices.rows = vec![listed("Living", "gungnir2-v2", false)];
+    plain(&named);
+    let none = with_none_open(daemon_hosting(gungnir_route(|_| {})));
+    let line = none.host_path().expect("a path");
+    assert_eq!(
+        line,
+        svolder_ipc::host::computer_line(&gungnir_route(|_| {}))
+    );
+}
+
+/// A connected DAC's line is the DAC's, whatever plays; a connected amp has none.
+#[test]
+fn a_connected_dac_keeps_its_line_and_a_connected_amp_has_none() {
+    let app = daemon_hosting(hdmi_route());
+    assert!(app.session.connected && app.session.holding.is_none());
+    assert_eq!(
+        app.host_path().expect("a path").words_line(),
+        "\u{2192} DELL S2721QS"
+    );
+    let mut amp = daemon_hosting(hdmi_route());
+    amp.profile.family = svolder_profiles::Family::Amp;
+    assert!(amp.host_path().is_none());
+    assert!(amp.path_setup().is_none());
+}

@@ -115,6 +115,40 @@ fn a_reason_this_build_does_not_know_is_unknown() {
     );
 }
 
+/// A front end from before the daemon could run without Bluetooth reads that answer under the
+/// code it knows for a missing link, with the words whole and the reason as one it does not know.
+#[test]
+fn an_older_reader_takes_the_new_reason_as_unknown() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum OlderReason {
+        NotFoundYet,
+        NotConnected,
+        #[serde(other)]
+        Unknown,
+    }
+    #[derive(Debug, Deserialize)]
+    struct Older {
+        code: u8,
+        message: String,
+        reason: Option<OlderReason>,
+    }
+    let line = to_line(
+        &Response::error(CODE_LINK, no_bluetooth("no adapter")).with_reason(Reason::NoBluetooth),
+    )
+    .unwrap();
+    assert!(line.contains(r#""reason":"no_bluetooth""#), "{line}");
+    let read: Older = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        (read.code, read.message.as_str(), read.reason),
+        (
+            3,
+            "Bluetooth cannot be reached: no adapter",
+            Some(OlderReason::Unknown)
+        )
+    );
+}
+
 /// The reasons and the codes are the numbers and words the wire carries; none is moved.
 #[test]
 fn the_codes_and_reasons_are_pinned() {

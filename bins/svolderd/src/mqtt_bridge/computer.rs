@@ -41,6 +41,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use super::discovery::config_body;
 use super::line::begin;
 use super::{BridgeTask, ComputerLink, METERS_EVERY, PublishedDevice, WriteOutcome};
 use crate::host::{EqSwitch, SlowHolds, Watcher, loudness_op};
@@ -206,6 +207,7 @@ impl BridgeTask {
         let unit = me.unit();
         let prefix = self.config.discovery_prefix.clone();
         let commands = self.config.commands;
+        let commands_off = self.commands_off_topic();
         let client = &self.client;
         let Some(published) = self.computer.as_mut().filter(|c| c.dirty) else {
             return;
@@ -344,7 +346,10 @@ impl BridgeTask {
         let next: BTreeMap<String, String> =
             computer::entries_of(&me, &base, &prefix, commands, eq)
                 .into_iter()
-                .map(|entry| (entry.topic, entry.payload.to_string()))
+                .map(|entry| {
+                    let body = config_body(entry.payload, commands_off.as_deref());
+                    (entry.topic, body)
+                })
                 .collect();
         for (topic, body) in &next {
             if published.configs.get(topic) != Some(body) {

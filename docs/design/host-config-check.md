@@ -138,10 +138,12 @@ MCP, `svolder host check --json`, Home Assistant and the GNOME panel do not carr
 
 **One rule for the path verdict of a sink that is not a DAC.** The CLI (`host check`) and MCP
 judge the computer's side for any sink: `path.dac` is null and the verdict may read `untouched`
-up to that sink (`computer_line`). The TUI, the web and Home Assistant judge against svolder's
-DACs only: a sink that is none of them reads `not_this_dac` and is named (`path_line` with the
-DACs' facts, or none). The "same keys" of the JSON surfaces are the same keys, not always the same
-verdict for the same route. The config's own rule is the one above.
+up to that sink (`computer_line`). The TUI and the web do the same while no DAC that svolder lists
+is connected (`judged_line`, and `check_applies` for the config check). With a connected DAC, the
+one on screen or another, and in Home Assistant, a sink that is no DAC of svolder's reads
+`not_this_dac` and is named (`path_line` with the DACs' facts, or none). The "same keys" of the JSON
+surfaces are the same keys, not always the same verdict for the same route. The config's own rule is
+the one above.
 
 ## Reads
 

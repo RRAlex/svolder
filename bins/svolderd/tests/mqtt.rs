@@ -393,6 +393,7 @@ async fn a_change_publishes_the_state() {
                 value: "on".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .expect("a set reply");
@@ -566,6 +567,7 @@ async fn switching_the_meters_off_sends_one_payload_of_zeros_and_then_nothing() 
                 value: "off".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .expect("a set reply");
@@ -875,6 +877,128 @@ async fn a_broker_that_refuses_the_login_is_reported_as_refusing_it() {
                 child.said()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A command far too long to read, retained on a command topic, ends the connection at every
+/// connect: the second time the bridge takes no more commands. The entities that take them then
+/// depend on a topic that says `offline`, what is only read stays as it was, the device's state
+/// is still published and `version` says why.
+#[tokio::test]
+async fn a_retained_command_too_long_to_read_leaves_the_controls_unavailable() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let broker = TestBroker::roomy();
+        let watcher = watch(&broker).await;
+        watcher
+            .retain(&device_topic("mute/set"), &"x".repeat(300 * 1024))
+            .await;
+        let (child, mut client) = daemon_on(&bridged(broker.port, "commands = true\n"), &[]).await;
+        let off = bridge_topic().replace("/availability", "/commands");
+        let deadline = tokio::time::Instant::now() + STEP;
+        let why = loop {
+            let answer = client
+                .request(Request::Version)
+                .await
+                .expect("a version reply");
+            if let Response::Version {
+                mqtt:
+                    Some(MqttStatus::Connected {
+                        commands_off: Some(why),
+                        ..
+                    }),
+                ..
+            } = answer
+            {
+                break why;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the bridge did not give up on commands: {}",
+                child.said()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(
+            why.contains("under svolder/") && why.contains("restart svolderd"),
+            "{why}"
+        );
+        let mut later = watch(&broker).await;
+        let kept = later.wait_for(&off, STEP, |s| s.retained).await;
+        assert_eq!(kept.payload, "offline");
+        let depends_on = |payload: &str| {
+            let config: Json = serde_json::from_str(payload).expect("a config");
+            config["availability"]
+                .as_array()
+                .expect("an availability list")
+                .iter()
+                .any(|a| a["topic"] == off.as_str())
+        };
+        let mut later = watch(&broker).await;
+        let volume = later
+            .wait_for(&config_topic("number", "volume"), STEP, |s| {
+                !s.payload.is_empty()
+            })
+            .await;
+        assert!(depends_on(&volume.payload), "{}", volume.payload);
+        let mut later = watch(&broker).await;
+        let signal = later
+            .wait_for(&config_topic("sensor", "signal"), STEP, |s| {
+                !s.payload.is_empty()
+            })
+            .await;
+        assert!(!depends_on(&signal.payload), "{}", signal.payload);
+        let mut later = watch(&broker).await;
+        later
+            .wait_for(&device_topic("state"), STEP, |s| s.retained)
+            .await;
+        let mut later = watch(&broker).await;
+        later
+            .wait_for(&device_topic("availability"), STEP, |s| {
+                s.payload == "online"
+            })
+            .await;
+        assert_eq!(
+            child.said().matches("not taking commands").count(),
+            1,
+            "{}",
+            child.said()
+        );
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// An `offline` a killed daemon left on the topic that says no command is taken is cleared by the
+/// next one that takes commands. One that is read-only leaves it: it takes none.
+#[tokio::test]
+async fn an_offline_left_on_the_commands_topic_is_cleared_by_a_bridge_that_takes_them() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let off = bridge_topic().replace("/availability", "/commands");
+        for (extra, cleared) in [("", false), ("commands = true\n", true)] {
+            let broker = TestBroker::start();
+            let mut watcher = watch(&broker).await;
+            watcher.retain(&off, "offline").await;
+            watcher
+                .wait_for(&off, STEP, |s| s.payload == "offline")
+                .await;
+            let (_child, _client) = daemon_on(&bridged(broker.port, extra), &[]).await;
+            watcher
+                .wait_for(bridge_topic(), STEP, |s| s.payload == "online")
+                .await;
+            if cleared {
+                watcher.wait_for(&off, STEP, |s| s.payload.is_empty()).await;
+            }
+            let mut later = watch(&broker).await;
+            let kept: Vec<Seen> = later
+                .collect(Duration::from_millis(500))
+                .await
+                .into_iter()
+                .filter(|s| s.topic == off)
+                .collect();
+            assert_eq!(kept.is_empty(), cleared, "{extra:?}: {kept:#?}");
         }
     })
     .await
@@ -1282,6 +1406,7 @@ async fn a_device_renamed_in_the_file_goes_on_publishing() {
                 value: "on".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .expect("a set reply");
@@ -1806,6 +1931,7 @@ async fn a_loki_max_preset_select_over_the_broker_recalls_and_applies() {
                 value: "1".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .expect("a reply");

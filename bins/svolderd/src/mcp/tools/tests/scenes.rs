@@ -1152,6 +1152,57 @@ async fn a_newer_on_after_an_older_off_is_taken() {
     }
 }
 
+/// A scene with no part for the computer is recalled while the computer's controller is busy, as it
+/// is while the sound chain starts; one with a part waits for it.
+#[tokio::test]
+async fn only_a_scene_with_a_part_for_the_computer_waits_for_its_controller() {
+    let fleet = computer_fleet(20);
+    let scenes = vec![plain_scene("Desk"), tube_scene("Calm", true, |_| {})];
+    with_scenes(&fleet, scenes);
+    *fleet.controller_busy.lock().unwrap() = true;
+    let tools = server(&fleet, None);
+    let short = Duration::from_millis(500);
+    assert!(waits(&tools, recall("Calm", false), short).await);
+    assert!(ops(&fleet).is_empty());
+    let long = Duration::from_secs(10);
+    assert!(!waits(&tools, recall(" desk ", false), long).await);
+    assert_eq!(ops(&fleet).len(), 1);
+}
+
+/// A scene that gets a part for the computer while its recall waits for its turn, or is being
+/// judged, was judged without one: it is not recalled, and the answer says why.
+#[tokio::test]
+async fn a_scene_that_gets_a_part_for_the_computer_meanwhile_is_not_recalled() {
+    let caller = Caller { can_ask: false };
+    let with_part = || vec![tube_scene("Desk", true, |_| {})];
+    // while the call waits for its turn
+    let fleet = computer_fleet(20);
+    with_scenes(&fleet, vec![plain_scene("Desk")]);
+    let tools = server(&fleet, None);
+    let held = tools.turn().await;
+    let (reply, ()) = tokio::join!(tools.call(recall("Desk", true), caller), async {
+        tokio::task::yield_now().await;
+        *fleet.scene_config.lock().unwrap() = with_part();
+        drop(held);
+    });
+    let words = error_words(&reply.unwrap());
+    assert!(words.contains("the scene was changed meanwhile"), "{words}");
+    assert!(ops(&fleet).is_empty());
+    // once it was judged, before the daemon has its turn
+    let fleet = computer_fleet(20);
+    with_scenes(&fleet, vec![plain_scene("Desk")]);
+    let stalled = stall(&fleet);
+    let tools = server(&fleet, None);
+    let (reply, ()) = tokio::join!(tools.call(recall("Desk", true), caller), async {
+        stalled.reached.notified().await;
+        *fleet.scene_config.lock().unwrap() = with_part();
+        stalled.go.notify_one();
+    });
+    let words = error_words(&reply.unwrap());
+    assert!(words.contains("the scene was changed meanwhile"), "{words}");
+    assert!(ops(&fleet).is_empty());
+}
+
 /// Another front end that asks for less while a call is being judged is not undone, though the
 /// stage already was what it asks for: the call sends nothing and says why.
 #[tokio::test]

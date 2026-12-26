@@ -198,7 +198,7 @@ fn clients_line(name: &str, counts: Option<svolder_ipc::ServerActivity>) -> Opti
 /// The bridge's line: `mqtt: off`; `mqtt: connecting to HOST:PORT`, with the wait before the
 /// next attempt while there is one; `mqtt: not connected to HOST:PORT: WHY` where the last
 /// attempt failed in a way with words (the login refused, nothing answering, a TLS port); `mqtt: connected to HOST:PORT`, read-only or taking
-/// commands; or `mqtt: unknown` for a state a newer daemon reports that this one does not
+/// commands, or with why it takes none though it was asked to; or `mqtt: unknown` for a state a newer daemon reports that this one does not
 /// know.
 pub(crate) fn mqtt_line(status: &MqttStatus) -> String {
     match status {
@@ -215,13 +215,17 @@ pub(crate) fn mqtt_line(status: &MqttStatus) -> String {
             host,
             port,
             commands,
-        } => format!(
-            "mqtt: connected to {host}:{port} ({})",
-            match commands {
-                true => "commands on",
-                false => "read-only",
-            }
-        ),
+            commands_off,
+        } => match commands_off {
+            Some(why) => format!("mqtt: connected to {host}:{port}, {why}"),
+            None => format!(
+                "mqtt: connected to {host}:{port} ({})",
+                match commands {
+                    true => "commands on",
+                    false => "read-only",
+                }
+            ),
+        },
         MqttStatus::Trouble {
             host,
             port,
@@ -254,11 +258,12 @@ async fn devices(client: &mut Client) -> Vec<String> {
 ///
 /// A device the daemon is waiting to try again for says when it will: the daemon backs its
 /// reconnect off while a device stays away, so how long the wait has grown to is the
-/// difference between a device that has just dropped and one that has been gone all day.
+/// difference between a device that has just dropped and one that has been gone all day. One out of
+/// reach because the daemon runs without Bluetooth says that instead.
 fn device_line(device: &DeviceInfo) -> String {
     let link = match device.connected {
         true => "connected".to_string(),
-        false => crate::format::link_down("not connected", device.retry_in_secs),
+        false => crate::format::device_down("not connected", device),
     };
     format!(
         "device {}: {link} ({})",

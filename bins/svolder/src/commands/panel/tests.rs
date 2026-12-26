@@ -215,6 +215,7 @@ fn info(signal: Option<Signal>) -> DeviceInfo {
         signal,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     }
 }
 

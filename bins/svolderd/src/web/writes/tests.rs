@@ -45,6 +45,7 @@ async fn set_volume(dac: &FakeDaemon, raw: i64) {
                 value: raw.to_string(),
                 step: 1,
                 no_wait: false,
+                early: false,
             },
         )
         .await;
@@ -373,6 +374,7 @@ async fn a_step_behind_a_lowering_not_yet_read_back_never_undoes_it() {
                     value: value.into(),
                     step: 1,
                     no_wait,
+                    early: false,
                 };
                 dac.daemon.handle_from(Origin::Socket, request)
             };
@@ -396,22 +398,87 @@ async fn a_step_behind_a_lowering_not_yet_read_back_never_undoes_it() {
     }
 }
 
-/// A slider let go just below a volume kept from before a lost link, or an older page's step, which
-/// names no level it goes from, never takes the volume above three quarters.
+/// A level at or below a volume kept from before a lost link never takes the volume above where the
+/// device is: it waits until the device says so. A step of a drag, sent with the drag's number, is
+/// answered at once that it waits, and that drag raises nothing until it has come down to the
+/// device's level; any other level, or an older page's step, which names no level it goes from, is
+/// answered with the reading.
 #[tokio::test(start_paused = true)]
-async fn a_level_just_below_a_kept_volume_never_goes_above_three_quarters() {
+async fn a_level_below_a_kept_volume_waits_for_the_device_and_is_no_rise() {
+    for (steps, waits, ends) in [
+        (vec![r#"{"raw":99}"#], false, 40),
+        (vec![r#"{"raw":100}"#], false, 40),
+        (vec![r#"{"raw":30}"#], false, 30),
+        (vec![r#"{"raw":99,"drag":7}"#], true, 40),
+        (
+            vec![r#"{"raw":99,"drag":7}"#, r#"{"raw":30,"drag":7}"#],
+            true,
+            30,
+        ),
+        (
+            vec![r#"{"raw":30,"drag":7}"#, r#"{"raw":80,"drag":7}"#],
+            true,
+            40,
+        ),
+    ] {
+        let (dac, transport) = back_with_a_kept_volume().await;
+        let web = web(open(), Arc::clone(&dac.fleet));
+        let device = Arc::clone(&transport);
+        let watched = tokio::spawn(async move {
+            let mut loudest = knob(&device);
+            for _ in 0..4000 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                loudest = loudest.max(knob(&device));
+            }
+            loudest
+        });
+        for step in &steps {
+            let started = tokio::time::Instant::now();
+            let reply = call(&web, post("/api/v1/devices/dac/volume", step)).await;
+            assert_eq!(reply.status, Code::OK, "{step}: {}", reply.body);
+            let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+            let asked: serde_json::Value = serde_json::from_str(step).unwrap();
+            let (told, raw) = match waits {
+                true => (&said["waiting"], &asked["raw"]),
+                false => (&said["landed"], &serde_json::json!(ends)),
+            };
+            assert_eq!(&told["raw"], raw, "{step}: {said}");
+            assert!(told["text"].is_string(), "{step}: {said}");
+            assert_eq!(started.elapsed().is_zero(), waits, "{step}");
+        }
+        let loudest = watched.await.expect("the levels");
+        assert_eq!((loudest, knob(&transport)), (40, ends), "{steps:?}");
+        if waits {
+            let step = r#"{"raw":90,"drag":7}"#;
+            let reply = call(&web, post("/api/v1/devices/dac/volume", step)).await;
+            assert_eq!(
+                knob(&transport),
+                if ends < 40 { 90 } else { 40 },
+                "{steps:?}, then {step}: {}",
+                reply.body
+            );
+        }
+        dac.stop().await;
+    }
+}
+
+/// A finger that takes hold of the needle where the volume is shown asks for nothing. Its drag goes
+/// from there, so it raises nothing on its way down to the level the device turns out to have.
+#[tokio::test(start_paused = true)]
+async fn a_finger_that_takes_hold_writes_nothing_and_its_drag_down_is_no_rise() {
     let (dac, transport) = back_with_a_kept_volume().await;
     let web = web(open(), Arc::clone(&dac.fleet));
-    let reply = call(&web, post("/api/v1/devices/dac/volume", r#"{"raw":99}"#)).await;
-    assert!(reply.status.is_success(), "{}", reply.body);
-    for _ in 0..50 {
-        assert!(
-            knob(&transport) <= 95,
-            "{}: {}",
-            knob(&transport),
-            reply.body
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    let path = "/api/v1/devices/dac/volume";
+    let held = call(&web, post(path, r#"{"raw":100,"drag":7,"hold":true}"#)).await;
+    assert_eq!(held.status, Code::NO_CONTENT, "{}", held.body);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(knob(&transport), 40);
+    for (step, level) in [(98, 40), (60, 40), (30, 30), (50, 50)] {
+        let body = format!(r#"{{"raw":{step},"drag":7}}"#);
+        let reply = call(&web, post(path, &body)).await;
+        let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(said["landed"]["raw"], level, "{step}: {said}");
+        assert_eq!(knob(&transport), level, "{step}");
     }
     dac.stop().await;
 }

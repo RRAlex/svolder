@@ -59,6 +59,7 @@ async fn announced(host: &Host, commands: bool) -> Vec<(String, String)> {
     let (client, _events) = Client::start(settings);
     let (changes_tx, _changes) = mpsc::unbounded_channel();
     let mut task = BridgeTask {
+        commands_off: Default::default(),
         config: MqttConfig::default(),
         client,
         devices: BTreeMap::new(),

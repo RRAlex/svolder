@@ -177,7 +177,7 @@ fn select_row(
     (value, note): (String, String),
     width: usize,
 ) -> Row {
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let (mut built, focused, [_, lit, _]) = start(app, theme, ToneRow::Tube(row), &label_of(row));
     let hit = Hit::Tube(row);
     let typing = line_of(app, LineRow::Tube(row));
@@ -205,7 +205,7 @@ fn select_row(
 
 /// A number row: its value, a bar where it has one, and its note, or its edit line while open.
 fn number_row(app: &App, theme: &Theme, view: &TubeView, row: TubeRow, width: usize) -> Row {
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let Some((span, now)) = app.tube_range(row) else {
         return select_row(app, theme, row, (String::new(), String::new()), width);
     };
@@ -250,7 +250,7 @@ fn number_row(app: &App, theme: &Theme, view: &TubeView, row: TubeRow, width: us
 
 /// The on/off row: `Tube ‹ on ›` and the reserve said once.
 fn on_row(app: &App, theme: &Theme, view: &TubeView, width: usize) -> Row {
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let (mut built, focused, [_, lit, other]) =
         start(app, theme, ToneRow::Tube(TubeRow::On), TubeRow::On.label());
     let hit = Hit::Tube(TubeRow::On);
@@ -280,7 +280,7 @@ fn on_row(app: &App, theme: &Theme, view: &TubeView, width: usize) -> Row {
 
 /// The heading of a fold: `▸ Load` closed with its summary, `▾ Load` open with a hint.
 fn fold_row(app: &App, theme: &Theme, view: &TubeView, fold: Fold, width: usize) -> Row {
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let (row, name) = match fold {
         Fold::Load => (TubeRow::Load, "Load"),
         Fold::Imperfections => (TubeRow::Imperfections, "Imperfections"),

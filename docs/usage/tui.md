@@ -121,16 +121,29 @@ it exits 1 before opening anything. Past that it always opens: nothing about the
 daemon ends a start. Only `q` or Ctrl-C, a terminal that cannot be claimed and a configuration file
 that cannot be parsed do. Where it lands depends on what the open came to:
 
-- The device opened: the device screen.
-- The daemon holds the device and has not found it yet (the open is answered with code 3 and the
-  daemon's own device list has the device, not connected): the device screen shows the waiting panel
-  (see "Device screen" below), and opens the device in full by itself the moment the daemon finds
-  it. When a daemon that restarted on the tone-control screen is still looking for the device, that
-  screen comes back with the device, unless another was picked meanwhile.
-- Anything else (no daemon with `--transport daemon`, nothing in range for a direct session, a
-  refused connect): the Devices screen, listing the configured devices, with a panel above them that
-  gives the failure's own words and the step that follows. `r` tries the whole start again, `Enter`
-  on a row opens that device and `n` adds one.
+- The device opened and is connected: the device screen, on the DAC's side.
+- The daemon holds the device and has no link to it: the start waits for it and opens it in full by
+  itself the moment the daemon has the link. With a computer the daemon can control (its volume, or
+  an EQ that can be used) the device screen begins on the computer's side meanwhile. Without one a
+  device never found shows the waiting panel (see "Device screen" below), and one seen earlier stays
+  open on its last readings. When a daemon that restarted on the tone-control screen is still
+  looking for the device, that screen comes back with the device, unless another was picked
+  meanwhile.
+- Several devices are configured, none is the default and none was named: the Devices screen, to
+  pick one.
+- Anything else (no device configured, no daemon with `--transport daemon`, nothing in range for a
+  direct session, a refused connect): the device screen on the computer's side where the daemon has
+  a computer to control, else the Devices screen, listing the devices. A panel above the list gives
+  the failure's own words and the step that follows; having no device at all is no failure while the
+  computer can be used, nor with [`computer_only`](config.md#the-computer_only-key) set, where the
+  panel says why the computer cannot be used instead. `r` tries the whole start again, and goes to a computer the start had not
+  found; `Enter` on a row opens that device and `n` adds one, each on the DAC's side.
+
+A daemon can hold devices that this session's `config.toml` does not list (it reads another file).
+A start with no `-d` opens or waits for the daemon's only device then, or its default of several, as
+the daemon itself would, and the Devices screen lists the daemon's devices after the file's own. A
+start with no connected device gives a daemon that has only just come up half a second to find the
+computer.
 
 Switching to a device the daemon has not found yet, from the Devices screen, shows the same waiting
 panel on that device. The menu, Devices, Settings and help work on every landing. Every keystroke
@@ -169,7 +182,7 @@ help overlay's own first lines:
 The rule under the header is the tab strip: `Controls`, `EQ`, `Telemetry`, `Devices` and `Visualizer`, the screen
 showing between `┤ ├` with its name bold in the accent. Each other tab carries the key that shows it
 as its first letter, bold (`c`, `e`, `t`, `d`, `v`); `Controls` is the device screen, which `Esc` leads
-back to as well. A device with no tone control draws `EQ` faint, and the tab does nothing there, as
+back to as well. With no device anywhere there is no Telemetry tab (see "With no device open"). A device with no tone control draws `EQ` faint, and the tab does nothing there, as
 `e` does nothing, unless the computer's side is shown (`C`): both then open the computer's EQ. At
 the right end the strip names two keys, `? help` and `esc menu` on the device screen, where `Esc`
 opens the menu, or `esc back` on the others, where it goes back to the device screen. Every tab and
@@ -179,7 +192,7 @@ These keys work on every screen:
 
 - `q` quit — asking first, in a box of its own over the screen: `Quit svolder? [Y/n]`. `Enter`, `y`
   or a second `q` quits (so `qq` is still one gesture), `Esc` or `n` stays; on a daemon's session
-  the box adds `the daemon keeps the device connected`. With `confirm_quit = false` under `[tui]`,
+  with a device connected the box adds `the daemon keeps the device connected`. With `confirm_quit = false` under `[tui]`,
   or the Settings box's **Confirm quit** row off, `q` quits at once, and the help overlay writes it
   `q quit` rather than `q quit…`
 - Ctrl-C quit at once, from anywhere — over the help overlay, the device editor, the preset list, a
@@ -197,7 +210,7 @@ These keys work on every screen:
 - `o` flip NOS, on a device whose profile has a NOS toggle
 - `c` open the Controls screen, from every other screen
 - `e` open the tone-control screen, on a device whose profile has one and on the computer's side
-- `t` open the telemetry screen
+- `t` open the telemetry screen, where there is a device to show
 - `d` open the device list — where a device is added, changed and removed as well as switched to, so
   it is worth reaching whatever is configured
 - `v` open the Visualizer screen
@@ -637,10 +650,80 @@ while the wait lasts. An 80×24 terminal waiting for the device `amp`:
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
+A daemon that has no Bluetooth to look with is not called a search: the header's spinner stands
+still, the panel says `amp not opened`, how long svolderd has waited and the daemon's reason, and
+the Devices screen gives that reason and the step that follows in its ` Not opened ` frame.
+
 The TUI listens for the daemon's events for that device; on the first one that says its link is up
 it opens the device in full, as a reconnect does, so the real profile, the readings and the link
 history replace the panel without a key. The Devices screen's 2-second relist keeps running
 meanwhile.
+
+While the computer's side shows, that open runs beside the screen, which goes on reading keys: a
+volume key pressed meanwhile moves the computer's volume. Where it lands depends on whether a key
+or a click was taken since the screens appeared (a key that ended the intro, the pointer moving and
+a resize do not count):
+
+- **None:** the device screen goes to the device's side, with nothing said. No start waits for the
+  device, so just after svolderd has started the computer shows for the seconds it takes to answer.
+  What is typed or clicked just then may still be meant for the computer, so it does not reach the
+  device: until its side has been up for three quarters of a second with no key or click, only `q`,
+  `C`, `s`, `?`, `Esc` and the keys of the screens act, and a held `+` does not run on into it.
+- **Any:** the side, the screen, the pane and the row stay as they are, and a toast says `NAME is
+  here: C shows it`. Until it has been shown, `C` goes to the device's own controls from the
+  Telemetry, Devices and Visualizer screens too.
+
+A box open over the screen, or a bar or point held by the mouse, is left alone: the device opens
+once it is closed or let go. A daemon restart that comes back with the device follows the same two
+rules, and `r` that finds the device that is waited for leaves the side and the row as a key does. A
+device lost during a session flips no side.
+
+A daemon restart while the computer's side is shown with a device open leaves the side and the row
+as they are too. When the new daemon has not found the device yet the computer is shown alone: the
+keys stay on its Volume or Transport row, and from a row of the device's own, which is gone, go to
+the `Target` row, never to the Volume. That change is nobody's doing, and so is one the daemon makes
+as it loses the computer or finds it again, so what is typed just then is let go as above: a key
+held for one volume does not run on into another.
+
+A device that is there and does not open is tried again every 2 seconds. A toast says why once, and
+again when the reason changes; until it opens the header reads `NAME: not opened, d says why`, and
+the Devices screen has the reason and the step that follows.
+
+With no device to wait for the TUI listens for what the daemon says of the computer alone: nothing
+another device reports is drawn. A daemon that restarts meanwhile leaves the screen and the side as
+they are, and the computer's readings go on from the new one. Host audio turned on in Settings
+meanwhile brings the computer in, on the computer's side as a start would have.
+
+### With no device open
+
+While the computer's side is shown and no device is open, the screen is the computer's alone, as
+complete as a device's:
+
+- The header reads `This computer`, then what became of the device: `· NAME: not found, still
+  looking`, or `· NAME: not opened, d says why`. NAME is the device asked for, with `-d` or in the
+  Devices list; with none asked for, the default device or the only one. A failure with no device
+  to name reads `· not opened, d says why`. With no device configured it is `This computer` alone,
+  as is the terminal's title, `svolder · This computer`.
+  While the computer's EQ plays, `· Host EQ` and its preset follow. In a narrow header the preset
+  is cut first, then the device's name down to eight cells; then `Host EQ` goes, and last the
+  device. On the tone-control screen the `Target` switch stands in these words' place.
+- Controls has the computer's `Target` switch, Volume, Transport and Path rows, and the Tone pane
+  holds the computer EQ; `e` opens it in full. After its bar the Volume row says `muted` while the
+  output is, then the output's name. `k` checks the output the sound goes to.
+- Where the computer EQ cannot be used, such as with no `pw-cli`, the Tone pane and the
+  tone-control screen say why in place of the points, and the volume, transport and path go on
+  working. A computer with a volume and no EQ at all keeps its side, and the volume keys with it,
+  when a device opens behind it; once `C` has shown the device there is no switch back.
+- Status has the scene, `Level from`, `Now playing` with the cover, and the VU rows. The device's
+  rows are not drawn.
+- `b`, `i` and `o` say `No device is open` and send nothing; `b` on the Devices screen still acts on
+  the row the cursor is on. With no failure to explain, `a` gives a tip alone.
+- With a device waited for, `C` and the `Target` row show its side, which is the waiting panel
+  above, and the Telemetry screen stays. `C` goes there and back where the computer EQ cannot be
+  used too. With no device configured and none in the daemon's list there is no `Target` row, `C`
+  does nothing, the Telemetry tab is not drawn and `t` does nothing, and the help lists neither key.
+
+With `host_audio` off the waiting panel shows instead; turned on again, the computer comes back.
 
 ### Host audio
 
@@ -754,8 +837,10 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
     `tone control`); a rate or a format that merely differs from the one before it, `S16LE` into
     `S32LE`, stays plain, and the formats are not on the row at all (`svolder host check` has them).
     A hop with something not read has one dim `?` after its name (`computer ?`) and the label stays
-    plain. When the sound goes to another sink the row is one plain line, `Path` and `→ NAME`
-    (`player → NAME` for a player routed elsewhere); when the DAC is on an input the computer does
+    plain. When the sound goes to another sink than the connected DAC the row is one plain line,
+    `Path` and `→ NAME` (`player → NAME` for a player routed elsewhere); with no DAC connected and
+    another output playing, the row judges that output, with no DAC hop (with another DAC connected
+    it stays `→ NAME`); when the DAC is on an input the computer does
     not feed, `the DAC listens to Optical` (`the DAC listens to USB 1 · the computer is on USB 2`);
     while something could not be read, its hop shows a dim `?` (the tooltip and `svolder host check`
     name it); a row with no hops says `DAC input not read` when the input is not read at all. A
@@ -785,7 +870,8 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
     turns the scroll off, for this row and the `Now playing` row alike: the line is then cut with
     `…` and stays still. The row is in the Effects category but not under the animation layer:
     Effects off does not stop the scroll. A pointer resting on the row shows a tooltip: the label's
-    words (`Path: untouched end to end`, `Path: the DAC changes the sound`, `Path: the computer and
+    words (`Path: untouched end to end`, or `Path: untouched up to the computer's output` with no
+    DAC hop, `Path: the DAC changes the sound`, `Path: the computer and
     the DAC change the sound`, `Path: the PipeWire config check failed`), the two lines whole, and,
     under a config check, `config: 5 of 7 pass · k`. An empty line sets the row apart from the
     Transport above it, and another sits before the Spectrum row, wherever the pane has rows to
@@ -794,17 +880,17 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
     or a preamp has no row. The daemon reads the route (`pw-dump`) every 2 s while a TUI or a web
     page that shows it is joined (and see
     [host-config-check.md](../design/host-config-check.md#reads) for the other reads). The `config
-    N` tag shows while the default sink is this DAC and a route with the config facts is read, and
-    never in direct mode or for a daemon whose route carries none. A click anywhere on the row, the
-    label and every line it wraps to, opens the PipeWire config box, as does `k` on the Device
-    screen of a DAC or of the computer's side (with `host_audio` on; the Controls border says `k
-    check`), opens the **PipeWire config** box. It is a box over the screen like the quit question:
-    the sink the check judges, under it `From player` (the player's stream as PipeWire negotiated
-    it: `44.1 kHz · S16LE · stereo`, or `not read` with no identified stream) and `To DAC` (what the
-    card is open at, from its ALSA `hw_params`: `44.1 kHz · 32-bit (S32_LE) · stereo · hw:2`, or
-    `not open` when the card is closed), the seven lines (`rates`, `forced rate`, `dither`,
-    `24-bit output`, `no plug`, `stereo to stereo`, `no filter in the sink`) each with `✓`, `✗` or
-    `?` and the
+    N` tag shows while the default sink is the connected DAC, or for whatever output plays while no
+    DAC is connected, and a route with the config facts is read, and never in direct mode or for a
+    daemon whose route carries none. A click anywhere on the row, the label and every line it wraps
+    to, opens the PipeWire config box, as does `k` on the Device screen of a DAC or of the
+    computer's side (with `host_audio` on; the Controls border says `k check`), opens the **PipeWire
+    config** box. It is a box over the screen like the quit question: the sink the check judges,
+    under it `From player` (the player's stream as PipeWire negotiated it: `44.1 kHz · S16LE ·
+    stereo`, or `not read` with no identified stream) and `To DAC` (what the card is open at, from
+    its ALSA `hw_params`: `44.1 kHz · 32-bit (S32_LE) · stereo · hw:2`, or `not open` when the card
+    is closed), the seven lines (`rates`, `forced rate`, `dither`, `24-bit output`, `no plug`,
+    `stereo to stereo`, `no filter in the sink`) each with `✓`, `✗` or `?` and the
     daemon's words (a failing line in the warning colour), the summary (`PipeWire config lets it
     through untouched`, `PipeWire config changes the sound: 2`, `PipeWire config not fully read: 1`,
     `PipeWire config not read`), under it, when the path changes the sound, a `What changes the
@@ -2149,11 +2235,16 @@ device is configured or several (`↑↓ Enter n u b x r`):
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-A start that opened no device lands here, with one more frame above the list titled ` Not opened `.
-It holds the failure's own words and the step that follows them (with `--transport daemon` and no
-daemon: `no daemon …`, then the step `svolder daemon install`, or drop `--transport daemon`), and is
-never more than half the screen. The list under it is the configuration's. The device screen reads
-`No device is open` and how to pick one until a device opens.
+A start that opened no device lands here, or on the computer's side where there is a computer to
+control, and this screen then has one more frame above the list titled ` Not opened `. It holds the
+failure's own words and the step that follows them (with `--transport daemon` and no daemon:
+`no daemon …`, then the step `svolder daemon install`, or drop `--transport daemon`), and is never
+more than half the screen. With the computer shown and no device configured anywhere there is no
+failure to tell, and no frame. The list under it is the configuration's, then the devices only the
+daemon knows. The device screen reads `No device is open` and how to pick one until a device opens.
+With [`computer_only`](config.md#the-computer_only-key) set, no device and a computer that cannot be
+used, both screens have a frame titled ` This computer ` instead: the reason (`computer controls
+unavailable: no pw-cli on this computer`), then the packages to install or what turns host audio on.
 
 While a configured device keeps failing to connect on one adapter and another adapter hears it
 (["Choosing an adapter"](bluetooth.md#choosing-an-adapter)), the same frame is the adapter step: the
@@ -2185,7 +2276,8 @@ The list's top border carries `new`, `update`, `b identify`, `x remove` and `ref
 the cursor to show itself, as `b` does everywhere; it is dim while that device's profile offers no
 identify. On a narrow border the words drop from the right: `refresh` first, then `x remove`.
 
-With no device configured the list says so and names the key that adds one. A device that is open
+With no device configured the list says so and names the key that adds one; with
+`computer_only` set it reads `Using this computer only - n adds a device`. A device that is open
 without an entry in the configuration (the fake transport's one device, say) is listed under the
 message as a row that says it is not configured:
 
@@ -2197,14 +2289,16 @@ message as a row that says it is not configured:
 
 With a daemon holding the devices, each row's product and link are the daemon's, asked for again
 every 2 seconds while the screen shows, and a device the daemon is waiting to try again for carries
-the wait — `disconnected, next attempt in 15 s` — as `svolder daemon status` does. A link the device
-has refused the passphrase on says `connected · passphrase refused`, and a device whose readings
-have gone stale says `disconnected · readings stale`, in the warning colour after the state. Once
-any row has a signal strength the list gains a `signal` column between the product and the state, in
-the short form: `−58 dBm` while a live strength is current, `−62 dBm 3 min` with an age, and `—` for
-a device with none heard; a list too narrow for the column beside its states (a device waiting to be
-tried again has the longest) leaves it out first. On a direct session the rows come from the
-configuration file alone, and draw `-` for what it cannot say.
+the wait — `disconnected, next attempt in 15 s` — as `svolder daemon status` does. While the daemon
+has no Bluetooth the reason stands there instead (`disconnected, Bluetooth cannot be reached:`, then
+why), with no spinner. A link the device has refused the passphrase on says
+`connected · passphrase refused`, and a device whose readings have gone stale says
+`disconnected · readings stale`, in the warning colour after the state. Once any row has a signal
+strength the list gains a `signal` column between the product and the state, in the short form:
+`−58 dBm` while a live strength is current, `−62 dBm 3 min` with an age, and `—` for a device with
+none heard; a list too narrow for the column beside its states (a device waiting to be tried again
+has the longest) leaves it out first. On a direct session the rows come from the configuration file
+alone, and draw `-` for what it cannot say.
 
 - `↑↓` move the selection; a list longer than the block scrolls to keep the selected device in view,
   and the border says `more ↑` or `more ↓` while devices lie past it
@@ -2213,7 +2307,8 @@ configuration file alone, and draw `-` for what it cannot say.
   device does not answer; a Wait toast says `⠋ opening NAME…`, with the spinner turning, for as long
   as it lasts. Ctrl-C or `q` pressed meanwhile gives up and quits: during the open it stops at once,
   and during the release of the old device it lets the release finish first, skips the open and then
-  quits, so the old device is never left half released. Any other key pressed meanwhile is dropped
+  quits, so the old device is never left half released. Any other key pressed meanwhile is dropped.
+  The device shows on the DAC's side, unless you went to the computer's over the device before it
 - `n` runs the same guided walk `setup` does (see ["setup"](cli.md#setup)), on its own screen, from
   its Scan step; the host is looked over first, under a frame that says so, with `q` and Ctrl-C read
   throughout; adding a device switches to it, leaving without adding one (`q`, or `Esc` on the Scan
@@ -2304,7 +2399,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.46.2 │
+│                          v0.47.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2324,7 +2419,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.46.2 │
+│                          v0.47.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │
@@ -2830,7 +2925,8 @@ the terminal's width where that is less, and wider when two QR codes sit side by
 
 ### Setup wizard
 
-`svolder setup` and bare `svolder` with no device configured (see
+`svolder setup` and bare `svolder` with no device configured and no
+[`computer_only`](config.md#the-computer_only-key) (see
 ["Getting started"](getting-started.md#getting-started) and ["setup"](cli.md#setup)), on a terminal,
 walk the wizard's nine steps as screens of their own — one step per screen, under the small wordmark
 where the frame is wide enough, its title on the mark's second row and repeated alone below it.
@@ -2842,9 +2938,10 @@ step's, which is a row `←→` step between `none`, `auto` and a code, see its 
 
 `Esc` goes back to the step before; on the first step it leaves a walk the TUI opened (back to the
 screen `n` was pressed on) and leaves a standalone run (`svolder setup`, or bare `svolder` with
-nothing configured) for later, the TUI opening on an empty Devices screen; it is dimmed in the key
-line on a standalone walk that starts past the Health step and once the device has been written,
-when there is nothing to go back to.
+nothing configured) for later, the TUI opening as `svolder tui` does, on the computer's side where
+there is a computer to control, else on an empty Devices screen; it is dimmed in the key line on a
+standalone walk that starts past the Health step and once the device or `computer_only` has been
+written, when there is nothing to go back to.
 
 `PgUp`/`PgDn` scroll the step's own words where there are more of them than the screen holds, while
 a choice list too long to draw whole is a window the cursor moves through, with a
@@ -2852,9 +2949,9 @@ a choice list too long to draw whole is a window the cursor moves through, with 
 being typed, where Ctrl-C still leaves).
 
 Leaving mid-write — Ctrl-C or `q` during the Fixes, Name, Passphrase, Adapter, or Daemon step's own
-wait — finishes that one write before the wizard closes, so a device it was already writing is never
-left half-configured; the Scan wait, which writes nothing, stops as soon as asked. The wizard's own
-keys:
+wait, or while a running daemon is told of `computer_only` — finishes that one write before the
+wizard closes, so a device it was already writing is never left half-configured; the Scan wait,
+which writes nothing, stops as soon as asked. The wizard's own keys:
 
 ```
  Setup  ↑↓ choose ←→ move PgUp/PgDn scroll Enter confirm  Esc back  q quit      
@@ -2893,7 +2990,7 @@ The nine steps, each a screen of the wizard:
 
 | step | title | asks |
 |---|---|---|
-| Health | How this host looks | the `doctor` checks above and their summary, `▶ Continue` the way on, and `Later: open svolder without a device` to leave the wizard for the interface; a fix's own `svolder setup`/`svolder daemon install` line never appears here, since this run is the one or leads to the other |
+| Health | How this host looks | the `doctor` checks above and their summary, `▶ Continue` the way on, and, while no device is configured, `Use svolder with this computer only`, which writes `computer_only` and goes on to the Daemon step; a fix's own `svolder setup`/`svolder daemon install` line never appears here, since this run is the one or leads to the other |
 | Fixes | What svolder can put right itself | one confirmation for every unprivileged fix the Health step found (`Apply N fixes` / `Skip`, defaulting to Skip); skipped outright on a host with none |
 | Scan | Find the device | up to three five-second windows, stopping at the first that hears one; with a daemon the step lists the devices heard so far under `listening…`, ending `… N more heard` when they do not fit; nothing heard offers `Scan again` / `Skip` and says to power the device on and close the phone app; three scans that could not run at all — no adapter, a bus that will not answer — end the run on the last reason given |
 | Pick | Which device | one device by number, when more than one answered — product, unit id, signal, and the profile the advertisement matches; a unit that is already configured is left out, with a line naming its device (`Left out, already configured: dac (0102030405060708)`); an unknown product offers the profile list instead |

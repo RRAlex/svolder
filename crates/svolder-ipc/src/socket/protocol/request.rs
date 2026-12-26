@@ -86,14 +86,23 @@ pub enum Request {
         step: i64,
         /// don't wait for response
         no_wait: bool,
+        /// whether a lower volume that has to wait for the device to say where its volume stands,
+        /// or a write that has to wait behind one, is answered
+        /// [`Response::Waiting`](super::Response::Waiting) at once, and nothing later: for a front
+        /// end that sends its next request only after the answer to this one. Without it the answer
+        /// comes when the write is over
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        early: bool,
     },
     /// Set a level to raw step `raw`, worked out while the level read `from`, without waiting for
     /// the device to confirm it. The daemon writes a raise as a `set` only from `from` itself, and
     /// never on a device that is muted or off or on its way there; one it does not write is
-    /// answered with the level's reading. A step at or below `from` is always written, held to
-    /// where the level is heading when that is lower, and to three quarters of the volume's range
-    /// while the device has not reported it on the link that is up. How a front end that paces its
-    /// own climb never undoes another one's lowering or mute
+    /// answered with the level's reading. A step at or below `from` is held to where the level is
+    /// heading when that is lower. While the device has not said where its volume stands, on the
+    /// link that is up or since it came back on, such a step of the volume is written once the
+    /// device has, or after two seconds at three quarters of the range at most; one with a `drag`
+    /// is answered [`Response::Waiting`](super::Response::Waiting) at once, any other when it is
+    /// over. How a front end that paces its own climb never undoes another one's lowering or mute
     /// ([`FEATURE_SET_FROM`](super::FEATURE_SET_FROM)); a daemon without the feature answers the
     /// unknown-request error
     SetFrom {
@@ -105,6 +114,10 @@ pub enum Request {
         raw: i64,
         /// the raw step the level read when `raw` was worked out
         from: i64,
+        /// a number the front end picks for each drag of a bar: of the steps that wait with one
+        /// number only the newest is written, of others the lowest
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drag: Option<u64>,
     },
     /// Set by raw function ID and type
     Raw {

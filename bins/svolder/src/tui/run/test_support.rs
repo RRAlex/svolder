@@ -323,6 +323,7 @@ pub(super) async fn fake(connect_deadline: Duration) -> (Backend, Arc<FakeGate>,
 pub(super) fn watching(backend: Backend, app: App, device: Option<&str>) -> Watching {
     Watching {
         backend: Some(backend),
+        host_wanted: app.asks_host(),
         app: Box::new(app),
         device: device.map(str::to_string),
         feed_open: true,

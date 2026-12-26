@@ -33,6 +33,8 @@ struct RawConfig {
     adapter: Option<String>,
     default_device: Option<String>,
     socket: Option<String>,
+    #[serde(default)]
+    computer_only: bool,
     #[serde(default, rename = "device")]
     devices: Vec<RawDevice>,
     // Kept as raw values, not a typed struct: a bad `[[preset]]` block is validated by
@@ -172,6 +174,7 @@ impl Config {
             adapter,
             default_device,
             socket,
+            computer_only: raw.computer_only,
             devices,
             presets,
             scenes,

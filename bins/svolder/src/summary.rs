@@ -13,7 +13,7 @@ use svolder_ipc::checks::{self, Outcome, State};
 use svolder_ipc::{Client, Config, DeviceConfig, DeviceInfo, Request, Response, socket};
 
 use crate::backend::Globals;
-use crate::format::link_down;
+use crate::format::device_down;
 
 /// What the daemon says about the configured devices, or `None` when none is answering.
 ///
@@ -59,12 +59,19 @@ pub fn print(config: &Config, reached: Option<&[DeviceInfo]>, health: &[Outcome]
 ///
 /// The device lines come from the configuration rather than from the daemon, so a device that
 /// is configured but not being held is still listed, with nothing holding it as its state.
-/// The last line is the single next command: the TUI where there is something to open it on,
-/// the guided first run where there is not.
+/// With none configured, the devices the daemon holds are listed, and with none of those either
+/// the line is `this computer`. The last line is the single next command, the TUI.
 fn lines(config: &Config, reached: Option<&[DeviceInfo]>, health: &[Outcome]) -> Vec<String> {
     let mut out = vec![health_line(health)];
     if config.devices.is_empty() {
-        out.push("no devices configured".to_string());
+        match reached.filter(|devices| !devices.is_empty()) {
+            Some(devices) => out.extend(
+                devices
+                    .iter()
+                    .map(|held| format!("{}  {}  {}", held.name, held.unit, link_of(Some(held)))),
+            ),
+            None => out.push("this computer".to_string()),
+        }
     }
     for device in &config.devices {
         out.push(format!(
@@ -76,13 +83,7 @@ fn lines(config: &Config, reached: Option<&[DeviceInfo]>, health: &[Outcome]) ->
     }
     out.push(String::new());
     out.push("Run `svolder doctor` to check the host.".to_string());
-    out.push(format!(
-        "Next: `svolder {}`",
-        match config.devices.is_empty() {
-            true => "setup",
-            false => "tui",
-        }
-    ));
+    out.push("Next: `svolder tui`".to_string());
     out
 }
 
@@ -115,12 +116,17 @@ fn health_line(health: &[Outcome]) -> String {
 ///
 /// A daemon that is not answering leaves every device not connected: the configuration says
 /// which devices exist, not how they are doing. A device the daemon is waiting to try again
-/// for says when it will, as `svolder daemon status` does.
+/// for says when it will, and one it has no Bluetooth to reach says so, as `svolder daemon status`
+/// does.
 fn state_of(device: &DeviceConfig, reached: Option<&[DeviceInfo]>) -> String {
-    let held = reached.and_then(|devices| devices.iter().find(|info| info.name == device.name));
+    link_of(reached.and_then(|devices| devices.iter().find(|info| info.name == device.name)))
+}
+
+/// [`state_of`] for what the daemon says of a device, or `None` where nothing says anything.
+fn link_of(held: Option<&DeviceInfo>) -> String {
     match held {
         Some(info) if info.connected => "connected".to_string(),
-        Some(info) => link_down("not connected", info.retry_in_secs),
+        Some(info) => device_down("not connected", info),
         None => "not connected".to_string(),
     }
 }
@@ -158,6 +164,7 @@ mod tests {
             recalled: None,
             key_readings: Vec::new(),
             adapter_hint: None,
+            unreachable: None,
         }
     }
 
@@ -184,18 +191,30 @@ mod tests {
         vec![checked(State::Pass), checked(State::Note)]
     }
 
-    /// With nothing configured there is nothing to list, and the next command is the one that
-    /// configures the first device.
+    /// With nothing configured the summary is of this computer, and the next command opens it.
     #[test]
-    fn an_empty_configuration_points_at_the_first_run() {
+    fn an_empty_configuration_is_this_computer() {
         let lines = lines(&config(Vec::new()), None, &healthy());
-        assert_eq!(
-            lines.get(1).map(String::as_str),
-            Some("no devices configured")
-        );
+        assert_eq!(lines.get(1).map(String::as_str), Some("this computer"));
         assert_eq!(
             lines.last().map(String::as_str),
-            Some("Next: `svolder setup`")
+            Some("Next: `svolder tui`")
+        );
+    }
+
+    /// A daemon holding devices the file does not list has them listed, never `this computer`.
+    #[test]
+    fn a_daemon_s_devices_are_listed_with_none_in_the_file() {
+        let daemon = [held("dac", true)];
+        let lines = lines(&config(Vec::new()), Some(&daemon), &healthy());
+        assert_eq!(lines[1], "dac  0102030405060708  connected");
+        assert!(
+            !lines.iter().any(|line| line == "this computer"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            super::lines(&config(Vec::new()), Some(&[]), &healthy())[1],
+            "this computer"
         );
     }
 
@@ -236,6 +255,22 @@ mod tests {
         assert_eq!(
             lines[1],
             "dac  0102030405060708  not connected, next attempt in 15 s"
+        );
+    }
+
+    /// A daemon that runs without Bluetooth is no ordinary search: the device's state names the
+    /// fault in place of the wait.
+    #[test]
+    fn a_device_out_of_reach_for_want_of_bluetooth_says_so() {
+        let config = config(vec![configured("dac")]);
+        let mut away = held("dac", false);
+        away.retry_in_secs = Some(5);
+        away.unreachable = Some("no Bluetooth adapter found".to_string());
+        let lines = lines(&config, Some(&[away]), &healthy());
+        assert_eq!(
+            lines[1],
+            "dac  0102030405060708  not connected, Bluetooth cannot be reached: no Bluetooth \
+             adapter found"
         );
     }
 

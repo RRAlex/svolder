@@ -107,7 +107,7 @@ pub use point_line::PointLine;
 pub(crate) use pointer::Pointer;
 pub use readings::Reading;
 pub(crate) use readings::Readings;
-pub(crate) use session::Session;
+pub(crate) use session::{CameUp, Session};
 pub(crate) use side::SWITCH_ROW;
 pub use speakers::Space;
 pub use stages::Stage;
@@ -162,11 +162,14 @@ pub enum Screen {
 /// so the device screen shows a panel in place of controls it cannot have.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holding {
-    /// The daemon holds the device [`Session::device_name`] and has not found it yet; `since` is
+    /// The daemon holds the device [`Session::device_name`] and has no link to it; `since` is
     /// when this session began waiting for it.
     Waiting {
         /// When the wait began.
         since: std::time::SystemTime,
+        /// The daemon's words and the step that follows them, when it says what keeps it from
+        /// looking (a computer with no Bluetooth): the Devices screen shows them above the list.
+        why: Option<(String, String)>,
     },
     /// No device is open: the Devices screen shows `why` (the failure's words and its next step)
     /// above the list, when there is a failure to show.
@@ -480,6 +483,9 @@ pub struct App {
     pub pane: Pane,
     /// Whether the volume and the tone control shown are the device's or the computer's.
     pub side: Side,
+    /// Whether the user went to the side shown themselves ([`App::flip_side`]), rather than a start
+    /// having picked it.
+    pub side_picked: bool,
     /// What the last frame drew, for keys to know which rows exist.
     pub drawn: Drawn,
     /// The focused row of the focused list; on the Controls pane it may instead be the switch
@@ -615,6 +621,7 @@ impl App {
             tone_left: false,
             pane: Pane::Controls,
             side: Side::Dac,
+            side_picked: false,
             drawn: Drawn::default(),
             cursor: ControlsCursor::Row(0),
             focus_memory: FocusMemory::default(),
@@ -642,10 +649,13 @@ impl App {
                 opened: None,
                 rows: devices,
                 configured: Vec::new(),
+                in_file: Vec::new(),
+                none_to_open: false,
                 default_device: None,
                 editor: None,
                 confirm: None,
                 landed_hint: None,
+                computer_only: false,
                 dismissed: None,
             },
             speakers_box: Box::default(),
@@ -686,6 +696,7 @@ impl App {
                 connected: true,
                 feed_open: true,
                 holding: None,
+                asked: None,
                 daemon: false,
                 daemon_version: None,
                 daemon_version_warned: None,
@@ -696,6 +707,10 @@ impl App {
                 passphrase_note: None,
                 facts: None,
                 awaiting_fresh: false,
+                touched: false,
+                behind: false,
+                refused: None,
+                came_up: None,
             },
             host: Host::new(now),
             mascot: Mascot::new(now),
@@ -811,7 +826,8 @@ impl App {
     /// A link that is down is not always a wait: a direct session past its connect deadline, or
     /// a switch the loop has given up on, has nothing left trying to reconnect, which
     /// [`Session::feed_open`] says by then being false — the header shows that hollow rather than
-    /// spinning for a reconnect that is never coming.
+    /// spinning for a reconnect that is never coming. A daemon with no Bluetooth makes no attempt
+    /// either, whatever wait its list carries.
     pub fn spinning(&self) -> bool {
         (!self.session.connected && self.session.feed_open)
             || (self.screen == Screen::Devices
@@ -819,7 +835,7 @@ impl App {
                     .devices
                     .rows
                     .iter()
-                    .any(|row| row.retry_in_secs.is_some()))
+                    .any(|row| row.retry_in_secs.is_some() && row.unreachable.is_none()))
     }
 
     /// Whether the host's own audio is drawn and reached: the loop reaches the host for this
@@ -878,10 +894,11 @@ impl App {
     }
 
     /// Take in the parts of `config` the TUI reads while it runs: the Connect category's two
-    /// sections and the AutoEq refresh.
+    /// sections, the AutoEq refresh and whether it says this computer only.
     pub(crate) fn take_config(&mut self, config: &Config) {
         self.overlays.conn.load(config);
         self.presets.autoeq_weeks = config.autoeq.refresh_weeks;
+        self.devices.computer_only = config.uses_computer_only();
     }
 
     /// The four animations this app draws itself: each of them on where `effects` switches it
@@ -971,6 +988,27 @@ impl App {
         self.warn(failure.what.clone());
         self.notices.advice = Some(failure.next.clone());
         self.notices.step_shown = false;
+    }
+
+    /// The device that is waited for is there and did not open: say why, unless that is what was
+    /// last said of it.
+    pub(crate) fn open_failed(&mut self, failure: &Failure) {
+        let why = (failure.what.clone(), failure.next.clone());
+        if self.session.refused.as_ref() != Some(&why) {
+            self.notify_failure(failure);
+            self.session.refused = Some(why);
+        }
+        // Nothing is looked for while it is there.
+        self.session.feed_open = false;
+    }
+
+    /// Why the device that is waited for is not open where more is known than that it was not
+    /// found: what keeps the daemon from looking for it, or what its open came to.
+    pub(crate) fn waits_because(&self) -> Option<&(String, String)> {
+        match &self.session.holding {
+            Some(Holding::Waiting { why, .. }) => why.as_ref().or(self.session.refused.as_ref()),
+            _ => None,
+        }
     }
 
     /// Say what a failed write to the device, or a device feed that ended, was, as

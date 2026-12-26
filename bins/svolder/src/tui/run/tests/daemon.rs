@@ -531,3 +531,29 @@ async fn a_recalled_intent_reaches_the_daemons_memory() {
     .await
     .expect("test timed out");
 }
+
+/// A volume that goes as a plain set, and that the daemon keeps until the device has said where the
+/// Volume stands, is noted as a step that waits: the terminal takes the next key meanwhile. Another
+/// control's write that waits is no such step.
+#[tokio::test]
+async fn a_volume_sent_as_a_plain_set_is_noted_where_it_waits() {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let daemon = crate::test_support::stub_daemon::stub_daemon().await;
+        let mut backend = Backend::stub_remote_named(&daemon.socket, None)
+            .await
+            .expect("the stub daemon opens");
+        let (_, _gate, mut app) = fake(SHORT_DEADLINE).await;
+        daemon.makes_sets_wait();
+        for (key, value, waits) in [("mute", "off", false), ("volume", "60", true)] {
+            let set = Intent::Set {
+                key: key.into(),
+                value: value.into(),
+                step: 1,
+            };
+            execute(set, &mut backend, &mut app).await.expect("taken");
+            assert_eq!(app.pointer.waiting.is_some(), waits, "{key}");
+        }
+    })
+    .await
+    .expect("test timed out");
+}

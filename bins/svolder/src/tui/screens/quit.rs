@@ -18,7 +18,7 @@ use crate::tui::widgets;
 
 /// What the box asks.
 const QUESTION: &str = " Quit svolder? [Y/n]";
-/// What it adds on a daemon's session, where quitting leaves the device connected.
+/// What it adds on a daemon's session with a device connected, which quitting leaves so.
 const DAEMON: &str = " the daemon keeps the device connected";
 /// What the box calls itself.
 const TITLE: &str = " Quit ";
@@ -31,7 +31,8 @@ const TRAIL: u16 = 1;
 /// Draw the question over `area`, and answer the box it drew in.
 pub fn draw(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) -> Rect {
     let mut lines = vec![Line::from(Span::raw(QUESTION))];
-    if app.session.daemon {
+    let session = &app.session;
+    if session.daemon && session.connected && session.holding.is_none() {
         lines.push(Line::from(Span::raw(DAEMON)));
     }
     lines.push(Line::default());
@@ -70,7 +71,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
-    use crate::tui::app::Screen;
+    use crate::tui::app::{Holding, Screen};
     use crate::tui::mouse::HitMap;
     use crate::tui::render::{self, FrameAreas};
     use crate::tui::test_support::app_showing;
@@ -133,6 +134,33 @@ mod tests {
                 "└───────────────────────────────────────┘",
             ]
         );
+    }
+
+    /// With no device open, or one that is not connected, nothing is said to stay connected.
+    #[test]
+    fn no_device_is_said_to_stay_connected_where_none_is() {
+        for (holding, connected) in [
+            (Some(Holding::Nothing { why: None }), false),
+            (
+                Some(Holding::Waiting {
+                    since: std::time::SystemTime::UNIX_EPOCH,
+                    why: None,
+                }),
+                false,
+            ),
+            (None, false),
+        ] {
+            let mut app = app_showing(Screen::Device);
+            app.session.daemon = true;
+            app.session.holding = holding;
+            app.session.connected = connected;
+            app.key(KeyEvent::from(KeyCode::Char('q')));
+            let (buffer, areas) = frame(&app, &Theme::new(false));
+            let area = areas.modal.expect("the question is a modal box");
+            let words = boxed(&buffer, area).join("\n");
+            assert!(words.contains("Quit svolder?"), "{words}");
+            assert!(!words.contains("daemon"), "{words}");
+        }
     }
 
     /// The question is drawn as the other modal boxes are: in the theme's own colours, with

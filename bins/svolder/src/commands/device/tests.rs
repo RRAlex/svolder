@@ -76,6 +76,7 @@ fn a_listed_device_says_when_the_daemon_tries_it_again() {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     };
     let now_ms = Some(1_700_000_300_000);
     assert_eq!(
@@ -100,6 +101,17 @@ fn a_listed_device_says_when_the_daemon_tries_it_again() {
     assert_eq!(
         device_info_line(&info, now_ms),
         "dac  Gungnir 2  fw 3  connected \u{b7} passphrase refused \u{b7} readings stale  signal \u{2014}"
+    );
+    // Without Bluetooth no attempt reaches the device: the reason stands in place of the wait.
+    info.connected = false;
+    info.refused = false;
+    info.stale = false;
+    info.retry_in_secs = Some(1);
+    info.unreachable = Some("this computer has no Bluetooth adapter".into());
+    assert_eq!(
+        device_info_line(&info, now_ms),
+        "dac  Gungnir 2  fw 3  disconnected, Bluetooth cannot be reached: this computer has no \
+         Bluetooth adapter  signal \u{2014}"
     );
 }
 
@@ -127,6 +139,7 @@ fn a_listed_device_says_its_signal() {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     };
     assert_eq!(
         device_info_line(&info, Some(1_700_000_180_000)),

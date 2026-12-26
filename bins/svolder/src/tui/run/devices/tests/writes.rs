@@ -31,6 +31,44 @@ async fn only_a_daemon_s_list_on_screen_is_asked_again() {
     );
     remote.close().await;
 }
+/// While the open device's link is down the list is asked again on every screen: whether another
+/// DAC is connected decides what the Path row judges.
+#[tokio::test]
+async fn a_lost_link_has_the_list_asked_again_on_every_screen() {
+    let daemon = stub_daemon().await;
+    let backend = Backend::stub_remote(&daemon.socket).await;
+    let app = app_for(&backend);
+    let mut remote = watching(backend, app, None);
+    assert_eq!(remote.app.screen, Screen::Device);
+    remote.app.session.connected = false;
+    assert!(relisting(&remote));
+    remote.close().await;
+}
+/// A wait takes what the daemon says of the other devices too, so a DAC that connects meanwhile
+/// is known on every screen.
+#[tokio::test]
+async fn a_wait_takes_the_daemons_rows() {
+    use crate::test_support::stub_daemon::{CANONICAL, OTHER};
+
+    let daemon = stub_daemon().await;
+    let backend = Backend::stub_remote(&daemon.socket).await;
+    daemon.unfound(true);
+    let mut app = app_for(&backend);
+    app.session.device_name = CANONICAL.into();
+    app.session.holding = Some(Holding::Waiting {
+        since: std::time::SystemTime::now(),
+        why: None,
+    });
+    app.session.connected = false;
+    app.devices.rows = vec![DeviceRow::for_test(CANONICAL), DeviceRow::for_test(OTHER)];
+    let mut watching = watching(backend, app, None);
+    assert!(!wait_over(&mut watching).await, "it is not found yet");
+    let rows = &watching.app.devices.rows;
+    assert_eq!(rows[0].connected, Some(false));
+    assert_eq!(rows[1].connected, Some(true));
+    assert!(!relisting(&watching), "the wait asks for the list itself");
+    watching.close().await;
+}
 /// Asking the daemon again takes what it says about every device it lists, the wait before
 /// a next attempt included, and leaves a device it does not list as the list had it.
 #[tokio::test]

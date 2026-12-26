@@ -2222,3 +2222,60 @@ fn the_dac_records_the_rate_it_reads_and_its_stage_rides_on_the_hop() {
     assert_eq!(hop.rate_hz, Some(44_100));
     assert!(line.hops[0].stage.is_none() && line.hops[1].stage.is_none());
 }
+
+/// An HDMI sink with a player at the sink's own rate.
+fn hdmi() -> RouteFacts {
+    let mut route = clean();
+    let sink = route.sink.as_mut().expect("a sink");
+    sink.name = "alsa_output.pci-0000_00_1f.3.hdmi-stereo".into();
+    sink.description = "DELL S2721QS".into();
+    sink.usb_vendor_id = None;
+    sink.usb_product = None;
+    route
+}
+
+#[test]
+fn judged_line_is_the_computers_with_no_connected_dac_and_another_sink() {
+    let route = hdmi();
+    assert_eq!(judged_line(&route, None, false), computer_line(&route));
+    assert_eq!(
+        judged_line(&route, Some(&dac()), false),
+        computer_line(&route)
+    );
+}
+
+#[test]
+fn judged_line_is_the_dacs_with_the_dac_connected() {
+    for route in [hdmi(), clean()] {
+        assert_eq!(
+            judged_line(&route, Some(&dac()), true),
+            path_line(&route, &dac())
+        );
+    }
+}
+
+#[test]
+fn judged_line_keeps_the_dacs_verdict_while_the_dac_plays_with_its_link_down() {
+    let route = clean();
+    assert_eq!(
+        judged_line(&route, Some(&dac()), false),
+        path_line(&route, &dac())
+    );
+}
+
+#[test]
+fn check_applies_to_the_dacs_sink_alone_while_it_is_connected() {
+    assert!(check_applies(&clean(), Some(&dac()), true));
+    assert!(!check_applies(&hdmi(), Some(&dac()), true));
+}
+
+#[test]
+fn check_applies_to_any_sink_with_no_connected_dac() {
+    for connected in [None, Some(&dac())] {
+        assert!(check_applies(&hdmi(), connected, false));
+        assert!(check_applies(&clean(), connected, false));
+    }
+    let mut no_sink = clean();
+    no_sink.sink = None;
+    assert!(!check_applies(&no_sink, None, false));
+}

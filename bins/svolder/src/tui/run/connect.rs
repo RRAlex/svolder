@@ -22,12 +22,16 @@ use svolder_ipc::{
     McpStatus, MqttOp, MqttStatus, Request, Response, Server, WebGuest, WebStatus,
 };
 
+use super::arrival::show_found;
+use super::devices::touches;
 use super::{
     Backend, DAEMON_POLL_FIRST, DAEMON_POLL_MAX, DaemonInfo, Flow, Look, Open, Opener, RECONNECTED,
     Shown, Switched, Watching, gave_up, switch_via,
 };
-use crate::tui::app::ConnChange;
+use crate::tui::app::{ConnChange, Holding};
 use crate::tui::boxes::connections::{REVEAL_FOR, TokenState};
+use crate::tui::waiting::gives_up;
+use crossterm::event::Event;
 
 /// Where the token is looked for: the environment's value and the state home, taken once when
 /// the session starts, so a case can point both somewhere of its own.
@@ -672,7 +676,8 @@ pub(super) async fn recv_reconnect(wait: &mut Option<Reconnect>, boxed: bool) ->
 /// What the wait for a daemon came to: with one answering, the device the session had open is
 /// opened on it by connecting to `socket` and nothing else, and a toast says so; with none, or a
 /// daemon that is gone again by then, the device is reported gone as it is when the feed of a
-/// direct session ends, and `r` still reopens it through the launcher chain.
+/// direct session ends, and `r` still reopens it through the launcher chain. A session that had no
+/// device open goes on without one, its feed back for the computer.
 pub(super) async fn daemon_back<O: Open>(
     answered: bool,
     socket: PathBuf,
@@ -686,9 +691,30 @@ pub(super) async fn daemon_back<O: Open>(
         watching.keep_looking_for_daemon(socket);
         return Flow::Continue(watching);
     }
+    let had_none = matches!(watching.app.session.holding, Some(Holding::Nothing { .. }));
+    // A device that was waited for behind the computer's side and is open once the daemon is
+    // back has turned up by itself.
+    let waited = watching.app.computer_alone();
     match switch_via(opener, &mut watching, None, Some(socket), look, screen).await {
         Switched::GaveUp => return gave_up(watching),
+        Switched::Opened if waited && watching.app.session.holding.is_none() => {
+            // What was typed during the reopen is read before the side can flip, and dropped as
+            // every key of a reopen is.
+            while let std::task::Poll::Ready(Some(Ok(event))) = futures::poll!(screen.next_event())
+            {
+                watching.app.session.touched |= touches(&event);
+                if matches!(event, Event::Key(key) if gives_up(key)) {
+                    return gave_up(watching);
+                }
+            }
+            watching.app.notify(RECONNECTED);
+            match watching.app.session.touched {
+                true => watching.app.say_here(),
+                false => show_found(&mut watching.app, true),
+            }
+        }
         Switched::Opened => watching.app.notify(RECONNECTED),
+        Switched::Stayed if had_none && watching.feed_open => watching.app.notify(RECONNECTED),
         Switched::Stayed => watching.gone(false),
     }
     Flow::Continue(watching)

@@ -129,6 +129,10 @@ impl Transport for TappedTransport {
         self.inner.adapter()
     }
 
+    fn missing(&self) -> Option<String> {
+        self.inner.missing()
+    }
+
     async fn settle(&self, bound: Duration) {
         self.inner.settle(bound).await;
     }

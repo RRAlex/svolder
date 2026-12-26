@@ -48,12 +48,13 @@ export function wireVolume({ root, core, live, act, view, signal }) {
     refuse: (step, device) => core.actions.setVolume(step, { device }),
     write: (step, device, from) => act.act('volume', step,
       (actions) => actions.setVolume(step, { device, from })),
+    hold: (step, device) => core.actions.holdVolume(step, { device }),
     show,
     expiry,
     now: Date.now,
     shown: () => store.shown(),
   });
-  const { ask, nudge } = asker;
+  const { ask, grip, nudge } = asker;
 
   live.onReading('volume', () => {
     if (noteReading(view, volume()?.raw, volume()?.target)) show();
@@ -82,11 +83,11 @@ export function wireVolume({ root, core, live, act, view, signal }) {
       const onNeedle = Boolean(event.target.closest?.('#p-needle'));
       // A press on the needle keeps its distance from the pointer, so it does not jump.
       offset = onNeedle ? fractionOf(v, shownRaw(v, view)) - at : 0;
-      ask(rawAt(v, at + offset), device);
+      grip(rawAt(v, at + offset), device);
     },
     onMove(at) {
       const v = volume();
-      if (gripped && v) ask(rawAt(v, at + offset), device);
+      if (gripped && v) grip(rawAt(v, at + offset), device, true);
     },
     onEnd() {
       if (!gripped) return;

@@ -52,6 +52,9 @@ const BAR_CELLS: usize = 5;
 /// up on its way out too.
 pub const PLAIN: &str = "svolder";
 
+/// What stands in a title for the device while there is none to name.
+const THIS_COMPUTER: &str = "This computer";
+
 /// A cell the bar reaches.
 const FULL: char = '█';
 /// A cell the bar does not reach: a light shade, the same family of block as a full cell, so
@@ -144,13 +147,16 @@ impl TitleMeter {
     /// the title meter switched `enabled` or not.
     ///
     /// The title carries the bars while the meter is on and at least one level has been
-    /// reported, and the device's name alone otherwise.
+    /// reported, and the device's name alone otherwise. With no name it says this computer.
     pub fn update(&mut self, now: Instant, device: &str, levels: Option<Vec<f64>>, enabled: bool) {
         let metered = enabled.then_some(levels).flatten();
         // The title travels inside an escape sequence the terminal ends at the first control
         // character, so a name that carries one is shown without it rather than cut short or
         // let loose on the terminal.
-        let device: String = device.chars().filter(|c| !c.is_control()).collect();
+        let device: String = match device.is_empty() {
+            true => THIS_COMPUTER.to_string(),
+            false => device.chars().filter(|c| !c.is_control()).collect(),
+        };
         let text = match &metered {
             Some(levels) if !levels.is_empty() => format!("{} {PLAIN} · {device}", bars(levels)),
             _ => format!("{PLAIN} · {device}"),
@@ -405,6 +411,22 @@ mod tests {
         assert_eq!(
             written(&five_titles),
             ["(█████ ████░ ███░░ █░░░░ ░░░░░) svolder · Kraken"]
+        );
+    }
+
+    /// With no device to name the title says this computer, with its level's bars or without.
+    #[tokio::test(start_paused = true)]
+    async fn no_device_leaves_the_computers_name_in_the_title() {
+        let (mut meter, titles) = meter();
+        meter.update(now(), "", None, true);
+        tokio::time::advance(TITLE_PERIOD).await;
+        meter.update(now(), "", Some(vec![1.0, 1.0]), true);
+        assert_eq!(
+            written(&titles),
+            [
+                "svolder · This computer",
+                "(██████████) svolder · This computer"
+            ]
         );
     }
 

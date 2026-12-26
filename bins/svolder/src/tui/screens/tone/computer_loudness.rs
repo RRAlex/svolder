@@ -84,7 +84,7 @@ pub(in crate::tui::screens) fn strength_row(
     );
     built.put_spans(spans, bar, Some(Hit::LdBar));
     built.put(value, plain, Some(row));
-    let (line, spots) = built.finish_marked(focused, !app.session.connected, theme, width);
+    let (line, spots) = built.finish_marked(focused, app.stale(), theme, width);
     LdRow { line, spots }
 }
 
@@ -114,7 +114,7 @@ fn dim_row(app: &App, theme: &Theme, width: usize, indent: usize, text: String) 
         Some(Hit::Ld(Ld::Strength)),
     );
     built.put(text, theme.style(Role::Dim), Some(Hit::Ld(Ld::Strength)));
-    let (line, spots) = built.finish(false, !app.session.connected, theme, width);
+    let (line, spots) = built.finish(false, app.stale(), theme, width);
     LdRow { line, spots }
 }
 

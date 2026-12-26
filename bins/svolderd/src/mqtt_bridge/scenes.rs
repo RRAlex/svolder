@@ -20,20 +20,36 @@
 //! answer: nothing changes, and the daemon's question is logged and goes in `outcome` as its
 //! `error`, as does the daemon's refusal of any recall. Each answer carries a `seq` above every
 //! earlier one, so repeating an answer still changes the attributes.
+//!
+//! No path of this machine goes to the broker: a refusal about the configuration file, and any
+//! words that name a path, are published as a fixed sentence ([`published_error`],
+//! [`published_parts`]), and the log keeps them whole.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value as Json, json};
 use svolder_ipc::Response;
-use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, SceneOp, ScenesView};
+use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, Reason, SceneOp, ScenesView};
 use svolder_mqtt::computer::scenes;
 use svolder_profiles::tone::preset::NAME_MAX;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use super::discovery::config_body;
 use super::{BridgeTask, SceneDesk, ScenesLink, WriteOutcome};
 use crate::log;
+
+/// What the broker is told of a recall that failed in words it may not carry.
+pub(super) const RECALL_FAILED: &str =
+    "The scene was not recalled. The daemon's log says why and what to fix.";
+
+/// What the broker is told of a save that failed in words it may not carry.
+pub(super) const SAVE_FAILED: &str = "The scene was not saved. Check that svolder can write its \
+                                      configuration file; the daemon's log says why.";
+
+/// What the broker is told in place of a part's note that names a path.
+pub(super) const PART_FAILED: &str = "Not all of this part was set. The daemon's log says why.";
 
 /// What the bridge's changes channel carries when the scenes' view changed: a unit id never has
 /// this form.
@@ -119,6 +135,7 @@ impl BridgeTask {
         let base = self.config.base_topic.clone();
         let prefix = self.config.discovery_prefix.clone();
         let commands = self.config.commands;
+        let commands_off = self.commands_off_topic();
         let me = self.me.clone();
         let client = &self.client;
         let Some(published) = self.scenes.as_mut().filter(|s| s.dirty) else {
@@ -136,7 +153,10 @@ impl BridgeTask {
         let names: Vec<&str> = view.scenes.iter().map(|s| s.name.as_str()).collect();
         let next: BTreeMap<String, String> = scenes::entries(&me, &base, &prefix, commands, &names)
             .into_iter()
-            .map(|entry| (entry.topic, entry.payload.to_string()))
+            .map(|entry| {
+                let body = config_body(entry.payload, commands_off.as_deref());
+                (entry.topic, body)
+            })
             .collect();
         for (topic, body) in &next {
             if published.configs.get(topic) != Some(body) {
@@ -233,9 +253,10 @@ impl BridgeTask {
                         for line in outcome_lines(&host, &name, &outcome) {
                             log::info(&line);
                         }
+                        let parts = published_parts(outcome);
                         json!({
                             "name": name,
-                            "parts": serde_json::to_value(&outcome).unwrap_or(Json::Null),
+                            "parts": serde_json::to_value(&parts).unwrap_or(Json::Null),
                             "seq": seq,
                         })
                     }
@@ -246,14 +267,17 @@ impl BridgeTask {
                         ));
                         json!({ "name": name, "error": message, "seq": seq })
                     }
-                    Response::Error { message, .. } => {
+                    Response::Error {
+                        message, reason, ..
+                    } => {
                         log::warn(&format!("mqtt: {host}: recalling {name} failed: {message}"));
-                        json!({ "name": name, "error": message, "seq": seq })
+                        let error = published_error(&message, reason, RECALL_FAILED);
+                        json!({ "name": name, "error": error, "seq": seq })
                     }
                     other => {
                         let words = format!("an unexpected answer: {other:?}");
                         log::warn(&format!("mqtt: {host}: recalling {name} got {words}"));
-                        json!({ "name": name, "error": words, "seq": seq })
+                        json!({ "name": name, "error": RECALL_FAILED, "seq": seq })
                     }
                 });
             }
@@ -262,14 +286,17 @@ impl BridgeTask {
                 let name: String = name.chars().take(NAME_MAX).collect();
                 published.saved = Some(match answer {
                     Response::Scene { name, .. } => json!({ "name": name, "seq": seq }),
-                    Response::Error { message, .. } => {
+                    Response::Error {
+                        message, reason, ..
+                    } => {
                         log::warn(&format!("mqtt: {host}: saving {name} failed: {message}"));
-                        json!({ "name": name, "error": message, "seq": seq })
+                        let error = published_error(&message, reason, SAVE_FAILED);
+                        json!({ "name": name, "error": error, "seq": seq })
                     }
                     other => {
                         let words = format!("an unexpected answer: {other:?}");
                         log::warn(&format!("mqtt: {host}: saving {name} got {words}"));
-                        json!({ "name": name, "error": words, "seq": seq })
+                        json!({ "name": name, "error": SAVE_FAILED, "seq": seq })
                     }
                 });
             }
@@ -284,11 +311,53 @@ fn topics_state(base: &str, me: &svolder_mqtt::computer::Computer) -> String {
     svolder_mqtt::topics::diagnostic(base, me.unit(), scenes::SELECT_KEY)
 }
 
-/// The log lines a recall's answer owes: one for each part that was not set whole.
+/// A refusal's `message` as the broker is told it: `failed` in place of one about the
+/// configuration file, or of any that names a path; the other reasons' words name only scenes,
+/// presets and devices, and go as they are.
+fn published_error(message: &str, reason: Option<Reason>, failed: &str) -> String {
+    let fixed = match reason {
+        Some(Reason::Taken | Reason::BadName | Reason::Missing) => false,
+        Some(Reason::ReadOnly | Reason::FileBusy | Reason::Invalid | Reason::Internal) => true,
+        _ => names_a_path(message),
+    };
+    if fixed { failed } else { message }.to_string()
+}
+
+/// `outcome` as the broker is told it: a note that names a path gives way to [`PART_FAILED`].
+fn published_parts(mut outcome: Vec<PartOutcome>) -> Vec<PartOutcome> {
+    for part in &mut outcome {
+        for note in &mut part.notes {
+            if names_a_path(note) {
+                *note = PART_FAILED.to_string();
+            }
+        }
+    }
+    outcome
+}
+
+/// Whether `text` holds a path from the root or from the home directory: a `/` or `~/` that
+/// starts a word, or follows a quote, a bracket, `=` or `:`, with more after it.
+fn names_a_path(text: &str) -> bool {
+    let mut before = ' ';
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let starts = before.is_whitespace() || "\"'`([{=:~".contains(before);
+        if c == '/' && starts && chars.peek().is_some_and(|next| !next.is_whitespace()) {
+            return true;
+        }
+        before = c;
+    }
+    false
+}
+
+/// The log lines a recall's answer owes: one for each part that was not set whole, or whose
+/// notes the broker is not told.
 fn outcome_lines(host: &str, name: &str, outcome: &[PartOutcome]) -> Vec<String> {
     outcome
         .iter()
-        .filter(|part| part.status != PartStatus::Done)
+        .filter(|part| {
+            part.status != PartStatus::Done || part.notes.iter().any(|note| names_a_path(note))
+        })
         .map(|part| {
             format!(
                 "mqtt: {host}: scene {name}: {} {:?}: {}",

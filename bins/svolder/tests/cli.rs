@@ -225,7 +225,8 @@ fn bare_svolder_off_a_terminal_prints_the_summary_and_exits_zero() {
     assert!(run.stdout.contains("svolder tui"), "{}", run.stdout);
     let none = svolder_with_config(&[], "schema = 1\n");
     assert_eq!(none.code, 0, "err={}", none.stderr);
-    assert!(none.stdout.contains("svolder setup"), "{}", none.stdout);
+    assert!(none.stdout.contains("this computer"), "{}", none.stdout);
+    assert!(none.stdout.contains("svolder tui"), "{}", none.stdout);
 }
 
 /// `--no-start` uses a daemon that already answers and nothing else: with none on the socket every

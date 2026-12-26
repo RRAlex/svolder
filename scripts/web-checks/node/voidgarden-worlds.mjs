@@ -1494,6 +1494,47 @@ await okLater('a_target_is_freed_at_once_with_no_compile_and_after_the_queued_co
   assert.equal(log[log.length - 1], 'free-after-throw', 'a compile that threw leaves the count');
 });
 
+await okLater('a_step_of_a_compile_reads_the_formats_of_its_own_target_whatever_was_drawn_since', async () => {
+  const make = async (isWebGPUBackend) => {
+    class Renderer {
+      constructor() { this.backend = { isWebGPUBackend, utils: {} }; this._textures = new Map(); this.begun = []; }
+      async init() {}
+      hasFeature() { return false; }
+      setPixelRatio() {}
+      compute() {}
+      _beginPreCompile(state) { this.begun.push(state); }
+    }
+    return (await createGpu({ canvas: {}, load: async () => ({ T: { WebGPURenderer: Renderer }, S: {} }), firefox: false })).renderer;
+  };
+  const renderer = await make(true);
+  const [mine, other] = ['mine', 'other'].map((name) => ({ textures: [`${name} colour`], depthTexture: `${name} depth` }));
+  const target = {};
+  renderer._textures.set(target, mine);
+  // the context the compile shares with a draw into another target of the same formats, as that draw left it
+  const shared = () => ({ textures: other.textures, depthTexture: other.depthTexture });
+  let state = { renderTarget: target, renderContext: shared() };
+  renderer._beginPreCompile(state);
+  assert.deepEqual(state.renderContext, mine, 'the step reads its own target, not the last one drawn');
+  assert.deepEqual(renderer.begun, [state], 'and begins as the renderer begins it');
+  Object.assign(state.renderContext, shared());
+  renderer._beginPreCompile(state);
+  assert.deepEqual(state.renderContext, mine, 'and again when it goes on after a pause');
+  const freed = {};
+  state = { renderTarget: freed, renderContext: shared() };
+  renderer._beginPreCompile(state);
+  assert.deepEqual(state.renderContext, other, 'a target that is not allocated leaves the context as it is');
+  assert.ok(!renderer._textures.has(freed), 'and gets no record');
+  for (const none of [{ renderTarget: null, renderContext: shared() }, { renderTarget: target, renderContext: undefined }]) {
+    const before = none.renderContext && { ...none.renderContext };
+    renderer._beginPreCompile(none);
+    assert.deepEqual(none.renderContext, before, 'the canvas, or a compile with no context yet, is left alone');
+  }
+  const gl = await make(false);
+  gl._textures.set(target, mine);
+  state = { renderTarget: target, renderContext: shared() };
+  gl._beginPreCompile(state);
+  assert.deepEqual(state.renderContext, other, 'the WebGL2 tier keys no pipeline by its target: the renderer is left as it is');
+});
 
 await okLater('gpu_and_post_dispose_free_nothing_a_compile_in_flight_reads_until_it_settles', async () => {
   // gpu.dispose under a compile in flight

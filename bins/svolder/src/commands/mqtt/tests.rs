@@ -324,6 +324,7 @@ async fn commands_with_a_daemon_is_one_request_and_this_side_writes_nothing() {
         host: "stub".into(),
         port: 1883,
         commands: true,
+        commands_off: None,
     });
     let done = apply(&daemon.socket, &own, MqttOp::Commands { commands: true })
         .await
@@ -333,6 +334,7 @@ async fn commands_with_a_daemon_is_one_request_and_this_side_writes_nothing() {
         host: "stub".into(),
         port: 1883,
         commands: false,
+        commands_off: None,
     });
     apply(&daemon.socket, &own, MqttOp::Commands { commands: false })
         .await
@@ -358,6 +360,7 @@ async fn commands_the_daemon_has_not_acted_on_fail() {
         host: "stub".into(),
         port: 1883,
         commands: false,
+        commands_off: None,
     });
     let failed = apply(&daemon.socket, &own, MqttOp::Commands { commands: true })
         .await
@@ -368,6 +371,7 @@ async fn commands_the_daemon_has_not_acted_on_fail() {
         host: "stub".into(),
         port: 1883,
         commands: true,
+        commands_off: None,
     });
     let failed = apply(&daemon.socket, &own, MqttOp::Commands { commands: false })
         .await

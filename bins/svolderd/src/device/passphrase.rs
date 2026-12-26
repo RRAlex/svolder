@@ -13,7 +13,7 @@ use svolder_ipc::{Event, Response, passphrase_verdict};
 use svolder_proto::{Message, Passphrase, Value};
 
 use super::Actor;
-use super::answers::{error_for, not_connected, usage_error};
+use super::answers::{error_for, usage_error};
 use crate::locks::locked;
 use crate::log;
 
@@ -111,7 +111,7 @@ impl Actor {
             Err(message) => return usage_error(&message),
         };
         if !self.linked() {
-            return not_connected();
+            return self.no_link();
         }
         let message = Message::command(
             svolder_proto::function::PASSPHRASE,

@@ -321,7 +321,7 @@ fn waiting_app() -> (App, String) {
     app.session.connected = false;
     // The header's spinner turns with the clock; the mockup holds it still.
     app.session.feed_open = false;
-    app.session.holding = Some(crate::tui::app::Holding::Waiting { since });
+    app.session.holding = Some(crate::tui::app::Holding::Waiting { since, why: None });
     app.clock = "14:02".into();
     (app, svolder_ipc::clock::local_hhmm(since))
 }

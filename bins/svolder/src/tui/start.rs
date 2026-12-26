@@ -260,32 +260,13 @@ where
     (opened, gave_up, exit)
 }
 
-/// What the loop starts on: the device `opened`, or, for an open that failed, where the failure
-/// lands ([`run::land`]) when `device` was asked for.
-///
-/// The open and the check for a wait are two asks of the daemon, and the intro can run between
-/// them. A device the daemon had not found at the open can be connected by the check, which
-/// waits only for a device listed as not connected: that device is opened, once more, rather
-/// than left on the Devices screen under the words of a failure that has passed.
+/// What the loop starts on once the open of `device` came to `opened`: see [`Opener::start_on`].
 pub(super) async fn landed<O: run::Open>(
     opener: &Opener<O>,
     device: Option<&str>,
     opened: Result<run::Watching, Failure>,
 ) -> run::Watching {
-    let failure = match opened {
-        Ok(watching) => return watching,
-        Err(failure) => failure,
-    };
-    let mut landing = opener.landing_after(device, failure).await;
-    if let run::Landing::Devices { why: Some(why) } = &landing
-        && why.is_not_found_yet()
-    {
-        match opener.reopen(device, None).await {
-            Ok(watching) => return watching,
-            Err(again) => landing = opener.landing_after(device, again).await,
-        }
-    }
-    run::land(opener, landing).await
+    opener.start_on(device, opened).await
 }
 
 /// Say how a second front end joins the demo daemon on `socket`: a toast whose lifetime starts at

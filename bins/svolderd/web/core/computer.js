@@ -375,7 +375,7 @@ export function createComputer({ store, storage, pending }) {
       stubs.set(model, {
         stub: true, name: STUB_NAME, url: '', dom: '', family: 'dac', family_word: 'DAC', layout: 'dac',
         lone: false, shape: '', inert: !model.viewer?.writes, away: true, locked: true, glow: 0,
-        link: { word: 'no device', state: 'off', old: true }, card: NO_DEVICES, volume: null,
+        link: { word: 'no device', state: 'off', old: true }, card: model.card ?? NO_DEVICES, volume: null,
         controls: [], meters: null, power: null, tone: null, tone_steps: null, presets: null,
         device_presets: null,
         facts: {

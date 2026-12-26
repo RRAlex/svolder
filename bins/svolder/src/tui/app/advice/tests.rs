@@ -63,6 +63,29 @@ fn a_profile_with_fault_controls_says_all_clear_and_one_without_says_connected()
     assert!(say(&mut app).starts_with("Connected for under a minute · tip: "));
 }
 
+/// With no device open nothing is connected and nothing is clear: only a tip is given, at every
+/// press, a quip's turn included.
+#[test]
+fn with_no_device_open_only_a_tip_is_given() {
+    use crate::tui::app::Holding;
+    for holding in [
+        Holding::Nothing { why: None },
+        Holding::Waiting {
+            since: std::time::SystemTime::UNIX_EPOCH,
+            why: None,
+        },
+    ] {
+        let mut app = app_on(Registry::generic(0));
+        app.session.holding = Some(holding);
+        let first = say(&mut app);
+        assert!(first.starts_with("tip: "), "{first}");
+        for press in 1..=2 * MASCOT_QUIP_EVERY {
+            let line = idle_line(&app, app.notices.opened_at, press);
+            assert!(line.starts_with("tip: "), "{press}: {line}");
+        }
+    }
+}
+
 #[test]
 fn the_time_counts_from_the_last_clear_else_from_opening() {
     let mut app = app_on(with_overcurrent(profile()));

@@ -26,7 +26,7 @@ fn layout(positions: &[&str]) -> Layout {
 
 /// Config facts under which the Gungnir route stays untouched: a wide offer, a clock that allows
 /// the sink's rate, stereo on both sides, no dither, no filter, an ALSA `hw:` device.
-fn clean_setup() -> SetupFacts {
+pub(super) fn clean_setup() -> SetupFacts {
     SetupFacts {
         offer: Some(SinkOffer {
             formats: vec!["S32LE".into(), "S16LE".into()],
@@ -771,4 +771,13 @@ fn a_closed_card_and_no_stream_read_as_not_open_and_not_read() {
     let lines = inner(&rows, modal.unwrap());
     assert_eq!(lines[1], "From player  not read");
     assert_eq!(lines[2], "To DAC       not open");
+}
+
+/// With no device open the config check is on offer for whatever output plays.
+#[test]
+fn with_no_device_open_the_computers_output_has_a_check() {
+    let mut route = super::host_group::hdmi_route();
+    route.setup = Some(clean_setup());
+    let app = super::host_group::with_none_open(daemon_hosting(route));
+    assert!(app.path_setup().is_some());
 }

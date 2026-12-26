@@ -100,6 +100,10 @@ impl Transport for SwitchableTransport {
             .name
     }
 
+    fn missing(&self) -> Option<String> {
+        self.inner().missing()
+    }
+
     async fn settle(&self, bound: Duration) {
         self.inner().settle(bound).await;
     }
@@ -137,5 +141,16 @@ mod tests {
         assert_eq!(held.adapter(), Some("hci0"));
         wrapper.swap(Arc::new(Named("hci2")));
         assert_eq!(held.adapter(), Some("hci2"));
+    }
+
+    /// A stand-in for missing Bluetooth is told through the wrapper, until it is swapped away.
+    #[tokio::test]
+    async fn a_swap_ends_what_was_missing() {
+        let absent = crate::AbsentTransport::new("no BlueZ".to_string());
+        let wrapper = Arc::new(SwitchableTransport::new(Arc::new(absent)));
+        let held: Arc<dyn Transport> = wrapper.clone();
+        assert_eq!(held.missing().as_deref(), Some("no BlueZ"));
+        wrapper.swap(Arc::new(Named("hci0")));
+        assert_eq!(held.missing(), None);
     }
 }

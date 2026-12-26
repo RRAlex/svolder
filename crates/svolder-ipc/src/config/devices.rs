@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The writers of the `[[device]]` blocks and of the two top-level keys that name a device
-//! and an adapter: `default_device` and `adapter`.
+//! The writers of the `[[device]]` blocks and of the three top-level keys that name a device,
+//! an adapter, or that there is no device: `default_device`, `adapter` and `computer_only`.
 
 use std::path::Path;
 
@@ -164,6 +164,15 @@ impl Config {
         edit_file(path, |doc| match name {
             Some(name) => set_key_at(doc, &[], "default_device", Value::from(name)),
             None => clear_key_at(doc, &[], "default_device", UNSET),
+        })
+    }
+
+    /// Set the `computer_only` key of the file at `path`, or take it out for `false`, keeping
+    /// every other line as it was.
+    pub fn set_computer_only(path: &Path, on: bool) -> Result<(), ConfigError> {
+        edit_file(path, |doc| match on {
+            true => set_key_at(doc, &[], "computer_only", Value::from(true)),
+            false => clear_key_at(doc, &[], "computer_only", false),
         })
     }
 

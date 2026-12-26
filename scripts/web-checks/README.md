@@ -434,8 +434,8 @@ repository. Outside a git checkout the gate runs and says it could not tell.
   and store in virtual time before a model of the daemon's rule for a press. A press queued behind one the other hand
   overtook, one after a lowering read before the write's answer, `+` held over a slow write, a press during a climb,
   `−` behind a dragged level that still waits, quick `−` that add up, and 300 random orders of `+` (`PRESS_RUNS=N` for
-  more): never louder than the presses made. With the stream's readings up to 300 ms late: a drag up, down or in the
-  climb above three quarters ends where it was asked to and its number goes only its way.
+  more): never louder than the presses made. With the stream's readings up to 300 ms late: a drag up, down, either
+  way and back, or in the climb above three quarters ends where it was asked to and its number goes only its way.
 - `node/core-clock.mjs`: the one ticker of a Device section's ages (`tickAges` of `core/clock.js`), on a
   jsdom page with a fake clock, fake timers and a fake watch of the page: the ages and the signal's age
   step with the clock on the daemon's time, a cell is written only when its words change, a row or a

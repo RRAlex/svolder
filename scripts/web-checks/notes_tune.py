@@ -3,7 +3,6 @@
 """Tuning probe (not a check): the stamp's look in the canvas's own pixels over several volume
 steps, numbers only (readPixels, never a picture of Smoke).
 Usage: python3 notes_tune.py [chromium|firefox]"""
-import json
 import math
 import os
 import sys
@@ -40,23 +39,7 @@ def pg(b, expr):
     (script.evaluate in the page's realm, the value passed as JSON)."""
     if browser == 'chromium':
         return b.ev(expr)
-    import asyncio
-    import urllib.request as rq
-    import websockets
-    ctx = json.load(rq.urlopen(f'http://127.0.0.1:{b.gport}/session/{b.sid}/window'))['value']
-    wrapped = ('Promise.resolve(' + expr + ').then((v) => JSON.stringify(v === undefined ? null : '
-                                           'v))')
-
-    async def go():
-        async with websockets.connect(b.bidi_url, max_size=None) as ws:
-            await ws.send(json.dumps({'id': 1, 'method': 'script.evaluate', 'params': {
-                'expression': wrapped, 'target': {'context': ctx}, 'awaitPromise': True,
-                'resultOwnership': 'none'}}))
-            reply = json.loads(await ws.recv())
-            if reply.get('type') == 'error' or reply['result'].get('type') != 'success':
-                raise RuntimeError(json.dumps(reply)[:400])
-            return json.loads(reply['result']['result']['value'])
-    return asyncio.run(go())
+    return b.page(expr)
 
 
 def do(b, js):

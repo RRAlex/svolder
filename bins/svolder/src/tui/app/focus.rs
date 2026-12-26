@@ -109,7 +109,7 @@ impl App {
             (Screen::Device, Pane::Controls) if self.switch_focused() => Some(SWITCH_ROW),
             (Screen::Device, Pane::Controls) => self.selected_control().map(|control| control.id),
             (Screen::Device, Pane::Tone) | (Screen::Tone, _) => match self.tone.row {
-                ToneRow::Mode => self.profile.eq.as_ref().map(EqSpec::mode_id),
+                ToneRow::Mode => self.shown_eq().map(EqSpec::mode_id),
                 ToneRow::Loudness => self.profile.eq.as_ref().map(EqSpec::loudness_id),
                 ToneRow::Band => self.band_cursor(),
                 ToneRow::Target => Some(SWITCH_ROW),
@@ -283,7 +283,7 @@ impl App {
         match self.screen {
             Screen::Device => {
                 let mut panes = vec![Pane::Controls];
-                if self.profile.eq.is_some() {
+                if self.shown_eq().is_some() {
                     panes.push(Pane::Tone);
                 }
                 panes

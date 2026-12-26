@@ -848,6 +848,79 @@ async fn an_oversized_message_that_returns_is_retried_ever_more_slowly() {
     client.stop(STEP).await;
 }
 
+/// A message too big to read that is retained on a subscription the client needs comes back on
+/// every connect: the second end in a row for it leaves those subscriptions out, once, and the
+/// client stays connected and goes on publishing.
+#[tokio::test]
+async fn a_second_oversized_end_in_a_row_leaves_the_needed_subscriptions_out() {
+    let broker = TestBroker::roomy();
+    let mut watcher = Watcher::connect(broker.port, &["svolder/U/state"]).await;
+    watcher
+        .retain("svolder/U/mute/set", &"x".repeat(300 * 1024))
+        .await;
+    let (client, mut events) = Client::start(settings(broker.port));
+    client.subscribe("svolder/U/+/set");
+    let mut ends = 0;
+    let said = loop {
+        match next_event(&mut events, |_| true).await {
+            ClientEvent::Lost { .. } => ends += 1,
+            said @ ClientEvent::Deafened { .. } => break said,
+            _ => {}
+        }
+    };
+    assert_eq!(ends, 2);
+    assert_eq!(
+        said,
+        ClientEvent::Deafened {
+            filters: vec!["svolder/U/+/set".to_string()]
+        }
+    );
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    // Nothing is subscribed to any more, what is asked for later included.
+    client.subscribe("svolder/V/+/set");
+    client.retain("svolder/U/state", "after");
+    watcher
+        .wait_for("svolder/U/state", STEP, |s| s.payload == "after")
+        .await;
+    watcher.publish("svolder/U/volume/set", "-30").await;
+    watcher.publish("svolder/V/volume/set", "-30").await;
+    let more = tokio::time::timeout(Duration::from_secs(1), events.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    assert_eq!(client.link(), Link::Connected);
+    client.stop(STEP).await;
+}
+
+/// One message too big to read, or two with a connection lost for another reason between them,
+/// change nothing: the subscriptions are asked for again.
+#[tokio::test]
+async fn oversized_ends_that_are_not_in_a_row_keep_the_subscriptions() {
+    let broker = TestBroker::roomy();
+    let proxy = Proxy::start(broker.port).await;
+    let watcher = Watcher::connect(broker.port, &[]).await;
+    let (client, mut events) = Client::start(settings(proxy.port));
+    client.subscribe("svolder/U/+/set");
+    next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+    let huge = "x".repeat(300 * 1024);
+    for round in 0..2 {
+        if round == 1 {
+            proxy.cut();
+            next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await;
+            next_event(&mut events, |e| *e == ClientEvent::Connected).await;
+        }
+        // Published, not retained: it ends one connection and does not come back.
+        watcher.publish("svolder/U/volume/set", &huge).await;
+        next_event(&mut events, |e| matches!(e, ClientEvent::Lost { .. })).await;
+        let next = next_event(&mut events, |e| {
+            matches!(e, ClientEvent::Connected | ClientEvent::Deafened { .. })
+        })
+        .await;
+        assert_eq!(next, ClientEvent::Connected);
+        watcher.publish("svolder/U/volume/set", "-30").await;
+        next_event(&mut events, |e| matches!(e, ClientEvent::Message { .. })).await;
+    }
+    client.stop(STEP).await;
+}
+
 /// Messages that arrive faster than the owner takes them wait on the broker's side of the socket,
 /// not in the client's memory: few are held here and none is lost, and a stop still says
 /// `offline` past a backlog nobody takes.

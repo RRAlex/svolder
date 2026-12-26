@@ -39,6 +39,7 @@ fn a_device_line_says_how_long_the_daemon_is_waiting_before_it_tries_again() {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     };
     assert_eq!(device_line(&device), "device bf3: connected (Gungnir 2)");
 
@@ -60,6 +61,35 @@ fn a_device_line_says_how_long_the_daemon_is_waiting_before_it_tries_again() {
         device_line(&device),
         "device bf3: not connected, next attempt in 15 s (0102030405060708)"
     );
+}
+
+/// While the daemon runs without Bluetooth a device's line says so in place of the wait, which no
+/// attempt would end.
+#[test]
+fn a_device_line_says_that_bluetooth_is_missing() {
+    let mut device = DeviceInfo {
+        signal: None,
+        name: "bf3".into(),
+        unit: "0102030405060708".into(),
+        product_id: 3,
+        product: Some("Bifrost 3".into()),
+        firmware: 1,
+        profile: "bifrost-3".into(),
+        connected: false,
+        stale: false,
+        retry_in_secs: Some(5),
+        passphrase_note: None,
+        refused: false,
+        recalled: None,
+        key_readings: Vec::new(),
+        adapter_hint: None,
+        unreachable: Some("the Bluetooth service is not running".into()),
+    };
+    let said = "device bf3: not connected, Bluetooth cannot be reached: the Bluetooth service is \
+                not running (Bifrost 3)";
+    assert_eq!(device_line(&device), said);
+    device.retry_in_secs = None;
+    assert_eq!(device_line(&device), said, "an attempt under way");
 }
 
 /// The bridge's line in each state it reports.
@@ -89,6 +119,7 @@ fn the_mqtt_line_says_where_the_bridge_stands() {
                 host: host(),
                 port: 1883,
                 commands: false,
+                commands_off: None,
             },
             "mqtt: connected to 192.168.1.10:1883 (read-only)",
         ),
@@ -97,6 +128,7 @@ fn the_mqtt_line_says_where_the_bridge_stands() {
                 host: host(),
                 port: 8883,
                 commands: true,
+                commands_off: None,
             },
             "mqtt: connected to 192.168.1.10:8883 (commands on)",
         ),

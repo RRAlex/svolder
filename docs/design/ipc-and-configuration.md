@@ -162,17 +162,17 @@ code 1 and serde's `unknown variant` words, and `daemon_version::is_unknown_requ
 that, as does `reason_of` the old not-connected and not-found-yet words: both fallbacks are kept
 for one release and go after 0.33.x.
 
-An `Error` may also carry a `reason`, a word for why it happened that a front end matches instead of
-the message's text: `not_found_yet`, `not_connected`, `no_such_job`, `busy`, `internal`, and for a
-refused write of the configuration file `taken`, `missing`, `read_only`, `file_busy`, `bad_name` and
-`invalid`, `other_product` for a web page's pin to another device's profile, `stopping` for a start
-or a configuration write while the daemon stops, and `nothing_to_save` for a scene save, today. One
-mapping in the daemon turns every refusal of a configuration write into its reason
-(`ConfigError::reason`, `ConfigWriteError::reason`), and every socket answer built from one carries
-it. The field is left out when there is none, a front end that does not know it ignores it, and a
-reason this build does not know decodes as `Unknown` (`#[serde(other)]`). A daemon lists `reasons`
-in its features. `Response::error` and `.with_reason` build the answers, so a new field does not
-touch every site. The older families of requests answer without a reason.
+An `Error` may also carry a `reason`, a word that a front end matches instead of the message's text:
+`not_found_yet`, `not_connected`, `no_bluetooth`, `no_such_job`, `busy`, `internal`, for a refused
+configuration write `taken`, `missing`, `read_only`, `file_busy`, `bad_name` and `invalid`,
+`other_product` for a web page's pin to another device's profile (`not_found_yet` too, for a device
+not heard since the start), `stopping` for a start or a configuration write while the daemon stops,
+and `nothing_to_save` for a scene save, today. One mapping in the daemon gives every refused
+configuration write its reason (`ConfigError::reason`, `ConfigWriteError::reason`), and every socket
+answer built from one carries it. The field is left out when there is none, a front end that does
+not know it ignores it, and a reason this build does not know decodes as `Unknown`
+(`#[serde(other)]`). A daemon lists `reasons` in its features. `Response::error` and `.with_reason`
+build the answers, so a new field does not touch every site. The older request families give none.
 
 ### The request timeout
 

@@ -202,6 +202,7 @@ async fn band(
     let options = Options {
         mode: Mode::Latest,
         flat_to_eq: true,
+        early: false,
     };
     let ended = web.fleet.submit(&device.info, command, options).await;
     let switched = flat && matches!(ended, Outcome::Done(Answer::Value(_)));

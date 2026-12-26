@@ -459,6 +459,7 @@ async fn set_input(client: &mut Client) -> Response {
             value: "4".into(),
             step: 1,
             no_wait: false,
+            early: false,
         })
         .await
         .expect("a set reply")

@@ -522,7 +522,8 @@ const ENV_VARS: &[EnvVar] = &[
         dev_only: true,
         what: "The `pw-cli` binary that carries the live computer EQ's `set-param` updates, one \
                process held open while the EQ is on; it is only ever given `set-param` lines \
-               for the EQ's own node. Default `pw-cli` on `PATH`.",
+               for the EQ's own node, and with `computer_only` set the PipeWire check runs \
+               `pw-cli info 0`. Default `pw-cli` on `PATH`.",
     },
     EnvVar {
         name: "SVOLDER_UNITDIR",

@@ -14,8 +14,8 @@ use svolder_host::cover::Cover;
 use svolder_ipc::host::HostView;
 use svolder_ipc::socket::protocol::ScenesView;
 use svolder_ipc::{Config, DeviceInfo, Event, Request, Response};
-use svolder_profiles::Profile;
 use svolder_profiles::tone::preset::{self, Preset};
+use svolder_profiles::{Family, Profile};
 
 use crate::device::Command;
 use crate::handler::{
@@ -129,6 +129,17 @@ pub trait Fleet: Send + Sync + 'static {
         self.glide(device, key, raw).await
     }
 
+    /// [`Fleet::glide`] for a step of the drag `drag`, a number its front end picks for it
+    /// ([`Writer::drag`](crate::writer::Writer::drag)). A fleet with no writer takes it as a glide.
+    async fn drag(&self, device: &DeviceInfo, key: &str, raw: i64, _drag: u64) -> Glided {
+        self.glide(device, key, raw).await
+    }
+
+    /// The pointer of the drag `drag` took hold of the level `key` of `device` where it is shown,
+    /// or came down to it there, at raw step `raw`: nothing is written
+    /// ([`Writer::hold`](crate::writer::Writer::hold)).
+    fn hold(&self, _device: &DeviceInfo, _key: &str, _raw: i64, _drag: u64) {}
+
     /// Write `command` to `device` through its writer, as this fleet's origin, waiting as
     /// `options` says: how the write ended.
     async fn submit(&self, _device: &DeviceInfo, _command: Command, _options: Options) -> Outcome {
@@ -142,6 +153,12 @@ pub trait Fleet: Send + Sync + 'static {
 
     /// The profile of that name, as the daemon's registry holds it.
     fn profile(&self, device: &DeviceInfo) -> Option<Profile>;
+
+    /// Whether a DAC the daemon lists is connected; a device with no profile known counts as a
+    /// DAC. None for a fleet that has no devices of its own.
+    fn dac_connected(&self) -> bool {
+        false
+    }
 
     /// The devices' events, readings among them; none for a fleet that has no stream.
     async fn events(&self) -> BoxStream<'static, Event> {
@@ -370,7 +387,7 @@ impl Fleet for DaemonFleet {
         let daemon = self.daemon()?;
         daemon
             .resolve(selector)
-            .map(|device| device.describe())
+            .map(|device| daemon.row_of(&device))
             .map_err(|mut refused| {
                 refused.message = refused
                     .message
@@ -433,6 +450,26 @@ impl Fleet for DaemonFleet {
             writer.press(self.origin, key.to_string(), raw, by, self.mode)
         })
         .await
+    }
+
+    async fn drag(
+        &self,
+        device: &svolder_ipc::DeviceInfo,
+        key: &str,
+        raw: i64,
+        drag: u64,
+    ) -> Glided {
+        self.glided(device, |writer| {
+            writer.drag(self.origin, key.to_string(), raw, drag, self.mode)
+        })
+        .await
+    }
+
+    fn hold(&self, device: &DeviceInfo, key: &str, raw: i64, drag: u64) {
+        let daemon = self.daemon();
+        if let Ok(Ok(handle)) = daemon.map(|daemon| daemon.resolve(Some(&device.name))) {
+            handle.writer.hold(key.to_string(), raw, drag);
+        }
     }
 
     async fn submit(&self, device: &DeviceInfo, command: Command, options: Options) -> Outcome {
@@ -531,6 +568,18 @@ impl Fleet for DaemonFleet {
             Some(profile) => Some((*profile).clone()),
             None => daemon.registry().get(&device.profile).cloned(),
         }
+    }
+
+    fn dac_connected(&self) -> bool {
+        self.daemon().is_ok_and(|daemon| {
+            daemon.devices().iter().any(|device| {
+                let info = device.describe();
+                info.connected
+                    && self
+                        .profile(&info)
+                        .is_none_or(|profile| profile.family == Family::Dac)
+            })
+        })
     }
 
     fn watch(&self, device: &DeviceInfo) -> Option<Watched> {

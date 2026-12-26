@@ -23,6 +23,7 @@
 //   writeWhole(renderer, passes)  write the WebGL2 shaders of compute passes, each in one go (before their compile)
 //   afterCompiles(renderer, free)  run `free` (the dispose of a target or pass a queued compile reads, or of the renderer)
 //                               at once when no compile is queued, else after the queued compiles settled
+//   compileOwnFormats(renderer)  each step of a compile reads its formats from the target the compile was started on (WebGPU)
 //   keepPolled(renderer)        Firefox's WebGPU device polled (empty submits) while it draws, until
 //                               the device is lost: its frames otherwise wait for its 100 ms poll
 //   disposeAfterFrames(gpu, win)  let `gpu` go three display frames from now (polling kept meanwhile)
@@ -279,6 +280,27 @@ export function afterCompiles(renderer, free) {
   lines.get(renderer).then(idle);
 }
 
+/**
+ * Make each step of a compile read the formats of the target it was started on. The renderer keeps one context for all the
+ * targets of the same formats drawn at the same depth of nesting, and a draw leaves its own textures there: a compile that
+ * goes on after a frame was drawn would make its pipeline from the last of those (the copy of the previous picture, for a
+ * pass), which has no format any more once it is resized or freed, and `createRenderPipelineAsync` rejects that. The
+ * compile's target is put back in the context whenever a step begins or goes on; a draw sets its own before it reads them.
+ * A target that is not allocated (`has`: asking for it would make an empty record) leaves the context as it is.
+ */
+export function compileOwnFormats(renderer) {
+  const begin = renderer._beginPreCompile?.bind(renderer);
+  if (!begin) return;
+  renderer._beginPreCompile = (state) => {
+    begin(state);
+    const { renderTarget, renderContext } = state;
+    if (!renderTarget || !renderContext || !renderer._textures.has(renderTarget)) return;
+    const { textures, depthTexture } = renderer._textures.get(renderTarget);
+    renderContext.textures = textures;
+    renderContext.depthTexture = depthTexture;
+  };
+}
+
 /** The longest a compile may hold the line, ms: one that never settles (a device lost mid-link) lets the next go. */
 const LINE_CAP_MS = 15000; // 0.44.0 1.4 hook
 let warned = false;
@@ -435,6 +457,7 @@ export async function createGpu({
     reason: tier === 'webgpu' ? null : (floor && why) || tierReason({ forced: floor, hasApi, secure }),
   };
   if (tier === 'webgl2') flushAfterCompute(renderer);
+  else compileOwnFormats(renderer);
   // Firefox's alone: Chromium notices finished work without it (and a phone pays for the submits)
   const unpoll = tier === 'webgpu' && firefox ? keepPolled(renderer, { timers }) : () => {};
   renderer.setPixelRatio(1);

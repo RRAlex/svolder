@@ -50,9 +50,10 @@ pub(super) struct Task {
     host: Option<HostWatch>,
     /// What the `host` event last said; `None` with no card.
     host_key: Option<HostKey>,
-    /// When the computer EQ's state file last changed: a preset applied to the same sink changes
-    /// no route, so the second's turn looks for it.
-    eq_stamp: Option<SystemTime>,
+    /// What the second's turn looks for, as neither changes the host's view: when the computer
+    /// EQ's state file last changed (a preset applied to the same sink changes no route), and
+    /// whether a DAC is connected, which the card's path goes by.
+    looked: (Option<SystemTime>, bool),
     /// Woken when something outside the page's own reads changed the fleet.
     fleet_changed: watch::Receiver<u64>,
     /// What the `fleet` event last said, and what it was made of.
@@ -84,6 +85,7 @@ impl Task {
         }
         let mut fleet_changed = cx.web.fleet_changed.subscribe();
         fleet_changed.borrow_and_update();
+        let looked = look(&cx).await;
         let host_key = match host_parts(&cx) {
             Some((card, route)) => Some(HostKey::new(&card, route, host_computer(&cx).await)),
             None => None,
@@ -107,7 +109,7 @@ impl Task {
         Task {
             host,
             host_key,
-            eq_stamp: eq_stamp().await,
+            looked,
             fleet_changed,
             fleet_key: None,
             fleet_sent: String::new(),
@@ -171,7 +173,7 @@ impl Task {
                     }
                 }
                 _ = second.tick() => {
-                    if !self.fleet_turn(&tx, false).await || !self.eq_turn(&tx).await {
+                    if !self.fleet_turn(&tx, false).await || !self.look_turn(&tx).await {
                         return;
                     }
                 }
@@ -263,17 +265,17 @@ impl Task {
         send_json(tx, "fleet", &fleet).await.is_ok()
     }
 
-    /// Send the computer's player when the computer EQ's state file has changed since the last
-    /// look, for a page that follows the host. `false` when the page has gone.
-    async fn eq_turn(&mut self, tx: &mpsc::Sender<Event>) -> bool {
+    /// Send the computer's player when what [`look`] sees has changed since the last look, for a
+    /// page that follows the host. `false` when the page has gone.
+    async fn look_turn(&mut self, tx: &mpsc::Sender<Event>) -> bool {
         if self.host.is_none() {
             return true;
         }
-        let stamp = eq_stamp().await;
-        if stamp == self.eq_stamp {
+        let looked = look(&self.cx).await;
+        if looked == self.looked {
             return true;
         }
-        self.eq_stamp = stamp;
+        self.looked = looked;
         self.host_turn(tx).await
     }
 
@@ -363,12 +365,17 @@ impl HostKey {
 
 /// What the computer's player and route say now: the card and the route's model.
 fn host_parts(cx: &Context) -> Option<(Playing, Option<RouteModel>)> {
-    model::host_parts(&cx.web, cx.access)
+    model::host_parts(&cx.web, cx.access, cx.shown.as_ref())
 }
 
 /// The computer's controls for the page's shown device.
 async fn host_computer(cx: &Context) -> Option<ComputerModel> {
     model::host_computer(&cx.web, cx.access, cx.shown.as_ref()).await
+}
+
+/// When the computer EQ's state file last changed, and whether a DAC is connected.
+async fn look(cx: &Context) -> (Option<SystemTime>, bool) {
+    (eq_stamp().await, cx.web.fleet.dac_connected())
 }
 
 /// When the computer EQ's state file last changed; `None` while there is none.

@@ -496,6 +496,26 @@ fn usb_port_of(label: &str) -> Option<usize> {
     }
 }
 
+/// The path verdict that applies to `route`: the DAC's ([`path_line`]) while the DAC `dac`
+/// describes is `connected` or is the sink, else the computer's own output's ([`computer_line`]).
+pub fn judged_line(route: &RouteFacts, dac: Option<&DacFacts>, connected: bool) -> PathLine {
+    match dac {
+        Some(dac) if connected || route.sink.as_ref().is_some_and(|s| sink_is_dac(s, dac)) => {
+            path_line(route, dac)
+        }
+        _ => computer_line(route),
+    }
+}
+
+/// Whether the config check of `route`'s sink goes with its path verdict: with a connected DAC
+/// only while the sink is that DAC, otherwise for any sink the route names.
+pub fn check_applies(route: &RouteFacts, dac: Option<&DacFacts>, connected: bool) -> bool {
+    route.sink.as_ref().is_some_and(|sink| match dac {
+        Some(dac) if connected => sink_is_dac(sink, dac),
+        _ => true,
+    })
+}
+
 /// The path `route` describes judged against what the device `dac` reports. A device that
 /// listens to an input other than USB, or to a USB port the computer is not on, gets no
 /// verdict, and one whose input is not read, or whose port is not told from the other, can at

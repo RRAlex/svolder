@@ -46,7 +46,7 @@ it points at, as it pointed when the daemon started. Only
 `adapter` is applied that way; the rest of a hand edit waits for a reload, and `config: … changed
 since the last reload` still says so. A daemon whose command line names the adapter (`--adapter`,
 `SVOLDER_ADAPTER`) ignores the file's, and one that cannot open the adapter named says so in its log
-and stays where it is.
+and stays where it is; one that runs without Bluetooth looks for the adapter named from then on.
 
 Everything else leaves the schedule alone: reads are answered from the last state the device
 confirmed; a `raw` is checked against the protected function ids first — that refusal stands whether
@@ -394,12 +394,24 @@ Options:
   -V, --version                Print version
 ```
 
-An adapter that is not ready when the daemon starts — Bluetooth still coming up, the dongle not
-plugged in yet — makes `svolderd` exit 3, and the unit restarts it every 5 seconds until the adapter
-appears (`After=bluetooth.target` does nothing in a user unit, and the unit sets
-`StartLimitIntervalSec=0` so systemd never gives up on it). Nothing in `svolderd` retries the
-adapter itself yet. A unit that has already been marked `failed` — by an older install, or by a
-`systemctl --user stop` during a restart — is cleared with:
+`svolderd` starts without Bluetooth: no adapter in the computer, Bluetooth still coming up, the
+dongle not plugged in yet, or no answer within a second. It warns of it once (a plain line of
+information with [`computer_only`](config.md#the-computer_only-key) set), serves the computer's
+sound, the web UI and the TUI as always, and goes on looking for Bluetooth, at most 5 seconds apart
+in the first minute and every 10 seconds after that; once it is there the daemon connects every
+configured device through it, with no restart. A Bluetooth service that is off is asked to start as
+the daemon starts and is left off after that: start it yourself and the daemon finds it. An
+`adapter` edited meanwhile, or one named with `--adapter`, is the one it looks for. Until then a
+request for a device is refused with code 3 and `Bluetooth cannot be reached: <why>`; the web UI
+says the same on the device's card, and `svolder devices`, `svolder daemon status` and the summary
+in the device's line. `svolder doctor` names what to do.
+
+All of this is about a start without Bluetooth. An adapter that goes away while the daemon runs is
+not watched for: the daemon goes on trying its devices on it, as after any lost link.
+
+A daemon that stops on an error is started again by the unit every 5 seconds
+(`StartLimitIntervalSec=0`, so systemd never gives up on it). A unit that has already been marked
+`failed` — by an older install, or by a `systemctl --user stop` during a restart — is cleared with:
 
 ```
 systemctl --user reset-failed svolderd
@@ -428,7 +440,8 @@ publishes the new device set, a changed one restarts the MQTT client, and a remo
 (see ["MQTT and Home Assistant"](mqtt.md#mqtt-and-home-assistant)). `svolderd` runs the Bluetooth
 service, adapter and config checks from ["doctor"](cli.md#doctor) against itself at startup and logs
 their lines, so a daemon that starts unhealthy says why in its own log before anything asks it a
-question.
+question. One that started without Bluetooth has told of it already and logs the first two as
+information.
 
 `svolderd` refuses the firmware-update family and function 250 through `raw`, exactly as the CLI
 does (see ["raw"](cli.md#raw)).
@@ -970,14 +983,33 @@ window it listened for without saying so), `subscribe`, `reload`, `version`, `st
 `host_press`, `scene`.
 
 `set_from` (`{"cmd":"set_from","device":null,"key":"volume","raw":101,"from":100}`) is for a front
-end that raises a level in steps of its own: it sets the level to raw step `raw`, worked out while
-the level read `from`, without waiting for the device. A raise is written, and answered
-`{"result":"ack"}`, only from `from` itself and never on a device that is muted or off or on its way
-there; one that is not written is answered with the level's reading (`{"result":"value",...}`). Any
-other step is always written, at `raw` or at the level another write is taking it down to when that
-is lower: it never raises the level. While the device has not reported the level since its link came
-up, a raise is not written and the volume's lowering goes to three quarters of its range at most. A
-daemon that takes the request lists `set_from` among the `features` of `version`.
+end that raises a level in steps of its own, or lowers one: it sets the level to raw step `raw`,
+worked out while the level read `from`, without waiting for the device. A raise is written, and
+answered `{"result":"ack"}`, only from `from` itself and never on a device that is muted or off or
+on its way there; one that is not written is answered with the level's reading
+(`{"result":"value",...}`). Any other step is written at `raw`, or at the level another write is
+taking it down to when that is lower. It never raises the level the device last reported: when that
+is lower by the time it would go out, nothing is written and the answer is that reading, or, with a
+louder step still on its way to the device, that reading is written behind it. While the device has
+not reported the level since its link came up or since it was switched on, a raise is not written,
+and a lowering of the volume waits: it is written when the device reports a louder level, or after
+two seconds without a report, at three quarters of the range at most, and answered when it is over.
+Only one waits, the lower of two. With `drag`, a number the front end picks for each drag of its
+bar, a step that waits is answered `{"result":"waiting"}` at once, and takes the place of the one
+before it in the same drag. A front end keeps the later steps of that drag at or below the level
+reported. A lowering that waits is dropped when the link is lost or the device is switched off. A
+`set` of the volume to a number below the one last read waits the same way, and is answered when it
+is over; written after two seconds without a report it is answered at once, as a write that nothing
+has confirmed (code 4) where it asked for the confirmation. One that says `"early":true` is answered
+`{"result":"waiting"}` at once, and not again.
+
+A `set` that may let sound through (a mute off, a gain that is not lowered, a power-on) goes out
+behind a lowering that waits, so no sound comes at a level above the one asked for. It is answered
+once it is written, or at once, `{"result":"waiting"}`, where it says `"early":true`. A newer write
+of the same control takes its place, a mute that of an unmute and of a gain, and a power-off that of
+all of them (`a newer write to NAME took this one's place`); with the link it is dropped. A daemon
+that takes `set_from` lists it among the `features` of `version`; an older one takes `early` for
+nothing and answers at the write.
 
 See `crates/svolder-ipc/src/socket/protocol.rs` for every field's shape. A line the daemon cannot
 parse as a request is answered with `{"result":"error","code":1,"message":"bad request: ..."}` —
@@ -1103,6 +1135,12 @@ connects, when the daemon moves to another adapter or when a failure that is no 
 (a refused passphrase) ends the streak; the TUI draws it as the step on the Devices screen and
 `svolder status` prints it. A daemon that sends it lists `adapter_hint` among the `features` of
 its `version` answer; an older daemon sends no hint and a front end shows what it showed before.
+
+While the daemon runs without Bluetooth, every `devices` row carries `"unreachable"`: why, in words
+(`"this computer has no Bluetooth adapter"`). A `state`, `get`, `set`, `scan` or any other request
+that needs a device is then answered with code 3, the reason `no_bluetooth` and
+`Bluetooth cannot be reached: <why>`. The key is absent once Bluetooth is there, and from an older
+daemon.
 
 `host` (`{"cmd":"host"}`) answers what the daemon knows of the computer's music player and the route
 its sound takes to the default sink:
@@ -1311,7 +1349,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.46.2 on /run/user/1000/svolder.sock
+daemon: 0.47.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day

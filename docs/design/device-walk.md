@@ -164,7 +164,9 @@ rename under way and a device named as another one's unit id change nothing. Whe
 has a profile of its own, the pin must name that product, or be a base profile with the same volume
 (`roles::same_volume`), and is refused as `other_product` otherwise. The product is the one the unit
 last advertised to this daemon, which is kept when its actor stops, else the one the adapter holds.
-A unit known to neither takes any profile, and so does a product no profile covers.
+A unit known to neither takes no pin from these ways in and is refused as `not_found_yet`
+(`ConfigError::Unheard`); a product no profile covers takes any. The terminal's pins come over the
+socket and are not judged.
 
 An op may carry a passphrase, so nothing of one is shown back. `DeviceConfigOp` is read by hand
 (serde quotes a value of the wrong type): an op that does not parse is refused naming the key at

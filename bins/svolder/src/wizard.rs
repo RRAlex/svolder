@@ -186,13 +186,11 @@ pub fn on_a_terminal() -> bool {
     std::io::stdout().is_terminal() && std::io::stdin().is_terminal()
 }
 
-/// The first step's last choice, which leaves the walk with nothing configured.
-pub const LATER: &str = "Later: open svolder without a device";
+/// The first step's last choice, which sets svolder to this computer only: offered while no device
+/// is configured, since one that is wins over it.
+pub const COMPUTER_ONLY: &str = "Use svolder with this computer only";
 
-/// The first step's choices, [`LATER`] last.
-const HEALTH_CHOICES: [&str; 2] = ["Continue", LATER];
-
-/// What the plain walk ends with when it is left for later.
+/// What the plain walk ends with after [`COMPUTER_ONLY`].
 pub const OPEN_AGAIN: &str = "Run svolder again to open the interface.";
 
 /// What the machine the wizard runs on makes of a background service.
@@ -237,7 +235,8 @@ pub struct Wizard<E: Effects> {
     stopped: Option<u8>,
     /// Whether the last step has been answered, after which there is nothing left to ask.
     finished: bool,
-    /// Whether the walk was left for later, with nothing configured.
+    /// Whether the walk goes to the interface with no device: left for later, or answered with
+    /// this computer only.
     later: bool,
     /// What to say above the first step's own lines, such as a daemon told to read the file
     /// again.
@@ -381,7 +380,8 @@ impl<E: Effects> Wizard<E> {
         self
     }
 
-    /// Whether the walk was left for later: the user chose to open svolder without a device.
+    /// Whether the walk ends for the interface with no device: the user left the first step, or
+    /// chose this computer only.
     pub fn is_later(&self) -> bool {
         self.later
     }
@@ -522,9 +522,8 @@ impl<E: Effects> Wizard<E> {
     /// step stays where it is, to be asked again.
     pub async fn answer(&mut self, choice: usize, text: Option<String>) -> Result<(), Failure> {
         match self.step {
-            Step::Health if choice + 1 == HEALTH_CHOICES.len() => {
-                self.leave_for_later();
-                Ok(())
+            Step::Health if self.health_choices().get(choice) == Some(&COMPUTER_ONLY) => {
+                self.chose_computer_only().await
             }
             Step::Health => {
                 let next = match self.offered().is_empty() {
@@ -554,6 +553,19 @@ impl<E: Effects> Wizard<E> {
             }
             _ => self.walked(choice, text).await,
         }
+    }
+
+    /// Write that svolder is used with this computer only, and go on to the daemon, which the
+    /// web page and the visualizer need. A write that fails is said, and the step asked again.
+    async fn chose_computer_only(&mut self) -> Result<(), Failure> {
+        if let Err(why) = self.effects().set_computer_only() {
+            return Err(Failure::of(Kind::ConfigUnreadable, why));
+        }
+        // A daemon that is running would otherwise report its file as changed.
+        self.effects().reload_daemon().await;
+        self.later = true;
+        self.go(Step::Daemon);
+        Ok(())
     }
 
     /// Answer the device walk's step, and go on from the walk once it is over: to the adapters
@@ -687,8 +699,8 @@ impl<E: Effects> Wizard<E> {
 
     /// Whether [`Wizard::back`] would change the step: a step inside the device walk that has
     /// one behind it goes back to that, and otherwise there must be a step behind this one that
-    /// has not been applied — not on the first step of a walk, and not once the device has been
-    /// written.
+    /// has not been applied — not on the first step of a walk, and not once the device or this
+    /// computer only has been written.
     pub fn can_go_back(&self) -> bool {
         if self.walking()
             && match &self.remote {
@@ -698,7 +710,7 @@ impl<E: Effects> Wizard<E> {
         {
             return true;
         }
-        self.walk.added().is_none() && !self.visited.is_empty()
+        self.walk.added().is_none() && !self.later && !self.visited.is_empty()
     }
 
     /// Go back to the step before this one.
@@ -759,7 +771,16 @@ impl<E: Effects> Wizard<E> {
             .collect()
     }
 
-    /// The host's health, as the lines `doctor` prints, and one way on.
+    /// The first step's choices: on, and [`COMPUTER_ONLY`] while the file lists no device.
+    fn health_choices(&self) -> Vec<&'static str> {
+        let mut choices = vec!["Continue"];
+        if self.effects().taken_names().is_empty() {
+            choices.push(COMPUTER_ONLY);
+        }
+        choices
+    }
+
+    /// The host's health, as the lines `doctor` prints, and the ways on.
     ///
     /// Every fix is under the row that asked for it, the ones that need root included: those
     /// are shown to be typed and are never run from here. The two the wizard is itself are the
@@ -774,7 +795,7 @@ impl<E: Effects> Wizard<E> {
                 .cloned()
                 .chain(health_lines(self.outcomes.as_deref().unwrap_or_default()))
                 .collect(),
-            choices: HEALTH_CHOICES.iter().map(|c| (*c).to_string()).collect(),
+            choices: self.health_choices().into_iter().map(Into::into).collect(),
             default: 0,
             takes: Takes::Choice,
         }
@@ -840,7 +861,7 @@ impl<E: Effects> Wizard<E> {
         Prompt {
             step: Step::Daemon,
             title: "The background service".into(),
-            body: daemon_lines(self.effects()),
+            body: daemon_lines(self.effects(), self.later),
             choices,
             default: 0,
             takes: Takes::Choice,
@@ -856,6 +877,7 @@ impl<E: Effects> Wizard<E> {
         let mut body = Vec::new();
         match self.added() {
             Some(device) => body.push(format!("Added {} ({}).", device.name, device.udid)),
+            None if self.later => body.push("svolder will use this computer only.".into()),
             None => body.push("No device was added.".into()),
         }
         if let Some(note) = self.after_note.as_deref() {
@@ -1043,12 +1065,21 @@ fn a_step_of_its_own(command: &str) -> bool {
 /// What to do about the daemon on this machine, as the lines that say it.
 ///
 /// The guided run shows these under its question and the non-interactive summary prints them
-/// on their own, so a host is told the same thing either way.
-pub fn daemon_lines<H: Host>(effects: &H) -> Vec<String> {
+/// on their own, so a host is told the same thing either way. What the service is for is said of
+/// the devices, or of the computer where the walk was answered with this `computer_only`.
+pub fn daemon_lines<H: Host>(effects: &H, computer_only: bool) -> Vec<String> {
     let p = effects.platform();
     match Service::of(p.nixos, p.container, p.systemd) {
         Service::Install => vec![
-            "The daemon holds each device's link, so a command need not connect first.".to_string(),
+            match computer_only {
+                true => {
+                    "The daemon feeds the visualizer and can serve the web page: `svolder web on`."
+                }
+                false => {
+                    "The daemon holds each device's link, so a command need not connect first."
+                }
+            }
+            .to_string(),
             "  svolder daemon install".to_string(),
         ],
         Service::Snippet => {

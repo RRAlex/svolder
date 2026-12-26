@@ -577,13 +577,18 @@ impl Transport for Away {
     }
 }
 
+mod asked;
 mod attempts;
 mod changes;
+mod climb;
+mod drags;
 mod events;
 mod fleet;
+mod held;
 mod identify;
 mod kept;
 mod notes;
+mod press;
 mod readings;
 mod recall;
 mod refusal;
@@ -591,6 +596,7 @@ mod reload;
 mod requests;
 mod schedule;
 mod signal;
+mod unheard;
 
 /// What `describe` says of the hint after the scan task has run, waiting under a deadline.
 async fn hint_of(actor: &Actor, wanted: bool) -> Option<svolder_ipc::AdapterHint> {

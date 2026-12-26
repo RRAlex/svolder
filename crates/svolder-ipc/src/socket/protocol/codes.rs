@@ -24,6 +24,13 @@ pub fn not_found_yet(device: &str) -> String {
     format!("{device}{NOT_FOUND_YET}")
 }
 
+/// The words for a computer whose Bluetooth cannot be reached, for the reason `why`: what the
+/// daemon answers a device request with under [`Reason::NoBluetooth`], and what a front end says
+/// of a device whose row carries that reason ([`DeviceInfo::unreachable`](super::DeviceInfo)).
+pub fn no_bluetooth(why: &str) -> String {
+    format!("Bluetooth cannot be reached: {why}")
+}
+
 /// The code of the [`Response::Error`] for a request the daemon refuses to act on: a value it
 /// cannot read, a control that is read-only, a request that is known but malformed, or a device
 /// that has no such function. The CLI leaves with it as its exit code.
@@ -34,7 +41,8 @@ pub const CODE_USAGE: u8 = 1;
 pub const CODE_NOT_FOUND: u8 = 2;
 
 /// The code of the [`Response::Error`] for a link that is not there: the device is not
-/// connected, the connection failed, or the device has not been found yet.
+/// connected, the connection failed, the device has not been found yet, or the daemon runs
+/// without Bluetooth.
 pub const CODE_LINK: u8 = 3;
 
 /// The code of the [`Response::Error`] for a request that went unanswered in time: the device did

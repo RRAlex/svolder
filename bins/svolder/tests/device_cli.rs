@@ -1119,3 +1119,40 @@ fn adapters_marks_the_adapter_the_flag_names_by_address() {
     let first: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(first["in_use"], true);
 }
+
+/// With no device configured and no daemon, `status` reports the computer and exits 0.
+#[test]
+fn status_with_nothing_configured_reports_the_computer() {
+    let home = scratch("computer-status");
+    std::fs::create_dir_all(&home.0).expect("the home is made");
+    let graph = format!(
+        "{}/../../crates/svolder-host/tests/fixtures/pw-dump/one-stream.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let dump = home.0.join("pw-dump");
+    std::fs::write(&dump, format!("#!/bin/sh\ncat '{graph}'\n")).expect("the script");
+    std::fs::set_permissions(&dump, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("the script runs");
+    let dump = dump.display().to_string();
+    let asound = home.0.join("no-asound").display().to_string();
+    let env = [
+        ("SVOLDER_TRANSPORT", "auto"),
+        ("SVOLDER_HOST", ""),
+        ("SVOLDER_PW_DUMP", dump.as_str()),
+        ("SVOLDER_ASOUND_DIR", asound.as_str()),
+    ];
+    let (code, out, err) = run_in(&home.0, &["status"], &env);
+    assert_eq!(code, 0, "out={out} err={err}");
+    assert!(out.starts_with("Output: "), "{out}");
+    assert!(out.contains("svolderd is not running"), "{out}");
+
+    assert!(!err.contains("no daemon answers"), "{err}");
+
+    // `-v` says on stderr where the report comes from.
+    let (code, out, err) = run_in(&home.0, &["-v", "status", "--json"], &env);
+    assert_eq!(code, 0, "out={out} err={err}");
+    let object: serde_json::Value = serde_json::from_str(out.trim()).expect("one object");
+    assert!(object["path"]["verdict"].is_string(), "{out}");
+    let note = "svolder: no daemon answers: the computer's audio graph is read here\n";
+    assert_eq!(err.matches(note).count(), 1, "{err}");
+}

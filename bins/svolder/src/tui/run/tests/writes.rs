@@ -389,6 +389,51 @@ async fn a_step_the_daemon_did_not_write_is_taken_as_a_reading() {
     .expect("test timed out");
 }
 
+/// The terminal's Volume bar dragged down, however low, while the device's knob goes below it and
+/// the terminal has not taken that in: the volume stays at the knob, and the terminal shows it.
+#[tokio::test(start_paused = true)]
+async fn a_bar_dragged_down_is_not_written_over_a_knob_turned_below_it() {
+    use crate::tui::app::glide::{self, Bar};
+    let volume = FunctionId::one(10);
+    for (from, to) in [(120, 110), (120, 90), (90, 85), (95, 94), (60, 40)] {
+        for turned in [true, false] {
+            let (mut backend, gate, mut app) = fake(SHORT_DEADLINE).await;
+            let set = Intent::Set {
+                key: "volume".into(),
+                value: from.to_string(),
+                step: 1,
+            };
+            execute(set, &mut backend, &mut app).await.expect("set");
+            hear_until(&mut backend, &mut app, volume, from).await;
+            if turned {
+                gate.set_raw(volume, Value::U8(10));
+                gate.push(&[svolder_proto::Message::status(volume, Value::U8(10))]);
+            }
+            let bar = ratatui::layout::Rect::new(0, 0, 127, 1);
+            let row = Bar::Row(crate::tui::test_support::row_of(&app, "volume"));
+            let at = u16::try_from(to - 1).expect("a column");
+            let mut sent = glide::press(&mut app, row, bar, at);
+            sent.extend(glide::release(&mut app, Some((bar, at))));
+            assert_eq!(sent.len(), 1, "{from} to {to}: {sent:?}");
+            for intent in sent {
+                execute(intent, &mut backend, &mut app).await.expect("sent");
+            }
+            assert!(glide::confirmed(&mut app).is_empty());
+            let feed = async {
+                while let Some(update) =
+                    backend.next_status().await.expect("the feed keeps reading")
+                {
+                    app.apply(update, Instant::now());
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_millis(50), feed).await;
+            let ends = if turned { 10 } else { to };
+            let read = raw_of(&app, volume);
+            assert_eq!(read, Some(ends), "{from} to {to}, turned {turned}");
+        }
+    }
+}
+
 /// A direct session holds one device and says so for another's name.
 #[tokio::test(start_paused = true)]
 async fn a_direct_session_refuses_to_identify_another_device() {

@@ -1723,7 +1723,7 @@ fn say_volume(
 }
 
 /// A report of another value is held, whatever its age: the echo of the value written that
-/// follows it after 300 ms, or after 1.5 s, is the answer.
+/// follows it after 300 ms, or after 1.5 s, is the answer, and the report is told apart.
 #[tokio::test(start_paused = true)]
 async fn an_echo_after_a_report_of_another_value_is_the_answer() {
     for echo_at in [300, 1500] {
@@ -1735,11 +1735,19 @@ async fn an_echo_after_a_report_of_another_value_is_the_answer() {
                 (Duration::from_millis(echo_at), 90),
             ],
         );
+        let before = s.state().current(FunctionId::one(10)).expect("a volume");
+        let before = before.value.clone();
         let began = Instant::now();
         let answer = s.set(volume(90)).await.expect("the echo");
         say.await.unwrap();
         assert_eq!(answer.value, Value::U8(90), "echo at {echo_at} ms");
         assert_eq!(began.elapsed(), Duration::from_millis(echo_at));
+        let overtaken: Vec<_> = s.overtaken().iter().map(|m| m.value.clone()).collect();
+        assert_eq!(
+            overtaken,
+            [before, Value::U8(40)],
+            "what it read as the write went out, then what the echo hid"
+        );
     }
 }
 
@@ -1871,6 +1879,42 @@ async fn a_refresh_a_caller_asked_for_holds_no_set_up() {
     );
 }
 
+/// A caller that asks for the volume while the device, back on, has yet to say where it stands is
+/// asked for once more a second later, for the answer may be lost: once, and not where the volume
+/// was heard by then, or the link has gone.
+#[tokio::test(start_paused = true)]
+async fn a_volume_still_unheard_a_second_after_the_ask_is_asked_for_once_more() {
+    let id = FunctionId::two(6, 1);
+    let power = |on| Message::status(FunctionId::one(10), Value::Bool(on));
+    for (lost, asks) in [(true, 1), (false, 0)] {
+        let (mut s, fake) = fake_session("freya2").await;
+        read_for(&mut s, Duration::from_secs(30)).await;
+        fake.lose_answers(true);
+        fake.push(&[power(false), power(true)]);
+        read_for(&mut s, Duration::from_millis(50)).await;
+        assert!(s.unheard(id));
+        s.ask_again();
+        read_for(&mut s, Duration::from_millis(900)).await;
+        fake.lose_answers(false);
+        if !lost {
+            let volume = fake.device().lock().unwrap().reading(id);
+            fake.push(&[Message::status(id, volume.expect("a volume"))]);
+        }
+        let started = Instant::now();
+        let mut answers = 0;
+        while started.elapsed() < Duration::from_secs(10) {
+            if let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(1), s.recv()).await
+                && m.id == FunctionId::one(10)
+            {
+                answers += 1;
+                assert!(started.elapsed() < Duration::from_millis(200), "late");
+            }
+        }
+        assert_eq!(answers, asks, "lost {lost}: answers to another ask");
+        assert!(!s.unheard(id), "lost {lost}");
+    }
+}
+
 /// A session over a fake Gungnir 2 whose code is `1234`, connected under `code`, on a link that
 /// stays silent for `late` after it comes up.
 async fn late_session(code: &str, late: Duration) -> (Session, Arc<FakeTransport>) {
@@ -1940,4 +1984,641 @@ async fn a_verdict_on_a_code_already_judged_takes_no_time() {
         .await;
     assert!(matches!(lost, Err(BleError::Connection(_))), "{lost:?}");
     assert!(!s.is_connected());
+}
+
+/// A connected session on a fake of the built-in `profile`, quiet since a second, and the fake.
+async fn fake_session(profile: &str) -> (Session, Arc<FakeTransport>) {
+    let profile = Registry::builtin().unwrap().get(profile).unwrap().clone();
+    let unit = "0102030405060708".parse::<UnitId>().unwrap();
+    let fake = Arc::new(FakeTransport::from_profile(
+        &profile,
+        unit,
+        3,
+        Passphrase::NONE,
+    ));
+    let advert = Advertisement {
+        manufacturer: fake.device().lock().unwrap().manufacturer_data(),
+        rssi: Some(-50),
+        record: None,
+    };
+    let transport = Arc::clone(&fake) as Arc<dyn Transport>;
+    let mut s = Session::new(transport, advert, profile, Passphrase::NONE);
+    s.connect().await.unwrap();
+    read_for(&mut s, Duration::from_secs(1)).await;
+    (s, fake)
+}
+
+/// Write a level's step, waited for or not.
+async fn step(
+    s: &mut Session,
+    message: &mut Message,
+    basis: Basis,
+    no_wait: bool,
+) -> Result<(), BleError> {
+    match no_wait {
+        true => s.set_step_no_wait(message, basis).await,
+        false => s.set_step(message, basis).await.map(|_| ()),
+    }
+}
+
+/// The volume the fake device is at.
+fn volume_of(fake: &FakeTransport, id: FunctionId) -> Option<i64> {
+    let device = fake.device();
+    let device = device.lock().unwrap();
+    device.reading(id).and_then(|value| value.as_i64())
+}
+
+/// A step up worked out from a level is not written once the device has reported a lower one, read
+/// before or arriving in the wait for the write spacing, nor when the knob went down and came back:
+/// what the device reported is told, and handed out in the order it came. A report of that level, once
+/// or twice, or of a higher one, lets it through.
+#[tokio::test(start_paused = true)]
+async fn a_step_up_is_not_written_over_a_lower_level_already_reported() {
+    let id = FunctionId::one(10);
+    let other = |raw: u8| Message::status(FunctionId::one(11), Value::U8(raw));
+    let said = |raw: u8| Message::status(id, Value::U8(raw));
+    for no_wait in [false, true] {
+        for late in [false, true] {
+            for (reports, written) in [
+                (vec![other(1), said(10), other(2)], false),
+                (vec![said(10), said(10)], false),
+                (vec![said(10), other(1), said(100)], false),
+                (vec![said(100), said(100)], true),
+                (vec![other(1), said(104), other(2)], true),
+                (vec![], true),
+            ] {
+                let (mut s, fake) = fake_session("gungnir2-v2").await;
+                s.set(volume(100)).await.unwrap();
+                if !late {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let say = {
+                    let (fake, reports) = (Arc::clone(&fake), reports.clone());
+                    tokio::spawn(async move {
+                        if late {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        reports
+                            .iter()
+                            .for_each(|m| fake.push(std::slice::from_ref(m)));
+                    })
+                };
+                if !late {
+                    say.await.unwrap();
+                }
+                let climb = Basis::Climb { from: 100 };
+                let outcome = step(&mut s, &mut volume(101), climb, no_wait).await;
+                let case = format!("{reports:?}, no wait {no_wait}, late {late}");
+                assert_eq!(
+                    volume_of(&fake, id),
+                    Some(if written { 101 } else { 100 }),
+                    "{case}"
+                );
+                if written {
+                    outcome.expect(&case);
+                    continue;
+                }
+                assert!(
+                    matches!(outcome, Err(BleError::Overtaken)),
+                    "{case}: {outcome:?}"
+                );
+                let lowest = s.overtaken().iter().filter_map(|m| m.value.as_i64()).min();
+                assert_eq!(lowest, Some(10), "{case}");
+                for report in &reports {
+                    let next = tokio::time::timeout(Duration::ZERO, s.recv()).await;
+                    let next = next.expect(&case).expect("a link");
+                    assert_eq!((next.id, &next.value), (report.id, &report.value), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A step up is not written to a device that has come back on and not said yet where it stands, nor
+/// on a link it has reported nothing on. The refresh that comes back on owes goes out all the same.
+#[tokio::test(start_paused = true)]
+async fn a_step_up_is_not_written_before_a_device_back_on_says_where_it_stands() {
+    let (id, power) = (FunctionId::two(6, 1), FunctionId::one(10));
+    for no_wait in [false, true] {
+        let (mut s, fake) = fake_session("freya2").await;
+        s.set(Message::command(id, Value::U8(100))).await.unwrap();
+        fake.device().lock().unwrap().set_raw(id, Value::U8(40));
+        let turned = |on| Message::status(power, Value::Bool(on));
+        fake.push(&[turned(false), turned(true)]);
+        let mut next = Message::command(id, Value::U8(101));
+        let outcome = step(&mut s, &mut next, Basis::Climb { from: 100 }, no_wait).await;
+        assert!(matches!(outcome, Err(BleError::Overtaken)), "{outcome:?}");
+        read_for(&mut s, Duration::from_secs(1)).await;
+        assert_eq!(volume_of(&fake, id), Some(40), "no wait {no_wait}");
+        let read = s.state().current(id).expect("the refresh reports it");
+        assert_eq!(read.value.as_i64(), Some(40));
+
+        s.state.set_stale(true);
+        let mut next = Message::command(id, Value::U8(41));
+        let outcome = step(&mut s, &mut next, Basis::Climb { from: 40 }, no_wait).await;
+        assert!(matches!(outcome, Err(BleError::Overtaken)), "{outcome:?}");
+    }
+}
+
+/// A step waits for no more than a plain set does: a refresh a caller asked for holds none up.
+#[tokio::test(start_paused = true)]
+async fn a_step_waits_for_nothing_a_set_does_not_wait_for() {
+    let mut took = Vec::new();
+    for basis in [
+        None,
+        Some(Basis::Climb { from: 100 }),
+        Some(Basis::Press { from: 100, by: 1 }),
+        Some(Basis::Lowering),
+    ] {
+        let (mut s, fake) = fake_session("gungnir2-v2").await;
+        s.set(volume(100)).await.unwrap();
+        fake.answer_late(Duration::from_millis(40));
+        s.ask_again();
+        let burst = tokio::time::timeout(Duration::from_millis(30), s.recv()).await;
+        assert!(
+            burst.is_err(),
+            "the refresh is written and not answered yet"
+        );
+        assert!(s.burst.is_some());
+        let began = Instant::now();
+        let to = if basis == Some(Basis::Lowering) {
+            99
+        } else {
+            101
+        };
+        match basis {
+            Some(basis) => s.set_step(&mut volume(to), basis).await.unwrap(),
+            None => s.set(volume(to)).await.unwrap(),
+        };
+        took.push(began.elapsed());
+        assert_eq!(volume_of(&fake, FunctionId::one(10)), Some(i64::from(to)));
+    }
+    assert!(took.iter().all(|time| *time == took[0]), "{took:?}");
+}
+
+/// A press goes from the last level reported by the time it is written, where that is below what it
+/// was worked out from: as far as it was asked to go, never above the step handed over, and never
+/// below the range. The message then holds the step written, and what the device echoes is it.
+#[tokio::test(start_paused = true)]
+async fn a_press_is_counted_from_a_lower_level_already_reported() {
+    let id = FunctionId::one(10);
+    let said = |raw: u8| Message::status(id, Value::U8(raw));
+    let other = |raw: u8| Message::status(FunctionId::one(11), Value::U8(raw));
+    for no_wait in [false, true] {
+        for late in [false, true] {
+            for (by, reports, written) in [
+                (1, vec![said(10)], 11),
+                (-1, vec![said(10)], 9),
+                (5, vec![said(40), other(1), said(10)], 15),
+                (-5, vec![said(10), said(12)], 7),
+                (-5, vec![said(3)], 0),
+                (-1, vec![said(0)], 0),
+                (-5, vec![said(62)], 57),
+                // Not lower, or lower and back: the step stands as it was worked out.
+                (1, vec![], 64),
+                (-1, vec![other(1)], 62),
+                (1, vec![said(10), said(63)], 64),
+                (1, vec![said(90)], 64),
+                (-1, vec![said(90)], 62),
+            ] {
+                let case = format!("{by} after {reports:?}, no wait {no_wait}, late {late}");
+                let (mut s, fake) = fake_session("gungnir2-v2").await;
+                s.set(volume(63)).await.unwrap();
+                if !late {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let say = {
+                    let (fake, reports) = (Arc::clone(&fake), reports.clone());
+                    tokio::spawn(async move {
+                        if late {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        let push = |m| fake.push(std::slice::from_ref(m));
+                        reports.iter().for_each(push);
+                    })
+                };
+                if !late {
+                    say.await.unwrap();
+                }
+                let mut press = volume(u8::try_from(63 + by).unwrap());
+                let basis = Basis::Press { from: 63, by };
+                step(&mut s, &mut press, basis, no_wait).await.expect(&case);
+                assert_eq!(press.value.as_i64(), Some(written), "{case}");
+                assert_eq!(volume_of(&fake, id), Some(written), "{case}");
+            }
+        }
+    }
+}
+
+/// The echo of a step this session wrote without waiting is no other hand, though it is below what a
+/// later press was worked out from: `-`, `+`, `+` ends one step up. Another level reported meanwhile
+/// is one, and so is that same step reported again once another was.
+#[tokio::test(start_paused = true)]
+async fn an_echo_of_an_earlier_step_does_not_count_a_press_again() {
+    let id = FunctionId::one(10);
+    for (turned, written) in [(None, 101), (Some(50), 51)] {
+        let (mut s, fake) = fake_session("gungnir2-v2").await;
+        s.set(volume(100)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fake.answer_late(Duration::from_millis(30));
+        let press = |from, by| Basis::Press { from, by };
+        step(&mut s, &mut volume(99), press(100, -1), true)
+            .await
+            .unwrap();
+        step(&mut s, &mut volume(100), press(99, 1), true)
+            .await
+            .unwrap();
+        if let Some(turned) = turned {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            fake.push(&[Message::status(id, Value::U8(turned))]);
+        }
+        step(&mut s, &mut volume(101), press(100, 1), true)
+            .await
+            .unwrap();
+        let read = s.state().current(id).and_then(|m| m.value.as_i64());
+        assert_eq!(read, Some(i64::from(turned.unwrap_or(99))), "what it read");
+        assert_eq!(volume_of(&fake, id), Some(written), "turned to {turned:?}");
+    }
+
+    let (mut s, fake) = fake_session("gungnir2-v2").await;
+    s.set(volume(100)).await.unwrap();
+    step(
+        &mut s,
+        &mut volume(99),
+        Basis::Press { from: 100, by: -1 },
+        true,
+    )
+    .await
+    .unwrap();
+    for raw in [40, 99] {
+        fake.push(&[Message::status(id, Value::U8(raw))]);
+    }
+    let mut press = volume(111);
+    let basis = Basis::Press { from: 110, by: 1 };
+    step(&mut s, &mut press, basis, true).await.unwrap();
+    assert_eq!(press.value.as_i64(), Some(100), "the knob went to 99");
+}
+
+/// A press of no steps, and a lowering to a level somebody chose, are not written over a lower level;
+/// that lowering goes out over a higher one, though the device read lower in between.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_is_not_written_over_a_lower_level() {
+    let id = FunctionId::one(10);
+    for no_wait in [false, true] {
+        for (basis, reports, written) in [
+            (Basis::Lowering, [40, 10], None),
+            (Basis::Lowering, [10, 105], Some(100)),
+            (Basis::Press { from: 100, by: 0 }, [40, 10], None),
+            (Basis::Press { from: 100, by: 0 }, [10, 105], Some(100)),
+        ] {
+            let case = format!("{basis:?} after {reports:?}, no wait {no_wait}");
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(110)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            for raw in reports {
+                let device = fake.device();
+                device.lock().unwrap().set_raw(id, Value::U8(raw));
+                fake.push(&[Message::status(id, Value::U8(raw))]);
+            }
+            let outcome = step(&mut s, &mut volume(100), basis, no_wait).await;
+            let kept = matches!(outcome, Err(BleError::Overtaken));
+            assert_eq!(kept, written.is_none(), "{case}: {outcome:?}");
+            let last = i64::from(reports[1]);
+            assert_eq!(
+                volume_of(&fake, id),
+                Some(written.unwrap_or(last)),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// While a device that came back on has not said where its level stands, nothing worked out from the
+/// level before is written without waiting: neither before the refresh for it goes out nor while its
+/// answer is on its way. A press that waits for its echo waits for that answer too and goes from it,
+/// but one that reads only as it goes out that the device is back on is not written. A level somebody
+/// chose is turned away at once, to wait for the answer.
+#[tokio::test(start_paused = true)]
+async fn a_step_is_not_worked_out_from_a_level_before_the_device_came_back_on() {
+    let (id, power) = (FunctionId::two(6, 1), FunctionId::one(10));
+    let climb = Basis::Climb { from: 100 };
+    let press = |by| Basis::Press { from: 100, by };
+    for asked in [false, true] {
+        for (basis, to, no_wait, after) in [
+            (climb, 101, true, 40),
+            (press(1), 101, true, 40),
+            (press(-1), 99, true, 40),
+            (press(1), 101, false, if asked { 41 } else { 40 }),
+            (press(-1), 99, false, if asked { 39 } else { 40 }),
+            (Basis::Lowering, 90, true, 40),
+            (Basis::Lowering, 90, false, 40),
+            (Basis::Asked, 90, true, 40),
+            (Basis::Asked, 90, false, 40),
+        ] {
+            let case = format!("{basis:?}, no wait {no_wait}, refresh written {asked}");
+            let (mut s, fake) = fake_session("freya2").await;
+            s.set(Message::command(id, Value::U8(100))).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fake.device().lock().unwrap().set_raw(id, Value::U8(40));
+            fake.answer_late(Duration::from_millis(100));
+            let turned = |on| Message::status(power, Value::Bool(on));
+            fake.push(&[turned(false), turned(true)]);
+            if asked {
+                read_for(&mut s, Duration::from_millis(50)).await;
+                assert!(s.burst.is_some() && !s.refresh_due, "{case}");
+            }
+            let mut message = Message::command(id, Value::U8(to));
+            let started = Instant::now();
+            let outcome = step(&mut s, &mut message, basis, no_wait).await;
+            match (basis, after) {
+                (Basis::Climb { .. }, _) => {
+                    assert!(matches!(outcome, Err(BleError::Overtaken)), "{case}");
+                }
+                (Basis::Lowering | Basis::Asked, _) => {
+                    assert!(matches!(outcome, Err(BleError::Unheard)), "{case}");
+                    assert_eq!(started.elapsed(), Duration::ZERO, "{case}");
+                }
+                (_, 40) => assert!(matches!(outcome, Err(BleError::Unread)), "{case}"),
+                _ => outcome.expect(&case),
+            }
+            read_for(&mut s, Duration::from_secs(1)).await;
+            assert_eq!(volume_of(&fake, id), Some(after), "{case}");
+
+            // Once it has said so, a press goes from there.
+            let from = after;
+            let mut message = Message::command(id, Value::U8(u8::try_from(from + 1).unwrap()));
+            let next = Basis::Press { from, by: 1 };
+            step(&mut s, &mut message, next, true).await.expect(&case);
+            assert_eq!(volume_of(&fake, id), Some(from + 1), "{case}");
+        }
+    }
+}
+
+/// A device that came back on may say where its level stands only after the refresh for that has
+/// gone quiet or run past its bound. However late it says so, and whenever a step is asked for
+/// before, none is written from the level before; a press refused asks for the level, and the next
+/// one goes from it.
+#[tokio::test(start_paused = true)]
+async fn a_level_from_before_the_device_came_back_on_is_no_base_until_it_is_reported() {
+    let (id, power) = (FunctionId::two(6, 1), FunctionId::one(10));
+    let press = |by| Basis::Press { from: 100, by };
+    let command = |raw: i64| Message::command(id, Value::U8(u8::try_from(raw).unwrap()));
+    for late in [320, 600, 1500, 2500] {
+        for before in [0, 10, 400, 2100] {
+            for (basis, by) in [
+                (press(1), 1),
+                (press(-1), -1),
+                (Basis::Climb { from: 100 }, 1),
+            ] {
+                for no_wait in [false, true] {
+                    let case = format!("{basis:?} after {before} of {late} ms, no wait {no_wait}");
+                    let (mut s, fake) = fake_session("freya2").await;
+                    s.set(command(100)).await.unwrap();
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    fake.device().lock().unwrap().set_raw(id, Value::U8(40));
+                    fake.answer_late(Duration::from_millis(late));
+                    let turned = |on| Message::status(power, Value::Bool(on));
+                    fake.push(&[turned(false), turned(true)]);
+                    read_for(&mut s, Duration::from_millis(before)).await;
+                    let outcome = step(&mut s, &mut command(100 + by), basis, no_wait).await;
+                    let ended = match (basis, &outcome) {
+                        (Basis::Press { .. }, Ok(())) => 40 + by,
+                        (Basis::Press { .. }, Err(BleError::Unread)) => 40,
+                        (Basis::Climb { .. }, Err(BleError::Overtaken)) => 40,
+                        _ => panic!("{case}: {outcome:?}"),
+                    };
+                    assert_eq!(volume_of(&fake, id), Some(ended), "{case}");
+                    s.ask_again();
+                    read_for(&mut s, Duration::from_secs(6)).await;
+                    let next = Basis::Press { from: ended, by: 1 };
+                    step(&mut s, &mut command(ended + 1), next, true)
+                        .await
+                        .expect(&case);
+                    assert_eq!(volume_of(&fake, id), Some(ended + 1), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// While a device that came back on has not said where its level stands, a lowering of the level
+/// before may be a rise: one that has waited for that long enough goes out at three quarters of the
+/// volume at most. Once the device has said so, it goes out as asked.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_that_has_waited_goes_no_higher_than_three_quarters() {
+    let (id, power) = (FunctionId::two(6, 1), FunctionId::one(10));
+    let command = |raw| Message::command(id, Value::U8(raw));
+    for (no_wait, late, before) in [
+        (true, 100, 0),
+        (true, 100, 10),
+        (true, 1500, 1000),
+        (false, 1500, 0),
+    ] {
+        for (to, written) in [(114, 95), (96, 95), (95, 95), (60, 60)] {
+            let case = format!("to {to} after {before} of {late} ms, no wait {no_wait}");
+            let (mut s, fake) = fake_session("freya2").await;
+            s.set(command(120)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fake.device().lock().unwrap().set_raw(id, Value::U8(40));
+            fake.answer_late(Duration::from_millis(late));
+            let turned = |on| Message::status(power, Value::Bool(on));
+            fake.push(&[turned(false), turned(true)]);
+            read_for(&mut s, Duration::from_millis(before)).await;
+            assert!(s.unheard(id), "{case}");
+            let mut message = command(to);
+            step(&mut s, &mut message, Basis::Waited, no_wait)
+                .await
+                .expect(&case);
+            assert_eq!(volume_of(&fake, id), Some(written), "{case}");
+            assert_eq!(message.value.as_i64(), Some(written), "{case}");
+
+            read_for(&mut s, Duration::from_secs(3)).await;
+            assert!(!s.unheard(id), "{case}");
+            for basis in [Basis::Lowering, Basis::Asked, Basis::Waited] {
+                s.set(command(120)).await.unwrap();
+                step(&mut s, &mut command(114), basis, no_wait)
+                    .await
+                    .expect(&case);
+                assert_eq!(volume_of(&fake, id), Some(114), "{case}, then {basis:?}");
+            }
+        }
+    }
+}
+
+/// A press worked out on top of steps on their way goes from a lower level reported after them, not
+/// with those steps on top: the knob turned to 40 after two presses from 60 leaves a third one step
+/// from 40, whether or not whoever asked had heard of the knob. With no knob turned each of them
+/// counts, their echoes in or not.
+#[tokio::test(start_paused = true)]
+async fn a_press_on_top_of_others_goes_from_a_knob_turned_down_after_them() {
+    let id = FunctionId::one(10);
+    let command = |raw: i64| volume(u8::try_from(raw).unwrap());
+    for by in [1, 10, -1, -10] {
+        for turned in [None, Some(40), Some(7)] {
+            for (echo, heard) in [(5, true), (5, false), (30, false)] {
+                let case = format!("by {by}, knob {turned:?}, echo {echo} ms, heard {heard}");
+                let (mut s, fake) = fake_session("gungnir2-v2").await;
+                s.set(volume(60)).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                fake.answer_late(Duration::from_millis(echo));
+                for n in [1, 2] {
+                    let from = (60 + (n - 1) * by).min(60);
+                    let basis = Basis::Press { from, by };
+                    step(&mut s, &mut command(60 + n * by), basis, true)
+                        .await
+                        .unwrap();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if let Some(raw) = turned {
+                    let device = fake.device();
+                    device.lock().unwrap().set_raw(id, Value::U8(raw));
+                    fake.push(&[Message::status(id, Value::U8(raw))]);
+                    tokio::time::sleep(Duration::from_millis(echo)).await;
+                }
+                let sent = 60 + 2 * by;
+                let from = match (turned, heard) {
+                    (Some(raw), true) => sent.min(i64::from(raw)),
+                    _ => sent.min(60),
+                };
+                let mut third = command(60 + 3 * by);
+                step(&mut s, &mut third, Basis::Press { from, by }, true)
+                    .await
+                    .unwrap();
+                let ended = turned.map_or(60 + 3 * by, |raw| (i64::from(raw) + by).max(0));
+                assert_eq!(volume_of(&fake, id), Some(ended), "{case}");
+            }
+        }
+    }
+}
+
+/// A press down that names the step it goes to, asked by someone who saw the level higher, lands on
+/// that step while the level is where it was worked out from: the distance asked for is not taken
+/// off a second time. Below that level it goes its distance from what is reported.
+#[tokio::test(start_paused = true)]
+async fn a_press_down_from_a_level_seen_earlier_is_not_counted_twice() {
+    let id = FunctionId::one(10);
+    for (level, from, by, asked, landed) in [
+        (49, 49, -2, 48, 48),
+        (40, 40, -83, 20, 20),
+        (30, 49, -2, 48, 28),
+    ] {
+        for no_wait in [false, true] {
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(level)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let basis = Basis::Press { from, by };
+            step(&mut s, &mut volume(asked), basis, no_wait)
+                .await
+                .unwrap();
+            assert_eq!(volume_of(&fake, id), Some(landed), "{level} {asked}");
+        }
+    }
+}
+
+/// A lowering, and a press of no steps, that find the level lower already are written as that level
+/// while a louder step is on its way: that one lands first. A step on its way that is no louder
+/// than what was asked, sent once the lower level was read, is left alone, and so is one that has
+/// landed.
+#[tokio::test(start_paused = true)]
+async fn a_lowering_takes_back_a_louder_step_on_its_way() {
+    let id = FunctionId::one(10);
+    let touch = Basis::Press { from: 63, by: 0 };
+    let low = Basis::Lowering;
+    for no_wait in [false, true] {
+        for (start, on_way, read_first, basis, to, ended) in [
+            // The step goes out, then the knob is turned to 10.
+            (63, 95, false, touch, 63, 10),
+            (63, 62, false, touch, 63, 10),
+            (110, 120, false, low, 100, 10),
+            (110, 80, false, low, 100, 10),
+            // The knob is turned to 10, then the step goes out.
+            (63, 95, true, touch, 63, 10),
+            (63, 11, true, touch, 63, 11),
+            (110, 120, true, low, 100, 10),
+        ] {
+            let case = format!("{on_way} from {start}, read first {read_first}, no wait {no_wait}");
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(start)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fake.land_late(Duration::from_millis(60));
+            let turn = || {
+                let device = fake.device();
+                device.lock().unwrap().set_raw(id, Value::U8(10));
+                fake.push(&[Message::status(id, Value::U8(10))]);
+            };
+            if read_first {
+                turn();
+                read_for(&mut s, Duration::from_millis(5)).await;
+            }
+            s.set_no_wait(volume(on_way)).await.unwrap();
+            if !read_first {
+                turn();
+            }
+            let outcome = step(&mut s, &mut volume(to), basis, no_wait).await;
+            assert_eq!(
+                matches!(outcome, Err(BleError::Overtaken)),
+                ended == 11,
+                "{case}: {outcome:?}"
+            );
+            read_for(&mut s, Duration::from_secs(1)).await;
+            assert_eq!(volume_of(&fake, id), Some(ended), "{case}");
+        }
+        // A lower step sent behind the louder one takes it back already.
+        let (mut s, fake) = fake_session("gungnir2-v2").await;
+        s.set(volume(63)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fake.land_late(Duration::from_millis(60));
+        for raw in [95, 8] {
+            s.set_no_wait(volume(raw)).await.unwrap();
+        }
+        fake.push(&[Message::status(id, Value::U8(10))]);
+        let outcome = step(&mut s, &mut volume(63), touch, no_wait).await;
+        assert!(matches!(outcome, Err(BleError::Overtaken)), "{outcome:?}");
+        read_for(&mut s, Duration::from_secs(1)).await;
+        assert_eq!(volume_of(&fake, id), Some(8), "no wait {no_wait}");
+        for wait in [true, false] {
+            // Landed and read back, then the knob; or lost with its link.
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(63)).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            fake.land_late(Duration::from_millis(20));
+            s.set_no_wait(volume(95)).await.unwrap();
+            if wait {
+                read_for(&mut s, Duration::from_millis(50)).await;
+            } else {
+                fake.sever();
+                read_for(&mut s, Duration::from_millis(50)).await;
+                s.connect().await.unwrap();
+            }
+            fake.push(&[Message::status(id, Value::U8(10))]);
+            let outcome = step(&mut s, &mut volume(63), touch, no_wait).await;
+            assert!(matches!(outcome, Err(BleError::Overtaken)), "{outcome:?}");
+        }
+    }
+}
+
+/// A refusal of the code that arrives as a step waits for the write spacing ends it: nothing goes
+/// out that the device would not do, and nobody waits for its answer.
+#[tokio::test(start_paused = true)]
+async fn a_step_is_not_written_once_the_code_was_refused() {
+    let refusal = Message::status(PASSPHRASE_REJECTED, Value::Data(vec![]));
+    for no_wait in [false, true] {
+        for basis in [
+            Basis::Press { from: 63, by: 1 },
+            Basis::Climb { from: 63 },
+            Basis::Lowering,
+        ] {
+            let (mut s, fake) = fake_session("gungnir2-v2").await;
+            s.set(volume(63)).await.unwrap();
+            fake.push(std::slice::from_ref(&refusal));
+            let began = Instant::now();
+            let outcome = step(&mut s, &mut volume(62), basis, no_wait).await;
+            assert!(
+                matches!(outcome, Err(BleError::PassphraseRejected)),
+                "{basis:?}, no wait {no_wait}: {outcome:?}"
+            );
+            assert!(began.elapsed() < Duration::from_millis(100));
+            assert_eq!(volume_of(&fake, FunctionId::one(10)), Some(63));
+        }
+    }
 }

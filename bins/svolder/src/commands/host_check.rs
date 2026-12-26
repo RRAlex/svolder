@@ -145,7 +145,7 @@ async fn dacs_on(socket: &Path) -> Vec<DacFacts> {
 
 /// The route read from the graph `dump` prints, with the card's files in `asound`; `None` when
 /// there is no `pw-dump` to run, it fails, or what it prints is not a dump.
-async fn own_route(
+pub(super) async fn own_route(
     dump: Option<PwDump>,
     asound: &Asound,
     player: Option<&str>,
@@ -174,7 +174,7 @@ fn player_of(player: &str) -> (Option<u32>, String) {
 
 /// The failure for a graph that cannot be read: the computer's controls are unavailable. `off`
 /// is a process with no `pw-dump` to run (host audio is off for it).
-fn unreadable(off: bool) -> Failure {
+pub(super) fn unreadable(off: bool) -> Failure {
     let (what, next) = match off {
         true => (
             "host audio is off for this process, so the computer's audio graph is not read",
@@ -271,13 +271,7 @@ fn wrapped(text: &str, width: usize) -> impl Iterator<Item = String> {
 fn as_json(path: &PathLine, check: &SetupCheck, dac: Option<&DacFacts>) -> serde_json::Value {
     serde_json::json!({
         "sink": check.sink,
-        "path": {
-            "verdict": path.verdict.key(),
-            "end_to_end": path.end_to_end().key(),
-            "words": path.words,
-            "sentence": path.sentence(),
-            "dac": dac.map(|dac| dac.display.as_str()),
-        },
+        "path": path_json(path, dac),
         "config": {
             "sink": check.sink,
             "outcome": check.summary.key(),
@@ -287,5 +281,16 @@ fn as_json(path: &PathLine, check: &SetupCheck, dac: Option<&DacFacts>) -> serde
             "limit": SETUP_LIMIT,
             "lines": check.lines,
         },
+    })
+}
+
+/// The `path` object of `host check --json`, which `status` prints too.
+pub(super) fn path_json(path: &PathLine, dac: Option<&DacFacts>) -> serde_json::Value {
+    serde_json::json!({
+        "verdict": path.verdict.key(),
+        "end_to_end": path.end_to_end().key(),
+        "words": path.words,
+        "sentence": path.sentence(),
+        "dac": dac.map(|dac| dac.display.as_str()),
     })
 }

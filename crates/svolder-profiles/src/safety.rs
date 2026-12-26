@@ -16,6 +16,8 @@
 use std::time::Duration;
 
 use crate::convert;
+use svolder_proto::Value;
+
 use crate::model::{Control, ControlKind};
 use crate::roles;
 
@@ -528,6 +530,25 @@ pub fn lets_sound_through(
         return Some(Through::PowerOn);
     }
     control.asks_on_change.then_some(Through::AnyChange)
+}
+
+/// Whether writing `value` to `control` may let sound through ([`lets_sound_through`]) on a device
+/// that has just come back on or on a new link: `from`, the step on its way to it or else the one
+/// it reads, may be from before that. So a gain counts as raised unless it is set below `from`.
+pub fn may_let_sound_through(control: &Control, value: &Value, from: Option<i64>) -> bool {
+    let step = match control.kind {
+        ControlKind::Toggle => Some(i64::from(control.reads_true(value))),
+        _ => value.as_i64(),
+    };
+    let kept = control.output_gain && step == from;
+    kept || lets_sound_through(control, step, from).is_some()
+}
+
+/// Whether writing `value` to `control` silences the device: a `mutes_output` toggle set on, or a
+/// `powers_output` toggle set off.
+pub fn silences(control: &Control, value: &Value) -> bool {
+    let on = control.reads_true(value);
+    (control.mutes_output && on) || (control.powers_output && !on)
 }
 
 #[cfg(test)]

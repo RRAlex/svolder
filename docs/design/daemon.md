@@ -9,9 +9,8 @@ share them. This page is how it is built: the process and its start-up, the acto
 device's link, the scanner that finds devices, the writer every write goes through, and what reload
 and shutdown do. It sits one level below [the map](../architecture.md), whose life of a volume
 change walks the same code from a key press; the words (actor, writer, slot, fleet) are in the
-[glossary](../glossary.md). How the socket and the configuration file work is in
-[ipc-and-configuration.md](ipc-and-configuration.md), and the profile a device runs under is in
-[profiles.md](profiles.md).
+[glossary](../glossary.md). [ipc-and-configuration.md](ipc-and-configuration.md) has the socket and
+the configuration file, [profiles.md](profiles.md) a device's profile.
 
 ## The process
 
@@ -24,10 +23,18 @@ change walks the same code from a key press; the words (actor, writer, slot, fle
 3. It reads the configuration and the profiles. A file it cannot read ends the daemon (exit 1)
    before any device is touched.
 4. It takes the one-daemon-per-socket lock (`take_lock`, an exclusive `flock` on `<socket>.lock`)
-   and builds the transport (`transport::make`: `ble` or `fake`).
+   and builds the transport (`transport::make_or_absent`: `ble` or `fake`). Where Bluetooth does not
+   open within a second, that is a stand-in answering with the reason (`AbsentTransport`).
 5. It checks that nobody answers on the socket, then binds it, or adopts the handed-over one.
 6. Only then does `Daemon::reconcile` start an actor for each configured device, followed by
    `host_to` (the host service), `bridge_to` (MQTT), `mcp_to` and `web_to`.
+
+On the stand-in (started without Bluetooth: one lost later is a lost link) the daemon serves the
+rest. `Daemon::wait_for_bluetooth` (`handler/bluetooth.rs`) looks at once, then at most 5 s apart for
+a minute (the unit's restart pace), then every 10 s; a look that opens the real transport swaps it in
+and the actors reconnect. Only the start has the system bus start a BlueZ that is off: a failed try is
+two journal lines, so a look first asks who is on the bus (`BluezPresence`). A swap is made under the
+lock on the adapter asked for, a look is not: one for an `adapter` changed since is let go.
 
 A daemon that finds the socket taken exits 3 and has opened no link, so a second daemon never steals
 devices from the first. While it serves, `stop_or_signal` ends the accept loop on SIGINT, SIGTERM, a
@@ -63,23 +70,21 @@ The actor's life is a loop of two states (`device/link.rs`):
   command that needs the link, a `Wake`, or a changed configuration entry ends the wait early and
   restarts the schedule (`Command::ends_the_wait`); a bare profile reload does not.
 - **Connected.** `serve_connected` selects between the command channel and `Session::recv`. Every
-  status is folded into the session's `DeviceState`, published as an `Event::Status` to every
-  subscriber, and added to the ring of the last half hour of readings (`device/ring.rs`,
-  `device/publish.rs`). A lost link publishes `Event::Connection` and returns to disconnected; the
-  readings stay, flagged stale.
+  status is folded into the session's `DeviceState`, published to every subscriber (`Event::Status`)
+  and added to the ring of the last half hour of readings (`device/ring.rs`, `device/publish.rs`). A
+  lost link publishes `Event::Connection` and returns to disconnected; the readings stay, now stale.
 
 Two things are stamped with the daemon's wall clock (`wall_ms`, unix milliseconds, the clock the
-history and readings answers use). The signal strength comes from the advertisement a listen of
-the daemon's hands an actor when it hears its device: `discover` (`device/attempt.rs`) returns the
-advertisement with the moment the listen handed it over, and `update_identity`
-(`device/publish.rs`) keeps its `rssi` in `LiveInfo.signal` as an `Advert` signal stamped with that
-moment, so `devices` reports it as `DeviceInfo.signal`, and adds it to the ring's signal series,
-which `readings` answers as `signal` and the web's `series` route under the id `signal`: one point
-for each advertisement an attempt heard, kept while no link is up, and none while one is; an
-answer holds only the points inside its span, since an older strength says nothing of it. A denser
-series for a device that is away needs a listen that runs between attempts, which the daemon does
-not have. An advertisement taken from the adapter's
-held list (when the listen heard nothing) comes with no moment and sets no signal, since its
+history and readings answers use). The signal strength comes from the advertisement a listen of the
+daemon's hands an actor when it hears its device: `discover` (`device/attempt.rs`) returns the
+advertisement with the moment the listen handed it over, and `update_identity` (`device/publish.rs`)
+keeps its `rssi` in `LiveInfo.signal` as an `Advert` signal stamped with that moment, so `devices`
+reports it as `DeviceInfo.signal`, and adds it to the ring's signal series, which `readings` answers
+as `signal` and the web's `series` route under the id `signal`: one point for each advertisement an
+attempt heard, kept while no link is up, and none while one is; an answer holds only the points
+inside its span, since an older strength says nothing of it. A denser series for a device that is
+away would need listens between attempts, which the daemon does not run. An advertisement taken from
+the adapter's held list (when the listen heard nothing) comes with no moment and sets no signal: its
 strength is a cached value, not a hearing. An advertisement with no strength leaves the held signal
 as it is, and a lost link leaves it too, with its own source and stamp: it is always the strength
 from before the connect, because BlueZ keeps `Device1.RSSI` only while it is discovering and an
@@ -94,14 +99,13 @@ keeps its stamp, and is in `Feed.kept`, and `kept` on the wire, until the new li
 The signal is advert-only because nothing else reaches an unprivileged service. A spike against two
 dongles found no `Device1.RSSI` while a device is connected (BlueZ reports it during discovery and
 drops it when discovery ends) and a refusal when the kernel's connection-information command is
-asked by a user; raw HCI, `btmgmt` and capabilities are out of bounds for a user service, so no
-live path exists. The daemon does not start a listen while a device is connected just to refresh
-the number either: that would take the radio from the link, and a weak scanner would make the
-number unreliable. The value is therefore as old as the last listen that heard the device, and it
-is shown with its source and age however old, since a number that says how old it is never
-misleads and a cutoff would hide something true. A reading's stamp is on the wire for the same
-reason: an age has to survive a page that reconnects, so the daemon says when it heard a reading
-and the front end words the age.
+asked by a user; raw HCI, `btmgmt` and capabilities are out of bounds for a user service, so no live
+path exists. Nor does the daemon listen while a device is connected just to refresh the number: that
+would take the radio from the link, and a weak scanner is unreliable. The value is therefore as old
+as the last listen that heard the device, and is shown with its source and age however old: a number
+that says how old it is never misleads, and a cutoff would hide something true. A reading's stamp is
+on the wire for the same reason: an age has to survive a page that reconnects, so the daemon says
+when it heard a reading and the front end words the age.
 
 While the link is down every command is still answered: reads come from the last known state
 (`last_state`), writes that need the link are refused with a recovery hint, and a changed
@@ -164,9 +168,8 @@ Why identify and the firmware ask are shaped this way:
   and DSP builds are readings the device sends only when asked, and the official app asks, so
   without the ask they would stay unknown on a real unit. The ask goes once per link, after the
   refresh, and a refresh that a power-on owes does not repeat it. It goes one subsystem at a time
-  with the app's 300 ms before each, so a device that drops a request arriving while it answers
-  the one before is never given two at once; the wait is a deadline `recv` honours, not a sleep,
-  so it holds nothing else up.
+  with the app's 300 ms before each, so a device that drops a request arriving while it answers one
+  never gets two at once; the wait is a deadline `recv` honours, not a sleep: it holds nothing up.
 - **After a corrected code the ask waits until the code is proved.** A code that has just been
   corrected may be wrong again. Spending the ask on the first correction would leave a second,
   right correction (X, then a wrong Y, then Z) with no ask for the whole link, so the ask goes out
@@ -189,12 +192,11 @@ end the adapter's scan, and a device still wanted would then hear nothing more f
 
 ## The passphrase and its refusals
 
-The entry's `passphrase` is `auto`, four digits or `none` (see the [usage
-guide](../usage/README.md)). With `auto` the daemon reads the code from the advertisement
-(`resolve_passphrase`, `device/passphrase.rs`). The advertisement can be older than the device's
-code, so `judge_passphrase` only produces a note (`PassphraseNote`, shown by `devices` and `doctor`)
-and never blocks a write; a session the device has answered without refusing shows the code works
-whatever the note says.
+The entry's `passphrase` is `auto`, four digits or `none` ([usage guide](../usage/README.md)). With
+`auto` the daemon reads the code from the advertisement (`resolve_passphrase`,
+`device/passphrase.rs`). The advertisement can be older than the code, so `judge_passphrase` only
+produces a note (`PassphraseNote`, shown by `devices` and `doctor`) and never blocks a write; a
+session the device has answered without refusing shows the code works whatever the note says.
 
 A device that refuses its code keeps its link, because a refused link reports the refusal and a
 second connect would only be refused again. The one exception is `auto`: `Episode`
@@ -213,14 +215,15 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
   that function. A `Mode::Latest` write (a slider, a climb step) replaces the one waiting, whose
   waiter gets `Outcome::Superseded`. A `Mode::Ordered` write (a typed command, a relative step) is
   never dropped and drops a waiting `Latest` write on its function.
-- **Arrival order.** A waiting write is not overtaken by one that arrived after it, whatever its
-  function, and a replacement keeps the place of the write it replaced. `submit` is synchronous, so
-  the order a front end calls it in is the order the writer sees.
+- **Arrival order.** A waiting write is not overtaken by a later one, whatever its function, and a
+  replacement keeps its place. `submit` is synchronous, so the writer sees the front end's order. A
+  lower volume that waits for the device's level is outside the line: a mute, a balance or an input
+  asked for later goes before it, what lets sound through behind it ([why](volume-change.md)).
 - **Relative steps are resolved at the writer.** `up` and `down` become absolute steps from where
   the function is heading (the step last asked, while fresh, against the reading), by
-  `roles::next_step` (`crates/svolder-profiles/src/roles.rs`), again as the write goes out
-  (`Task::refreshed`). Two quick `down` presses move two steps, and a lowering in flight is never
-  undone, nor by the actor, which works out a step that had no reading (`Actor::build_relative`).
+  `roles::next_step`, again as the write goes out (`Task::refreshed`), and in the session from what
+  it has read by then (`Session::set_step`). Two quick `down` presses move two steps, and a lowering
+  in flight is never undone, nor by the actor (`Actor::build_relative`, a step with no reading yet).
 - **The volume rule** ([the map](../architecture.md#where-the-volume-safety-rule-lives-and-why)).
   `Writer::glide` asks `safety::judge` with `Rules::writer` whether the level lands at once or
   climbs; the front end has applied its cap and its question before it submits. A climb belongs to
@@ -232,7 +235,7 @@ reads, the passphrase change, reload and shutdown go straight to the actor.
 - **A silent device is not climbed on.** When the device reads itself muted or off (`silent`,
   `silences`), a glide writes only the step that may land at once, and a running climb ends. A raise
   of the TUI's own climb (`Writer::set_from`) is dropped then, and once its level no longer holds
-  (`Task::strays`); its lowering always goes out, held to a deeper one, or to 95 if unread.
+  (`Task::strays`); its lowering goes out, held to a deeper one, or waits until the level is read.
 - **Recall as a batch.** `Writer::recall` plans a tone-control preset from the device's readings
   when it starts (`recall::plan`, `tone::preset::recall_named`), holds every write to the functions
   it rewrites that arrives meanwhile, and sends the plan in order. A later recall replaces one that
@@ -277,15 +280,13 @@ it was. It holds one lock for the whole reload, then:
   does one renamed only in letter case (`DeviceHandle::renamed`), any other rename does not.
 - `bridge_to`, `mcp_to` and `web_to` bring each service in line with its section through a slot
   (`Slot` in `bins/svolderd/src/http_slot.rs` for web and MCP, `BridgeSlot` in `handler.rs` for the
-  MQTT client): a server already serving the section is kept, a changed one is
-  stopped and replaced. Every slot releases its old server before any starts a new one, so two
-  servers that swap ports find them free.
+  MQTT client): a server already serving the section is kept, a changed one is replaced. Every slot
+  releases its old server before any starts a new one, so two that swap ports find them free.
 - `host_to` brings the host service in line with `[host]` and `SVOLDER_HOST` (a player change
   does not force a route read inside the 2 s spacing; the next timed read picks it up): the same
   configuration leaves it running, a change restarts it behind the same channels, so an open
   `Subscribe` stream that asked for the host hears it go off or come back.
-- `reload` hands every actor the new registry; each re-resolves its profile, and a changed profile
-  ends a climb.
+- `reload` hands every actor the new registry; each re-resolves its profile. A change ends a climb.
 
 The device set is swapped in whole, so a request in flight resolves against one complete set or the
 other, and an open event stream moves with it (`bins/svolderd/src/handler/events.rs`).
@@ -333,15 +334,14 @@ to the radio and two front ends fight over a connection one of them cannot see.
 
 **Every front end's write goes through the writer.** Ordering, supersession, relative steps and the
 volume rule live in one place, so a front end added later inherits them and cannot bypass them. A
-write that reaches the actor another way loses the climb's cancellation and can undo a lowering
-still in flight.
+write that takes another way loses the climb's cancellation and can undo a lowering still in flight.
 
 **What is drawn is what the device said.** A write is acknowledged by the device's echo, and the
 readings are folded only from device notifications. A front end that shows its own guess shows a
 value the device may have refused.
 
 **Reads never need the link; writes that need it say so.** The actor answers every command with the
-link down, with a recovery sentence instead of a hang. A command that waited for a link that is not
+link down, with a recovery sentence instead of a hang: a command that waited for a link that is not
 coming would hold the front end until its deadline.
 
 **A refusal is reported, not obeyed blindly.** A refused code keeps the link and sets a flag; only
@@ -353,8 +353,8 @@ spends power and airtime every other user of the radio shares; a command or a co
 that suggests the device is reachable restarts it.
 
 **Cancel-safe selects.** The arms of the actor's `select!` lose nothing when dropped, and
-reconnection runs outside it in a task, so a cancelled branch never orphans a radio connection. Keep
-any new arm cancel-safe.
+reconnection runs outside it in a task, so a cancelled branch never orphans a radio connection. Any
+new arm must be cancel-safe.
 
 **A poisoned lock is taken as it is.** `locks::locked`, `read` and `written` recover the guard after
 a panic. What sits behind the daemon's locks is a report or a slot the next write puts right, and a

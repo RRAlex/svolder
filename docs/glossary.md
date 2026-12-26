@@ -213,12 +213,12 @@ where each lives. The bytes behind the protocol terms are in [protocol.md](proto
 - **Path row**: the Path line drawn as a row, the same on every screen that shows it: the label
   `Path`, the hops (`player → computer → DAC USB 1`) and the values they share (`48 kHz · volume 0
   dB`). One model builds it (`PathRow`, in `svolder-ipc`), so the terminal and the web page agree.
-  The label is green only when the sound is untouched end to end and the PipeWire config check
-  does not fail, yellow when a hop or the DAC's own stage changes the sound or the check fails
-  (a failing check wins over a path that could not be read), and plain for what could not be
-  read, another sink or another input. Only the words of what the judge named as a change are
-  yellow; there is no verdict word and no check mark. A `config N` tag appears only when the check
-  fails.
+  The label is green only when the sound is untouched end to end (up to the computer's output
+  while no DAC is judged) and the PipeWire config check does not fail, yellow when a hop or the
+  DAC's own stage changes the sound or the check fails (a failing check wins over a path that could
+  not be read), and plain for what could not be read, another sink or another input. Only the words
+  of what the judge named as a change are yellow; there is no verdict word and no check mark. A
+  `config N` tag appears only when the check fails.
 - **PipeWire config check**: whether the PipeWire config would let a single player reach the DAC
   untouched, whatever plays: seven lines (rates, forced rate, dither, 24-bit output, no plug,
   stereo to stereo, no filter in the sink), each pass, fail or unknown, with a summary. The Path

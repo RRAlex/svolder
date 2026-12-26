@@ -49,8 +49,14 @@ pub(super) fn status_parts(
     if scene_drawn(app) {
         lines.push(scene_line(app, theme));
     }
-    lines.push(status_line_one(app, theme, width));
-    lines.push(status_line_two(app, theme, width));
+    // With the computer alone there is no device to read: only a step `a` shows is written.
+    let alone = app.computer_alone();
+    if !alone {
+        lines.push(status_line_one(app, theme, width));
+    }
+    if !alone || advice_drawn(app) {
+        lines.push(status_line_two(app, theme, width));
+    }
     if device_drawn(app) {
         lines.push(device_line(app, width));
     }
@@ -111,7 +117,7 @@ const FACT_GAP: &str = " \u{b7} ";
 
 /// Whether the Status pane draws the `Device` row: once the backend has listed the device.
 pub(super) fn device_drawn(app: &App) -> bool {
-    app.session.facts.is_some()
+    app.session.facts.is_some() && !app.computer_alone()
 }
 
 /// The `Device` row, fit to a pane `width` columns wide: the product with its id, the profile
@@ -174,7 +180,7 @@ const LINK_GAP_TEXT: &str = "  ";
 /// Whether the Status pane draws the `Link` row: with graphs on, in a wide or tall frame. The
 /// smallest terminal has no room for it.
 pub(super) fn link_drawn(app: &App, tier: Tier) -> bool {
-    app.tui.graphs && (tier.wide || tier.tall)
+    app.tui.graphs && (tier.wide || tier.tall) && !app.computer_alone()
 }
 
 /// The `Link` row, fit to a pane `width` columns wide: the link's history over the link span as
@@ -487,6 +493,11 @@ fn status_line_two(app: &App, theme: &Theme, width: usize) -> Line<'static> {
         format!(" Raw: {joined}   ({count} unknown {word})"),
         width,
     ))
+}
+
+/// Whether the second line is the advice one.
+pub(super) fn advice_drawn(app: &App) -> bool {
+    app.notices.show_advice && advice_text(app).is_some()
 }
 
 /// What the advice line has to say: an active fault's own advice, else the step the last

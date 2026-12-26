@@ -11,6 +11,10 @@ engine at one tier (as voidgarden_fx.py).
   a_new_kind_draws                  `obj:lasers` kept in view starts, the layer builds and the picture differs from the
                                     layer switched off, all shot at one t with dt 0, and a control (the same state twice)
                                     stays under 0.02 (the light show's lasers are filled in by 0.43.0 task 3.4)
+  a_held_compile_makes_its_pipeline  one step of a compile ahead (a world pass) is held while a frame is drawn and the chain's
+                                    other targets are freed, by a new canvas size with no previous picture kept and by the
+                                    scene let go: its pipeline is made all the same (WebGPU reads the formats at that step;
+                                    WebGL2 has none to read and only runs the case)
 Usage: python3 voidgarden_content.py chromium|firefox [webgl2,webgpu]"""
 import os
 import sys
@@ -104,7 +108,41 @@ CASES = """(async () => {
   layers.setOff(['objects']); const without = await shotAt(7); const withoutAgain = await shotAt(7); layers.setOff([]);
   out.stub = { kept, diff: diff(withStub, without), control: Math.max(diff(withStub, withAgain), diff(without, withoutAgain)) };
   ob.probe().plan.force(null);
-  layers.dispose();
+  // one step of a compile held, as a slow machine's yield to the page does, while `during` runs
+  const { renderer } = gpu;
+  const build = renderer._nodes.getForRenderAsync;
+  let caught = null;
+  renderer._nodes.getForRenderAsync = async function getForRenderAsync(ro, pause) {
+    const built = await build.call(this, ro, pause);
+    if (caught && ro.material.name === 'RTT') {
+      const hold = caught; caught = null;
+      const state = renderer._precompilationState;
+      renderer._finishPreCompile();
+      await hold(`RTT_${ro.material.id}`);
+      renderer._beginPreCompile(state);
+    }
+    return built;
+  };
+  const failed = () => window.__vg.logs.filter((l) => l.includes('pipeline creation failed')).length;
+  const heldWhile = async (k, during) => {
+    const was = failed();
+    let go = null;
+    const gate = new Promise((r) => { go = r; });
+    const reached = new Promise((r) => { caught = (name) => { r(name); return gate; }; });
+    const made = P.warmWorld((node) => node.mul(k));
+    const step = await reached;
+    await during();
+    go();
+    await made; await rest();
+    return { step, failed: failed() - was };
+  };
+  out.held = {
+    sized: await heldWhile(0.9, async () => {
+      await shot(); gpu.size(W - 20, H - 20);
+      layers.update({ ...frame(), budget: { grit: false, bloom2: true, q: 1 } }); layers.draw(); await rest();
+    }),
+    gone: await heldWhile(0.8, async () => { await shot(); layers.dispose(); }),
+  };
   out.csp = window.__vg.csp;
   return out;
 })()"""
@@ -168,6 +206,9 @@ def cases(b, cell):
     check(f'[{cell}] a_new_kind_draws: `lasers` is kept ({stub["kept"]}), the picture differs from the layer off '
           f'({stub["diff"]:.3f}) and the same state twice is the same picture (control {stub["control"]:.3f})',
           'lasers' in stub['kept'] and stub['control'] < 0.02 and stub['diff'] > 0.05, stub)
+    for k, what in (('sized', 'a new size with no previous picture kept'), ('gone', 'the scene let go')):
+        held = got['held'][k]
+        check(f'[{cell}] a_held_compile_makes_its_pipeline: {what} ({held["step"]})', held['step'] and held['failed'] == 0, held)
 
 
 def one_cell(cell):

@@ -38,6 +38,7 @@ async fn a_band_in_flat_switches_to_eq_when_its_front_end_asks() {
     let asks = Options {
         mode: Mode::Latest,
         flat_to_eq: true,
+        early: false,
     };
     let (writer, stand) = stand_in("gungnir2-v2", &[]);
     report_mode(&stand, EqMode::Flat);
@@ -77,6 +78,7 @@ async fn a_mode_asked_for_after_the_band_holds_the_switch_back() {
         Options {
             mode: Mode::Latest,
             flat_to_eq: true,
+            early: false,
         },
     );
     let flat = writer.submit(Origin::Mqtt, mode("flat"), Mode::Latest);
@@ -119,6 +121,7 @@ async fn a_recall_submitted_after_the_band_holds_the_switch_back() {
         Options {
             mode: Mode::Latest,
             flat_to_eq: true,
+            early: false,
         },
     );
     let Recalling { planned, done } = writer.recall(Origin::Mqtt, "Quiet".into(), vec![quiet]);
@@ -166,6 +169,7 @@ async fn a_recall_submitted_before_the_band_does_not_hold_the_switch_back() {
         Options {
             mode: Mode::Latest,
             flat_to_eq: true,
+            early: false,
         },
     );
     band.await.expect("an answer");
@@ -184,6 +188,7 @@ async fn a_band_that_went_out_ahead_of_a_mode_write_in_flight_is_not_followed_by
     let asks = Options {
         mode: Mode::Latest,
         flat_to_eq: true,
+        early: false,
     };
     let band = |value: f64| Command::EqSet {
         band: 1,

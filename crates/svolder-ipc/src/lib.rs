@@ -65,7 +65,8 @@ pub use socket::protocol::{
     SPEAKERS_OFF_PREFIX, ScanEntry, SceneOp, SceneRow, ScenesView, SeriesOut, Server,
     ServerActivity, SpeakersAngles, SpeakersCatalogue, SpeakersOp, SpeakersProgress, SpeakersRoom,
     SpeakersSaved, SpeakersSet, TokenInfo, TokenKind, TubeChange, ValueObject, WALK_IDLE_BOUND,
-    WEB_OFF, WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk, not_found_yet, raw_json, to_line,
+    WEB_OFF, WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk, no_bluetooth, not_found_yet,
+    raw_json, to_line,
 };
 pub use socket::server::{Bound, Handler, bind, listen_fds, serve, serve_bound, serve_on};
 pub use socket::signal::{

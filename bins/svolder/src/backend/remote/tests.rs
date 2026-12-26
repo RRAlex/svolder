@@ -67,6 +67,7 @@ async fn a_write_goes_through_after_the_feed_is_open_and_its_echo_arrives_on_it(
                 value: "on".into(),
                 step: 1,
                 no_wait: true,
+                early: false,
             })
             .await
             .expect("the write goes through with the feed open");
@@ -85,8 +86,33 @@ async fn a_write_goes_through_after_the_feed_is_open_and_its_echo_arrives_on_it(
     .expect("test timed out");
 }
 
+/// A write of the terminal's asks for an answer at once where it has to wait behind a lower volume,
+/// and that answer is as good as any to it. One from the command line does not.
+#[tokio::test]
+async fn a_write_of_the_terminal_is_told_at_once_that_it_waits() {
+    tokio::time::timeout(DEADLINE, async {
+        let daemon = stub_daemon().await;
+        let remote = RemoteBackend::open(&daemon.socket, None, true)
+            .await
+            .expect("the stub daemon answers");
+        let mut backend = Backend::Remote(Box::new(remote));
+        let sent = backend.send("mute", "off", 1).await;
+        assert_eq!(sent.expect("taken"), Stepped::Sent);
+        daemon.makes_sets_wait();
+        let waits = backend.send("mute", "off", 1).await;
+        assert_eq!(waits.expect("taken"), Stepped::Waits);
+        for no_wait in [false, true] {
+            let told = backend.set("mute", "on", 1, no_wait).await;
+            assert_eq!(told.expect("taken"), None);
+        }
+        assert_eq!(daemon.early_sets(), [true, true, false, false]);
+    })
+    .await
+    .expect("test timed out");
+}
+
 /// A step goes with the level it was worked out from: nothing comes back for one the daemon sent,
-/// and the level's reading for one it did not write.
+/// the level's reading for one it did not write, and that it waits for one that does.
 #[tokio::test]
 async fn a_step_names_the_level_it_was_worked_out_from() {
     tokio::time::timeout(DEADLINE, async {
@@ -94,18 +120,21 @@ async fn a_step_names_the_level_it_was_worked_out_from() {
         let mut backend = RemoteBackend::open(&daemon.socket, None, true)
             .await
             .expect("the stub daemon answers");
-        let sent = backend.set_from("volume", 101, 100).await.expect("sent");
-        assert_eq!(sent, None);
+        let sent = backend.set_from("volume", 101, 100, 7).await.expect("sent");
+        assert_eq!(sent, Stepped::Sent);
         assert_eq!(daemon.steps(), vec![(101, 100)]);
         assert!(daemon.sets().is_empty(), "no plain set beside it");
 
         let kept = crate::test_support::stub_daemon::mute("off");
         daemon.keeps_the_level(kept.clone());
         let answer = backend
-            .set_from("volume", 102, 101)
+            .set_from("volume", 102, 101, 7)
             .await
             .expect("answered");
-        assert_eq!(answer, Some(kept));
+        assert_eq!(answer, Stepped::Instead(Box::new(kept)));
+        daemon.refuses_steps(Response::Waiting);
+        let answer = backend.set_from("volume", 99, 101, 7).await;
+        assert_eq!(answer.expect("answered"), Stepped::Waits);
     })
     .await
     .expect("test timed out");
@@ -132,7 +161,7 @@ async fn a_step_falls_back_to_a_plain_set_on_an_older_daemon() {
             let mut backend = RemoteBackend::open(&daemon.socket, None, true)
                 .await
                 .expect("the stub daemon answers");
-            let went = backend.set_from("volume", 101, 100).await;
+            let went = backend.set_from("volume", 101, 100, 7).await;
             assert_eq!(went.is_ok(), !sets.is_empty(), "{went:?}");
             assert_eq!(daemon.sets(), sets);
         }
@@ -324,6 +353,7 @@ fn a_reported_device_becomes_a_row_carrying_its_link_state() {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     };
     assert_eq!(
         device_row(&info),
@@ -338,9 +368,13 @@ fn a_reported_device_becomes_a_row_carrying_its_link_state() {
             stale: false,
             refused: false,
             adapter_hint: None,
+            unreachable: None,
         }
     );
-    // The hint the daemon publishes with the row reaches the front end's row whole.
+    // Why a daemon has no Bluetooth reaches the front end's row, and so does the whole of the hint
+    // it publishes with the row.
+    info.unreachable = Some("no adapter".into());
+    assert_eq!(device_row(&info).unreachable.as_deref(), Some("no adapter"));
     info.adapter_hint = Some(svolder_ipc::AdapterHint {
         device: "gungnir".into(),
         failing: "hci2".into(),
@@ -619,6 +653,7 @@ async fn a_stream_opens_on_its_own_connection_and_a_refused_one_is_an_error() {
                 value: "on".into(),
                 step: 1,
                 no_wait: true,
+                early: false,
             })
             .await;
         assert!(answered.is_ok(), "the request connection is free");

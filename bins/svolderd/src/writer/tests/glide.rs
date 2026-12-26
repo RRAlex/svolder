@@ -6,8 +6,8 @@ use super::*;
 /// A relative step and then a glide to 99 wait behind a write whose answer is the timeout, after
 /// the volume was read at 111. The knob is turned down to 51 while they wait, so the volume reads
 /// 52 once the step is judged: the step goes out as 52 (the reading plus one), and the glide,
-/// judged a lowering from 111 when it arrived, is judged again as it goes out, so it writes the
-/// step the rule lets land (95), never 99 over the volume the knob left.
+/// asked for as a lowering from 111, is judged again as it goes out, so it raises nothing over the
+/// volume the knob and that step left.
 #[tokio::test(start_paused = true)]
 async fn a_glide_that_waited_is_judged_again_from_the_reading_when_it_goes_out() {
     let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 111)]);
@@ -27,14 +27,13 @@ async fn a_glide_that_waited_is_judged_again_from_the_reading_when_it_goes_out()
     assert!(matches!(stuck, Ok(Outcome::Done(_))), "{stuck:?}");
     assert!(matches!(glided, Glided::Landed(_)), "{glided:?}");
     assert!(matches!(step, Ok(Outcome::Done(_))), "{step:?}");
-    assert_eq!(volume_steps(&stand), [111, 52, 95]);
+    assert_eq!(volume_steps(&stand), [111, 52, 52]);
 }
 
 /// The same wait in the other order: an ordered glide to 99, then a relative step, both behind
 /// the stuck write, the volume read at 111 and the knob turned down to 51 just before the next
-/// command goes out. The glide is judged again as it goes out and writes the step the rule lets
-/// land (95), and the step after it follows from that, so no write is louder than the rule allows
-/// from the volume the knob left.
+/// command goes out. The glide was asked for as a lowering, so as it goes out it is no louder than
+/// the volume the knob left, and the step after it goes one up from there.
 #[tokio::test(start_paused = true)]
 async fn an_ordered_glide_then_a_step_that_waited_never_write_over_the_knob() {
     let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 111)]);
@@ -61,7 +60,26 @@ async fn an_ordered_glide_then_a_step_that_waited_never_write_over_the_knob() {
     assert!(matches!(stuck, Ok(Outcome::Done(_))), "{stuck:?}");
     assert!(matches!(glided, Ok(Glided::Landed(_))), "{glided:?}");
     assert!(matches!(step, Ok(Outcome::Done(_))), "{step:?}");
-    assert_eq!(volume_steps(&stand), [111, 95, 96]);
+    assert_eq!(volume_steps(&stand), [111, 51, 52]);
+}
+
+/// A slider dragged down and back up a little before the write it waits behind is answered ends
+/// where it was let go: the last level is a raise from the one before it, and goes out as asked.
+#[tokio::test(start_paused = true)]
+async fn a_slider_down_and_up_again_behind_a_write_ends_where_it_was_let_go() {
+    for mode in [Mode::Latest, Mode::Ordered] {
+        let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 120)]);
+        stand.gate.forget_permits(1000);
+        let first = writer.glide(Origin::Mqtt, "volume".into(), 115, mode);
+        let under = writer.glide(Origin::Mqtt, "volume".into(), 50, mode);
+        let last = writer.glide(Origin::Mqtt, "volume".into(), 80, mode);
+        writer.view().await;
+        stand.gate.add_permits(1000);
+        for asked in [first, under, last] {
+            asked.await.expect("an answer");
+        }
+        assert_eq!(volume(&stand), Some(80), "{mode:?}");
+    }
 }
 
 /// A press of `by` steps that came to `raw`, asked behind a write the actor has not answered; the

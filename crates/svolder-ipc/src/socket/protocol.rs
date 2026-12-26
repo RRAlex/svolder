@@ -53,7 +53,7 @@ pub use codes::{
     FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_MQTT_SET,
     FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SET_FROM,
     FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, NO_DEVICES_CONFIGURED,
-    NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, not_found_yet,
+    NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, no_bluetooth, not_found_yet,
 };
 pub use device_config::{ConfiguredDevice, DeviceConfigOp, PassphraseKind, ProfileChoice};
 pub use host_cover::{COVER_CHUNK_BYTES, CoverReader, cover_chunk};
@@ -165,6 +165,10 @@ pub struct DeviceInfo {
     /// that does not list [`FEATURE_ADAPTER_HINT`]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_hint: Option<AdapterHint>,
+    /// why the daemon can reach no device at all, in words, while it runs without Bluetooth;
+    /// absent otherwise, and from a daemon that does not run without it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreachable: Option<String>,
 }
 
 /// The id of a device's signal-strength series, in dBm: the first of every device's key
@@ -223,6 +227,9 @@ pub enum Reason {
     NotFoundYet,
     /// The daemon holds no link to the device now.
     NotConnected,
+    /// The daemon runs without Bluetooth, so it can reach no device; it takes Bluetooth up once
+    /// it is there.
+    NoBluetooth,
     /// The request names a job the daemon does not hold: it never ran one by that id, or has
     /// forgotten it.
     NoSuchJob,
@@ -285,6 +292,10 @@ pub enum Response {
     },
     /// The confirmed reading a `get`, `set`, `raw`, `eq_set` or `eq_mode` request returns.
     Value(ValueObject),
+    /// The lowering of the volume a `set_from` request with a `drag`, or a `set` request with
+    /// `early`, asks for waits for the device to say where the volume stands, and is written once
+    /// it has; or the write of a `set` request with `early` waits behind such a lowering
+    Waiting,
     /// List of devices
     Devices {
         /// list of devices

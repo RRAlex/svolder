@@ -201,6 +201,15 @@ adapter has is an error that lists the adapters there are (name and address), ne
 to another one. [`svolder adapters`](cli.md#adapters) lists both spellings, and the TUI's Settings
 (Behaviour, Bluetooth adapter) picks one and writes the address.
 
+### The `computer_only` key
+
+`computer_only = true`, a top-level key, says there is no Schiit device here: svolder is used with
+the computer's sound alone. The setup wizard writes it for `Use svolder with this computer only`.
+With no device configured, bare `svolder` then opens the TUI and not the wizard, the Devices screen
+and `svolder devices` say so, and `doctor` notes a missing device and Bluetooth that is missing or
+off instead of warning, and checks PipeWire. A configured device always wins over the key, so adding one later needs nothing undone, and
+`svolder setup` still walks the wizard. Absent, or `false`, changes nothing.
+
 ### config template
 
 Print a whole configuration file with every key commented out at the value svolder uses while the
@@ -244,6 +253,9 @@ schema = 1
 
 # The device a command acts on when it names none; one of the devices below.
 # default_device = ""
+
+# Whether there is no Schiit device here and svolder is used with the computer's sound alone; a configured device wins over it.
+# computer_only = false
 
 # The socket the front ends and the daemon meet on, overriding where svolder looks.
 # socket = ""

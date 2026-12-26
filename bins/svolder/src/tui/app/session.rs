@@ -26,6 +26,9 @@ pub struct Session {
     /// What stands in for the device while none is open, which the device screen draws as a
     /// panel and the Devices screen explains above its list; `None` with a device open.
     pub holding: Option<Holding>,
+    /// The device a start or a switch asked for by name and did not open, while none is open: what
+    /// the header names beside the computer. `None` where none was asked for.
+    pub asked: Option<String>,
     /// Whether the backend is a daemon's, which keeps the device connected after the TUI
     /// quits: the quit question says so.
     pub daemon: bool,
@@ -63,4 +66,26 @@ pub struct Session {
     /// Whether the link dropped and no status has come since it: what is shown is from before
     /// the drop, even once the link is back, until the first fresh reading.
     pub awaiting_fresh: bool,
+    /// Whether a key or a click has been taken since the screens appeared: a device that turns up
+    /// by itself opens on its own side only while none has.
+    pub touched: bool,
+    /// Whether the device opened by itself behind the computer's side and has not been shown yet:
+    /// until then `C` goes to it from every screen ([`App::say_here`](super::App::say_here)).
+    pub behind: bool,
+    /// Why the device that is waited for did not open, in the failure's words and its next step,
+    /// while it is there and is tried again: told once, not at every try.
+    pub refused: Option<(String, String)>,
+    /// Set while keys and clicks are kept off a side that came up with nobody asking for it, the
+    /// device's or the computer's shown alone: what was typed for the screen before must not act on
+    /// it.
+    pub came_up: Option<CameUp>,
+}
+
+/// Since when a side that came up by itself has been on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CameUp {
+    /// No frame has drawn it yet.
+    Undrawn,
+    /// Its first frame was drawn then, or a key or a click was last kept off it.
+    Since(std::time::Instant),
 }

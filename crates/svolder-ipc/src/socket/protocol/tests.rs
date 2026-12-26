@@ -96,6 +96,7 @@ fn the_mqtt_status_round_trips_through_a_version_reply() {
                 host: "broker".into(),
                 port: 1883,
                 commands: true,
+                commands_off: None,
             },
             r#"{"state":"connected","host":"broker","port":1883,"commands":true}"#,
         ),
@@ -444,6 +445,7 @@ fn request_round_trips_through_json() {
         value: "100".into(),
         step: 1,
         no_wait: false,
+        early: false,
     };
     let line = to_line(&RequestLine {
         id: 7,
@@ -615,6 +617,7 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     };
 
     let scan_entry = ScanEntry {
@@ -695,6 +698,7 @@ fn sample_response_replies() -> Vec<(&'static str, Reply)> {
                         host: "192.168.1.10".into(),
                         port: 1883,
                         commands: false,
+                        commands_off: None,
                     }),
                     mcp: None,
                     config: None,
@@ -967,6 +971,30 @@ fn a_device_row_without_a_passphrase_note_still_decodes_and_says_none() {
     assert_eq!(loose["name"], "amp");
 }
 
+/// A device row from a daemon that never runs without Bluetooth says nothing of it and still
+/// reads, a row says why only while there is a reason, and an older front end reads that row too.
+#[test]
+fn a_device_row_says_it_is_unreachable_only_when_it_is() {
+    let older = r#"{"name":"amp","unit":"0102030405060708","product_id":2,"product":null,"firmware":3,"profile":"gungnir2-v2","connected":false,"stale":true}"#;
+    let info: DeviceInfo = serde_json::from_str(older).expect("the older row decodes");
+    assert_eq!(info.unreachable, None);
+    assert!(
+        !serde_json::to_string(&info)
+            .unwrap()
+            .contains("unreachable")
+    );
+
+    let newer = DeviceInfo {
+        unreachable: Some("no adapter".into()),
+        ..info
+    };
+    let wire = serde_json::to_string(&newer).unwrap();
+    assert!(wire.contains(r#""unreachable":"no adapter""#), "{wire}");
+    assert_eq!(serde_json::from_str::<DeviceInfo>(&wire).unwrap(), newer);
+    let loose: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(loose["name"], "amp");
+}
+
 /// One of every `Request` variant.
 fn sample_requests() -> Vec<Request> {
     let device = || Some("bifrost".to_string());
@@ -983,6 +1011,7 @@ fn sample_requests() -> Vec<Request> {
             value: "100".into(),
             step: 1,
             no_wait: false,
+            early: false,
         },
         Request::Raw {
             device: device(),
@@ -2161,21 +2190,47 @@ fn old_unit_variant_reads_the_new_line() {
     );
 }
 
-/// A step carries the raw level it asks for and the one it was worked out from, and the daemon
-/// lists the feature.
+/// A step carries the raw level it asks for, the one it was worked out from and the number of its
+/// drag, if it has one, and the daemon lists the feature. One that waits is answered so.
 #[test]
 fn a_step_carries_the_level_it_was_worked_out_from() {
-    let line = r#"{"cmd":"set_from","device":"g","key":"volume","raw":101,"from":100}"#;
-    let request = Request::SetFrom {
-        device: Some("g".into()),
-        key: "volume".into(),
-        raw: 101,
-        from: 100,
-    };
-    assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
-    assert_eq!(serde_json::to_string(&request).unwrap(), line);
+    let bare = r#"{"cmd":"set_from","device":"g","key":"volume","raw":101,"from":100}"#;
+    let held = r#"{"cmd":"set_from","device":"g","key":"volume","raw":101,"from":100,"drag":7}"#;
+    for (line, drag) in [(bare, None), (held, Some(7))] {
+        let request = Request::SetFrom {
+            device: Some("g".into()),
+            key: "volume".into(),
+            raw: 101,
+            from: 100,
+            drag,
+        };
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+        assert_eq!(serde_json::to_string(&request).unwrap(), line);
+    }
+    let waits = serde_json::to_string(&Response::Waiting).unwrap();
+    assert_eq!(waits, r#"{"result":"waiting"}"#);
     assert_eq!(FEATURE_SET_FROM, "set_from");
     assert!(FEATURES.contains(&FEATURE_SET_FROM));
+}
+
+/// A set says that it is to be answered at once where it waits, and says nothing of it otherwise,
+/// as one of an older front end does.
+#[test]
+fn a_set_says_when_it_is_to_be_answered_early() {
+    let bare = r#"{"cmd":"set","device":null,"key":"mute","value":"off","step":1,"no_wait":true}"#;
+    let early = bare.replace("true}", r#"true,"early":true}"#);
+    for (line, early) in [(bare, false), (early.as_str(), true)] {
+        let request = Request::Set {
+            device: None,
+            key: "mute".into(),
+            value: "off".into(),
+            step: 1,
+            no_wait: true,
+            early,
+        };
+        assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+        assert_eq!(serde_json::to_string(&request).unwrap(), line);
+    }
 }
 
 /// The daemon lists the wave feature, so a client knows whether the flag is honoured.

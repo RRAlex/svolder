@@ -19,7 +19,12 @@ pub fn code_for(err: &BleError) -> u8 {
         | BleError::Bootloader
         | BleError::PassphraseRejected
         | BleError::Adapter(_) => CODE_LINK,
-        BleError::Timeout(_) | BleError::Unconfirmed { .. } | BleError::NotSent(_) => CODE_TIMEOUT,
+        BleError::Timeout(_)
+        | BleError::Unconfirmed { .. }
+        | BleError::NotSent(_)
+        | BleError::Overtaken
+        | BleError::Unread
+        | BleError::Unheard => CODE_TIMEOUT,
         BleError::Proto(_) | BleError::Profile(_) => CODE_USAGE,
     }
 }
@@ -63,7 +68,13 @@ pub(super) fn no_eq() -> Response {
     usage(ProfileError::NoEq.to_string()).into()
 }
 
+/// The answer for anything that needs a device while the daemon runs without Bluetooth, for the
+/// reason `why`.
+pub fn without_bluetooth(why: &str) -> Response {
+    Response::error(CODE_LINK, svolder_ipc::no_bluetooth(why)).with_reason(Reason::NoBluetooth)
+}
+
 /// The answer for anything that would need a link the actor does not have.
-pub(super) fn not_connected() -> Response {
+pub(crate) fn not_connected() -> Response {
     Response::error(CODE_LINK, svolder_ipc::NOT_CONNECTED).with_reason(Reason::NotConnected)
 }

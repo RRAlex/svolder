@@ -128,6 +128,16 @@ The client id defaults to `svolder-<host>-<tag>`, the tag being a hash of the so
 one host that shared an id would take it from each other on every reconnect; each daemon has a
 socket of its own, and that makes the id its own.
 
+A message too big to read (over `MAX_PACKET`) ends the connection. The first one costs the discovery
+subscriptions (`ClientEvent::Skipped`). The second in a row, with no connection lost for another
+reason between, is a message that comes back: the client leaves out every subscription and takes no
+new one (`ClientEvent::Deafened`), and goes on publishing. The bridge then logs why once, gives the
+same words to `version` (`commands_off`), retains `offline` on `B/bridge/H/commands` and announces
+every entity with a command topic again, depending on that topic too (`availability_mode: all`), so
+Home Assistant shows it unavailable while sensors and states go on. A new bridge, after a daemon
+restart or a changed `[mqtt]` section, starts afresh; a stop clears the topic, and so does a bridge
+that starts with `commands = true` (`Bridge::start`), for a daemon that ended without a stop.
+
 ### Clearing what is no longer there
 
 A device removed from the configuration has every retained topic of its own cleared, including a
@@ -225,7 +235,9 @@ taken name is refused in the daemon's words. With commands off the select is a `
 no text. Rename and delete are not on Home Assistant. The select's `json_attributes_topic` carries
 `scenes` (names with their parts and whether each is present), `known`, `recalled`, `outcome` (the
 last recall made through Home Assistant: `{name, parts, seq}`, or `{name, error, seq}` when the
-daemon refused or asked) and `saved` (`{name, seq}` or `{name, error, seq}`). `seq` rises with every
+daemon refused or asked) and `saved` (`{name, seq}` or `{name, error, seq}`). No path of the machine
+is published: a refusal about the configuration file, or one whose words name a path, and a part's
+note that names one, go as a fixed sentence, while the log keeps the daemon's words. `seq` rises with every
 answer (a millisecond clock seeds it), so a repeated answer still changes the attributes and a card
 can tell it is new. `outcome` and `saved` are the bridge's, so they are lost on a daemon restart and
 a recall from another front end changes `recalled` and the state but not `outcome`. A recall the

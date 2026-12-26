@@ -34,21 +34,24 @@ Three layers, from the plain to the dirty:
   any reading, so a held key is never held up by the write before it.
 
 A device is opened through the same `Backend` every verb uses (the map says how), and a device
-switch closes it and opens another through `Opener::reopen`, the path a start takes, so starting
-on a device and switching to one cannot drift apart. The loop never prints: the alternate screen is
-up, so anything an open has to say becomes a toast. A joined TUI reads the player, the path and the
-computer's controls from the daemon, else its own: [host-audio.md](host-audio.md#a-joined-tui), [host-control.md](host-control.md#the-tui).
+switch closes it and opens another through `Opener::reopen`, the path a start takes, so the two
+cannot drift apart. The loop never prints: the alternate screen is up, so what an open has to say is
+a toast. A joined TUI reads the player, the path and the computer's controls from the daemon, else
+its own: [host-audio.md](host-audio.md#a-joined-tui), [host-control.md](host-control.md#the-tui).
 
 ### The TUI always starts
 
-Opening needs neither a reachable daemon nor a device. A start ends only on a quit key, a terminal
-that cannot be claimed, or a configuration file that does not parse (opening on defaults would let
-a Settings save overwrite the file the user must fix). Otherwise `Holding` says why there is no
-device: `Waiting` (the daemon holds it and has not found it; the device screen shows a waiting
-panel that fills in by itself) or `Nothing` (the Devices screen shows the failure and the command
-that fixes it). The menu, Devices, Settings, help and the device editor work in both. With nothing
-configured, the setup wizard (`wizard.rs`, `screens/wizard.rs`) runs first and can be left for an
-empty Devices screen.
+Opening needs no daemon or device: a start ends only on quit, an unclaimable terminal, or a
+`config.toml` that does not parse (a save would overwrite it). Else `Holding` says why none is open:
+`Waiting` (the daemon holds it with no link) or `Nothing` (Devices says why). Either, or a later
+`r`, begins on the computer's side where there is one (`Opener::start_on`), but several devices with
+no default open the list. No other landing flips the side; a device asked for shows on its own. One
+found behind the computer's side (as svolderd starts) opens beside the loop (`run/arrival.rs`): on
+its own side until `Session::touched`, else behind the keys' place (`keep_place`, a restart's too:
+never onto a volume they were not on). `keeps_off` briefly bars keys from a side nobody asked for.
+`App::computer_alone` draws its panes (`shown_eq`; no switch or Telemetry without a device), the
+device's side the waiting panel or `computer_failure`. Menus and help work in both. Nothing
+configured: the wizard.
 
 ## Screens and boxes
 
@@ -114,9 +117,8 @@ or `disconnected · `) the web page repeats. A false boolean readout is its labe
 false word (`not connected`, `unlocked`, `no`: `Control::flag_words` in `svolder-profiles`, which
 the web page takes its words from too), dim: the one way a readout can leave the line is not having
 been heard yet. On a pane too narrow for the whole first line the dim false readouts go first, the
-last one first, so the readouts that read true, the firmware builds and the faults keep the room
-they had without them. When even dropping every dim readout cannot fit the line, the faults are cut
-last.
+last one first, so the true readouts, the firmware builds and the faults keep the room they had
+without them. When even dropping every dim readout cannot fit the line, the faults are cut last.
 
 `b` asks the unit to show itself: it acts on the device, so it is a lowercase key, live on the
 device screens and on the Devices list, where it names the highlighted row. It is dimmed, not
@@ -172,8 +174,7 @@ Every key in the table follows one of three rules, which the help overlay opens 
 The tests pin them: `every_screens_keys_follow_the_three_rules` walks the whole table
 (`app/tests/key_presses.rs`), `uppercase_letters_toggle_tui_modes_and_lowercase_never_do` and
 `m_mutes_on_every_screen_and_nothing_lowercase_toggles_a_mode` pin the first two, and
-`every_hint_on_a_screen_does_something_when_pressed` (`keys/tests.rs`) fails for a listed key that
-does nothing.
+`every_hint_on_a_screen_does_something_when_pressed` (`keys/tests.rs`) fails for an idle hint.
 
 `Esc` goes up one level: it closes whatever box is open, or ends a curve drag; on EQ, Telemetry or
 Devices it returns to Controls; on Controls it opens the menu.
@@ -310,8 +311,7 @@ something moves (an effect, a passage, a gliding value, a volume climb, a fallin
 drifting curve, a called squirrel, a beat's pulse), a hundred milliseconds while a spinner turns,
 the meters' own pace while the host capture drives the decoration, and the app's own 250 ms
 otherwise, which is what an idle run with effects off keeps. A tooltip waiting to show shortens
-whichever period applies to `tooltip::PENDING_TICK` (100 ms), so the pointer's rest is noticed in
-time.
+whichever period applies to `tooltip::PENDING_TICK` (100 ms), so the pointer's rest is seen in time.
 
 ## Principles
 

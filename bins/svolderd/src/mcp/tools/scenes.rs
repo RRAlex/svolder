@@ -33,8 +33,43 @@ use super::{
     Args, Ask, Caller, Done, Guard, MAX_RISE_DB, OVERTAKEN, Stop, Tools, answer_error, answered,
     permission,
 };
-use crate::host::EqNow;
+use crate::host::{EqNow, Still};
 use svolder_host::eq::tube::TubeView;
+
+/// Why a recall was not made of a scene that got a part for the computer after it was judged
+/// without one.
+const SCENE_CHANGED: &str = "the scene was changed meanwhile: it now has a part for the computer, \
+    and nothing was recalled; repeat this call only if the user still wants it";
+
+/// The computer as one look of a recall finds it.
+enum Computer {
+    /// The scene has no part for it, so it was not asked.
+    NoPart,
+    /// There is none.
+    Missing,
+    /// Its EQ.
+    Eq(Box<EqNow>),
+}
+
+impl Computer {
+    /// Its EQ, when the look found one.
+    fn eq(&self) -> Option<&EqNow> {
+        match self {
+            Computer::Eq(now) => Some(now),
+            Computer::NoPart | Computer::Missing => None,
+        }
+    }
+}
+
+/// What a recall was judged on.
+enum Judged {
+    /// A scene with no part for the computer.
+    NoPart,
+    /// There is no computer.
+    NoComputer,
+    /// The computer's stage.
+    On(Box<Stage>),
+}
 
 /// One built-in band a recall sets, judged.
 struct Band {
@@ -61,10 +96,10 @@ impl Tools {
     /// question is put when it asks it. Answers with the outcome of every part.
     pub(super) async fn load_scene(&self, request: &CallToolRequestParams, caller: Caller) -> Done {
         let args = Args::new(request, &["name", "confirm", "confirm_both_sides"])?;
-        let arrived = self.fleet.computer_eq().await;
-        let _turn = self.turn().await;
-        let now = self.fleet.computer_eq().await;
         let name = args.required_text("name")?;
+        let arrived = self.computer_for(name).await?;
+        let _turn = self.turn().await;
+        let now = self.computer_for(name).await?;
         let confirmed = args.flag("confirm")?.unwrap_or(false);
         let both_confirmed = args.flag("confirm_both_sides")?.unwrap_or(false);
         let label = self
@@ -72,12 +107,18 @@ impl Tools {
             .config()?
             .scene(name)
             .map_or_else(|| name.trim().to_string(), |scene| scene.name.clone());
-        // A scene must not bring back what was turned off or down since the call arrived.
-        let judged_on = arrived
-            .zip(now.as_ref())
-            .map(|(arrived, now)| Stage::of(now, &arrived));
+        // A scene must not bring back what was turned off or down since the call arrived, which is
+        // not known of one that had no part for the computer then.
+        let judged_on = match (&arrived, &now) {
+            (_, Computer::NoPart) => Judged::NoPart,
+            (Computer::NoPart, _) => return Err(SCENE_CHANGED.to_string().into()),
+            (Computer::Eq(arrived), Computer::Eq(now)) => {
+                Judged::On(Box::new(Stage::of(now, arrived)))
+            }
+            _ => Judged::NoComputer,
+        };
         let bands = self.scene_bands(&label).await?;
-        let tube = self.scene_tube(&label, now.as_ref()).await?;
+        let tube = self.scene_tube(&label, now.eq()).await?;
         let judged = [
             judged_state(&bands),
             tube.as_ref().map_or_else(String::new, |t| t.state.clone()),
@@ -105,7 +146,7 @@ impl Tools {
             permission(&ask, request, caller, confirmed)?;
         }
         let mut answer = self
-            .recall_judged(recall_op(name, false), judged_on)
+            .recall_judged(recall_op(name, false), &judged_on)
             .await?;
         if let Response::Ask { message, .. } = answer {
             // A client that cannot ask answers this question with its own flag: the `confirm` that
@@ -127,7 +168,9 @@ impl Tools {
                 state: both_state,
             };
             permission(&ask, request, caller, both_confirmed)?;
-            answer = self.recall_judged(recall_op(name, true), judged_on).await?;
+            answer = self
+                .recall_judged(recall_op(name, true), &judged_on)
+                .await?;
         }
         let Response::Scene { name, outcome } = answer else {
             return Err(answer_error(answer).into());
@@ -236,16 +279,34 @@ impl Tools {
         self.fleet.request(Request::Scene { op }).await
     }
 
-    /// Send the recall `op`, which the daemon carries out only while the computer is as `judged` on,
-    /// when the scene has a part for it.
-    async fn recall_judged(&self, op: SceneOp, judged: Option<Stage>) -> Result<Response, Stop> {
-        let Some(judged) = judged else {
-            return Ok(self.scene_request(op).await);
+    /// The computer as the recall of the scene `name` is judged on it: its EQ once every change asked
+    /// for before this is done, or, for a scene with no part for it, nothing that is waited for.
+    async fn computer_for(&self, name: &str) -> Result<Computer, Stop> {
+        let config = self.fleet.config()?;
+        if config
+            .scene(name)
+            .is_none_or(|scene| scene.computer.is_none())
+        {
+            return Ok(Computer::NoPart);
+        }
+        Ok(match self.fleet.computer_eq().await {
+            Some(now) => Computer::Eq(Box::new(now)),
+            None => Computer::Missing,
+        })
+    }
+
+    /// Send the recall `op`, which the daemon carries out only while the computer is as `judged`,
+    /// when the scene has a part for it by then.
+    async fn recall_judged(&self, op: SceneOp, judged: &Judged) -> Result<Response, Stop> {
+        let (still, why): (Still, &str) = match judged {
+            Judged::On(stage) => (stage.still(), OVERTAKEN),
+            Judged::NoPart => (Arc::new(|_| false), SCENE_CHANGED),
+            Judged::NoComputer => return Ok(self.scene_request(op).await),
         };
         self.fleet
-            .request_if(Request::Scene { op }, judged.still())
+            .request_if(Request::Scene { op }, still)
             .await
-            .map_err(|_| OVERTAKEN.to_string().into())
+            .map_err(|_| why.to_string().into())
     }
 
     /// Every built-in band the scene `label` sets on a connected device, judged as a band set by

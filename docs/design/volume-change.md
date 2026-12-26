@@ -62,23 +62,142 @@ below is a real function; the tests of a file sit beside it.
 A press does not wait for step 7: the screen shows the old value until the device confirms, so
 what is drawn is always what the device said, never what a key hoped for.
 
+**A knob turned down during a climb ends it, whenever its report comes.** The writer judges every
+reading as the feed changes (`Task::feed_changed`), since a step on its way may land before the climb
+is next paid. A report the session reads before it writes a step (a refresh's, once the device is back
+on), or while the step waits for its echo, may never reach the feed's readings: the echo replaces it.
+So the session keeps the level it held as the write went out and what was reported after that
+(`Session::overtaken`), the actor notes them in the feed (`Feed::overtaken`), and the writer looks
+there as the write is answered (`Task::turned_meanwhile`).
+
+**A step is looked at once more as it is written.** It may wait at the actor, behind another
+control's write whose wait for its echo reads the knob's report. So a step worked out from a level is
+handed over with what it was worked out from (`Command::Step`, `Basis`), and once every wait before
+the write is over the session reads what has arrived and judges the step by it
+(`Session::set_step`). A direct session writes by the same rule (`DirectBackend::write`).
+
+- **A climb's step**, the writer's or the TUI's own, is not written when the device reported less than
+  it came from. The actor brings the feed up to date and answers with the reading, which ends the
+  climb.
+- **A press**, a relative step or the web page's, is counted again when the last report is below
+  what it was worked out from, or below the steps on their way that it went on from: it goes as far
+  from that report as it was asked to go, and never above the step handed over. The echo of a step
+  written without waiting is no such report, and neither is the level read as the last of those went
+  out (`Session::follow_echoes`). The feed says what the press was written as (`Feed::recounted`),
+  and the writer works the next one out from there. A press on the web page that comes to a climb
+  goes with the climb: a knob turned down ends both.
+- **A lowering** is not written over a lower level: one on the TUI's bar (`Writer::set_from`), a
+  touch on the page's dial, and a level below the volume that the page, Home Assistant or an
+  assistant asks for (`Writer::glide`). The writer keeps what such a level was asked for as
+  (`Meant::basis`), so one that waited there is held to a lower reading too. Asked for above a
+  deeper level that still waits in the line, it is a raise from that one (`Task::waits_below`). A
+  louder step on its way as the lower level is read would land after it, so the level read is
+  written then, behind that step.
+- **A raise to a level asked for as such** goes out as asked where it lands at once, at three
+  quarters or below: the knob turned down meanwhile gives way to it. Above that its first step is a
+  climb's step, also on a muted or switched-off device, where no other follows.
+
+The look waits for no answer, so it delays a lowering of a level the device has reported by nothing:
+one waits for the write before it and the 20 ms between writes, no more. While the device has not
+said where the level stands, on this link or since it came back on, a climb's step is not written
+and a press is refused.
+
+**A lower volume waits until the device has said where the volume stands.** The front ends show the
+level from before the device was off or away, and the device may be far below it, so a level at or
+below the one shown may be a rise. It is judged a lowering as it is asked for (`Pending::lowers`),
+so it stays one where the level is heard before it goes out, as behind a mute whose echo is awaited.
+`Session::set_step` turns such a one away at once (`Session::unheard`, `BleError::Unheard`), and the
+actor asks for the readings again. The writer keeps it outside the line (`Task::waiting`) while the
+feed says the volume is still to be heard (`Feed::unheard`), so nothing waits behind it: a mute goes
+as ever. Once the device has reported the volume, the lower of the two is where it is left
+(`Task::settle_waiting`): a level above the one heard writes nothing and is answered with the
+reading, but where a louder step is on its way, which lands after what was heard, the level heard is
+written behind it. Only the newest lowering waits, in place of the one before it and no longer than
+that one had left; a step of the TUI's bar does not take back a deeper one of another hand, whether
+that one waits here (`Lowers::replaces`) or in the line (`Lowers::others`), and a level asked for
+above the one shown is a raise, which goes out as asked and takes its place. Above three quarters of
+the range only the command line's does: from the page, Home Assistant or an assistant it begins with
+a climb's step, which is not written just after power-on, and the lowering stays. After two seconds
+without an answer (`LEVEL_WAIT`) the lowering goes out all the same, to three quarters of the range
+at most (`Session::lower_unread`), and waits for no echo, so nothing waits behind it: who asked for
+the echo is told that nothing has confirmed it. With its link (`Feed::links`) it is dropped,
+whatever level the device comes back at, and so it is once the device has been off since it was
+asked for (`Feed::power_offs`), be it back on by then. A mute and a power-off do not wait for the
+answers to a refresh either, from no front end (`Session::set_and_wait`).
+
+**What lets sound through goes out behind that volume.** An unmute, a gain that is not lowered and a
+power-on (`safety::may_let_sound_through`) asked for while a lowering waits, or is with the actor on
+its way out, would be heard at the level from before. So the writer holds them (`Task::hold`,
+`Task::behind`) until the lowering is written or was not needed, and then sends them in the order
+they were asked for (`Task::release`). They stay in flight in the line, so a newer write of the same
+control waits there and takes the held one's place at once. A mute goes out as ever and drops a held
+unmute and gain, and a power-off drops everything held (`Task::outdate`). So does a mute or a
+power-off at the device itself, a lost link, and a lowering the device was not written
+(`Task::lowered`): its asker is told why, never that it is done. With no lowering that waits nothing
+is held. One asked for before the lowering goes first if it has left the line; an unmute or a gain
+still in it, which would go out at the same moment, goes behind the lowering (`Task::goes_before`).
+The terminal sends one write at a time, so it asks to be told at once that its write waits
+(`Backend::send`, `early` in `Request::Set`): the mute pressed next is not kept behind it.
+`DirectBackend` holds and drops the same way.
+
+A front end that sends the steps of a drag is told at once that its step waits (`Response::Waiting`,
+`Glided::Waiting`), so its next step goes out and takes that one's place; any other is answered when
+it is over. While one step of a drag waits so does every other, also one above the level shown: what
+it would be a raise from is not known yet. No later step of a drag of the TUI's bar goes above the
+level heard (`BarDrag::ceiling`), nor up while the daemon may have heard the level and the TUI has
+not read it yet (`outruns_level`). `DirectBackend` keeps a lowering that waits the same way. An ask
+or its answer may be lost as the device comes on, so the session asks once more after a second
+(`Session::ask_again`).
+A volume the device has never reported shows no level to go below, and goes by the rule of a volume
+never read.
+
+A step written before the report is read still lands, over the turn. For a climb's step and a press
+it is left so: writing once more, from the level reported in between, would undo a knob turned once
+more while that write is on its way. The level written in a lowering's place has that limit: a knob
+still turning down then ends where it stood at that write, never above what the lowering asked for.
+
+A knob turned up does not always end the climb: one click up may equal the step on its way and is
+taken for its echo, and a turn up during a glide's first step is left alone. The climb then goes on
+to what was asked, never above it.
+
 **A reading kept from before a lost link is shown, never worked from.** A knob can be turned while
 the link is away, and a refresh can go unanswered, so a `down` from the reading before the drop may
 be a rise. The writer and the actor work out steps, glides, recalls and settings from what the
 device has reported on the link that is up (`Feed::current`, `DeviceState::current`). With nothing
 reported, a relative step is refused and the device asked for its readings again
 (`Session::ask_again`; no command waits for that refresh or its answer), and a glide goes by the
-rule of a volume never read, at most three quarters of the range first. The first report may be from
+rule of a volume never read, at most three quarters of the range first, where it asks for more than
+the kept reading. The first report may be from
 before a lowering just written, so a step that waited for it goes from the lower of the two, in the
 writer (`Task::refreshed`) and in the actor, which remembers the step it last wrote to each level
 until the device reports it, for five seconds at most (`Actor::written`). A glide to a level at or
-below the kept reading was meant as a lowering (`Situation::kept`): it writes three quarters at most
-and climbs no further. An absolute lowering and a mute need no reading and always go out. MCP
+below the kept reading was meant as a lowering (`Situation::kept`): it waits for the report, as
+above, and climbs no further. A mute needs no reading to go out. MCP
 measures a rise, checks an unmute against the cap, and a direct session works out a step, the same
 way. Every reading a front end is handed says whether it is such a one (`ValueObject.kept`). The
 TUI, whose bars and selects work out their own values, steps no select, band or loudness from it
 (`App::current_raw`), and judges a press on the Volume's bar as a glide is judged (`meant` in
 `tui/app/glide.rs`).
+
+**A drag down on the TUI's bar stays below another hand's level**, for as long as the button is held
+and as it is let go: once the volume reads anything but where the drag has it, what the pointer asks
+for at or below where the drag began goes no higher than that reading (`meant`). Where another hand
+lowered the volume, the drag counts as begun where the pointer stood then, so a bar held above the
+volume and let go there raises nothing; nor does it where a louder step of its own was not read
+before that hand's level (`rests`). The bar knows the steps it sent, so a late echo of one of
+them is not taken for another hand's level (`App::heard_at`). Once the pointer has gone below that
+level the drag has the volume again, and above where it began it asks for a raise.
+
+**A drag on the web page raises nothing from a level below the finger.** The finger is still on its
+way down where the device came back quieter or another hand lowered the volume, and it knows
+neither. So the page sends the number of the pointer's hold with each step (`createHold` in
+`web/core/volume-actions.js`), and where the pointer took hold, or came down to the volume, when
+that asks for nothing (`grip` in `web/core/volume-ask.js`, `Writer::hold`). The writer remembers a
+drag by its number, over a power-off and a lost link, with the steps it wrote and where the finger
+is (`Dragged`). While the level read is not one of those steps and is below the finger, no step of
+the drag is written; it is answered with the reading. A lower level another hand asks for counts
+before it is read (`Task::above_level`). Once the finger is at that level or below, the drag has the
+volume again.
 
 **The web page may read a step after the answer to a later one.** Its writes are answered on their
 own connections, and its readings come on the stream. So the page keeps the levels its own steps
@@ -110,11 +229,12 @@ that level. So does a press down where the level is a raise from the write on it
 sent as one press from there. Where the level is a lowering the press down goes alone, since sent as
 a level it could raise what someone else has lowered. A touch, `volume/stop`, is a press of no
 steps. While the device has reported nothing on this link both are refused (`ask_reading`), as are a
-band's and the loudness's step. A drag or a click on the dial names a level, no reading. A step of
-the TUI's own climb (`Request::SetFrom`) is worked out for one level only, so a raise is dropped
-once that level no longer holds, or while only a kept reading shows it (`Task::strays`), and a
-lowering is held to a deeper one, and to three quarters of the volume while nothing is reported
-(`Task::lowering_limit`). With no daemon, `DirectBackend::set_from` judges that step the same way,
-against a knob turned meanwhile. The writer forgets a step without an answer after five seconds and
-the TUI does not, so a climb from a lowering that was never confirmed writes that lowering again
-first and goes on from its answer (`unconfirmed` in `tui/app/glide.rs`).
+band's and the loudness's step. A drag round Ember's dial is presses. A click on its ring, and a
+drag in Paper or Signal, names a level, no reading. A step of the TUI's own climb, and a lowering on
+its bar (`Request::SetFrom`), is worked out for one level only, so a raise is dropped once that
+level no longer holds, or while only a kept reading shows it (`Task::strays`), and a lowering is
+held to a deeper one (`Task::held_down`), and waits while the device has not said where the volume
+stands. With no daemon, `DirectBackend::set_from` judges that step the same way, against a knob
+turned meanwhile. The writer forgets a step without an answer after five seconds and the TUI does
+not, so a climb from a lowering that was never confirmed writes that lowering again first and goes
+on from its answer (`unconfirmed` in `tui/app/glide.rs`).

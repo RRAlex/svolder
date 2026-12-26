@@ -189,6 +189,11 @@ await ok('no_switch_without_a_dac_or_without_the_computer', async () => {
   noDevice.computer.flip('dac');
   assert.equal(noDevice.store.page().device.card.title, 'No devices');
   assert.equal(noDevice.computer.side(), 'dac');
+  // the daemon's own card, which says this computer only where the configuration does, is the one shown
+  const alone = rig({ device: null });
+  alone.store.replace({ ...alone.store.page(true), card: { title: 'No devices', detail: 'Using this computer only.' } });
+  alone.computer.flip('dac');
+  assert.equal(alone.store.page().device.card.detail, 'Using this computer only.');
   // a device with no link: its card and its dimming belong to its own side
   const away = rig({ device: { name: 'Gone', url: 'Gone', away: true, locked: true, card: { title: 'x' } } });
   away.computer.flip('computer');

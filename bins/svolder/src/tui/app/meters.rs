@@ -362,7 +362,7 @@ impl App {
     pub fn vu_shown(&self) -> bool {
         self.host_shown()
             && self.screen == Screen::Device
-            && self.session.holding.is_none()
+            && (self.session.holding.is_none() || self.computer_alone())
             && !self.modal_open()
             && crate::tui::screens::device::vu_drawn_in(self.size)
     }

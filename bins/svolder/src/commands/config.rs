@@ -70,6 +70,9 @@ fn print_readable(config: &Config) {
     if let Some(socket) = &config.socket {
         println!("socket = {socket}");
     }
+    if config.computer_only {
+        println!("computer_only = true");
+    }
     if config.mqtt != MqttConfig::default() {
         println!();
         for line in mqtt_lines(&config.mqtt) {

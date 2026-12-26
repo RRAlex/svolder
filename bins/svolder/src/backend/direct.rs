@@ -4,28 +4,29 @@
 //! The half of a backend that owns a session: this process opens the transport, picks the
 //! device the configuration names, and talks to it itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use svolder_ble::{
-    Advertisement, BleError, CodeVerdict, DeviceState, Episode, FakeTransport, Session, Transport,
+    Advertisement, Basis, BleError, CodeVerdict, DeviceState, Episode, FakeTransport, LEVEL_WAIT,
+    Session, Transport,
 };
 use svolder_ipc::{
     Config, DeviceConfig, PassphraseNote, ScanEntry, Signal, SignalSource, ValueObject,
     passphrase_from, passphrase_verdict, profile_for_advert,
 };
 use svolder_profiles::{
-    EqMode, EqParam, Profile, ProfileError, Registry, describe, intent, roles, safety,
+    ControlKind, EqMode, EqParam, Profile, ProfileError, Registry, describe, intent, roles, safety,
 };
 use svolder_proto::function::PASSPHRASE;
 use svolder_proto::{FunctionId, Message, Passphrase, ProtoError, UnitId, Value, ValueType};
 use tokio::task::JoinHandle;
 
 use super::{
-    DeviceRow, Failure, Globals, Identified, Update, WriteError, bad_request, config_error,
-    no_link, refused, usage,
+    DeviceRow, Failure, Globals, Identified, Stepped, Update, WriteError, bad_request,
+    config_error, no_link, refused, usage,
 };
 use crate::commands::device::{Selected, collect_unique, select_device};
 use crate::recovery::Kind;
@@ -105,6 +106,39 @@ pub struct DirectBackend {
     /// stamped with. `None` while the advertisement is one the adapter held from before: its
     /// strength is of unknown age, so none is listed.
     heard_ms: Option<u64>,
+    /// The lowering of the volume that waits for the device to say where the volume stands
+    /// ([`DirectBackend::settle_waiting`]). It goes with its link.
+    waiting: Option<Waiting>,
+    /// The writes that let sound through asked for while it waits, in the order asked, one for a
+    /// function: they go out behind it. They go with the link too.
+    behind: VecDeque<Behind>,
+}
+
+/// A write that lets sound through, held behind a lowering that waits.
+#[derive(Clone)]
+struct Behind {
+    message: Message,
+    /// Whether the device was last heard muted or off: `None` until it has said so on this link and
+    /// since it came back on.
+    silent: Option<bool>,
+    /// Whether the device turned from not muted to muted, or off, while this was held: a newer hand
+    /// silenced it.
+    silenced: bool,
+}
+
+/// A lowering of the volume that waits, the newest one asked for.
+#[derive(Clone)]
+struct Waiting {
+    /// The volume's function and key.
+    id: FunctionId,
+    key: String,
+    /// The raw step asked for.
+    raw: i64,
+    /// When it is written whatever the device has said.
+    until: tokio::time::Instant,
+    /// How often the device had been off as it was asked for ([`Session::power_offs`]): once more,
+    /// and it is dropped.
+    offs: u64,
 }
 
 /// What a reconnect attempt hands back: the session it took, how the connect went, and when it
@@ -331,7 +365,10 @@ impl DirectBackend {
         }
     }
 
-    /// Set one control from a literal value, or step a level from what it last reported.
+    /// Set one control from a literal value, or step a level from what it last reported: a step is
+    /// looked at once more as it goes out, as the daemon's is ([`DirectBackend::write`]). A literal
+    /// value takes the place of a lowering that waits. One that lets sound through goes out behind
+    /// it ([`DirectBackend::release`]), and nothing comes back for it.
     pub(super) async fn set(
         &mut self,
         key: &str,
@@ -339,21 +376,81 @@ impl DirectBackend {
         step: i64,
         no_wait: bool,
     ) -> Result<Option<ValueObject>, WriteError> {
-        let way = value.to_ascii_lowercase();
-        let relative = matches!(way.as_str(), "up" | "down");
-        let message = match way.as_str() {
-            "up" => self.relative_command(key, step)?,
-            "down" => self.relative_command(key, step.saturating_neg())?,
-            _ => intent(&self.profile, key, value).map_err(|e| bad_request(e.to_string()))?,
+        let by = match value.to_ascii_lowercase().as_str() {
+            "up" => step,
+            "down" => step.saturating_neg(),
+            _ => {
+                let message = self.literal(key, value)?;
+                self.waiting.take_if(|waiting| waiting.id == message.id);
+                self.outdate(&message);
+                if self.waiting.is_some() && self.lets_through(&message) {
+                    self.behind.push_back(Behind {
+                        message,
+                        silent: None,
+                        silenced: false,
+                    });
+                    self.note_silence();
+                    return Ok(None);
+                }
+                return self.write(message, None, no_wait).await;
+            }
         };
+        let (message, from) = self.relative_command(key, by)?;
+        let basis = Some(Basis::Press { from, by });
+        self.write(message, basis, no_wait).await
+    }
+
+    /// [`DirectBackend::set`] without waiting for the echo. A volume at or below the one shown,
+    /// while the device has not said where that stands, waits as a lowering of
+    /// [`DirectBackend::set_from`] does.
+    pub(super) async fn send_now(
+        &mut self,
+        key: &str,
+        value: &str,
+        step: i64,
+    ) -> Result<Stepped, WriteError> {
+        let session = self.session.as_ref();
+        let lowers = self.literal(key, value).ok().and_then(|message| {
+            let session = session.filter(|session| session.unheard(message.id))?;
+            let shown = session.state().get(message.id)?.value.as_i64()?;
+            message.value.as_i64().filter(|&raw| raw <= shown)
+        });
+        match lowers {
+            Some(raw) => self.set_from(key, raw, raw).await,
+            None => self
+                .set(key, value, step, true)
+                .await
+                .map(|_| Stepped::Sent),
+        }
+    }
+
+    /// The command that sets `key` to a literal `value`.
+    fn literal(&self, key: &str, value: &str) -> Result<Message, WriteError> {
+        intent(&self.profile, key, value).map_err(|e| bad_request(e.to_string()))
+    }
+
+    /// Send `message` and keep the step it writes for the next relative one. A level's step goes with
+    /// its `basis`, by which the session looks at it once more ([`Session::set_step`]): one it does
+    /// not write is answered with the level's reading, or refused while there is none to go by, and
+    /// one it counts again is kept as it was written.
+    async fn write(
+        &mut self,
+        mut message: Message,
+        basis: Option<Basis>,
+        no_wait: bool,
+    ) -> Result<Option<ValueObject>, WriteError> {
         // The session reports a band under its own id, so the step sent is kept under that id.
         let (id, raw) = (self.profile.read_as(message.id), message.value.as_i64());
+        let relative = matches!(basis, Some(Basis::Press { .. }));
         // The step sent replaces the one before it, and is where the next relative step starts.
         let prior = self.sent.remove(&id);
         if let Some(raw) = raw {
             self.sent.insert(id, (raw, Instant::now(), relative));
         }
-        let sent = self.send(message, no_wait).await;
+        let sent = self.send(&mut message, no_wait, basis).await;
+        if let (Some(sent), Some(raw)) = (self.sent.get_mut(&id), message.value.as_i64()) {
+            sent.0 = raw;
+        }
         match &sent {
             // An answered write shows in the reading; one sent without waiting waits for its echo.
             Ok(Some(_)) => {
@@ -370,22 +467,46 @@ impl DirectBackend {
                 }
             }
         }
-        sent
+        match sent {
+            Err(WriteError::Ble(BleError::Overtaken)) => self.instead(id).map(Some),
+            Err(WriteError::Ble(BleError::Unread)) => {
+                if let Some(session) = self.session.as_mut() {
+                    session.ask_again();
+                }
+                Err(self.no_current_value(id))
+            }
+            sent => sent,
+        }
+    }
+
+    /// The answer to a step of the level `id` that was not sent: its reading.
+    fn instead(&self, id: FunctionId) -> Result<ValueObject, WriteError> {
+        let shown = self.state().into_iter().find(|vo| vo.id == id.to_string());
+        shown.ok_or_else(|| self.no_current_value(id))
+    }
+
+    /// The refusal of a step of the level `id` with no reading to go from.
+    fn no_current_value(&self, id: FunctionId) -> WriteError {
+        let key = self.profile.control_by_id(id).map(|c| c.key.as_str());
+        let words = format!("no current value for {}", key.unwrap_or("the level"));
+        refused(4, crate::recovery::INSPECT, words)
     }
 
     /// Set the level `key` to raw step `raw`, worked out while it was heading for `from`, without
     /// waiting for the echo, by the rule of the daemon's `set_from`, but for a mute, which the
     /// caller reads for itself. A raise goes out only while the level still heads for `from`: the
     /// lower of what the device last reported on this link and of the step sent and not read back.
-    /// One that does not go out is answered with the reading. Any other step always goes out, held
-    /// to where the level is heading, and to three quarters of the volume's range while the device
-    /// has reported nothing on this link.
+    /// One that does not go out is answered with the reading. Any other step is held to where the
+    /// level is heading, and to three quarters of the volume's range while the device has reported
+    /// nothing on this link. The session looks at either once more as it writes it
+    /// ([`DirectBackend::write`]). A lowering of the volume waits while the device has not said
+    /// where that stands ([`DirectBackend::settle_waiting`]), in place of one that waits already.
     pub(super) async fn set_from(
         &mut self,
         key: &str,
         raw: i64,
         from: i64,
-    ) -> Result<Option<ValueObject>, WriteError> {
+    ) -> Result<Stepped, WriteError> {
         let control = roles::steppable(&self.profile, key)
             .map_err(|e| bad_request(e.to_string()))?
             .clone();
@@ -395,7 +516,8 @@ impl DirectBackend {
             .filter(|session| session.is_connected());
         let Some(session) = linked else {
             // The write is refused for want of a link, whatever it was worked out from.
-            return self.set(key, &raw.to_string(), 1, true).await;
+            let sent = self.set(key, &raw.to_string(), 1, true).await;
+            return sent.map(|_| Stepped::Sent);
         };
         let reading = session.state().current(control.id);
         let sent = self
@@ -407,14 +529,8 @@ impl DirectBackend {
             .and_then(|m| m.value.as_i64())
             .map(|reading| sent.map_or(reading, |sent| sent.min(reading)));
         if raw > from && heading != Some(from) {
-            let shown = self
-                .state()
-                .into_iter()
-                .find(|vo| vo.id == control.id.to_string());
-            return shown.map(Some).ok_or_else(|| {
-                let words = format!("no current value for {key}");
-                refused(4, crate::recovery::INSPECT, words)
-            });
+            let reading = self.instead(control.id)?;
+            return Ok(Stepped::Instead(Box::new(reading)));
         }
         let safe = control.range.filter(|_| roles::is_volume(&control));
         let unread = [safe.map(safety::safe_step), sent]
@@ -425,18 +541,155 @@ impl DirectBackend {
             Some(limit) if raw <= from => raw.min(limit),
             _ => raw,
         };
-        self.set(key, &held.to_string(), 1, true).await
+        let basis = match raw > from {
+            true => Basis::Climb { from },
+            false => Basis::Lowering,
+        };
+        let message = self.literal(key, &held.to_string())?;
+        match self.write(message, Some(basis), true).await {
+            Ok(None) => {
+                // A lowering written now is newer than the one that waits.
+                self.waiting = None;
+                Ok(Stepped::Sent)
+            }
+            Ok(Some(reading)) => Ok(Stepped::Instead(Box::new(reading))),
+            Err(WriteError::Ble(BleError::Unheard)) => {
+                let mut offs = 0;
+                if let Some(session) = self.session.as_mut() {
+                    session.ask_again();
+                    offs = session.power_offs();
+                }
+                let since = self.waiting.as_ref().map(|waiting| waiting.until);
+                self.waiting = Some(Waiting {
+                    id: control.id,
+                    key: control.key,
+                    raw,
+                    until: since.unwrap_or_else(|| tokio::time::Instant::now() + LEVEL_WAIT),
+                    offs,
+                });
+                Ok(Stepped::Waits)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Write the lowering that waits, once the device has said where the volume stands and that is
+    /// louder: the volume is left at the lower of the two. After [`LEVEL_WAIT`] without that it
+    /// goes out all the same, at three quarters of the range at most ([`Basis::Waited`]). On a
+    /// device that has been switched off since it is dropped, and so is what is held behind it. It
+    /// is kept until it is written, so a caller that stops waiting for this loses nothing. What is
+    /// held behind it goes out then.
+    async fn settle_waiting(&mut self) {
+        self.note_silence();
+        let (Some(waiting), Some(session)) = (self.waiting.clone(), self.session.as_ref()) else {
+            return self.release().await;
+        };
+        if session.power_offs() != waiting.offs {
+            self.waiting = None;
+            self.behind.clear();
+            return;
+        }
+        let heard = match session.unheard(waiting.id) {
+            true => None,
+            false => session.state().current(waiting.id),
+        };
+        let basis = match heard {
+            Some(_) => Basis::Lowering,
+            None if waiting.until <= tokio::time::Instant::now() => Basis::Waited,
+            None => return,
+        };
+        if let Ok(message) = self.literal(&waiting.key, &waiting.raw.to_string())
+            && self.write(message, Some(basis), true).await.is_err()
+        {
+            // It is lost with its link, which the reader of the updates finds gone, and so is what
+            // would let sound through at the level from before.
+            self.behind.clear();
+        }
+        self.waiting = None;
+        self.release().await;
+    }
+
+    /// Send what is held behind a lowering that waited, in the order it was asked for, but what was
+    /// asked for before somebody muted the device or switched it off at the device itself. Each is
+    /// kept until it is written.
+    async fn release(&mut self) {
+        self.note_silence();
+        while let Some(held) = self.behind.front().cloned() {
+            if !held.silenced {
+                // One that fails is lost with its link.
+                let _ = self.write(held.message, None, true).await;
+            }
+            self.behind.pop_front();
+        }
+    }
+
+    /// Whether `message` may let sound through ([`safety::may_let_sound_through`]).
+    fn lets_through(&self, message: &Message) -> bool {
+        let Some(control) = self.profile.control_by_id(message.id) else {
+            return false;
+        };
+        let session = self.session.as_ref();
+        let shown = session.and_then(|session| session.state().current(message.id));
+        let shown = shown.and_then(|m| match control.kind {
+            ControlKind::Toggle => Some(i64::from(control.reads_true(&m.value))),
+            _ => m.value.as_i64(),
+        });
+        let sent = self.sent.get(&message.id).map(|&(raw, ..)| raw);
+        safety::may_let_sound_through(control, &message.value, sent.or(shown))
+    }
+
+    /// Drop what is held behind a lowering that `message`, a newer write, takes the place of: the
+    /// write of the same function, all of it where it switches the device off, and all but a
+    /// power-on where it mutes it. One that switches it off drops the lowering that waits as well.
+    fn outdate(&mut self, message: &Message) {
+        let powers = |id| {
+            let control = self.profile.control_by_id(id);
+            control.is_some_and(|control| control.powers_output)
+        };
+        let control = self.profile.control_by_id(message.id);
+        let silences = control.is_some_and(|on| safety::silences(on, &message.value));
+        let off = silences && powers(message.id);
+        self.waiting.take_if(|_| off);
+        self.behind.retain(|held| {
+            let id = held.message.id;
+            id != message.id && !off && (!silences || powers(id))
+        });
+    }
+
+    /// Keep whether the device is muted or off for what is held and has yet to know
+    /// ([`Behind::silent`]).
+    fn note_silence(&mut self) {
+        let mut mutes = self.profile.controls.iter().filter(|on| on.mutes_output);
+        let session = self.session.as_ref();
+        let said = session.is_some_and(|session| mutes.all(|mute| session.said(mute.id)));
+        let known = said.then(|| self.silent());
+        for held in &mut self.behind {
+            if let Some(known) = known {
+                held.silenced |= known && held.silent == Some(false);
+                held.silent = Some(known);
+            }
+        }
+    }
+
+    /// Whether the device reads muted or off.
+    fn silent(&self) -> bool {
+        let state = self.session.as_ref().map(Session::state);
+        self.profile.controls.iter().any(|control| {
+            let reading = state.and_then(|state| state.get(control.id));
+            reading.is_some_and(|m| safety::silences(control, &m.value))
+        })
     }
 
     /// The command that nudges a level control from what the device last reported on this link, and
-    /// from the step last sent to it while no reading shows that, by [`roles::next_step`]. A
-    /// reading kept from before the link is no reading to step from, since a knob turned meanwhile
-    /// would make a `down` from it a rise: the step is refused and the reading asked for.
+    /// from the step last sent to it while no reading shows that, by [`roles::next_step`]; and the
+    /// lower of those two. A reading kept from before the link is no reading to step from, since a
+    /// knob turned meanwhile would make a `down` from it a rise: the step is refused and the reading
+    /// asked for.
     ///
     /// A control that cannot be stepped is turned away before the current value is looked
     /// up, so `set mute up` complains about the control rather than about a reading a
     /// boolean was never going to supply.
-    fn relative_command(&mut self, key: &str, delta: i64) -> Result<Message, WriteError> {
+    fn relative_command(&mut self, key: &str, delta: i64) -> Result<(Message, i64), WriteError> {
         // The checks every front end makes come first, before the reading is looked at.
         let control =
             roles::steppable(&self.profile, key).map_err(|e| bad_request(e.to_string()))?;
@@ -473,7 +726,8 @@ impl DirectBackend {
             }
         };
         let to = roles::next_step(last, reading, delta, range);
-        intent(&self.profile, key, &to.to_string()).map_err(|e| bad_request(e.to_string()))
+        let from = last.map_or(reading, |(raw, _)| raw.min(reading));
+        Ok((self.literal(key, &to.to_string())?, from))
     }
 
     /// Send one command straight to a function id.
@@ -484,9 +738,9 @@ impl DirectBackend {
         value: &str,
         no_wait: bool,
     ) -> Result<Option<ValueObject>, WriteError> {
-        let message = raw_message(id, value_type, value)?;
+        let mut message = raw_message(id, value_type, value)?;
         self.sent.remove(&self.profile.read_as(message.id));
-        self.send(message, no_wait).await
+        self.send(&mut message, no_wait, None).await
     }
 
     /// Set one band parameter; `band` is 1-based, as it is typed.
@@ -503,9 +757,9 @@ impl DirectBackend {
         let band0 = band
             .checked_sub(1)
             .ok_or_else(|| bad_request("band numbers start at 1"))?;
-        let message = svolder_profiles::eq_set(&self.profile, band0, param, value)
+        let mut message = svolder_profiles::eq_set(&self.profile, band0, param, value)
             .map_err(|e| bad_request(e.to_string()))?;
-        self.send(message, no_wait).await
+        self.send(&mut message, no_wait, None).await
     }
 
     /// Select the tone-control mode.
@@ -517,21 +771,23 @@ impl DirectBackend {
         let mode: EqMode = mode
             .parse()
             .map_err(|e: ProfileError| bad_request(e.to_string()))?;
-        let message = svolder_profiles::eq_mode(&self.profile, mode)
+        let mut message = svolder_profiles::eq_mode(&self.profile, mode)
             .map_err(|e| bad_request(e.to_string()))?;
-        self.send(message, no_wait).await
+        self.send(&mut message, no_wait, None).await
     }
 
-    /// Send one command through the session: nothing to report for a no-wait, and otherwise
-    /// the reading the device confirmed.
+    /// Send one command through the session, a level's step with its `basis`, as which `message`
+    /// is written then: nothing to report for a no-wait, and otherwise the reading the device
+    /// confirmed.
     ///
     /// Every frame this backend produces passes [`FunctionId::refusal`] here, whichever verb
     /// built it: `raw set` refuses a protected id before a transport is even opened, but a
     /// profile key mapped onto one would otherwise reach the device through `set`.
     async fn send(
         &mut self,
-        message: Message,
+        message: &mut Message,
         no_wait: bool,
+        basis: Option<Basis>,
     ) -> Result<Option<ValueObject>, WriteError> {
         if let Some(refusal) = message.id.refusal() {
             return Err(bad_request(refusal.to_string()));
@@ -540,16 +796,20 @@ impl DirectBackend {
             return Err(self.no_session());
         };
         if no_wait {
-            session
-                .set_no_wait(message)
-                .await
-                .map_err(WriteError::Ble)?;
-            return Ok(None);
+            let sent = match basis {
+                Some(basis) => session.set_step_no_wait(message, basis).await,
+                None => session.set_no_wait(message.clone()).await,
+            };
+            return sent.map(|()| None).map_err(WriteError::Ble);
         }
         // A recall or a save has no echo: the session sends it without waiting, and the answer
         // is the daemon's `Ack`, not a reading.
         let action = self.profile.action_of(message.id).is_some();
-        let confirmed = match session.set(message).await {
+        let set = match basis {
+            Some(basis) => session.set_step(message, basis).await,
+            None => session.set(message.clone()).await,
+        };
+        let confirmed = match set {
             Ok(confirmed) => confirmed,
             Err(e) => {
                 // A refusal ends what an earlier answer showed.
@@ -639,7 +899,18 @@ impl DirectBackend {
             self.start_reconnect(true);
             return Ok(Some(Update::Connection { connected: false }));
         }
-        let heard = session.recv().await;
+        let heard = loop {
+            self.settle_waiting().await;
+            let Some(session) = self.session.as_mut() else {
+                return Ok(None);
+            };
+            let Some(due) = self.waiting.as_ref().map(|waiting| waiting.until) else {
+                break session.recv().await;
+            };
+            if let Ok(heard) = tokio::time::timeout_at(due, session.recv()).await {
+                break heard;
+            }
+        };
         // A refresh a wake owed may have shown the code works, and a refusal ends what an
         // earlier answer showed.
         self.judge_passphrase();
@@ -686,6 +957,8 @@ impl DirectBackend {
         let Some(mut session) = self.session.take() else {
             return;
         };
+        self.waiting = None;
+        self.behind.clear();
         self.last_state = session.state().clone();
         let grace = session.config().close_grace;
         let unit = session.advertisement().unit_id();
@@ -858,6 +1131,8 @@ pub(crate) async fn open_over(
             sent: HashMap::new(),
             warnings: Vec::new(),
             heard_ms: None,
+            waiting: None,
+            behind: VecDeque::new(),
         });
     }
     let selector = match chosen {
@@ -911,6 +1186,8 @@ pub(crate) async fn open_over(
         sent: HashMap::new(),
         warnings: Vec::new(),
         heard_ms: heard.then(unix_ms),
+        waiting: None,
+        behind: VecDeque::new(),
     };
     backend.judge_passphrase();
     Ok(backend)

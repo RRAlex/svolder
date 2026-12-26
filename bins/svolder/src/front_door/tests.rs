@@ -27,3 +27,19 @@ async fn the_front_door_looks_at_the_daemon_once_before_it_chooses() {
         assert_eq!(looks.get(), 1);
     }
 }
+
+/// With nothing configured the wizard opens, unless svolder was told this computer only; a
+/// configured device opens the interface either way.
+#[tokio::test]
+async fn the_front_door_opens_the_interface_for_this_computer_only() {
+    let device = "[[device]]\nname = \"dac\"\nudid = \"0102030405060708\"\n";
+    for (text, want) in [
+        ("computer_only = true\n".to_string(), Door::Tui(None)),
+        ("computer_only = false\n".to_string(), Door::Wizard(None)),
+        (format!("computer_only = true\n{device}"), Door::Tui(None)),
+        (device.to_string(), Door::Tui(None)),
+    ] {
+        let config = Config::parse(&text).expect("a configuration");
+        assert_eq!(choose_door(&config, async { None }).await, want, "{text}");
+    }
+}

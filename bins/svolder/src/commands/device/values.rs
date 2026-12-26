@@ -12,6 +12,7 @@ use svolder_profiles::{ControlKind, Profile, ProfileError};
 use svolder_proto::{FunctionId, ProtoError};
 
 use crate::backend::{Backend, Failure, Globals};
+use crate::commands::computer_status;
 use crate::format::{bare_value, print_value};
 use crate::recovery::Kind;
 
@@ -26,11 +27,15 @@ pub async fn inspect(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
     read_and_print(g, json, Faults::Ignore).await
 }
 
-/// Reach the device and print every control's confirmed value.
+/// Reach the device and print every control's confirmed value. With no device configured (see
+/// [`computer_status`]) it prints the computer's state instead.
 ///
 /// Exits 5, after printing every reading, if any `Fault` control's state is boolean true.
 /// A direct session is closed before returning, on either exit path.
 pub async fn status(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
+    if let Some(code) = computer_status::instead(g, json).await {
+        return Ok(code);
+    }
     read_and_print(g, json, Faults::Check).await
 }
 

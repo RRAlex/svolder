@@ -208,6 +208,10 @@ impl Files for LiveEffects {
         Config::set_adapter(&self.path, Some(&written)).map_err(|e| e.to_string())
     }
 
+    fn set_computer_only(&self) -> Result<(), String> {
+        Config::set_computer_only(&self.path, true).map_err(|e| e.to_string())
+    }
+
     /// Install the units and enable both of them, which is what `svolder daemon install` with
     /// no flags does, saying nothing: what it did comes back as the lines that say so, and a
     /// machine that writes none is a failure, since nothing was installed.

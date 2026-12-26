@@ -101,12 +101,14 @@ needle moves the same distance for each step, whether the device's decibel scale
   label is dropped when it would sit within 3 % of the one before, and never closer than 30 px.
 - The risk zone (the model's red zone) and the cap are hatched on the ruler in pencil.
 
-The needle is a slider. Dragging it writes one step at a time through `core.actions.setVolume`
-and the daemon's volume rule, which holds the volume to the cap and glides a big jump. Paper
-clamps the ask to the cap before it shows or sends it, so the needle stops at the cap. A touch
-during a climb stops the climb first. The arrow keys move one step, PageUp and PageDown ten, Home
-goes to the bottom; there is no End, so no key jumps to full volume. The written words under the
-ruler are `− quieter`, `mute` and `louder +`.
+The needle is a slider. Dragging it writes one step at a time through `core.actions.setVolume` and
+the daemon's volume rule, which holds the volume to the cap and glides a big jump. Paper clamps the
+ask to the cap before it shows or sends it, so the needle stops at the cap. A touch during a climb
+stops the climb first. One on the needle where it stands asks for nothing but tells the daemon that
+the drag begins there (`core.actions.holdVolume`), as does one that comes back down to the volume.
+The arrow keys move one step, PageUp and PageDown ten, Home goes to the bottom; there is no End, so
+no key jumps to full volume. The written words under the ruler are `− quieter`, `mute` and `louder
++`.
 
 While the hand is on the needle, a reading from elsewhere waits; it lands when the hand lets go.
 After the device has answered an ask, a reading that differs from it is another hand's and is

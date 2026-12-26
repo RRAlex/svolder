@@ -43,12 +43,13 @@ mod vu;
 pub(crate) use art::{art_box, art_reserved, art_slot, words_beside_art};
 pub(crate) use header::{Rule, header_height, logo_of};
 pub(super) use header::{
-    draw_header, header_built, header_text, host_eq_words, mark_rect, marked, mouse_span,
-    push_marks,
+    computer_words, draw_header, header_built, header_text, host_eq_words, mark_rect, marked,
+    mouse_span, push_marks,
 };
 pub(crate) use status::{has_fault_controls, now_playing_room};
 pub(super) use tone_pane::{
     BANDS_APPLY_IN_EQ, ModeHalves, band_dim, band_ids, band_values, bands_apply, mode_line,
+    refusal, refusal_lines,
 };
 pub(crate) use vu::vu_drawn_in;
 
@@ -56,8 +57,8 @@ pub(crate) use vu::vu_drawn_in;
 use controls::path_row;
 use controls::{Controls, controls_pane, height, room};
 use status::{
-    device_drawn, faults_fit, level_from_drawn, link_drawn, now_playing_drawn, passphrase_drawn,
-    scene_drawn,
+    advice_drawn, device_drawn, faults_fit, level_from_drawn, link_drawn, now_playing_drawn,
+    passphrase_drawn, scene_drawn,
 };
 pub(crate) use tone_pane::computer_folds;
 #[cfg(test)]
@@ -116,6 +117,16 @@ const CONTROLS_ACTIONS_CHECK: [Action; 4] = [
         code: KeyCode::Char('k'),
         word: "k check",
     },
+];
+
+/// The words in the Controls pane's top border with the computer alone, which has no balance.
+const COMPUTER_ACTIONS: [Action; 2] = [CONTROLS_ACTIONS[0], CONTROLS_ACTIONS[2]];
+
+/// [`COMPUTER_ACTIONS`] where the PipeWire config check is on offer.
+const COMPUTER_ACTIONS_CHECK: [Action; 3] = [
+    CONTROLS_ACTIONS[0],
+    CONTROLS_ACTIONS[2],
+    CONTROLS_ACTIONS_CHECK[3],
 ];
 
 /// The word in the border of the panel that stands in for the panes while no device is open.
@@ -182,19 +193,22 @@ pub fn draw(
         &Rule::Tabs {
             current: Screen::Device,
             has_tone: app.tone_spec().is_some(),
+            has_telemetry: app.device_known(),
         },
         hits,
     );
     push_marks(hits, header, marks);
 
-    if let Some(holding) = &app.session.holding {
+    if let Some(holding) = &app.session.holding
+        && !app.computer_alone()
+    {
         let (tier, [_, body]) = layout_tier::split(area);
         draw_holding(frame, body, holding, app, theme, tier, hits);
         return (Vec::new(), None);
     }
 
     let (controls_area, tone_area) =
-        panes_of(panes, app.profile.eq.is_some(), tier, app.tui.device_split);
+        panes_of(panes, app.shown_eq().is_some(), tier, app.tui.device_split);
     // The bar between the panes: the two borders and the column between them, drawn under every
     // hit the panes push, so a word on a border is still its own.
     if let Some(tone) = tone_area.filter(|_| split::movable(panes.width, tier.gap())) {
@@ -216,7 +230,7 @@ pub fn draw(
         tier,
         height(controls_area, tier),
     );
-    let tone = match (app.profile.eq.as_ref(), tone_area) {
+    let tone = match (app.shown_eq(), tone_area) {
         (Some(eq), Some(area)) => {
             let inner = tier.block().inner(area);
             let size = (usize::from(inner.width), usize::from(inner.height));
@@ -262,9 +276,11 @@ fn draw_controls(
             lines: controls.lines,
             focus: Pane::Controls,
             title_hit: Some(Hit::PaneHeader(Pane::Controls)),
-            actions: match app.setup_offered() {
-                true => &CONTROLS_ACTIONS_CHECK[..],
-                false => &CONTROLS_ACTIONS[..],
+            actions: match (app.computer_alone(), app.setup_offered()) {
+                (true, true) => &COMPUTER_ACTIONS_CHECK[..],
+                (true, false) => &COMPUTER_ACTIONS[..],
+                (false, true) => &CONTROLS_ACTIONS_CHECK[..],
+                (false, false) => &CONTROLS_ACTIONS[..],
             },
         },
         app,
@@ -359,7 +375,7 @@ fn draw_tone(
     hits: &mut HitMap,
 ) -> Vec<(FunctionId, Rect)> {
     let mut rows = Vec::new();
-    let Some(eq) = app.profile.eq.as_ref() else {
+    let Some(eq) = app.shown_eq() else {
         return rows;
     };
     let inner = pane(
@@ -566,12 +582,20 @@ fn status_width(status: Rect, tier: Tier, reserved: Option<u16>) -> usize {
 
 /// What the panel says while the daemon has not found the device yet: its name, how long
 /// svolderd has been looking, and what to check.
-pub(crate) fn waiting_lines(name: &str, since: &str) -> [String; 3] {
-    [
-        format!("{name} not found yet"),
-        format!("svolderd keeps looking (since {since})."),
-        "Is it on and in range?".to_string(),
-    ]
+pub(crate) fn waiting_lines(name: &str, since: &str, why: Option<&str>) -> [String; 3] {
+    match why {
+        // A device that cannot be looked for is not called missing.
+        Some(why) => [
+            format!("{name} not opened"),
+            format!("svolderd has waited since {since}."),
+            why.to_string(),
+        ],
+        None => [
+            format!("{name} not found yet"),
+            format!("svolderd keeps looking (since {since})."),
+            "Is it on and in range?".to_string(),
+        ],
+    }
 }
 
 /// What the panel says with no device open: where to pick one.
@@ -581,8 +605,8 @@ pub(crate) const NOTHING_OPEN: [&str; 2] = [
 ];
 
 /// Draw the panel that stands in for the Controls and Status panes while no device is open: one
-/// frame over the whole body, with the words [`waiting_lines`] or [`NOTHING_OPEN`] give, and the
-/// refresh action the Controls pane has.
+/// frame over the whole body, with the words [`waiting_lines`], [`App::computer_failure`] or
+/// [`NOTHING_OPEN`] give, and the refresh action the Controls pane has.
 fn draw_holding(
     frame: &mut Frame,
     body: Rect,
@@ -593,15 +617,19 @@ fn draw_holding(
     hits: &mut HitMap,
 ) {
     let (title, words) = match holding {
-        Holding::Waiting { since } => (
+        Holding::Waiting { since, .. } => (
             " Waiting ",
             waiting_lines(
                 &app.session.device_name,
                 &svolder_ipc::clock::local_hhmm(*since),
+                app.waits_because().map(|(what, _)| what.as_str()),
             )
             .to_vec(),
         ),
-        Holding::Nothing { .. } => (" No device ", NOTHING_OPEN.map(str::to_string).to_vec()),
+        Holding::Nothing { .. } => match app.computer_failure() {
+            Some((what, next)) => (" This computer ", vec![what, next]),
+            None => (" No device ", NOTHING_OPEN.map(str::to_string).to_vec()),
+        },
     };
     let (actions, word_hits) = widgets::actions::actions_title(
         &HOLDING_ACTIONS,
@@ -677,7 +705,12 @@ fn lay_out(area: Rect, app: &App) -> (Tier, [Rect; 3]) {
         + u16::from(now_playing_drawn(app))
         + u16::from(passphrase_drawn(app))
         + vu_rows(area, app);
-    let height = STATUS_HEIGHT + extra_lines + tier.top() + tier.end_blank();
+    let rows = match app.computer_alone() {
+        // The device's two lines are gone; a cover still needs rows to be drawn in.
+        true => (extra_lines + u16::from(advice_drawn(app))).max(art::MIN_ROWS),
+        false => STATUS_HEIGHT - 2 + extra_lines,
+    };
+    let height = 2 + rows + tier.top() + tier.end_blank();
     let [panes, _, status] = Layout::vertical([
         Constraint::Min(0),
         Constraint::Length(tier.row_gap()),
@@ -715,12 +748,12 @@ fn panes_of(panes: Rect, tone: bool, tier: Tier, split: f64) -> (Rect, Option<Re
 /// This is the same layout the draw works from, so what the animation layer traces is where
 /// the contours were painted.
 pub(crate) fn frames_of(area: Rect, app: &App) -> Vec<(FrameId, Rect)> {
-    if app.session.holding.is_some() {
+    if app.session.holding.is_some() && !app.computer_alone() {
         let (_, [_, body]) = layout_tier::split(area);
         return vec![(FrameId::Pane(Pane::Controls), body)];
     }
     let (tier, [_, panes, status]) = rows_of(area, app);
-    let (controls, tone) = panes_of(panes, app.profile.eq.is_some(), tier, app.tui.device_split);
+    let (controls, tone) = panes_of(panes, app.shown_eq().is_some(), tier, app.tui.device_split);
     let mut frames = vec![(FrameId::Pane(Pane::Controls), controls)];
     frames.extend(tone.map(|area| (FrameId::Pane(Pane::Tone), area)));
     frames.push((FrameId::Pane(Pane::Status), status));
@@ -760,12 +793,12 @@ pub(crate) fn home_of(area: Rect, app: &App, theme: &Theme) -> Option<HomePane> 
 
 /// [`home_of`] worked out afresh.
 fn find_home(area: Rect, app: &App, theme: &Theme) -> Option<HomePane> {
-    if app.session.holding.is_some() {
+    if app.session.holding.is_some() && !app.computer_alone() {
         return None;
     }
     let (tier, [_, panes, _]) = rows_of(area, app);
-    let (controls, tone) = panes_of(panes, app.profile.eq.is_some(), tier, app.tui.device_split);
-    let (rect, lines) = match (app.profile.eq.as_ref(), tone) {
+    let (controls, tone) = panes_of(panes, app.shown_eq().is_some(), tier, app.tui.device_split);
+    let (rect, lines) = match (app.shown_eq(), tone) {
         (Some(eq), Some(tone)) => {
             let inner = tier.block().inner(tone);
             let size = (usize::from(inner.width), usize::from(inner.height));

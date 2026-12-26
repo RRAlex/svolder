@@ -110,6 +110,12 @@ pub trait Transport: Send + Sync {
         None
     }
 
+    /// Why this transport reaches no device at all, when it only stands in for one that could not
+    /// be opened ([`crate::AbsentTransport`]); a real one, whatever its adapter does, has none.
+    fn missing(&self) -> Option<String> {
+        None
+    }
+
     /// Wait, for at most `bound`, for the work the transport still has in flight after a
     /// caller stopped waiting for it: a connection it is taking back down because the link
     /// it was opening has nowhere to go. That work runs on tasks of the transport's own, so

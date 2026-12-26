@@ -24,6 +24,7 @@ struct FakeProbes {
     config: Option<Result<String, String>>,
     daemons: Vec<RunningDaemon>,
     rfkill: Vec<RfkillFacts>,
+    pipewire: Option<PipewireFacts>,
 }
 
 impl Probes for FakeProbes {
@@ -44,6 +45,9 @@ impl Probes for FakeProbes {
     }
     fn rfkill(&self) -> Vec<RfkillFacts> {
         self.rfkill.clone()
+    }
+    fn pipewire(&self) -> Option<PipewireFacts> {
+        self.pipewire.clone()
     }
 }
 
@@ -111,6 +115,7 @@ fn healthy() -> FakeProbes {
         config: Some(Ok(CONFIG_TEXT.into())),
         daemons: Vec::new(),
         rfkill: Vec::new(),
+        pipewire: None,
     }
 }
 
@@ -868,4 +873,209 @@ fn rfkill_is_judged_per_adapter() {
     p.rfkill = vec![switch("hci0", true, true), switch("hci1", false, true)];
     let all = named(run(&p, sock(), false), ADAPTERS);
     assert!(all.fix.is_none(), "{all:?}");
+}
+
+/// Where svolder was told this computer only, no device, no BlueZ and no adapter are facts to
+/// note and not faults; without the key, or with a device, each is the fault it was.
+#[test]
+fn computer_only_notes_no_device_and_no_bluetooth() {
+    let no_bluez = |p: &mut FakeProbes| {
+        p.bluez.reachable = Err("org.freedesktop.DBus.Error.ServiceUnknown: none".into());
+        p.bluez.adapters.clear();
+    };
+    let no_adapter = |p: &mut FakeProbes| p.bluez.adapters.clear();
+    let probes = |config: &str, break_it: &dyn Fn(&mut FakeProbes)| {
+        let mut p = healthy();
+        p.config = Some(Ok(config.to_string()));
+        break_it(&mut p);
+        p
+    };
+    let alone = "computer_only = true\n";
+    let with_device = format!("computer_only = true\n{CONFIG_TEXT}").replace("schema = 1\n\n", "");
+
+    for (break_it, checks) in [
+        (
+            &no_bluez as &dyn Fn(&mut FakeProbes),
+            vec![CONFIG, BLUETOOTH_SERVICE, ADAPTERS],
+        ),
+        (&no_adapter, vec![CONFIG, ADAPTERS]),
+    ] {
+        let out = run(&probes(alone, break_it), sock(), false);
+        for check in &checks {
+            let outcome = named(out.clone(), check);
+            assert_eq!(outcome.state, State::Note, "{check}: {outcome:?}");
+            assert_eq!(outcome.fix, None, "{check}");
+        }
+        assert_eq!(exit_code(&out), 0, "{out:?}");
+
+        let out = run(&probes(&with_device, break_it), sock(), false);
+        let plain = with_device.replace("computer_only = true\n", "");
+        let today = run(&probes(&plain, break_it), sock(), false);
+        assert_eq!(out, today, "a device wins over the key");
+    }
+
+    // No device and no key: nobody said there is none to have, so each is a fault with its fix.
+    for config in ["", "computer_only = false\n"] {
+        let said = |break_it: &dyn Fn(&mut FakeProbes), check: &str| {
+            let outcome = named(run(&probes(config, break_it), sock(), false), check);
+            (outcome.state, outcome.fix.map(|fix| fix.command))
+        };
+        for break_it in [&no_bluez as &dyn Fn(&mut FakeProbes), &no_adapter] {
+            assert_eq!(said(break_it, ADAPTERS), (State::Fail, None), "{config:?}");
+            assert_eq!(
+                said(break_it, CONFIG),
+                (State::Warn, Some(SETUP.to_string())),
+                "{config:?}"
+            );
+        }
+        let start = "sudo systemctl unmask bluetooth && sudo systemctl enable --now bluetooth";
+        assert_eq!(
+            said(&no_bluez, BLUETOOTH_SERVICE),
+            (State::Fail, Some(start.to_string())),
+            "{config:?}"
+        );
+    }
+
+    let mut p = probes(alone, &no_bluez);
+    p.env.container = true;
+    let container = named(run(&p, sock(), false), CONTAINER);
+    assert_eq!((container.state, container.fix), (State::Note, None));
+}
+
+/// Where svolder was told this computer only, an adapter that is off, blocked or not the one the
+/// file names is a fact to note too; without the key each keeps its warning.
+#[test]
+fn computer_only_notes_an_adapter_that_cannot_be_used() {
+    let off = |p: &mut FakeProbes| {
+        for adapter in &mut p.bluez.adapters {
+            adapter.powered = false;
+        }
+    };
+    type Break<'a> = &'a dyn Fn(&mut FakeProbes);
+    let cases: [(&str, &str, Break, Option<&str>); 5] = [
+        ("off", "", &off, Some("bluetoothctl power on")),
+        (
+            "soft-blocked",
+            "",
+            &|p| {
+                off(p);
+                p.rfkill = blocked(true, false);
+            },
+            Some("sudo rfkill unblock bluetooth"),
+        ),
+        (
+            "hard-blocked",
+            "",
+            &|p| {
+                off(p);
+                p.rfkill = blocked(false, true);
+            },
+            None,
+        ),
+        (
+            "named and off",
+            "adapter = \"hci1\"\n",
+            &off,
+            Some("bluetoothctl power on"),
+        ),
+        (
+            "named and missing",
+            "adapter = \"hci7\"\n",
+            &|_| {},
+            Some(
+                "set adapter = \"DE:C1:BE:1B:EA:75\" in config.toml, or clear the key to use the \
+                 first adapter",
+            ),
+        ),
+    ];
+    for (case, adapter, break_it, fix) in cases {
+        let with = |key: &str| {
+            let mut p = healthy();
+            p.config = Some(Ok(format!("{key}{adapter}")));
+            break_it(&mut p);
+            run(&p, sock(), false)
+        };
+        let warned = named(with(""), ADAPTERS);
+        assert_eq!(warned.state, State::Warn, "{case}");
+        assert_eq!(
+            warned.fix.as_ref().map(|fix| fix.command.as_str()),
+            fix,
+            "{case}"
+        );
+        let out = with("computer_only = true\n");
+        let noted = named(out.clone(), ADAPTERS);
+        assert_eq!((noted.state, &noted.fix), (State::Note, &None), "{case}");
+        assert_eq!(
+            noted.reason, warned.reason,
+            "{case}: what was found is said"
+        );
+        assert_eq!(exit_code(&out), 0, "{case}: {out:?}");
+    }
+}
+
+/// A Bluetooth fault that was not found out stays a warning, and a config file that does not
+/// load stays a failure.
+#[test]
+fn computer_only_hides_no_other_fault() {
+    let mut p = healthy();
+    p.config = Some(Ok("computer_only = true\n".into()));
+    p.bluez.unreadable = Some("timed out".into());
+    let out = run(&p, sock(), false);
+    assert_eq!(named(out.clone(), BLUETOOTH_SERVICE).state, State::Warn);
+    assert_eq!(named(out, ADAPTERS).state, State::Warn);
+
+    let mut p = healthy();
+    p.config = Some(Ok("computer_only = true\nadapter = [oops\n".into()));
+    assert_eq!(named(run(&p, sock(), false), CONFIG).state, State::Fail);
+}
+
+/// Where svolder was told this computer only, there is nothing to use without PipeWire: a tool that
+/// is missing is named with the packages it comes in, and a PipeWire that does not answer or host
+/// audio held off is told. With a device, the sound is not what svolder is there for, so nothing
+/// is said.
+#[test]
+fn computer_only_says_whether_pipewire_can_be_reached() {
+    let said = |config: &str, facts: PipewireFacts| {
+        let mut p = healthy();
+        p.config = Some(Ok(config.into()));
+        p.pipewire = Some(facts);
+        run(&p, sock(), false)
+            .into_iter()
+            .find(|outcome| outcome.check == PIPEWIRE)
+    };
+    let alone = |facts| said("computer_only = true\n", facts).expect("a PipeWire check");
+
+    let missing = alone(PipewireFacts::Missing(vec![
+        "wpctl".into(),
+        "pw-cli".into(),
+    ]));
+    assert_eq!((missing.state, missing.fix), (State::Fail, None));
+    for word in [
+        "no wpctl and no pw-cli",
+        "pipewire-bin",
+        "pipewire-utils",
+        "wireplumber",
+    ] {
+        assert!(missing.reason.contains(word), "{word}: {}", missing.reason);
+    }
+    let silent = alone(PipewireFacts::Silent);
+    assert_eq!(silent.state, State::Fail);
+    assert!(
+        silent.reason.contains("does not answer"),
+        "{}",
+        silent.reason
+    );
+    let off = alone(PipewireFacts::Off);
+    assert_eq!(off.state, State::Warn);
+    assert!(off.reason.contains("SVOLDER_HOST=off"), "{}", off.reason);
+    assert_eq!(alone(PipewireFacts::Answers).state, State::Pass);
+
+    let disabled = "computer_only = true\n[host]\nenabled = false\n";
+    let disabled = said(disabled, PipewireFacts::Answers).expect("a PipeWire check");
+    assert_eq!(disabled.state, State::Warn);
+    assert!(disabled.reason.contains("[host]"), "{}", disabled.reason);
+
+    for config in [CONFIG_TEXT, ""] {
+        assert_eq!(said(config, PipewireFacts::Silent), None, "{config:?}");
+    }
 }

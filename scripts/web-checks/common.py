@@ -623,6 +623,30 @@ def software_gpu_env():
     return {'VK_ICD_FILENAMES': found[-1], 'VK_DRIVER_FILES': found[-1], 'LIBGL_ALWAYS_SOFTWARE': '1'}
 
 
+BIDI_S = 180
+
+
+def bidi(url, method, params, limit=BIDI_S):
+    """The result of one WebDriver BiDi command. A Firefox that stops answering fails its check after `limit` seconds
+    instead of holding it: the runner then runs that check again."""
+    import websockets
+
+    async def go():
+        async with websockets.connect(url, max_size=None) as ws:
+            await ws.send(json.dumps({'id': 1, 'method': method, 'params': params}))
+            return json.loads(await ws.recv())
+
+    async def limited():
+        return await asyncio.wait_for(go(), limit)
+    try:
+        reply = asyncio.run(limited())
+    except TimeoutError:
+        raise RuntimeError(f'firefox gave no answer to {method} in {limit} s') from None
+    if reply.get('type') == 'error':
+        raise RuntimeError(json.dumps(reply)[:400])
+    return reply['result']
+
+
 class Firefox:
     """Headless Firefox through geckodriver, plain W3C WebDriver over HTTP. Page errors: a
     collector installed as a BiDi preload script, so it sees errors from the first script on."""
@@ -746,17 +770,7 @@ class Firefox:
     def preload(self, source):
         """Run `source` (statements) in every page from now on, before the page's own scripts
         (WebDriver BiDi, script.addPreloadScript)."""
-        import websockets
-
-        async def go():
-            async with websockets.connect(self.bidi_url) as ws:
-                await ws.send(json.dumps({'id': 1, 'method': 'script.addPreloadScript',
-                                          'params': {'functionDeclaration':
-                                                     '() => { ' + source + ' }'}}))
-                reply = json.loads(await ws.recv())
-                if reply.get('type') == 'error':
-                    raise RuntimeError(reply)
-        asyncio.run(go())
+        bidi(self.bidi_url, 'script.addPreloadScript', {'functionDeclaration': '() => { ' + source + ' }'})
 
     def _harvest(self):
         """Note what the page has loaded so far (the resource timing entries of its document)."""
@@ -772,22 +786,14 @@ class Firefox:
         self._post('/url', {'url': url})
         self.sleep(settle)
 
+    def _context(self):
+        return json.load(urllib.request.urlopen(
+            f'http://127.0.0.1:{self.gport}/session/{self.sid}/window', timeout=120))['value']
+
     def _viewport(self, w, h):
         """Set the page's viewport (CSS pixels) over WebDriver BiDi."""
-        import websockets
-        ctx = json.load(urllib.request.urlopen(
-            f'http://127.0.0.1:{self.gport}/session/{self.sid}/window'))['value']
-
-        async def go():
-            async with websockets.connect(self.bidi_url) as ws:
-                await ws.send(json.dumps({'id': 1, 'method': 'browsingContext.setViewport',
-                                          'params': {'context': ctx,
-                                                     'viewport': {'width': w, 'height': h},
-                                                     'devicePixelRatio': self.dpr}}))
-                reply = json.loads(await ws.recv())
-                if reply.get('type') == 'error':
-                    raise RuntimeError(reply)
-        asyncio.run(go())
+        bidi(self.bidi_url, 'browsingContext.setViewport',
+             {'context': self._context(), 'viewport': {'width': w, 'height': h}, 'devicePixelRatio': self.dpr})
 
     def sleep(self, secs):
         time.sleep(secs)
@@ -800,22 +806,14 @@ class Firefox:
         """An expression's value in the page's own realm. WebDriver scripts run in a sandbox with
         module maps of their own, so a module the page itself imported is reached through
         WebDriver BiDi (script.evaluate in the page's realm, the value passed as JSON)."""
-        import websockets
-        ctx = json.load(urllib.request.urlopen(
-            f'http://127.0.0.1:{self.gport}/session/{self.sid}/window'))['value']
         wrapped = (f'Promise.resolve({expression}).then('
                    f'(v) => JSON.stringify(v === undefined ? null : v))')
-
-        async def go():
-            async with websockets.connect(self.bidi_url, max_size=None) as ws:
-                await ws.send(json.dumps({'id': 1, 'method': 'script.evaluate', 'params': {
-                    'expression': wrapped, 'target': {'context': ctx}, 'awaitPromise': True,
-                    'resultOwnership': 'none'}}))
-                reply = json.loads(await ws.recv())
-                if reply.get('type') == 'error' or reply['result'].get('type') != 'success':
-                    raise RuntimeError(json.dumps(reply)[:400])
-                return json.loads(reply['result']['result']['value'])
-        return asyncio.run(go())
+        done = bidi(self.bidi_url, 'script.evaluate', {
+            'expression': wrapped, 'target': {'context': self._context()}, 'awaitPromise': True,
+            'resultOwnership': 'none'})
+        if done.get('type') != 'success':
+            raise RuntimeError(json.dumps(done)[:400])
+        return json.loads(done['result']['value'])
 
     def collect_errors(self):
         try:
@@ -915,4 +913,25 @@ if __name__ == '__main__' and '--self-test' in sys.argv:
         assert live.result() == {'id': 2, 'result': {'ok': 1}}, 'the reader goes on after a late reply'
 
     asyncio.run(_late_reply())
+
+    # a browser that stops answering fails the check that waits for it, which is then run again
+    class _Silent:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        async def send(self, _):
+            pass
+
+        async def recv(self):
+            await asyncio.Event().wait()
+
+    sys.modules['websockets'] = type('websockets', (), {'connect': lambda *_, **__: _Silent()})
+    try:
+        bidi('ws://nowhere', 'script.evaluate', {}, limit=0.05)
+        raise AssertionError('a silent browser gave an answer')
+    except RuntimeError as e:
+        assert 'script.evaluate' in str(e), e
     print('common.py self-test: ok')

@@ -645,6 +645,7 @@ pub(crate) fn status_of(reason: Option<svolder_ipc::Reason>, code: u8) -> Status
         | Reason::FileBusy
         | Reason::Busy
         | Reason::NotConnected
+        | Reason::NoBluetooth
         | Reason::NotFoundYet
         | Reason::NothingToSave
         | Reason::OtherProduct

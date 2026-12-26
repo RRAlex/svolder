@@ -51,6 +51,6 @@ pub(super) async fn rendered<E: Host + Radio>(effects: &E) -> (Vec<String>, u8) 
         }
     }
     out.push(String::new());
-    out.extend(daemon_lines(effects));
+    out.extend(daemon_lines(effects, false));
     (out, code)
 }

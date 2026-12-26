@@ -6,6 +6,7 @@
 //! `Advertisement`, and mapping btleplug errors to `BleError`.
 //!
 //! - `bus`: one connection to the system bus, closed once nobody uses it.
+//! - `presence`: whether BlueZ is on the system bus, asked without starting it.
 //! - `releases`: the radio work kept for callers that may stop waiting for it, per device.
 //! - [`transport`]: the BlueZ central transport: scan, connect, write TX frames, stream RX.
 
@@ -19,9 +20,11 @@ use crate::error::BleError;
 use svolder_proto::{ADVERT_COMPANY_ID, ManufacturerData};
 
 pub(crate) mod bus;
+mod presence;
 mod releases;
 pub mod transport;
 
+pub use presence::BluezPresence;
 pub use transport::BluezTransport;
 
 /// The Forkbeard GATT service UUID.

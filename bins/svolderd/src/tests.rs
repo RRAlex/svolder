@@ -60,6 +60,23 @@ fn a_fake_daemon_never_defaults_to_the_real_autoeq() {
     );
 }
 
+/// A start without Bluetooth is a warning that points to what to do about it; where svolder is used
+/// with this computer only there is nothing to do, so it is a plain line.
+#[test]
+fn a_start_without_bluetooth_is_no_warning_for_this_computer_only() {
+    let (warns, line) = crate::without_bluetooth("no adapter", false);
+    assert!(
+        warns && line.contains("`svolder doctor` says what to do"),
+        "{line}"
+    );
+    let (warns, line) = crate::without_bluetooth("no adapter", true);
+    assert!(!warns, "{line}");
+    assert!(
+        line.contains("no adapter") && !line.contains("doctor"),
+        "{line}"
+    );
+}
+
 /// A directory of one test's own, removed with the value.
 struct Scratch(std::path::PathBuf);
 

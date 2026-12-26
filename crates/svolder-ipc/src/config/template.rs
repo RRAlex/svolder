@@ -54,6 +54,12 @@ impl Config {
         );
         commented(
             &mut out,
+            "Whether there is no Schiit device here and svolder is used with the computer's sound alone; a configured device wins over it.",
+            "computer_only",
+            config.computer_only,
+        );
+        commented(
+            &mut out,
             "The socket the front ends and the daemon meet on, overriding where svolder looks.",
             "socket",
             UNSET,

@@ -12,6 +12,7 @@ fn actor(answers: Vec<Response>) -> (Commands, Arc<std::sync::Mutex<Vec<String>>
     let task = tokio::spawn(async move {
         let mut answers = answers.into_iter();
         while let Some((command, reply)) = inbox.recv().await {
+            let command = command.into_set();
             record.lock().expect("the record").push(match command {
                 Command::EqMode { mode, .. } => mode,
                 _ => "another command".to_string(),

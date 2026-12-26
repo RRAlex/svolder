@@ -31,7 +31,7 @@ use svolder_ipc::{Config, DeviceConfig};
 use crate::backend::{Failure, Globals};
 use crate::recovery::Kind;
 use crate::wizard::signals::Signals;
-use crate::wizard::{Effects, Prompt, Step, Takes, Wizard};
+use crate::wizard::{COMPUTER_ONLY, Effects, Prompt, Step, Takes, Wizard};
 
 use super::app::Screen;
 use super::boxes::tooltip::{self, Tooltip};
@@ -65,6 +65,12 @@ const BACKING: &str = "going back…";
 
 /// What a wait that has been asked to end says while the effect under it is seen through.
 const FINISHING: &str = "finishing…";
+
+/// The title of the frame between a walk left with no device and the TUI it opens.
+const THIS_COMPUTER: &str = "This computer";
+
+/// What that frame says is being waited for: the daemon, started where none runs.
+const STARTING: &str = "starting svolder…";
 
 /// What the last step says about the device it is handing over to.
 fn opens_with(name: &str) -> String {
@@ -592,7 +598,7 @@ where
             }
         }
     }
-    if walk.wizard.is_later() {
+    if walk.wizard.is_later() && walk.wizard.stopped().is_none() {
         return WizardEnd::Later;
     }
     match walk.wizard.added() {
@@ -942,26 +948,33 @@ const CANCELS: bool = true;
 /// Whether answering `prompt` with `choice` changes the machine.
 ///
 /// A write that has begun is seen through rather than dropped part-way: the fixes are applied,
-/// the device goes into the file and a daemon that is running is told about it, the adapter is
-/// written, the units are installed. A scan and a connect change nothing, so a wait over one of
-/// those is given up on where it stands.
+/// the device or this computer only goes into the file and a daemon that is running is told about
+/// it, the adapter is written, the units are installed. A scan and a connect change nothing, so a
+/// wait over one of those is given up on where it stands.
 fn writes(prompt: &Prompt, choice: usize) -> bool {
-    if prompt.choices.get(choice).is_some_and(|name| name == SKIP) {
+    if chose(prompt, choice, SKIP) {
         return false;
     }
     match prompt.step {
         Step::Fixes | Step::Name | Step::Passphrase | Step::Adapter | Step::Daemon => true,
-        Step::Health | Step::Linked | Step::Scan | Step::Pick | Step::Done => false,
+        Step::Health => chose(prompt, choice, COMPUTER_ONLY),
+        Step::Linked | Step::Scan | Step::Pick | Step::Done => false,
     }
+}
+
+/// Whether `choice` of `prompt` is the one that reads `name`.
+fn chose(prompt: &Prompt, choice: usize, name: &str) -> bool {
+    prompt.choices.get(choice).is_some_and(|at| at == name)
 }
 
 /// What answering `prompt` with `choice` spends its seconds on, in the words the wait is drawn
 /// under, or nothing for an answer that is over the moment it is given.
 fn waiting_for(prompt: &Prompt, choice: usize) -> Option<String> {
-    if prompt.choices.get(choice).is_some_and(|name| name == SKIP) {
+    if chose(prompt, choice, SKIP) {
         return None;
     }
     let waiting = match prompt.step {
+        Step::Health if chose(prompt, choice, COMPUTER_ONLY) => "telling the daemon…",
         Step::Fixes => "applying the fixes…",
         Step::Scan => "listening…",
         Step::Name | Step::Passphrase => "connecting…",
@@ -1193,8 +1206,10 @@ async fn setup_on<E: Effects>(
             drop(guard);
             return Ok(ExitCode::SUCCESS);
         }
-        // Nothing is configured and the user chose to look at the interface anyway: it opens
-        // on the empty Devices screen, where `n` walks again.
+        // Nothing is configured and the user goes on without a device: the TUI opens as
+        // `svolder tui` does with that file, starting the daemon where none runs, on the computer
+        // where that daemon has one to show, else on the empty Devices screen, where `n` walks
+        // again.
         WizardEnd::Later => {
             let opener = Opener::new(
                 g.owned(),
@@ -1202,8 +1217,23 @@ async fn setup_on<E: Effects>(
                 config_path.clone(),
                 run::Live { only: None },
             );
-            let landing = run::Landing::Devices { why: None };
-            let opened = run::land(&opener, landing).await;
+            let mut waiting = ShownStep::waiting_on(THIS_COMPUTER, STARTING);
+            let mut hits = mouse::HitMap::default();
+            let mut reading = true;
+            let mut canvas = Canvas::new(&mut guard.terminal, &mut hits, &look.theme);
+            let Waited::Done(opened) = wait_on(
+                &mut canvas,
+                &mut events,
+                &mut reading,
+                &mut waiting,
+                true,
+                opener.start_with_none_written(),
+            )
+            .await
+            else {
+                drop(guard);
+                return Ok(ExitCode::SUCCESS);
+            };
             return Ok(watch(
                 &opener,
                 &Live {

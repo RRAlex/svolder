@@ -352,9 +352,11 @@ pub(super) fn draw_panel(
     }
 }
 
-/// How many points the EQ panel shows and from which, so the focused one is in view.
+/// How many points the EQ panel shows and from which, so the focused one is in view: under the
+/// titles, and under why the EQ cannot be used where that is so.
 fn visible_points(app: &App, inner: Rect) -> (usize, usize) {
-    let visible = usize::from(inner.height).saturating_sub(1);
+    let why = device::refusal(app, usize::from(inner.width)).len();
+    let visible = usize::from(inner.height).saturating_sub(1 + why);
     let start = points::scroll_start(app.computer_points().len(), visible, app.focused_point());
     (start, visible)
 }
@@ -477,10 +479,13 @@ fn draw_points(
     let points = app.computer_points();
     let (start, visible) = visible_points(app, inner);
     let focused = matches!(app.tone.row, ToneRow::Point(_));
-    let mut lines = vec![Line::from(Span::styled(
-        points::POINT_TITLES,
-        theme.style(Role::Dim),
-    ))];
+    let mut lines = device::refusal_lines(app, theme, usize::from(inner.width));
+    if lines.is_empty() || !points.is_empty() {
+        lines.push(Line::from(Span::styled(
+            points::POINT_TITLES,
+            theme.style(Role::Dim),
+        )));
+    }
     let on = app.computer_eq().is_some_and(|eq| eq.on);
     for at in start..points.len().min(start + visible) {
         let selected = at == app.focused_point() && focused;
@@ -622,7 +627,7 @@ pub(super) fn fact_row(app: &App, theme: &Theme, label: &str, text: &str, width:
         Style::default(),
         None,
     );
-    let (line, spots) = built.finish(false, !app.session.connected, theme, width);
+    let (line, spots) = built.finish(false, app.stale(), theme, width);
     (line, spots, None)
 }
 
@@ -639,7 +644,7 @@ fn draw_loudness(
         return;
     };
     let width = usize::from(inner.width);
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let plain = Style::default();
     let mut rows: Vec<Row> = Vec::new();
     // On or off.
@@ -738,7 +743,7 @@ fn draw_loudness(
 /// The Plays row: `Plays  ‹ Crossfeed ›   Off · Crossfeed · Virtual speakers`, the one that plays
 /// standing out and the highlighted one (before `Enter` applies it) reversed.
 fn plays_row(app: &App, theme: &Theme, width: usize) -> Row {
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let row = ToneRow::Crossfeed(Xf::Space);
     let on_off = !app.space_shown();
     let label = match on_off {
@@ -899,7 +904,7 @@ fn crossfeed_rows(
 ) -> Vec<Row> {
     let plain = Style::default();
     let dim = theme.style(Role::Dim);
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let mut rows: Vec<Row> = Vec::new();
     let model = view
         .models
@@ -1047,7 +1052,7 @@ fn speakers_rows(
 ) -> Vec<Row> {
     let plain = Style::default();
     let dim = theme.style(Role::Dim);
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let mut rows: Vec<Row> = Vec::new();
     {
         let (mut built, focused, [_, lit, _]) =
@@ -1171,7 +1176,7 @@ fn draw_bypass(
         return;
     };
     let width = usize::from(inner.width);
-    let stale = !app.session.connected;
+    let stale = app.stale();
     let dim = theme.style(Role::Dim);
     let mut rows: Vec<Row> = Vec::new();
     {

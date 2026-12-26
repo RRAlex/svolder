@@ -9,7 +9,7 @@ use std::time::Instant;
 use crossterm::event::KeyCode;
 use svolder_host::Button;
 use svolder_ipc::host::{
-    DacFacts, DacStage, NOTHING_PLAYING, PathLine, ROUTE_NOT_READ, Verdict, path_line,
+    DacFacts, DacStage, NOTHING_PLAYING, PathLine, ROUTE_NOT_READ, Verdict, judged_line,
     plays_without_player,
 };
 use svolder_profiles::roles;
@@ -20,7 +20,7 @@ use crate::tui::boxes::{device_presets, presets};
 use crate::tui::host::{self, HostRow};
 
 use super::intent::{set, updown};
-use super::{App, Intent, Pane, Reading, Screen, Side, divider};
+use super::{App, Holding, Intent, Pane, Reading, Screen, Side, divider};
 
 /// The built-in profile called `name`, parsed once.
 fn built_in(name: &str) -> Option<&'static Profile> {
@@ -238,15 +238,64 @@ impl App {
         self.row_count() + host
     }
 
-    /// The path the sound takes from the player to this device, judged: only for a DAC, which
-    /// is what takes sound over the computer's audio (an amp or a preamp has no path), and while
-    /// the daemon speaks for the host, so the row does not come and go as playback does. With no
-    /// player and no stream playing it says so, and with a player and no route read yet it says
-    /// that, as a line that names what is not known.
+    /// What the path is judged against: the DAC's facts, or no DAC, and whether a DAC is
+    /// connected, this one or another ([`dac_connected`](Self::dac_connected)). A DAC that is
+    /// waited for has its name and no reading. `None` where there is no path to judge: with an
+    /// amp or a preamp open, which takes no sound over the computer's audio, and with no device
+    /// open while a DAC is connected, whose own screen has the verdict.
+    pub(super) fn path_end(&self) -> Option<(Option<DacFacts>, bool)> {
+        let connected = self.dac_connected();
+        match &self.session.holding {
+            None => {
+                (self.profile.family == Family::Dac).then(|| (Some(self.dac_facts()), connected))
+            }
+            Some(Holding::Waiting { .. }) => Some((Some(self.waited_facts()), connected)),
+            Some(Holding::Nothing { .. }) => (!connected).then_some((None, false)),
+        }
+    }
+
+    /// Whether a DAC is connected: the open one, or any the device list has connected. A row
+    /// whose profile is not known counts as a DAC, and the open device's own row, which can be
+    /// older than its link, does not count.
+    fn dac_connected(&self) -> bool {
+        let open = self.session.holding.is_none();
+        (open && self.session.connected)
+            || self.devices.rows.iter().any(|row| {
+                row.connected == Some(true)
+                    && !(open && row.name == self.session.device_name)
+                    && row
+                        .profile
+                        .as_deref()
+                        .and_then(built_in)
+                        .is_none_or(|profile| profile.family == Family::Dac)
+            })
+    }
+
+    /// The end of the path of the DAC that is waited for: the product name the device list has
+    /// for it, else the name it is listed under, and nothing read of it.
+    fn waited_facts(&self) -> DacFacts {
+        let name = &self.session.device_name;
+        let product = self
+            .devices
+            .rows
+            .iter()
+            .find(|row| row.name == *name)
+            .and_then(|row| row.product.clone());
+        DacFacts {
+            display: product.unwrap_or_else(|| name.clone()),
+            ..DacFacts::default()
+        }
+    }
+
+    /// The path the sound takes from the player, judged ([`judged_line`]) while the daemon
+    /// speaks for the host, so the row does not come and go as playback does. With no player
+    /// and no stream playing it says so, and with a player and no route read yet it says that,
+    /// as a line that names what is not known.
     pub(crate) fn host_path(&self) -> Option<PathLine> {
-        if !self.host_shown() || self.profile.family != Family::Dac {
+        if !self.host_shown() {
             return None;
         }
+        let (dac, connected) = self.path_end()?;
         let daemon = self.host.daemon.as_ref()?;
         let unknown = |words: &str| PathLine {
             hops: Vec::new(),
@@ -260,7 +309,7 @@ impl App {
             return Some(unknown(NOTHING_PLAYING));
         }
         match route {
-            Some(route) => Some(path_line(route, &self.dac_facts())),
+            Some(route) => Some(judged_line(route, dac.as_ref(), connected)),
             None => Some(unknown(ROUTE_NOT_READ)),
         }
     }
@@ -296,11 +345,29 @@ impl App {
     /// The Host group's row the Controls pane has selected, whichever pane the keys are going
     /// to, or `None` while it has one of the device's own selected or host audio is not shown.
     pub(crate) fn host_row(&self) -> Option<HostRow> {
+        self.host_row_at(self.selected())
+    }
+
+    /// The Host group's row at row `row` of the Controls pane, if that is one of them.
+    pub(crate) fn host_row_at(&self, row: usize) -> Option<HostRow> {
         if !self.host_shown() {
             return None;
         }
-        let at = self.selected().checked_sub(self.row_count())?;
+        let at = row.checked_sub(self.row_count())?;
         self.host_rows().get(at).copied()
+    }
+
+    /// Where the Controls pane has the Host group's row `row`: with a device's own rows above the
+    /// group it is further down, and the computer's volume is on the device's Volume row. Without
+    /// one the transport is under the computer's volume, whether that has been heard of yet or not.
+    pub(crate) fn row_of_host(&self, row: HostRow) -> usize {
+        let own = self
+            .volume()
+            .and_then(|volume| self.row_of_control(volume.id));
+        match row {
+            HostRow::Volume => own.unwrap_or_else(|| self.row_count()),
+            HostRow::Transport => self.row_count() + usize::from(own.is_none()),
+        }
     }
 
     /// The Host group's row the keys act on: the one the Controls pane has selected, while the
@@ -501,7 +568,7 @@ impl App {
             .map(|control| ControlRow {
                 reading: self.readings.values.get(&control.id),
                 control,
-                stale: !self.session.connected,
+                stale: self.stale(),
             })
             .collect()
     }
@@ -528,7 +595,17 @@ impl App {
 
     /// The control the Controls pane has focused, whichever pane the keys are going to.
     pub fn selected_control(&self) -> Option<&Control> {
-        self.row_controls().get(self.selected()).copied()
+        self.control_at(self.selected())
+    }
+
+    /// The device's control at row `row` of the Controls pane, if that is one of its own.
+    pub(crate) fn control_at(&self, row: usize) -> Option<&Control> {
+        self.row_controls().get(row).copied()
+    }
+
+    /// The row of the Controls pane the device's control `id` is on, if it lists it.
+    pub(crate) fn row_of_control(&self, id: svolder_proto::FunctionId) -> Option<usize> {
+        self.row_controls().iter().position(|had| had.id == id)
     }
 
     /// The control a key acts on: the Controls pane's own selection, and nothing at all

@@ -48,6 +48,7 @@ async fn the_view_is_sent_on_a_recall_a_moved_setting_and_a_reload() {
             value: desk.first("input").to_string(),
             step: 1,
             no_wait: false,
+            early: false,
         })
         .await;
     loop {

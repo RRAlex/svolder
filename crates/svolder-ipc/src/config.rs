@@ -5,7 +5,8 @@
 //!
 //! - `autoeq`: the writer of the `[autoeq]` table.
 //! - `connections`: the writers of the `[mcp]`, `[mqtt]` and `[web]` tables.
-//! - `devices`: the writers of the `[[device]]` blocks, `default_device` and `adapter`.
+//! - `devices`: the writers of the `[[device]]` blocks, `default_device`, `computer_only` and
+//!   `adapter`.
 //! - `edit`: how a writer changes the file: read, edit, check, put back atomically.
 //! - `flock`: an exclusive lock beside a file, for the writers.
 //! - `homes`: the config, state and cache homes, the host EQ paths, the tests' scratch homes.
@@ -83,6 +84,10 @@ pub struct Config {
     /// An explicit socket path, overriding the default resolution order. Never empty: a
     /// blank `socket` field is no override at all.
     pub socket: Option<String>,
+    /// `computer_only`: svolder was told there is no Schiit device here, to be used with the
+    /// computer's sound alone. Read through [`Config::uses_computer_only`], since a configured
+    /// device wins over it.
+    pub computer_only: bool,
     /// The configured devices, one per TOML `[[device]]` table.
     pub devices: Vec<DeviceConfig>,
     /// The user's named tone curves, one per TOML `[[preset]]` table, in file order. The
@@ -214,6 +219,7 @@ impl Default for Config {
             adapter: None,
             default_device: None,
             socket: None,
+            computer_only: false,
             devices: Vec::new(),
             presets: Vec::new(),
             scenes: Vec::new(),
@@ -241,6 +247,12 @@ impl Config {
     /// account's home directory standing in for an unset `$HOME`.
     pub fn path() -> PathBuf {
         config_home().join("svolder").join("config.toml")
+    }
+
+    /// Whether this is a computer with no Schiit device: `computer_only` is set and no device
+    /// is configured.
+    pub fn uses_computer_only(&self) -> bool {
+        self.computer_only && self.devices.is_empty()
     }
 
     /// The `default_device` name when it names no configured device (case aside), else `None`.

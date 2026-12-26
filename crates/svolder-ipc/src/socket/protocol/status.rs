@@ -65,6 +65,9 @@ pub enum MqttStatus {
         port: u16,
         /// whether the bridge takes commands back
         commands: bool,
+        /// why it takes none though `commands` says it does, and what clears that
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commands_off: Option<String>,
     },
     /// Not connected, and the last attempt failed in a way that has words. A client that does
     /// not know this state reads it as `Unknown`.

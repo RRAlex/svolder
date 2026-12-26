@@ -109,6 +109,7 @@ impl Loaded {
             presets: &self.presets,
             writable: &self.writable,
             host: &self.host,
+            dac_connected: self.info.connected || web.fleet.dac_connected(),
         }
     }
 }

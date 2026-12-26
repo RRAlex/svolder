@@ -40,6 +40,8 @@ pub(crate) struct Record {
     reloads: usize,
     /// How many times the adapters were graded.
     graded: usize,
+    /// Whether "this computer only" was written.
+    computer_only: bool,
 }
 
 /// A machine the wizard can walk over: what it answers is set before the run, and what the
@@ -73,6 +75,10 @@ pub(crate) struct FakeEffects {
     scan_takes: Duration,
     /// How long writing the device takes, for a case about a wait over a write.
     write_takes: Duration,
+    /// How long a running daemon takes to read the file again.
+    reload_takes: Duration,
+    /// Whether installing the units works, on a machine whose files can be written.
+    installs: bool,
     /// The configuration file the device is written into, for the cases that read what a walk
     /// left behind through the very writers the machine uses.
     path: Option<std::path::PathBuf>,
@@ -116,6 +122,8 @@ impl FakeEffects {
             scan_takes: Duration::ZERO,
             listened: None,
             write_takes: Duration::ZERO,
+            reload_takes: Duration::ZERO,
+            installs: true,
             path: None,
             registry: Some(Registry::builtin().expect("the built-in profiles load")),
             record: Arc::new(Mutex::new(Record::default())),
@@ -161,6 +169,18 @@ impl FakeEffects {
     /// The same host, where writing the device takes `takes` to go through.
     pub(crate) fn writing_for(mut self, takes: Duration) -> FakeEffects {
         self.write_takes = takes;
+        self
+    }
+
+    /// The same host, with a running daemon that takes `takes` to read the file again.
+    pub(crate) fn reloading_for(mut self, takes: Duration) -> FakeEffects {
+        self.reload_takes = takes;
+        self
+    }
+
+    /// The same host, where the daemon's units cannot be installed.
+    pub(crate) fn refusing_the_units(mut self) -> FakeEffects {
+        self.installs = false;
         self
     }
 
@@ -283,6 +303,11 @@ impl FakeEffects {
         self.record.lock().expect("the record").daemon
     }
 
+    /// Whether "this computer only" was written.
+    pub(crate) fn written_computer_only(&self) -> bool {
+        self.record.lock().expect("the record").computer_only
+    }
+
     /// How many times the adapters were graded.
     pub(crate) fn graded(&self) -> usize {
         self.record.lock().expect("the record").graded
@@ -381,6 +406,9 @@ impl Files for FakeEffects {
     }
 
     async fn reload_daemon(&self) {
+        if !self.reload_takes.is_zero() {
+            tokio::time::sleep(self.reload_takes).await;
+        }
         self.record.lock().expect("the record").reloads += 1;
     }
 
@@ -392,8 +420,19 @@ impl Files for FakeEffects {
         Ok(())
     }
 
-    async fn install_daemon(&self) -> Result<String, String> {
+    fn set_computer_only(&self) -> Result<(), String> {
         if !self.writes {
+            return Err("config.toml is read-only".to_string());
+        }
+        if let Some(path) = self.path.as_deref() {
+            svolder_ipc::Config::set_computer_only(path, true).map_err(|e| e.to_string())?;
+        }
+        self.record.lock().expect("the record").computer_only = true;
+        Ok(())
+    }
+
+    async fn install_daemon(&self) -> Result<String, String> {
+        if !self.writes || !self.installs {
             return Err("the units were not installed".to_string());
         }
         self.record.lock().expect("the record").daemon = true;

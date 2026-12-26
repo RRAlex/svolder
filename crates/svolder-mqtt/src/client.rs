@@ -173,6 +173,10 @@ impl Trouble {
     }
 }
 
+/// How many connections in a row a message too big to read may end before the client leaves the
+/// subscriptions it needs out: one is not yet a message that comes back.
+const TOO_LARGE_IN_A_ROW: u32 = 2;
+
 /// Where the connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Link {
@@ -234,6 +238,14 @@ pub enum ClientEvent {
     /// without ([`Client::subscribe_optional`]) are not asked for again, so a retained one
     /// there is not handed over on every connect.
     Skipped {
+        /// The filters left out from now on.
+        filters: Vec<String>,
+    },
+    /// Messages too big to read ended the connection `TOO_LARGE_IN_A_ROW` times with no other
+    /// end between: the subscriptions the owner needs are not asked for again by this client, nor
+    /// are new ones, so what is retained there no longer breaks the connection. Publishing goes
+    /// on. Said once.
+    Deafened {
         /// The filters left out from now on.
         filters: Vec<String>,
     },
@@ -444,8 +456,9 @@ enum Polled {
         reason: String,
         retry_at: Instant,
         trouble: Trouble,
-        /// Whether a message too big to read ended the connection.
-        oversized: bool,
+        /// How many ends in a row, this one included, were for a message too big to read: 0 when
+        /// this one was not.
+        oversized: u32,
     },
     /// The wait is over and the next attempt has started.
     Retrying,
@@ -470,6 +483,8 @@ struct Held {
     optional: BTreeSet<String>,
     /// Whether the optional ones are left out, since a message too big to read arrived.
     skipping: bool,
+    /// Whether no subscription is taken any more, since such messages kept coming.
+    deaf: bool,
     /// The subscriptions sent and not yet answered.
     unacked: Unacked,
     /// A fresh connection whose retained topics have not been put back yet: they wait for the
@@ -580,6 +595,9 @@ impl Held {
                 }
             }
             Op::Subscribe(filter) => {
+                if self.deaf {
+                    return;
+                }
                 if let Some(client) = live {
                     subscribe(client, &mut self.unacked, &filter);
                 }
@@ -611,6 +629,15 @@ impl Held {
         self.subscriptions
             .retain(|filter| !filters.contains(filter));
         filters.into_iter().collect()
+    }
+
+    /// Take no subscription from now on: the filters that are left out. With none to leave out
+    /// nothing changes.
+    fn deafen(&mut self) -> Vec<String> {
+        self.deaf = !self.subscriptions.is_empty();
+        std::mem::take(&mut self.subscriptions)
+            .into_iter()
+            .collect()
     }
 
     /// The client to put retained topics out on: `live` once every subscription asked for has
@@ -822,10 +849,16 @@ async fn run(
                     link.send_replace(Link::Waiting { retry_at, trouble });
                     let retry_in = retry_at.saturating_duration_since(Instant::now());
                     out.push_back(ClientEvent::Lost { reason, retry_in });
-                    if oversized {
+                    if oversized > 0 {
                         let filters = held.skip_optional();
                         if !filters.is_empty() {
                             out.push_back(ClientEvent::Skipped { filters });
+                        }
+                    }
+                    if oversized >= TOO_LARGE_IN_A_ROW {
+                        let filters = held.deafen();
+                        if !filters.is_empty() {
+                            out.push_back(ClientEvent::Deafened { filters });
                         }
                     }
                 }
@@ -892,6 +925,8 @@ async fn poll(mut eventloop: EventLoop, report: mpsc::Sender<Polled>) {
     // alone does not reset this count, since such a message comes back after it.
     let mut oversizes: u32 = 0;
     let mut oversized_at = Instant::now();
+    // Those of them with no other end between.
+    let mut in_a_row: u32 = 0;
     loop {
         let sent = match eventloop.poll().await {
             Ok(Event::Incoming(Packet::ConnAck(_))) => {
@@ -925,9 +960,13 @@ async fn poll(mut eventloop: EventLoop, report: mpsc::Sender<Polled>) {
                 if oversized {
                     if oversized_at.elapsed() > 2 * RETRY_MAX {
                         oversizes = 0;
+                        in_a_row = 0;
                     }
                     oversizes = oversizes.saturating_add(1);
+                    in_a_row = in_a_row.saturating_add(1);
                     oversized_at = Instant::now();
+                } else {
+                    in_a_row = 0;
                 }
                 let retry_at = Instant::now()
                     + retry_delay(if oversized {
@@ -940,7 +979,7 @@ async fn poll(mut eventloop: EventLoop, report: mpsc::Sender<Polled>) {
                         reason: e.to_string(),
                         retry_at,
                         trouble: Trouble::of(&e),
-                        oversized,
+                        oversized: in_a_row,
                     })
                     .await
                     .is_err()

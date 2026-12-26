@@ -539,6 +539,50 @@ async fn the_daemons_list_is_asked_in_a_task_and_taken_when_it_answers() {
     watching.close().await;
 }
 
+/// A device renamed while the daemon's list is on its way is listed once, under its new name: the
+/// answer is from before the rename, and is not taken.
+#[tokio::test]
+async fn a_list_asked_before_a_rename_is_not_taken_after_it() {
+    let daemon = stub_daemon().await;
+    let path = config_naming(&["gungnir", "bifrost"]);
+    daemon.applies_device_ops_to(&path);
+    let opener = opener_on(path.clone(), never_opens());
+    let backend = Backend::stub_remote(&daemon.socket).await;
+    let app = app_for(&backend);
+    let mut watching = watching(backend, app, Some("gungnir"));
+    let _ = relisted(&path, &mut watching.app);
+
+    super::take_view(&mut watching);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while watching
+            .view_ask
+            .as_ref()
+            .is_some_and(|ask| !ask.is_finished())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the ask answers");
+    let renamed = DeviceConfig {
+        name: "den".into(),
+        ..device_config("bifrost", 1)
+    };
+    let intent = Intent::UpdateDevice("bifrost".into(), renamed);
+    let mut watching = carried_on(taken(intent, &opener, watching).await);
+    assert_eq!(named(&path), ["gungnir", "den"], "not renamed");
+    super::take_view(&mut watching);
+    let listed: Vec<_> = watching
+        .app
+        .devices
+        .rows
+        .iter()
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(listed, ["gungnir", "den"]);
+    watching.close().await;
+}
+
 /// A save is measured against the record the editor opened on, not against the list as the
 /// daemon's view refreshed it since: a code another front end set while the editor was open is
 /// not sent back as the old `auto`.

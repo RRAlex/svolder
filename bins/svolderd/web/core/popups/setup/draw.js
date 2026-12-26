@@ -6,7 +6,8 @@
 // the limit, the sink and every line (its label, its outcome and its words) come from the card's
 // `path.config` (`SetupModel`, the one judge of svolder-ipc), and the draw only sets them out.
 // All seven lines are always listed, the sink first, then the summary, the lines and the limit.
-// A card without `config` (a sink that is not the DAC, or no route) says `config not read`.
+// A card without `config` (a sink that is not the connected DAC, or no route) says `config not
+// read`; while no DAC is connected the check is there for whatever output plays.
 // Under the lines, before the limit, a section `What changes the sound` names every hop the Path
 // row turns yellow, from the row's `changes` (the same model the row draws, so the two cannot
 // disagree): one row per hop, its label and each word in the failing line's yellow when its tone

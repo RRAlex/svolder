@@ -29,7 +29,9 @@ Per theme, at 1280 px unless said:
                                         device plays nothing)
   the_profile_is_picked_from_a_list      the list opens inside the popup's box, a pick posts the
                                         profile, the focus is on the button again; Escape closes
-                                        the list alone
+                                        the list alone; a device svolder has not heard takes no
+                                        pin and the words under the picker say what to do; one on
+                                        the air is pinned and has the pin taken off again
   make_default_moves_the_mark            Second becomes the default and the first has Make
                                         default again; it is made the default again at the end
   the_forms_are_dressed_by_the_frames_tokens   the fieldset has no border, the radios take the
@@ -98,6 +100,7 @@ import os
 import signal
 import sys
 import time
+import urllib.request
 
 import common
 import modal
@@ -107,6 +110,8 @@ from popups import (DESK, PHONE, UNTAPPED, WARNS, by_the_menu, centre, close_pop
 
 browser = modal.browser
 NAME = 'popup-devices-set-name-field'
+# the profile of the fake device that is on the air (common.Daemon's first)
+OWN_PROFILE = 'gungnir2-v2'
 
 
 def sid(setting, part=None):
@@ -158,6 +163,18 @@ def settle(b, page, secs=8.0):
 
 def kind_words(b):
     return b.page(f"document.getElementById({json.dumps(sid('passphrase'))}).textContent.trim()")
+
+
+def profile_words(b):
+    """What stands under the profile's picker: a refusal's words, or nothing."""
+    return b.page(f"document.getElementById({json.dumps(sid('profile', 'words'))})?.textContent.trim() ?? ''")
+
+
+def pinned(d, url):
+    """The profile the daemon holds the device at `url` to, as its own list says; None for none."""
+    with urllib.request.urlopen(f'{d.url}api/v1/devices', timeout=10) as answer:
+        rows = json.load(answer)['devices']
+    return next((row.get('profile') for row in rows if row.get('url', row['name']) in (url, urllib.request.unquote(url))), 'no such row')
 
 
 def devices_case(b, d, theme):
@@ -281,17 +298,36 @@ def devices_case(b, d, theme):
           b.page("!document.querySelector('#popup-devices .fi-list')") is True
           and state(b)[1] == 'devices' and where(b)[0] == sid('profile', 'open'), [state(b), where(b)])
     if panel and len(panel['options']) > 1:
+        # Second has never been heard: the pick is sent, refused, and the page says what to do
         pin = panel['options'][1][0]
         press_on(b, sid('profile', 'open'))
         b.click(*centre(b, f'#popup-devices .fi-opt[data-value="{pin}"]'))
         poll(lambda: writes(b)[-1:] == [{'profile': pin}], 6.0)
-        time.sleep(0.6)
+        said = poll(lambda: 'has not heard this device' in profile_words(b), 6.0)
         check(f'the_profile_is_picked_from_a_list {tag}: a pick posts the profile for Second and the focus is on the button',
               writes(b)[-1:] == [{'profile': pin}] and where(b)[0] == sid('profile', 'open'), [writes(b)[-1:], where(b)])
-        press_on(b, sid('profile', 'open'))
-        b.click(*centre(b, '#popup-devices .fi-opt[data-value=""]'))
-        poll(lambda: writes(b)[-1:] == [{'profile': None}], 6.0)
-        check(f'the_profile_is_picked_from_a_list {tag}: and the pin is taken off again', writes(b)[-1:] == [{'profile': None}])
+        check(f'the_profile_is_picked_from_a_list {tag}: a device not heard yet takes none, and the words under the picker say to switch it on',
+              said is True and 'Switch the device on' in profile_words(b), profile_words(b))
+
+        # the first device is on the air: a pin of its own profile goes on, and off again
+        b.page(f"(__core.router.step('d-{first}'), 1)")
+        settle(b, f'd-{first}')
+        time.sleep(0.4)
+        for value, sent in ((OWN_PROFILE, OWN_PROFILE), ('', None)):
+            press_on(b, sid('profile', 'open'))
+            option = f'#popup-devices .fi-opt[data-value="{value}"]'
+            # the list scrolls: its own profile is further down than its box shows
+            b.page(f"(document.querySelector({json.dumps(option)}).scrollIntoView({{ block: 'nearest' }}), 1)")
+            time.sleep(0.15)
+            b.click(*centre(b, option))
+            took = poll(lambda: writes(b)[-1:] == [{'profile': sent}] and pinned(d, first) == sent, 6.0)
+            time.sleep(0.6)
+            check(f'the_profile_is_picked_from_a_list {tag}: a device on the air '
+                  + ('is pinned to a profile of its product' if sent else 'has its pin taken off again'),
+                  took is True and profile_words(b) == '', [writes(b)[-1:], pinned(d, first), profile_words(b)])
+        b.page(f"(__core.router.step('d-{second}'), 1)")
+        settle(b, f'd-{second}')
+        time.sleep(0.4)
 
     # ---- make default ----
     press_on(b, sid('default', 'make'))

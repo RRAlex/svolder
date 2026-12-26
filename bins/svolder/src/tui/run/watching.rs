@@ -14,6 +14,13 @@ pub(in crate::tui) struct Kept {
     pub(super) host: crate::tui::host::Host,
     /// Which side the volume and the tone control were shown for.
     pub(super) side: crate::tui::app::Side,
+    /// Whether the user went to that side themselves.
+    pub(super) side_picked: bool,
+    /// Whether a key or a click has been taken since the screens appeared.
+    pub(super) touched: bool,
+    /// Whether this is a start again (`r` where the start found no computer to show), whose landing
+    /// picks the side and the screen as a start's does.
+    pub(super) starts_again: bool,
     /// Whether `[tui] host_audio` was on when the app was replaced: what the session says now,
     /// which the opener's own table, read at the start, may not.
     pub(super) host_audio: bool,
@@ -37,6 +44,9 @@ impl Kept {
             mouse: app.mouse,
             host: app.host.clone(),
             side: app.side,
+            side_picked: app.side_picked,
+            touched: app.session.touched,
+            starts_again: false,
             host_audio: app.tui.host_audio,
             mascot: app.mascot.clone(),
             daemon_version_warned: app.session.daemon_version_warned.clone(),
@@ -165,6 +175,10 @@ pub(in crate::tui) struct Watching {
     /// switch of `[tui] host_audio` in Settings), while it is on its way: the loop keeps drawing
     /// and reading keys meanwhile. Ended with the connection it was asked over.
     pub(super) host_refresh: Option<events::Fetching>,
+    /// Whether this session wanted the daemon's view of the host ([`App::asks_host`]) when its feed
+    /// was last matched to that: with no feed open, one is opened when this turns true and not at
+    /// every turn after.
+    pub(super) host_wanted: bool,
     /// The host's own audio, which the loop reaches for the whole session: a device switch
     /// hands it on to what is watched next.
     pub(super) host: HostLink,
@@ -218,8 +232,7 @@ impl Watching {
             false => ComputerLink::reaching(ComputerLink::live),
         };
         if held_off {
-            self.app.host.computer.why =
-                Some("computer controls unavailable: host audio is off".to_string());
+            self.app.host.computer.why = Some(crate::tui::host::HOST_OFF.to_string());
         }
         self.settle_computer();
         self.app.settle_switch();
@@ -264,16 +277,21 @@ impl Watching {
     ///
     /// When `daemon_stopped`, it is the daemon that went: the words say so, with the step of
     /// starting it and a note that the readings are from before the stop, and the device is not
-    /// blamed. Otherwise a daemon answered and the device did not come back.
+    /// blamed. With no device open there are no readings to speak of. Otherwise a daemon answered
+    /// and the device did not come back: with a feed open on that daemon, what it says of the host
+    /// stands.
     pub(super) fn gone(&mut self, daemon_stopped: bool) {
-        let failure = match daemon_stopped {
-            true => Failure::of(Kind::DaemonStopped, DAEMON_STOPPED_SHOWN),
-            false => Failure::of(Kind::Dropped, GONE),
+        let failure = match (daemon_stopped, &self.app.session.holding) {
+            (true, None) => Failure::of(Kind::DaemonStopped, DAEMON_STOPPED_SHOWN),
+            (true, Some(_)) => Failure::of(Kind::DaemonStopped, crate::recovery::DAEMON_STOPPED),
+            (false, _) => Failure::of(Kind::Dropped, GONE),
         };
         self.app.write_failed(&failure);
         self.app.link_changed(false);
         self.app.session.feed_open = false;
-        self.app.host.daemon = None;
+        if !self.feed_open {
+            self.app.host.daemon = None;
+        }
     }
 
     /// Start waiting for a daemon to answer on `socket` again, up to `window`: the connection to

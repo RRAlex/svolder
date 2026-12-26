@@ -10,8 +10,8 @@
 use svolder_host::Progress;
 use svolder_ipc::host::{
     DacFacts, DacStage, EndToEnd, HostView, PathLine, PathRow, PlayingView, ROUTE_NOT_READ,
-    SETUP_LIMIT, SetupCheck, Verdict, path_line, path_row, plays_without_player, setup_check,
-    sink_is_dac,
+    SETUP_LIMIT, SetupCheck, Verdict, check_applies, judged_line, path_row, plays_without_player,
+    setup_check, sink_is_dac,
 };
 use svolder_profiles::Family;
 
@@ -78,8 +78,8 @@ pub(crate) struct Path {
     /// The whole sentence behind short words (`the computer plays to DELL S2721QS`), for a
     /// tooltip; empty when the words say it all.
     pub(crate) title: String,
-    /// The PipeWire config check of the sink, while the sink is this DAC; `None` for another
-    /// sink.
+    /// The PipeWire config check of the sink where it goes with the verdict
+    /// ([`check_applies`]); `None` otherwise.
     pub(crate) setup: Option<SetupView>,
 }
 
@@ -206,15 +206,20 @@ impl Playing {
 /// The card for the host `s` carries, on the device `s` describes; `None` while the host is not
 /// available (switched off, or no session bus), when the page has no card at all.
 pub(crate) fn playing(s: &Snapshot, family: Family) -> Option<Playing> {
-    playing_of(s.host, s.access, Some((family, dac_facts(s))))
+    playing_of(
+        s.host,
+        s.access,
+        Some((family, dac_facts(s), s.dac_connected)),
+    )
 }
 
-/// The card for `host`, for a viewer with `access`, on the device whose family and end of the
-/// path `device` gives, or on none: a card with no path, which names the computer's sink.
+/// The card for `host`, for a viewer with `access`, on the device whose family and end of the path
+/// `device` gives, with whether it or a listed DAC is connected, or on none: a card whose path
+/// judges the computer's own output and which names its sink.
 pub(crate) fn playing_of(
     host: &HostView,
     access: Access,
-    device: Option<(Family, DacFacts)>,
+    device: Option<(Family, DacFacts, bool)>,
 ) -> Option<Playing> {
     if !host.available {
         return None;
@@ -222,18 +227,19 @@ pub(crate) fn playing_of(
     let track = host.playing.as_ref().map(track);
     // A player's card has its path; so has a sound that plays with no MPRIS player to follow.
     let plays = track.is_some() || host.route.as_ref().is_some_and(plays_without_player);
-    let path = match (plays, &host.route, &device) {
-        // Only a DAC takes sound over the computer's audio: an amp or a preamp has no path.
-        (true, Some(route), Some((Family::Dac, dac))) => {
-            let check = route
-                .sink
-                .as_ref()
-                .is_some_and(|sink| sink_is_dac(sink, dac))
-                .then(|| setup_check(route));
-            Some(path(&path_line(route, dac), check.as_ref()))
+    // Only a DAC takes sound over the computer's audio: an amp or a preamp has no path.
+    let end = match &device {
+        None => Some((None, false)),
+        Some((Family::Dac, dac, connected)) => Some((Some(dac), *connected)),
+        Some(_) => None,
+    };
+    let path = match (plays, &host.route, end) {
+        (true, Some(route), Some((dac, connected))) => {
+            let check = check_applies(route, dac, connected).then(|| setup_check(route));
+            Some(path(&judged_line(route, dac, connected), check.as_ref()))
         }
         // The first read still in flight, or no `pw-dump`: the line says so, as the TUI's does.
-        (_, None, Some((Family::Dac, _))) if track.is_some() => Some(Path {
+        (_, None, Some(_)) if track.is_some() => Some(Path {
             verdict: Verdict::Unknown.key(),
             end_to_end: EndToEnd::Unknown.key(),
             row: PathRow::not_read(),
@@ -256,8 +262,8 @@ pub(crate) fn playing_of(
 /// Whether the visualizer should name the computer's sink: unless the sink is this page's DAC,
 /// and never on a DAC page before its route is read (the sink may be that DAC, and a label that
 /// then goes would blink once per page open).
-fn names_sink(host: &HostView, device: Option<&(Family, DacFacts)>) -> bool {
-    let Some((Family::Dac, dac)) = device else {
+fn names_sink(host: &HostView, device: Option<&(Family, DacFacts, bool)>) -> bool {
+    let Some((Family::Dac, dac, _)) = device else {
         return true;
     };
     match host.route.as_ref() {

@@ -30,14 +30,14 @@ pub(super) const MIN_WORDS: u16 = 64;
 
 /// The fewest columns and rows a picture is worth drawing in.
 pub(super) const MIN_COLS: u16 = 4;
-const MIN_ROWS: u16 = 3;
+pub(super) const MIN_ROWS: u16 = 3;
 
 /// The terminal's cell size in pixels when `app` has a cover to show beside a `Now playing` row:
 /// the track names one, and it has not failed to fetch or decode.
 fn wanted(app: &App) -> Option<(u16, u16)> {
     let cell = app.host.cover.font.filter(|(w, h)| *w > 0 && *h > 0)?;
     (app.screen == Screen::Device
-        && app.session.holding.is_none()
+        && (app.session.holding.is_none() || app.computer_alone())
         && app.host.cover.hash.is_some()
         && app.host.cover.hash != app.host.cover.failed
         && now_playing_drawn(app))

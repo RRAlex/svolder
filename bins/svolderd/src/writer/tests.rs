@@ -105,6 +105,7 @@ fn stand(profile: &str, readings: &[(&str, i64)], acking: bool) -> (Writer, Stan
     );
     tokio::spawn(async move {
         while let Some((command, reply)) = inbox.recv().await {
+            let command = command.into_set();
             gate.acquire().await.expect("the gate is open").forget();
             log.lock().expect("the log").push(shown(&command));
             let turned = before.lock().expect("the early knob").take();

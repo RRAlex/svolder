@@ -38,6 +38,7 @@
 
 pub(crate) mod adapters;
 pub(crate) mod capture;
+pub(crate) mod computer_status;
 pub(crate) mod config;
 pub(crate) mod daemon;
 pub(crate) mod decode;

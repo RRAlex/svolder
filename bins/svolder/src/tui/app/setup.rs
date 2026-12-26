@@ -6,7 +6,7 @@
 
 use crossterm::event::KeyCode;
 use svolder_host::RouteFacts;
-use svolder_ipc::host::{PathRow, SetupCheck, path_row, setup_check, sink_is_dac};
+use svolder_ipc::host::{PathRow, SetupCheck, check_applies, path_row, setup_check};
 use svolder_profiles::Family;
 
 use crate::tui::boxes::setup::{self, SetupBox};
@@ -50,20 +50,14 @@ impl App {
     }
 
     /// The config check the Path row is judged with: only with a daemon route that carries the
-    /// config facts (an older daemon sends none, which are skipped, not invented) and while the
-    /// default sink is this DAC (whatever plays: the check judges the config of the sink, as on
-    /// the web).
+    /// config facts (an older daemon sends none, which are skipped, not invented) and where it
+    /// goes with the verdict ([`check_applies`]; whatever plays: the check judges the config of
+    /// the sink, as on the web).
     pub(crate) fn path_setup(&self) -> Option<SetupCheck> {
         let route = self.host.daemon.as_ref()?.route.as_deref()?;
         route.setup.as_ref()?;
-        if !route
-            .sink
-            .as_ref()
-            .is_some_and(|sink| sink_is_dac(sink, &self.dac_facts()))
-        {
-            return None;
-        }
-        Some(setup_check(route))
+        let (dac, connected) = self.path_end()?;
+        check_applies(route, dac.as_ref(), connected).then(|| setup_check(route))
     }
 
     /// The Path row: the judged path with the config check of its sink, in the row model every

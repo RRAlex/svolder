@@ -4,6 +4,7 @@
 //! An in-process transport backed by a [`svolder_fake::FakeDevice`], for tests and for the
 //! CLI's default `--transport fake` mode, which needs no radio.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,6 +68,15 @@ struct Air {
     speaks_after: Mutex<Option<Duration>>,
     /// How long what the device answers a write with is on its way, when a test asked for it.
     answers_after: Mutex<Duration>,
+    /// Whether what the device answers a write with is lost on its way.
+    answers_lost: AtomicBool,
+    /// How long a write is on its way to the device, when a test asked for it.
+    lands_after: Mutex<Duration>,
+    /// The writes on their way, the oldest first.
+    landing: Mutex<VecDeque<Landing>>,
+    /// What the device reports on its own just before it takes the next write of the same function,
+    /// when a test asked for it.
+    reports_first: Mutex<Option<svolder_proto::Message>>,
     /// Off the air for good: not heard, not reached.
     gone: AtomicBool,
 }
@@ -101,6 +111,9 @@ struct Current {
 
 /// One notification on its way: when it arrives, and its frame.
 type Note = (tokio::time::Instant, Vec<u8>);
+
+/// One write on its way to the device: when it lands, the link it went out on, and its frame.
+type Landing = (tokio::time::Instant, usize, Vec<u8>);
 
 /// A transport that talks to one in-process fake device.
 pub struct FakeTransport {
@@ -378,6 +391,26 @@ impl FakeTransport {
         *self.air.answers_after.lock().expect("answer mutex") = after;
     }
 
+    /// Test seam: have every answer to a write from now on be `lost` on its way, or arrive again:
+    /// the device has done what it was told. What it reports on its own arrives.
+    pub fn lose_answers(&self, lost: bool) {
+        self.air.answers_lost.store(lost, Ordering::SeqCst);
+    }
+
+    /// Test seam: have every write from now on reach the device this long after it went out, as
+    /// over a radio, never before one written earlier: the device takes and answers it then. One on
+    /// its way as its link ends is lost. Needs a Tokio runtime.
+    pub fn land_late(&self, after: Duration) {
+        *self.air.lands_after.lock().expect("landing mutex") = after;
+    }
+
+    /// Test seam: have the device report `message` on its own just before it takes the next write of
+    /// that function, as one whose knob is turned while the write is on its way to it: the report is
+    /// read as the write's answer is waited for.
+    pub fn report_before_next_write(&self, message: svolder_proto::Message) {
+        *self.air.reports_first.lock().expect("report mutex") = Some(message);
+    }
+
     /// Test seam: take the device off the air `after` this long, for good: the link that is up
     /// is cut, and it is neither heard by a scan nor held nor reached afterwards. Needs a Tokio
     /// runtime.
@@ -559,7 +592,7 @@ impl Transport for FakeTransport {
             device: Arc::clone(&self.device),
             current: Arc::clone(&self.current),
             air: Arc::clone(&self.air),
-            rx: Mutex::new(Some(rx)),
+            rx: Arc::new(Mutex::new(Some(rx))),
         }))
     }
 
@@ -576,8 +609,10 @@ impl Transport for FakeTransport {
     }
 }
 
-/// One connection to the fake device. Writes are handled synchronously and the resulting
-/// notifications are pushed onto the notification channel.
+/// One connection to the fake device. Writes are handled synchronously, unless a test asked for
+/// them to land late ([`FakeTransport::land_late`]), and the resulting notifications are pushed
+/// onto the notification channel.
+#[derive(Clone)]
 struct FakeLink {
     /// What the device advertised when the link was opened.
     advert: Advertisement,
@@ -586,18 +621,78 @@ struct FakeLink {
     device: Arc<Mutex<FakeDevice>>,
     current: Arc<Mutex<Option<Current>>>,
     air: Arc<Air>,
-    rx: Mutex<Option<mpsc::UnboundedReceiver<Note>>>,
+    rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<Note>>>>,
 }
 
 impl FakeLink {
+    /// The device takes the write `frame`: what it answers goes out to `sender`.
+    fn take(&self, frame: &[u8], sender: &mpsc::UnboundedSender<Note>) {
+        if let Some(report) = self.reported_first(frame) {
+            let _ = sender.send((tokio::time::Instant::now(), report));
+        }
+        let notifications = {
+            let mut device = self.device.lock().expect("device mutex");
+            device.handle(frame)
+        };
+        if self.air.answers_lost.load(Ordering::SeqCst) {
+            return;
+        }
+        let arrives =
+            tokio::time::Instant::now() + *self.air.answers_after.lock().expect("answer mutex");
+        for note in notifications {
+            // A send fails only once the notification receiver has been dropped, so there
+            // is nobody left to tell and the result is ignored.
+            let _ = sender.send((arrives, note));
+        }
+    }
+
+    /// When a write going out now lands, if it does not at once: when its time on the way is over
+    /// and every write before it has landed.
+    fn lands(&self) -> Option<tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let at = now + *self.air.lands_after.lock().expect("landing mutex");
+        let landing = self.air.landing.lock().expect("landing mutex");
+        let before = landing.back().map(|(at, ..)| *at);
+        (before.is_some() || at > now).then(|| before.map_or(at, |before| before.max(at)))
+    }
+
+    /// The device takes every write whose time on the way is over, the oldest first.
+    fn land_due(&self) {
+        let now = tokio::time::Instant::now();
+        let due = || {
+            let mut landing = self.air.landing.lock().expect("landing mutex");
+            landing.pop_front_if(|(at, ..)| *at <= now)
+        };
+        while let Some((_, token, frame)) = due() {
+            if let Some(sender) = self.sender_of(token) {
+                self.take(&frame, &sender);
+            }
+        }
+    }
+
+    /// The report a test asked for before the write `frame`, as a frame, when `frame` writes its
+    /// function ([`FakeTransport::report_before_next_write`]).
+    fn reported_first(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        let mut first = self.air.reports_first.lock().expect("report mutex");
+        let id = first.as_ref()?.id;
+        let written = svolder_proto::decode_command(frame).ok()?.body.messages;
+        written.iter().find(|m| m.id == id)?;
+        svolder_proto::encode_notification(&[first.take()?]).ok()
+    }
+
     /// This link's sender while it is the link that is up; `None` once it was severed,
     /// released or replaced.
     fn sender(&self) -> Option<mpsc::UnboundedSender<Note>> {
+        self.sender_of(self.token)
+    }
+
+    /// The sender of the link `token`, while it is the link that is up.
+    fn sender_of(&self, token: usize) -> Option<mpsc::UnboundedSender<Note>> {
         self.current
             .lock()
             .expect("current link mutex")
             .as_ref()
-            .filter(|current| current.token == self.token)
+            .filter(|current| current.token == token)
             .map(|current| current.tx.clone())
     }
 }
@@ -608,17 +703,18 @@ impl Link for FakeLink {
         let Some(sender) = self.sender() else {
             return Err(BleError::Connection("link severed".into()));
         };
-        let notifications = {
-            let mut device = self.device.lock().expect("device mutex");
-            device.handle(frame)
+        let Some(at) = self.lands() else {
+            self.take(frame, &sender);
+            return Ok(());
         };
-        let arrives =
-            tokio::time::Instant::now() + *self.air.answers_after.lock().expect("answer mutex");
-        for note in notifications {
-            // A send fails only once the notification receiver has been dropped, so there
-            // is nobody left to tell and the result is ignored.
-            let _ = sender.send((arrives, note));
-        }
+        let on_way = (at, self.token, frame.to_vec());
+        let mut landing = self.air.landing.lock().expect("landing mutex");
+        landing.push_back(on_way);
+        let link = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            link.land_due();
+        });
         Ok(())
     }
 
@@ -720,6 +816,37 @@ mod tests {
         assert_ne!(advert.manufacturer.encrypted_passphrase, 0);
         let record = advert.record.expect("a record");
         assert_eq!(record.bytes, advert.manufacturer.to_bytes().to_vec());
+    }
+
+    /// Writes asked to land late reach the device in the order they were made, each no sooner than
+    /// its time on the way, and one still on its way as the link ends never does.
+    #[tokio::test(start_paused = true)]
+    async fn a_late_write_lands_in_its_turn() {
+        let id = FunctionId::one(10);
+        let t = transport();
+        let level = || {
+            let device = t.device();
+            let device = device.lock().unwrap();
+            device.reading(id).and_then(|value| value.as_i64())
+        };
+        let code = Passphrase::from_text("1234").unwrap();
+        let write = |raw| encode_command(&Message::command(id, Value::U8(raw)), code).unwrap();
+        let link = t.connect(unit()).await.unwrap();
+        for (after, raw) in [(40, 50), (10, 60), (0, 70)] {
+            t.land_late(Duration::from_millis(after));
+            link.write(&write(raw)).await.unwrap();
+        }
+        let before = level();
+        tokio::time::sleep(Duration::from_millis(39)).await;
+        assert_eq!(level(), before, "nothing overtakes the first");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert_eq!(level(), Some(70), "the last one made stands");
+
+        t.land_late(Duration::from_millis(10));
+        link.write(&write(80)).await.unwrap();
+        t.sever();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(level(), Some(70), "lost with its link");
     }
 
     /// A listen over the fake hands the device over when it is wanted, and only then.

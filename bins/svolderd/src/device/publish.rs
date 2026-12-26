@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use svolder_ble::Advertisement;
+use svolder_ble::{Advertisement, Session};
 use svolder_ipc::{Event, Signal, SignalSource, ValueObject};
-use svolder_profiles::{ControlKind, describe, units};
+use svolder_profiles::{ControlKind, describe, roles, units};
 use svolder_proto::{FunctionId, Message};
 
 use super::Actor;
@@ -144,9 +144,21 @@ impl Actor {
             .map(|m| m.id)
             .filter(|id| !state.heard(*id))
             .collect();
+        let unheard = self.session.as_ref().is_some_and(|session| {
+            roles::volume(&self.profile).is_some_and(|volume| session.unheard(volume.id))
+        });
+        let mute_unheard = self.session.as_ref().is_some_and(|session| {
+            let mut mutes = self.profile.controls.iter().filter(|on| on.mutes_output);
+            mutes.any(|mute| !session.said(mute.id))
+        });
+        let power_offs = self.session.as_ref().map(Session::power_offs);
         self.feed.send_modify(|feed| {
             feed.name.clone_from(&self.name);
+            feed.links += u64::from(connected && !feed.connected);
             feed.connected = connected;
+            feed.unheard = unheard;
+            feed.mute_unheard = mute_unheard;
+            feed.power_offs = power_offs.unwrap_or(feed.power_offs);
             feed.readings = readings;
             feed.kept = kept;
         });

@@ -47,11 +47,14 @@ pub(super) fn recall(app: &mut App, entry: &Entry) -> Vec<Intent> {
 }
 
 /// The daemon's request to put the preset `name` on the computer, `confirm` once the question
-/// has been answered yes.
+/// has been answered yes. It names the open device, whose built-in presets are the ones listed;
+/// with none open the daemon takes the ones it has for no device in particular.
 fn by_name(app: &App, name: &str, confirm: bool) -> Intent {
+    let session = &app.session;
+    let open = session.holding.is_none() && !session.device_name.is_empty();
     Intent::eq(HostEqOp::Preset {
         name: name.to_string(),
-        device: Some(app.session.device_name.clone()),
+        device: open.then(|| session.device_name.clone()),
         confirm,
     })
 }

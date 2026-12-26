@@ -197,6 +197,7 @@ fn stand_device_on(profile_name: &str, unit: &str, name: &str) -> (DeviceHandle,
     tokio::spawn(async move {
         let mut seen = 0;
         while let Some((command, reply)) = inbox.recv().await {
+            let command = command.into_set();
             gate.acquire().await.expect("the gate is open").forget();
             seen += 1;
             log.lock().expect("the log").push(shown(&command));
@@ -295,6 +296,7 @@ async fn published_stand_at(profile_name: &str, port: u16) -> (BridgeTask, Stand
     let (client, _events) = Client::start(settings);
     let (changes_tx, _changes) = mpsc::unbounded_channel();
     let mut task = BridgeTask {
+        commands_off: Default::default(),
         config: MqttConfig::default(),
         client,
         devices: BTreeMap::new(),
@@ -2100,6 +2102,7 @@ async fn the_countdown_to_the_next_attempt_rounds_up_to_whole_seconds() {
     });
     let (ops, _ops_rx) = mpsc::unbounded_channel();
     let bridge = Bridge {
+        commands_off: Default::default(),
         config: MqttConfig {
             host: Some("broker".into()),
             ..MqttConfig::default()
@@ -3548,6 +3551,97 @@ async fn a_recall_the_daemon_asks_about_or_refuses_is_an_outcome_with_its_words_
     );
 }
 
+/// The daemon's words about its files stay in its log: the broker is told a fixed sentence.
+#[tokio::test]
+async fn no_path_of_this_machine_reaches_the_broker() {
+    use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, Reason};
+    let (mut task, _tx, desk, _switch) =
+        with_scenes(true, scenes_view(&["Movie", "a/b"], None, true)).await;
+    let refusal = |message: &str, reason| Response::Error {
+        code: 1,
+        message: message.into(),
+        reason,
+    };
+    let path = "/home/someone/.config/svolder/config.toml";
+    let cases = [
+        (
+            format!("Saving scenes is off: config {path} is read-only"),
+            Some(Reason::ReadOnly),
+        ),
+        (
+            format!("config io {path}: another svolder is writing this file"),
+            Some(Reason::FileBusy),
+        ),
+        (
+            "config io relative/config.toml: denied".to_string(),
+            Some(Reason::Internal),
+        ),
+        (
+            format!("config: {path}: expected `=`"),
+            Some(Reason::Invalid),
+        ),
+        (format!("cannot read \"{path}\""), None),
+        ("cannot read ~/svolder.toml".to_string(), Some(Reason::Busy)),
+    ];
+    for (words, reason) in cases {
+        for (topic, key, fixed) in [
+            (
+                "svolder/computer_reframe/scene_save/set",
+                "saved",
+                scenes::SAVE_FAILED,
+            ),
+            (
+                "svolder/computer_reframe/scene/set",
+                "outcome",
+                scenes::RECALL_FAILED,
+            ),
+        ] {
+            *desk.answer.lock().unwrap() = refusal(&words, reason);
+            task.message(topic, b"Movie", false);
+            settle(&mut task).await;
+            task.flush();
+            assert_eq!(
+                without_seq(&attributes_of(&task)[key]),
+                serde_json::json!({"name": "Movie", "error": fixed}),
+                "{words}"
+            );
+        }
+    }
+    // A recall that set some of its parts says the same of a note that names a path.
+    *desk.answer.lock().unwrap() = Response::Scene {
+        name: "Movie".into(),
+        outcome: vec![PartOutcome {
+            who: "computer".into(),
+            status: PartStatus::Partial,
+            notes: vec![
+                format!("{path}: Permission denied"),
+                "Desk is not connected: its part was left as it is".into(),
+            ],
+        }],
+    };
+    task.message("svolder/computer_reframe/scene/set", b"Movie", false);
+    settle(&mut task).await;
+    task.flush();
+    let attributes = attributes_of(&task);
+    assert_eq!(
+        attributes["outcome"]["parts"][0]["notes"],
+        serde_json::json!([
+            scenes::PART_FAILED,
+            "Desk is not connected: its part was left as it is"
+        ])
+    );
+    assert!(!attributes.to_string().contains("/home"), "{attributes}");
+    // A name with a slash in it is no path.
+    *desk.answer.lock().unwrap() = refusal("no scene named \"a/b\"", Some(Reason::Missing));
+    task.message("svolder/computer_reframe/scene/set", b"a/b", false);
+    settle(&mut task).await;
+    task.flush();
+    assert_eq!(
+        attributes_of(&task)["outcome"]["error"],
+        "no scene named \"a/b\""
+    );
+}
+
 /// Two identical answers (the same recall, the same refusal) are two different attribute payloads,
 /// each `seq` above the one before.
 #[tokio::test]
@@ -4376,4 +4470,23 @@ async fn the_last_slot_picked_wins_while_a_builtin_is_applied() {
             "{between:?}: {log:?}"
         );
     }
+}
+
+/// While no command is taken, an entity with a command topic depends on the topic that says so,
+/// with every topic it depends on having to agree; one that only reads is left as it was.
+#[test]
+fn only_an_entity_that_takes_commands_depends_on_the_commands_topic() {
+    let takes = serde_json::json!({"command_topic": "b/set", "availability": [{"topic": "b/up"}]});
+    let reads = serde_json::json!({"state_topic": "b/state", "availability": [{"topic": "b/up"}]});
+    let body = |config: &serde_json::Value, off| -> serde_json::Value {
+        serde_json::from_str(&super::discovery::config_body(config.clone(), off)).unwrap()
+    };
+    assert_eq!(body(&takes, None), takes);
+    assert_eq!(body(&reads, Some("b/commands")), reads);
+    let changed = body(&takes, Some("b/commands"));
+    assert_eq!(
+        changed["availability"],
+        serde_json::json!([{"topic": "b/up"}, {"topic": "b/commands"}])
+    );
+    assert_eq!(changed["availability_mode"], "all");
 }

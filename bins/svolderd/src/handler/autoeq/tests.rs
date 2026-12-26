@@ -447,14 +447,25 @@ async fn a_read_only_file_refuses_an_import_with_its_reason() {
     assert_eq!(reason, Some(Reason::ReadOnly));
 }
 
-#[tokio::test]
-async fn a_fifth_job_is_busy_and_cancel_ends_a_waiting_download() {
+#[test]
+fn a_fifth_job_is_busy_and_cancel_ends_a_waiting_download() {
+    let dir = dir("busy");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(four_jobs_and_a_fifth(&dir));
+    // A cancelled job's thread may still have its file to write: the runtime waits for it, so the
+    // directory goes after the last write.
+    drop(runtime);
+}
+
+async fn four_jobs_and_a_fifth(dir: &std::path::Path) {
     let silent = Server::start(|path| match path {
         "/results/INDEX.md" => Reply::Ok(INDEX.as_bytes().to_vec()),
         _ => Reply::Silent,
     });
-    let dir = dir("busy");
-    let daemon = daemon_for(&dir, &silent).await;
+    let daemon = daemon_for(dir, &silent).await;
     let mut events = follow(&daemon).await;
     let preview = |compare: bool| Request::AutoEq {
         op: AutoEqOp::Preview {

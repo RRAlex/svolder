@@ -10,7 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use futures::{FutureExt, StreamExt};
-use svolder_profiles::{EqParam, Profile};
+use svolder_profiles::{EqParam, Profile, roles, safety};
 use svolder_proto::function::{FIRMWARE_FAMILY, FIRMWARE_VERSION_QUERY, PASSPHRASE_REJECTED};
 use svolder_proto::{
     FunctionId, Message, Notification, Passphrase, Value, decode_notification, encode_command,
@@ -25,6 +25,11 @@ use crate::transport::{Link, Notifications, Transport};
 
 /// The least time between two identify frames on one link: a request inside it sends nothing.
 pub const IDENTIFY_GAP: Duration = Duration::from_secs(2);
+
+/// How long a lowering of the volume waits for the device to say where the volume stands, once it
+/// is back on or connected again ([`BleError::Unheard`]). A device says so in about a third of a
+/// second.
+pub const LEVEL_WAIT: Duration = Duration::from_secs(2);
 
 /// The default [`SessionConfig::firmware_delay`]: the official app's 300 ms.
 const FIRMWARE_ASK_DELAY: Duration = Duration::from_millis(300);
@@ -153,6 +158,49 @@ struct Guard {
     watched: BTreeSet<FunctionId>,
 }
 
+/// How a step of a level was worked out, for [`Session::set_step`] to look at once more as the step
+/// goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Basis {
+    /// A climb's step up, worked out while the level read `from` at least.
+    Climb {
+        /// The lowest raw step the level may read as the step goes out.
+        from: i64,
+    },
+    /// A press of `by` steps, worked out while the level read `from` at least.
+    Press {
+        /// The lowest raw step the level was known to be at or on its way to.
+        from: i64,
+        /// How far the press goes, signed.
+        by: i64,
+    },
+    /// A lowering to a level somebody chose.
+    Lowering,
+    /// A level somebody chose, no louder than the level shown, that is written as it is where the
+    /// device has said where the level stands.
+    Asked,
+    /// One of those two that has waited [`LEVEL_WAIT`] for the device to say where the level
+    /// stands.
+    Waited,
+}
+
+/// The steps written to a level without waiting for their echoes.
+#[derive(Default)]
+struct OnWay {
+    /// The raw steps whose echoes have not come, the oldest first, and when each was written.
+    steps: VecDeque<(i64, Instant)>,
+    /// What the level reads while no other hand has changed it since the newest of them went out:
+    /// what it read then, and from the first echo on the last step echoed.
+    ours: Option<i64>,
+}
+
+impl OnWay {
+    /// Forget the steps written longer than `lifetime` ago: their echoes are lost.
+    fn forget_older(&mut self, lifetime: Duration) {
+        self.steps.retain(|(_, at)| at.elapsed() < lifetime);
+    }
+}
+
 /// A live session with one device.
 pub struct Session {
     transport: Arc<dyn Transport>,
@@ -169,6 +217,9 @@ pub struct Session {
     /// Messages already folded into state but not yet handed to a caller: the ones a frame
     /// carried beyond its first, and the ones `set` read while waiting for its echo.
     pending: VecDeque<Message>,
+    /// What the function of the last [`Session::set`] read as the write went out and until its echo,
+    /// other than the value written ([`Session::overtaken`]).
+    overtaken: Vec<Message>,
     /// The `auto_off` replies that `fold` queued and no write has sent yet, one per readout at
     /// most. They are encoded when written, with the passphrase the session holds then.
     replies: VecDeque<Message>,
@@ -185,6 +236,9 @@ pub struct Session {
     /// Written by the next `recv` or `refresh`, or with one owed for another reason, so it holds
     /// no command up.
     ask_due: bool,
+    /// When a caller's ask is made once more, should the device not have said by then where the
+    /// volume stands.
+    ask_once_more: Option<Instant>,
     /// The burst the last such refresh set off, until it is complete, or has gone quiet, or has
     /// run past its bound.
     burst: Option<Burst>,
@@ -220,6 +274,11 @@ pub struct Session {
     /// Whether any control of the profile reads extra ids, so that `fold` has statuses to
     /// rewrite: a profile with none pays nothing per message.
     reads_aliases: bool,
+    /// The functions the device has not reported since it last came back on: what they read is from
+    /// before, however long the refresh for that has been over.
+    unsaid: BTreeSet<FunctionId>,
+    /// The steps written to each level without waiting, to tell their echoes from another hand.
+    on_way: BTreeMap<FunctionId, OnWay>,
     /// How many runs of overflow have been reported.
     #[cfg(test)]
     overflow_runs: usize,
@@ -262,10 +321,12 @@ impl Session {
             notifications: None,
             state: DeviceState::default(),
             pending: VecDeque::new(),
+            overtaken: Vec::new(),
             replies: VecDeque::new(),
             power: PowerWatch::default(),
             refresh_due: false,
             ask_due: false,
+            ask_once_more: None,
             burst: None,
             last_write: None,
             overflowing: false,
@@ -278,6 +339,8 @@ impl Session {
             firmware_needs_proof: false,
             guard: None,
             reads_aliases,
+            unsaid: BTreeSet::new(),
+            on_way: BTreeMap::new(),
             #[cfg(test)]
             overflow_runs: 0,
         }
@@ -330,6 +393,16 @@ impl Session {
     /// The last confirmed state of every control.
     pub fn state(&self) -> &DeviceState {
         &self.state
+    }
+
+    /// What the function of the last [`Session::set`] read besides the value written: what this link
+    /// had last reported of it as the write went out, then every report while the echo was awaited, in
+    /// the order they came. The echo replaces them in the state and on the stream, so a knob turned
+    /// while a refresh was read before the write, or in the wait for the echo, may show only here.
+    /// After a step that was not written ([`BleError::Overtaken`]) it is what was reported of the
+    /// function and [`Session::recv`] has not handed out, then what it reads.
+    pub fn overtaken(&self) -> &[Message] {
+        &self.overtaken
     }
 
     /// The timing knobs this session runs with.
@@ -524,9 +597,14 @@ impl Session {
     /// what it said would wait in the transport's stream, which has no bound. Here it waits in
     /// `pending`, which has one, and what is owed for all of it is written once.
     fn read_arrived(&mut self) {
-        if self.replies.is_empty() && !self.refresh_due {
-            return;
+        if !self.replies.is_empty() || self.refresh_due {
+            self.read_now();
         }
+    }
+
+    /// Read what has arrived by now, without waiting: fold it and queue it for [`Session::recv`],
+    /// [`PENDING_CAP`] notifications at most.
+    fn read_now(&mut self) {
         for _ in 0..PENDING_CAP {
             let Some(notes) = self.notifications.as_mut() else {
                 return;
@@ -633,6 +711,7 @@ impl Session {
         }
         let had_link = self.link.is_some();
         self.accepted = false;
+        self.power.linked();
         self.firmware_asked = None;
         self.firmware_next = None;
         self.firmware_needs_proof = false;
@@ -708,14 +787,34 @@ impl Session {
     /// Owe the device a refresh, for a caller that needs a reading the device has not reported on
     /// this link: the next `recv` or `refresh` writes it. A [`Session::set`] made meanwhile goes
     /// out first and does not wait for its answer. Nothing is owed without a link, or while a burst
-    /// the session asked for is still arriving, which may yet bring the reading.
+    /// the session asked for is still arriving, which may yet bring the reading. While the device
+    /// has not said where the volume stands it is asked once more after half of [`LEVEL_WAIT`],
+    /// since an ask or its answer may be lost as it comes back on.
     pub fn ask_again(&mut self) {
         let arriving = self
             .burst
             .as_ref()
             .is_some_and(|burst| burst.bound > Instant::now());
-        if self.link.is_some() && !arriving {
-            self.ask_due = true;
+        if self.link.is_none() {
+            return;
+        }
+        self.ask_due |= !arriving;
+        if self.volume_unheard() && self.ask_once_more.is_none() {
+            self.ask_once_more = Some(Instant::now() + LEVEL_WAIT / 2);
+        }
+    }
+
+    /// Whether the profile has a volume that is [`Session::unheard`].
+    fn volume_unheard(&self) -> bool {
+        roles::volume(&self.profile).is_some_and(|volume| self.unheard(volume.id))
+    }
+
+    /// Owe the device the second ask of [`Session::ask_again`], where its time has come and the
+    /// volume is still unheard.
+    fn fire_second_ask(&mut self) {
+        if self.ask_once_more.is_some_and(|at| at <= Instant::now()) {
+            self.ask_once_more = None;
+            self.ask_due |= self.volume_unheard();
         }
     }
 
@@ -760,8 +859,214 @@ impl Session {
     /// Cancel-safe in the way of [`Session::recv`]: a call dropped before its write has returned
     /// may still have sent the frame, and an action's guard is armed before that write, so it
     /// stays armed and a repeated command restarts it.
-    pub async fn set(&mut self, message: Message) -> Result<Message, BleError> {
-        let confirmed = self.set_and_wait(message).await;
+    pub async fn set(&mut self, mut message: Message) -> Result<Message, BleError> {
+        self.set_checked(&mut message, None).await
+    }
+
+    /// [`Session::set`] for a step of a level worked out as `basis` says: once every wait before the
+    /// write is over, what has arrived by then is read, and the step is looked at once more. It waits
+    /// for nothing that `set` does not wait for.
+    ///
+    /// - A climb's step is not written when the level has reported less than it was worked out from.
+    /// - A press is counted again when the last report is below the level it was worked out from,
+    ///   or below the steps on their way it went on from, and is another hand's: neither the echo
+    ///   of a step written here nor what the level read as the newest of those went out. It goes as
+    ///   far from that report as it was asked to go, never above the step handed over. `message`
+    ///   then holds the step written.
+    /// - A lowering, and a press of no steps, are not written when the level is below them already,
+    ///   unless the last step written here on its way is louder and would undo that: the level read
+    ///   is written then, behind it, and `message` holds it.
+    ///
+    /// - A level asked for as it is ([`Basis::Asked`]) is written.
+    ///
+    /// A step that is not written is [`BleError::Overtaken`]; the reports stay queued for
+    /// [`Session::recv`]. While the device has not said where the level stands, on this link or
+    /// since it came back on, a climb's step is that too and a press is [`BleError::Unread`]. A
+    /// volume asked for then, at or below the one from before, is [`BleError::Unheard`] at once:
+    /// the caller keeps it until [`Session::unheard`] says no more, and asks for the lower of the
+    /// two then, or for the same one as [`Basis::Waited`] when no answer comes. That one goes out,
+    /// to three quarters of the range at most: `message` holds the step written then too.
+    pub async fn set_step(
+        &mut self,
+        message: &mut Message,
+        basis: Basis,
+    ) -> Result<Message, BleError> {
+        self.set_checked(message, Some(basis)).await
+    }
+
+    /// [`Session::set_no_wait`] for a step of a level, by the rule of [`Session::set_step`].
+    pub async fn set_step_no_wait(
+        &mut self,
+        message: &mut Message,
+        basis: Basis,
+    ) -> Result<(), BleError> {
+        self.overtaken.clear();
+        if self.state.passphrase_rejected() {
+            return Err(BleError::PassphraseRejected);
+        }
+        encode_command(message, self.passphrase)?;
+        self.wait_spacing().await;
+        self.last_look(self.read_as(message.id), message, basis)?;
+        let frame = encode_command(message, self.passphrase)?;
+        self.write(&frame).await?;
+        self.note_on_way(message);
+        Ok(())
+    }
+
+    /// Read what has arrived by now, and judge the step `message` of `target` by it, as
+    /// [`Session::set_step`] says.
+    fn last_look(
+        &mut self,
+        target: FunctionId,
+        message: &mut Message,
+        basis: Basis,
+    ) -> Result<(), BleError> {
+        if self.link.is_none() {
+            // The write that follows says so.
+            return Ok(());
+        }
+        self.read_now();
+        if self.state.passphrase_rejected() {
+            return Err(BleError::PassphraseRejected);
+        }
+        let queued = self.pending.iter().filter(|m| m.id == target);
+        let read: Vec<Message> = queued.chain(self.state.current(target)).cloned().collect();
+        let raw = |m: &Message| m.value.as_i64();
+        let known = !self.unheard_since_on(target);
+        let newest = read.last().filter(|_| known).and_then(raw);
+        let (Some(step), Some(newest)) = (raw(message), newest) else {
+            match basis {
+                Basis::Climb { .. } => self.overtaken = read,
+                Basis::Press { .. } => return Err(BleError::Unread),
+                Basis::Lowering | Basis::Asked if self.unheard(target) => {
+                    return Err(BleError::Unheard);
+                }
+                Basis::Lowering | Basis::Waited => return self.lower_unread(target, message),
+                Basis::Asked => return Ok(()),
+            }
+            return Err(BleError::Overtaken);
+        };
+        if let Some(on_way) = self.on_way.get_mut(&target) {
+            on_way.forget_older(self.config.set_timeout);
+        }
+        let on_way = self.on_way.get(&target);
+        let ours = on_way.is_some_and(|on_way| on_way.ours == Some(newest));
+        // What is on its way lands after what is read here. Left alone, the last of it is where the
+        // level ends: it may not be above another hand's level, nor above what is asked now.
+        let most = if ours { step } else { newest };
+        let last = on_way.and_then(|on_way| on_way.steps.back());
+        let louder = last.is_some_and(|(last, _)| *last > most);
+        let written = match basis {
+            Basis::Climb { from } => {
+                let lower = read.iter().filter_map(raw).any(|raw| raw < from);
+                (!lower).then_some(step)
+            }
+            Basis::Lowering | Basis::Waited if newest < step => louder.then_some(newest),
+            Basis::Press { from, by: 0 } if newest <= step && newest < from.max(step) => {
+                louder.then_some(newest)
+            }
+            Basis::Lowering | Basis::Waited | Basis::Asked => Some(step),
+            Basis::Press { from, by } if ours || newest >= pressed_on(from, by, step) => Some(step),
+            Basis::Press { by, .. } => {
+                let range = self.profile.control_by_id(target).and_then(|c| c.range);
+                let counted = newest.saturating_add(by);
+                Some(range.map_or(counted, |(lo, _)| counted.max(lo)).min(step))
+            }
+        };
+        let Some(written) = written else {
+            self.overtaken = read;
+            return Err(BleError::Overtaken);
+        };
+        match written == step {
+            true => Ok(()),
+            false => rewrite(message, written),
+        }
+    }
+
+    /// The lowering `message` of the level `target`, which the device has not reported since it
+    /// came back on or on this link, however long that was waited for: it may be a rise from where
+    /// the device stands, so a volume goes to [`safety::safe_step`] at most, as one never read
+    /// does.
+    fn lower_unread(&self, target: FunctionId, message: &mut Message) -> Result<(), BleError> {
+        let control = self.profile.control_by_id(target);
+        let volume = control.filter(|control| roles::is_volume(control));
+        let most = volume
+            .and_then(|volume| volume.range)
+            .map(safety::safe_step);
+        match message.value.as_i64().zip(most) {
+            Some((step, most)) if step > most => rewrite(message, most),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether what the function `id` reads is from before the device last came back on.
+    fn unheard_since_on(&self, id: FunctionId) -> bool {
+        self.unsaid.contains(&id)
+    }
+
+    /// How many times the device has gone from on to standby, off or warming up while a link was
+    /// up, as far as it has said: what waits for the level from before such a change is not asked
+    /// of it. How a new link finds the device is no change.
+    pub fn power_offs(&self) -> u64 {
+        self.power.offs()
+    }
+
+    /// Whether the device has said what the function `id` reads since it last came back on, on this
+    /// link.
+    pub fn said(&self, id: FunctionId) -> bool {
+        self.state.heard(id) && !self.unheard_since_on(id)
+    }
+
+    /// Whether `id` is the volume and what it reads is from before the device last came back on, or
+    /// from before this link: the device has not said since where it stands. A volume the device
+    /// never reported at all reads nothing.
+    pub fn unheard(&self, id: FunctionId) -> bool {
+        let volume = self.profile.control_by_id(id);
+        volume.is_some_and(roles::is_volume) && self.state.get(id).is_some() && !self.said(id)
+    }
+
+    /// Note the step `message` wrote to a level without waiting, until its echo comes or a
+    /// [`Session::set`] would have stopped waiting for it, and what the level read as it went out.
+    fn note_on_way(&mut self, message: &Message) {
+        let id = self.read_as(message.id);
+        let control = self.profile.control_by_id(id);
+        let level = control.is_some_and(|control| control.range.is_some());
+        if let Some(step) = message.value.as_i64().filter(|_| level) {
+            let reads = self.state.current(id).and_then(|m| m.value.as_i64());
+            let on_way = self.on_way.entry(id).or_default();
+            on_way.forget_older(self.config.set_timeout);
+            on_way.steps.push_back((step, Instant::now()));
+            on_way.ours = reads;
+        }
+    }
+
+    /// Follow the echoes of the steps written without waiting through one notification: a report of
+    /// one of them is its echo, and that of every one before it has gone by.
+    fn follow_echoes(&mut self, n: &Notification) {
+        let lifetime = self.config.set_timeout;
+        for m in &n.messages {
+            let Some(on_way) = self.on_way.get_mut(&m.id) else {
+                continue;
+            };
+            on_way.forget_older(lifetime);
+            let raw = m.value.as_i64();
+            match on_way.steps.iter().position(|(step, _)| Some(*step) == raw) {
+                Some(at) => {
+                    on_way.steps.drain(..=at);
+                    on_way.ours = raw;
+                }
+                None => on_way.ours = on_way.ours.filter(|ours| Some(*ours) == raw),
+            }
+        }
+    }
+
+    /// The whole of [`Session::set`], and with a `basis` of [`Session::set_step`].
+    async fn set_checked(
+        &mut self,
+        message: &mut Message,
+        basis: Option<Basis>,
+    ) -> Result<Message, BleError> {
+        let confirmed = self.set_and_wait(message, basis).await;
         // A reply queued while the echo was awaited goes out now rather than at the next read,
         // and so does a refresh the echo's wait found owed. The outcome of `set` is the echo, or
         // why there is none: a write that fails has already torn the link down, and the next
@@ -789,26 +1094,41 @@ impl Session {
         }
     }
 
-    /// The write and the wait of [`Session::set`].
-    async fn set_and_wait(&mut self, message: Message) -> Result<Message, BleError> {
+    /// The write and the wait of [`Session::set`], and with a `basis` of [`Session::set_step`].
+    async fn set_and_wait(
+        &mut self,
+        message: &mut Message,
+        basis: Option<Basis>,
+    ) -> Result<Message, BleError> {
+        self.overtaken.clear();
         if self.state.passphrase_rejected() {
             return Err(BleError::PassphraseRejected);
         }
         if self.profile.action_of(message.id).is_some() {
             self.set_no_wait(message.clone()).await?;
-            return Ok(message);
+            return Ok(message.clone());
+        }
+        // One that has to wait for the level does not wait here, where every other command would
+        // too.
+        let lowers = matches!(basis, Some(Basis::Lowering | Basis::Asked));
+        if lowers && self.link.is_some() && self.unheard(self.read_as(message.id)) {
+            return Err(BleError::Unheard);
         }
         // A refresh the guard writes while the echo is awaited brings a burst of its own, which
         // may report the target too: until that burst is over no report of the target is the echo.
         let mut refreshed = false;
         let mut held: Option<Message> = None;
         let target = self.read_as(message.id);
-        let frame = encode_command(&message, self.passphrase)?;
+        let mut frame = encode_command(message, self.passphrase)?;
         self.write_owed_refresh().await?;
         // The echo of a command read back under its own id is known by its value, so a report in
-        // the burst of a refresh a caller asked for is not taken for it.
+        // the burst of a refresh a caller asked for is not taken for it. Nor does a mute or a
+        // power-off wait for any burst, which would keep the sound on.
         let told_by_value = target == message.id && self.profile.reports_back(target);
-        if !(told_by_value && self.burst.as_ref().is_some_and(|burst| burst.asked)) {
+        let control = self.profile.control_by_id(target);
+        let silences = control.is_some_and(|on| safety::silences(on, &message.value));
+        let asked = self.burst.as_ref().is_some_and(|burst| burst.asked);
+        if !(told_by_value && (asked || silences)) {
             self.settle_burst().await?;
         }
         // The deadline starts here, so the wait for the write spacing counts against it, and
@@ -820,6 +1140,14 @@ impl Session {
         {
             return Err(BleError::NotSent(self.config.set_timeout));
         }
+        // The spacing is waited out, so the write follows this with nothing in between.
+        if let Some(basis) = basis {
+            self.last_look(target, message, basis)?;
+            frame = encode_command(message, self.passphrase)?;
+        }
+        let now = self.state.current(target);
+        let other = now.filter(|m| !same_value(&m.value, &message.value));
+        self.overtaken.extend(other.cloned());
         self.write(&frame).await?;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -852,6 +1180,10 @@ impl Session {
                         return Err(BleError::PassphraseRejected);
                     }
                     let mut messages = n.messages;
+                    let others = messages
+                        .iter()
+                        .filter(|m| m.id == target && !same_value(&m.value, &message.value));
+                    self.overtaken.extend(others.cloned());
                     let echo = if burst_open {
                         None
                     } else {
@@ -926,6 +1258,7 @@ impl Session {
         }
         self.arm_guard(&message);
         self.write(&frame).await?;
+        self.note_on_way(&message);
         Ok(())
     }
 
@@ -1047,12 +1380,15 @@ impl Session {
     /// is recorded when the link is handed the frame, so a call dropped during this sleep, or
     /// inside the link's own write, leaves the spacing for the next write as it was.
     ///
-    /// Takes the session by `&mut` so the future holds no shared borrow of it across the sleep.
-    fn wait_spacing(&mut self) -> tokio::time::Sleep {
-        let until = self
-            .last_write
-            .map_or_else(Instant::now, |last| last + self.config.write_spacing);
-        tokio::time::sleep_until(until)
+    /// Once that time has passed the future is ready at its first poll, so that nothing comes
+    /// between a caller that has waited it out and its write. It borrows nothing of the session.
+    fn wait_spacing(&mut self) -> impl Future<Output = ()> + Send + use<> {
+        let until = self.last_write.map(|last| last + self.config.write_spacing);
+        async move {
+            if let Some(until) = until.filter(|until| *until > Instant::now()) {
+                tokio::time::sleep_until(until).await;
+            }
+        }
     }
 
     /// Write one frame, once `write_spacing` has passed since the last one. Only one write is
@@ -1187,6 +1523,7 @@ impl Session {
                 self.state.apply_notification(&n);
                 self.queue_auto_off_replies(&n);
                 self.follow_power(&n);
+                self.follow_echoes(&n);
                 self.count_burst(&n);
                 self.follow_firmware(&n);
                 Some(n)
@@ -1276,8 +1613,9 @@ impl Session {
     }
 
     /// Follow the device's power state through one notification, and owe it a refresh for each
-    /// change back to on. Nothing is owed to a device that has refused the passphrase, and a
-    /// refusal in this notification cancels what an earlier one owed.
+    /// change back to on: until a function reports again, what it reads is from before. Nothing is
+    /// owed to a device that has refused the passphrase, and a refusal in this notification cancels
+    /// what an earlier one owed.
     fn follow_power(&mut self, n: &Notification) {
         if self.state.passphrase_rejected() {
             self.refresh_due = false;
@@ -1288,8 +1626,10 @@ impl Session {
             return;
         };
         for m in &n.messages {
+            self.unsaid.remove(&m.id);
             if self.power.observe(rule, m) && !self.state.passphrase_rejected() {
                 self.refresh_due = true;
+                self.unsaid = self.awaited();
             }
         }
     }
@@ -1329,6 +1669,7 @@ impl Session {
     /// come.
     async fn flush_refresh(&mut self) -> Result<(), BleError> {
         self.write_owed_refresh().await?;
+        self.fire_second_ask();
         if self.ask_due {
             self.write_refresh(true).await?;
         }
@@ -1425,14 +1766,12 @@ impl Session {
         self.firmware_next.filter(|_| self.firmware_askable())
     }
 
-    /// When [`Session::recv`] must wake for a timed write: the firmware ask or the recall guard,
-    /// whichever falls due first.
+    /// When [`Session::recv`] must wake for a timed write: the firmware ask, the recall guard or
+    /// the second ask for the volume, whichever falls due first.
     fn next_wake(&self) -> Option<Instant> {
         let guard = self.guard.as_ref().map(|guard| guard.due);
-        match (self.firmware_wake(), guard) {
-            (Some(ask), Some(guard)) => Some(ask.min(guard)),
-            (ask, guard) => ask.or(guard),
-        }
+        let timed = [self.firmware_wake(), guard, self.ask_once_more];
+        timed.into_iter().flatten().min()
     }
 
     /// The control id a status on `id` is read as: see [`Profile::read_as`], which a profile
@@ -1584,12 +1923,15 @@ impl Session {
         self.replies.clear();
         self.refresh_due = false;
         self.ask_due = false;
+        self.ask_once_more = None;
         self.burst = None;
         self.last_identify = None;
         self.firmware_asked = None;
         self.firmware_next = None;
         self.firmware_needs_proof = false;
         self.guard = None;
+        self.unsaid.clear();
+        self.on_way.clear();
         self.state.set_stale(true);
         BleError::Connection("link closed".into())
     }
@@ -1621,6 +1963,23 @@ fn no_connection(deadline: Duration, last: Option<BleError>) -> BleError {
 
 #[cfg(test)]
 mod tests;
+
+/// The least the level may read for a press of `by` steps to be written as `step`, worked out while
+/// the level was known to be at `from` or on its way there. A press up goes on top of the steps on
+/// their way, above `from`. Those of a press down are what `from` is; its `step` may be one
+/// somebody named who saw the level higher, and is written only where it lowers the level.
+fn pressed_on(from: i64, by: i64, step: i64) -> i64 {
+    match by > 0 {
+        true => from.max(step.saturating_sub(by)),
+        false => from.max(step.saturating_add(1)),
+    }
+}
+
+/// Have the command `message` of a level name raw step `raw`.
+fn rewrite(message: &mut Message, raw: i64) -> Result<(), BleError> {
+    message.value = Value::from_text(message.value.value_type(), &raw.to_string())?;
+    Ok(())
+}
 
 /// Whether two values are the same number, whatever their wire types: a boolean counts as 0 or
 /// 1 and an integer by its value, so a unit that reports a control in another width than the

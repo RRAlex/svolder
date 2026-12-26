@@ -58,7 +58,8 @@ impl EndToEnd {
 pub struct RowLabel {
     /// Good (green) only for a path untouched end to end whose config check does not fail.
     pub tone: Tone,
-    /// `Path: untouched end to end`, `Path: the DAC changes the sound`, ...
+    /// `Path: untouched end to end` (`Path: untouched up to the computer's output` with no DAC
+    /// judged), `Path: the DAC changes the sound`, ...
     pub words: String,
 }
 
@@ -216,6 +217,11 @@ fn label(line: &PathLine, config_fails: bool) -> RowLabel {
     let (tone, words) = match end_to_end {
         EndToEnd::Changed => (Tone::Warn, changing_hops(line)),
         _ if config_fails => (Tone::Warn, "the PipeWire config check failed".to_string()),
+        // With no DAC hop nothing past the computer's output was judged.
+        EndToEnd::Untouched if line.hops.iter().all(|hop| hop.stage.is_none()) => (
+            Tone::Good,
+            "untouched up to the computer's output".to_string(),
+        ),
         EndToEnd::Untouched => (Tone::Good, "untouched end to end".to_string()),
         _ => (Tone::Plain, "not everything could be read".to_string()),
     };

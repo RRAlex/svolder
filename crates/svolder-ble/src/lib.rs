@@ -9,6 +9,7 @@
 //! real BlueZ adapter over btleplug, and `FakeTransport` an in-process
 //! `svolder_fake::FakeDevice`, so the whole stack is testable without hardware.
 //!
+//! - [`absent`]: the stand-in for a transport where Bluetooth cannot be reached.
 //! - [`advert`]: a parsed Forkbeard advertisement.
 //! - [`bluez`]: the BlueZ central transport and its helpers.
 //! - [`episode`]: what a device on `auto` that refuses its code is given.
@@ -22,6 +23,7 @@
 //! - [`transport`]: the transport abstraction: scan and connect, then read and write on a link.
 #![warn(missing_docs)]
 
+pub mod absent;
 pub mod adapters;
 pub mod advert;
 pub mod bluez;
@@ -38,15 +40,17 @@ pub mod tap;
 pub(crate) mod test_support;
 pub mod transport;
 
+pub use absent::AbsentTransport;
 pub use advert::{Advertisement, ManufacturerRecord};
 pub use bluez::transport::BluezTransport;
-pub use bluez::{RX_UUID, SERVICE_UUID, TX_UUID};
+pub use bluez::{BluezPresence, RX_UUID, SERVICE_UUID, TX_UUID};
 pub use episode::{Episode, listen_afresh};
 pub use error::BleError;
 pub use fake::{Advertised, FakeFleet, FakeTransport, drive_signal};
 pub use log::{LogLevel, set_logger};
 pub use session::{
-    CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, IDENTIFY_GAP, Session, SessionConfig, UNNAMED_CAP,
+    Basis, CLOSE_GRACE, CodeVerdict, FAREWELL_BOUND, IDENTIFY_GAP, LEVEL_WAIT, Session,
+    SessionConfig, UNNAMED_CAP,
 };
 pub use state::{Counters, DeviceState};
 pub use svolder_fake::SIGNAL_PERIOD;

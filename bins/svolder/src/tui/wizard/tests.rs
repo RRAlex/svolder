@@ -63,7 +63,12 @@ async fn walked(
     script: Vec<io::Result<Event>>,
 ) -> (WizardEnd, Vec<String>) {
     let (end, buffer) = walked_buffer(wizard, script).await;
-    let rows = (0..buffer.area.height)
+    (end, rows_of(&buffer))
+}
+
+/// The text of each row of `buffer`.
+fn rows_of(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
+    (0..buffer.area.height)
         .map(|y| {
             (0..buffer.area.width)
                 .map(|x| {
@@ -74,8 +79,7 @@ async fn walked(
                 })
                 .collect()
         })
-        .collect();
-    (end, rows)
+        .collect()
 }
 
 /// [`walked`], answering with the last frame's cells rather than its text.
@@ -472,6 +476,67 @@ async fn a_write_under_way_is_seen_through_before_the_run_leaves() {
     }
 }
 
+/// This computer only is a write with its daemon reload: the wait names the daemon, and a key
+/// that gives up is honoured once the daemon has answered.
+#[tokio::test(start_paused = true)]
+async fn this_computer_only_is_seen_through_with_its_reload() {
+    for ending in [ctrl_c(), key(KeyCode::Char('q'))] {
+        let fx = host_hearing_one().reloading_for(WRITE_TAKES);
+        let mut wizard = Wizard::new(fx.clone());
+        let started = Instant::now();
+        let (end, rows) = walked(
+            &mut wizard,
+            vec![key(KeyCode::Down), key(KeyCode::Enter), ending],
+        )
+        .await;
+        assert!(matches!(end, WizardEnd::Quit), "the run did not leave");
+        assert!(fx.written_computer_only());
+        assert_eq!(fx.reloads(), 1, "the reload was dropped part-way");
+        assert!(
+            started.elapsed() >= WRITE_TAKES,
+            "the reload was not waited out: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            rows.iter().any(|row| row.contains("finishing…")),
+            "the frame did not say the write was being seen through: {rows:?}"
+        );
+    }
+
+    // With no key pressed, what is drawn half-way through the reload.
+    let mut wizard = Wizard::new(host_hearing_one().reloading_for(WRITE_TAKES));
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("a test terminal opens");
+    let mut events = pressed(vec![key(KeyCode::Down), key(KeyCode::Enter)])
+        .chain(futures::stream::pending())
+        .boxed();
+    let theme = Theme::new(false);
+    let walk = event_loop(
+        &mut terminal,
+        &mut events,
+        &mut wizard,
+        &theme,
+        Leaving::Nowhere,
+        false,
+    );
+    let ended = tokio::time::timeout(WRITE_TAKES / 2, walk).await;
+    assert!(ended.is_err(), "the walk ended during the reload");
+    let rows = rows_of(terminal.backend().buffer());
+    assert!(
+        rows.iter().any(|row| row.contains("telling the daemon…")),
+        "the wait is not named: {rows:?}"
+    );
+}
+
+/// `Continue` on the first step writes nothing, so nothing is waited for.
+#[tokio::test(start_paused = true)]
+async fn continue_on_the_first_step_is_no_write() {
+    let mut wizard = Wizard::new(host_hearing_one());
+    let health = wizard.prompt().await.expect("the first step");
+    assert_eq!(health.step, Step::Health);
+    assert!(!writes(&health, 0));
+    assert_eq!(waiting_for(&health, 0), None);
+}
+
 /// A click on a choice takes the cursor there, and a second on the row it is already on
 /// answers with it — the two presses a keyboard makes, in the order it makes them.
 #[tokio::test(start_paused = true)]
@@ -628,19 +693,26 @@ async fn esc_on_the_first_step_of_svolder_setup_does_nothing_and_is_dimmed() {
     assert_eq!(Some(footer_fg(&after, "Esc")), theme.style(Role::Faint).fg);
 }
 
-/// The first step's `Later` choice, and `Esc` on that step under `svolder setup`, end the walk
-/// with nothing written and hand over to the interface.
+/// The first step's computer-only choice walks on through the daemon step, and `Esc` on that
+/// step under `svolder setup` ends the walk with nothing written; both hand over to the
+/// interface.
 #[tokio::test(start_paused = true)]
-async fn later_and_esc_on_the_first_step_leave_svolder_setup_for_later() {
+async fn computer_only_and_esc_on_the_first_step_leave_svolder_setup_for_the_interface() {
     let fx = host_hearing_one();
     let mut wizard = Wizard::new(fx.clone());
     let (end, _) = walked_leaving(
         &mut wizard,
-        vec![key(KeyCode::Down), key(KeyCode::Enter)],
+        vec![
+            key(KeyCode::Down),
+            key(KeyCode::Enter), // this computer only
+            key(KeyCode::Enter), // the daemon
+            key(KeyCode::Enter), // done
+        ],
         Leaving::Nowhere,
     )
     .await;
     assert!(matches!(end, WizardEnd::Later), "the choice did not leave");
+    assert!(fx.written_computer_only());
     assert!(fx.written_device().is_none());
 
     let mut wizard = Wizard::new(host_hearing_one());

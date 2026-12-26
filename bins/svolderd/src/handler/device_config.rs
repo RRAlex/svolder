@@ -27,13 +27,14 @@
 //! be reloaded first, and two writers at once, the CLI's among them, take turns. Every refusal
 //! reaches the socket through [`ConfigWriteError::answer`].
 //!
-//! A device's profile is also the scale its volume is read on, so the volume cap and the climb
-//! are judged by it. The socket (the CLI and the TUI) pins a device to any listed profile. Every
-//! other way in ([`Daemon::device_config_from`]) pins a device that has advertised a product with
-//! a profile of its own only to a profile for that product, or to a base profile that reads the
-//! volume as the device's own does ([`judge_pin`]). The judgement is part of the edit, under the
-//! file's lock, and goes by the unit id of the block that is written, never by the name the op
-//! gives; the refusal is [`ConfigError::OtherProduct`].
+//! A device's profile is also the scale its volume is read on, so the volume cap and the climb are
+//! judged by it. The socket (the CLI and the TUI) pins a device to any listed profile. Every other
+//! way in ([`Daemon::device_config_from`]) pins no device not heard since the daemon started, and
+//! one that has advertised a product with a profile of its own only to a profile for that product,
+//! or to a base profile that reads the volume as the device's own does ([`judge_pin`]). The
+//! judgement is part of the edit, under the file's lock, and goes by the unit id of the block that
+//! is written, never by the name the op gives; the refusal is [`ConfigError::OtherProduct`], or
+//! [`ConfigError::Unheard`] for a device not heard since then.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -97,7 +98,8 @@ impl Daemon {
     }
 
     /// The product every unit is known by: what it advertised to this daemon, else what the adapter
-    /// holds of it, which starts no scan. A unit in neither is one nobody has heard.
+    /// holds of it, which starts no scan. A unit in neither has not been heard since the daemon
+    /// started.
     async fn products(&self) -> Products {
         let mut products = locked(&self.advertised.0).clone();
         if let Ok(mut held) = self.transport.held().await {
@@ -281,8 +283,8 @@ fn known_profile(dir: &Path, profile: &str) -> Result<Registry, ConfigError> {
 ///
 /// The device is the product `products` knows its unit by. A profile fits when it names that
 /// product, or names none and has the volume of the product's own profile
-/// ([`roles::same_volume`]). There is nothing to judge by for a device nobody has heard and for a
-/// product with no profile of its own, which take any.
+/// ([`roles::same_volume`]). A device not heard since the daemon started takes none, since nothing
+/// says what it is; a product with no profile of its own takes any.
 fn judge_pin(
     registry: &Registry,
     products: &Products,
@@ -291,7 +293,11 @@ fn judge_pin(
 ) -> Result<(), ConfigError> {
     let heard = unit.parse().ok().and_then(|unit| products.get(&unit));
     let Some(&(product, firmware)) = heard else {
-        return Ok(());
+        return Err(ConfigError::Unheard(format!(
+            "svolder has not heard this device since it started, so it cannot tell whether the \
+             profile {profile:?} is one for it. Switch the device on near this computer, wait until \
+             svolder finds it, then pick the profile again"
+        )));
     };
     let (Some(own), Some(asked)) = (registry.select(product, firmware), registry.get(profile))
     else {

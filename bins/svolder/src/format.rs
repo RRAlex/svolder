@@ -4,7 +4,7 @@
 //! Rendering one reading: a status line, one JSON object, or the bare value `get` prints —
 //! and the words a device's link is shown in wherever a front end lists devices.
 
-use svolder_ipc::ValueObject;
+use svolder_ipc::{DeviceInfo, ValueObject};
 use svolder_profiles::Control;
 use svolder_profiles::units::{self, Amount};
 
@@ -66,6 +66,22 @@ pub fn link_down(down: &str, retry_in_secs: Option<u64>) -> String {
     match retry_in_secs {
         Some(secs) => format!("{down}, next attempt in {secs} s"),
         None => down.to_string(),
+    }
+}
+
+/// [`link_down`] for a device the daemon lists. While the daemon runs without Bluetooth no attempt
+/// reaches the device, so why stands where the wait would: `not connected, Bluetooth cannot be
+/// reached: this computer has no Bluetooth adapter`.
+pub fn device_down(down: &str, device: &DeviceInfo) -> String {
+    down_for(down, device.unreachable.as_deref(), device.retry_in_secs)
+}
+
+/// The words of [`device_down`] from their parts: `unreachable` is why the daemon has no Bluetooth
+/// while it has none, `retry_in_secs` the wait before its next attempt.
+pub fn down_for(down: &str, unreachable: Option<&str>, retry_in_secs: Option<u64>) -> String {
+    match unreachable {
+        Some(why) => format!("{down}, {}", svolder_ipc::no_bluetooth(why)),
+        None => link_down(down, retry_in_secs),
     }
 }
 

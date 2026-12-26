@@ -122,7 +122,7 @@ open) reads `api/v1/fleet` and moves the page as a `fleet` event would.
 | Member | What it is |
 | --- | --- |
 | `model` | the store above |
-| `actions` | every write, as one call: `setVolume`, `stopClimb`, `setControl`, `setMode`, `setBand`, `setLoudness`, `recallPreset`, `savePreset`, `renamePreset`, `deletePreset`, `recallSlot`, `saveSlot`, `applySetting`, `connect`, `identify`, `renameDevice`, `setProfile`, `setPassphrase`, `makeDefault`, `removeDevice`, `press`, `signOut`, `signInPrompt`, `showDevice`, `hops` (`add`, `edit`, `remove`, `move`) and `walk` (`start`, `answer`, `back`, `cancel`) |
+| `actions` | every write, as one call: `setVolume`, `holdVolume` (a pointer took hold where the volume is shown, or came down to it: nothing is asked), `stopClimb`, `setControl`, `setMode`, `setBand`, `setLoudness`, `recallPreset`, `savePreset`, `renamePreset`, `deletePreset`, `recallSlot`, `saveSlot`, `applySetting`, `connect`, `identify`, `renameDevice`, `setProfile`, `setPassphrase`, `makeDefault`, `removeDevice`, `press`, `signOut`, `signInPrompt`, `showDevice`, `hops` (`add`, `edit`, `remove`, `move`) and `walk` (`start`, `answer`, `back`, `cancel`) |
 | `computer` | the computer's side of the page, by device: its view (`view`, `side`, `tone`, `volumeOf`, `switchOf`), the point picked (`pick`, `picked`, `repick`) and where a new point goes (`addAt`, `nextFree`); its writes are `actions.computer` |
 | `prefs` | the mounted theme's own preferences, kept in `localStorage` under `svolder.theme.<id>.<key>`, every access guarded |
 | `scheme` | light or dark for the theme: follows the system, with the person's word kept |

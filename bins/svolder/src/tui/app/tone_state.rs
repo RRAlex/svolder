@@ -74,6 +74,23 @@ pub struct ToneEdit {
     pub(crate) target_cache: TargetCache,
 }
 
+impl ToneEdit {
+    /// Take over from `from` where the keys are, and what they have said, for an app that replaces
+    /// the one `from` is of on the same screen.
+    pub(crate) fn keep_place(&mut self, from: &ToneEdit) {
+        self.band = from.band;
+        self.row = from.row;
+        self.point = from.point;
+        self.header_loudness = from.header_loudness;
+        self.stage.set(from.stage.get());
+        self.tube_folds = from.tube_folds;
+        self.plays = from.plays;
+        self.xf_note.clone_from(&from.xf_note);
+        self.tube_note.clone_from(&from.tube_note);
+        self.sp_note.clone_from(&from.sp_note);
+    }
+}
+
 /// The imported correction the tone screen draws a preset against, worked out once when the
 /// preset on the device, or loaded with changes, is an imported one, so no frame fits or
 /// evaluates a filter.

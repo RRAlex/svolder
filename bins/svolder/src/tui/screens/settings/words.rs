@@ -132,6 +132,13 @@ pub(super) fn mqtt_word(app: &App) -> String {
         (None, true) => "…".to_string(),
         (Some(MqttStatus::Off), _) => "off".to_string(),
         (Some(MqttStatus::Connecting { .. }), _) => "connecting".to_string(),
+        (
+            Some(MqttStatus::Connected {
+                commands_off: Some(_),
+                ..
+            }),
+            _,
+        ) => "no commands".to_string(),
         (Some(MqttStatus::Connected { .. }), _) => "connected".to_string(),
         (Some(MqttStatus::Trouble { problem, .. }), _) => match problem {
             MqttProblem::Refused => "login refused",

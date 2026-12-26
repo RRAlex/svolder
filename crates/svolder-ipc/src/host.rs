@@ -35,8 +35,8 @@ pub use io::{IoLines, io_lines};
 pub(crate) use path::NO_MPRIS_HOP;
 pub use path::{
     Change, DacFacts, DacStage, Hop, NO_MPRIS_PLAYER, NOTHING_PLAYING, PathLine, ROUTE_NOT_READ,
-    SCHIIT_VENDOR_ID, Verdict, computer_line, path_line, plays_without_player, rate_hz,
-    sink_is_dac,
+    SCHIIT_VENDOR_ID, Verdict, check_applies, computer_line, judged_line, path_line,
+    plays_without_player, rate_hz, sink_is_dac,
 };
 pub use row::{EndToEnd, PathRow, RowHop, RowLabel, RowWord, Tone, path_row};
 pub(crate) use sample::khz;

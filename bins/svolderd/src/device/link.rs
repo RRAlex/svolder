@@ -282,14 +282,15 @@ impl Actor {
     /// Report a failed attempt, naming the wait before the next one: at `warn` the first time
     /// and whenever the reason changes, so a device that never appears is visible in a
     /// journal at the default level, and at `debug` for every repeat of the same reason, so a
-    /// retry loop does not flood it.
+    /// retry loop does not flood it. While the daemon runs without Bluetooth every failure is that
+    /// one, which the daemon has said for all its devices, so each is at `debug`.
     pub(super) fn log_failure(&mut self, message: &str, wait: Duration) {
         let line = format!(
             "{}: connect failed: {message}; retrying in {} s",
             self.name,
             wait.as_secs()
         );
-        if self.last_failure.as_deref() == Some(message) {
+        if self.transport.missing().is_some() || self.last_failure.as_deref() == Some(message) {
             log::debug(&line);
             return;
         }

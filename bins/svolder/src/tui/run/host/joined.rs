@@ -992,6 +992,7 @@ async fn the_waiting_landing_takes_the_daemons_view_and_looks_for_no_players() {
     let landing = Landing::Waiting {
         device: crate::test_support::stub_daemon::CANONICAL.to_string(),
         since: SystemTime::now(),
+        why: None,
         held: None,
     };
     let mut watching = opener.land_keeping(landing, None).await;

@@ -654,8 +654,8 @@ fn a_raise_on_a_muted_device_stops_at_three_quarters() {
     assert!(!app.climbing());
 }
 
-/// Every step of the Volume above three quarters names the level it was worked out from, a
-/// lowering's too; one at three quarters or below is a plain set.
+/// Every step of the Volume above three quarters names the level it was worked out from, and so
+/// does every lowering, however low; a raise to three quarters or below is a plain set.
 #[test]
 fn a_loud_step_names_the_level_it_was_worked_out_from() {
     let mut app = climbing_at_101();
@@ -672,8 +672,42 @@ fn a_loud_step_names_the_level_it_was_worked_out_from() {
     assert_eq!(lower, vec![step(97, 102)]);
     let _ = release(&mut app, Some((wide(), col(97))));
     answer(&mut app);
-    let quiet = press_bar(&mut app, volume, wide(), col(95));
-    assert_eq!(quiet, vec![super::super::intent::set("volume", "95")]);
+    let mut from = 97;
+    for quiet in [95, 60, 1] {
+        let lower = press_bar(&mut app, volume, wide(), col(quiet));
+        assert_eq!(lower, vec![step(quiet, from)]);
+        let _ = release(&mut app, Some((wide(), col(quiet))));
+        answer(&mut app);
+        from = quiet;
+    }
+    let raise = press_bar(&mut app, volume, wide(), col(95));
+    assert_eq!(raise, vec![super::super::intent::set("volume", "95")]);
+}
+
+/// On a volume kept from before a lost link too: at or below the level shown a step is a lowering,
+/// and names itself, no other level being known; above it the first step is a plain set.
+#[test]
+fn a_step_from_a_kept_volume_says_whether_it_is_a_lowering() {
+    let lower = |raw| Intent::SetFrom {
+        key: "volume".into(),
+        raw,
+        from: raw,
+    };
+    let raise = |raw: &str| super::super::intent::set("volume", raw);
+    for (kept, at, written) in [
+        (100, 98, lower(95)),
+        (90, 60, lower(60)),
+        (60, 60, lower(60)),
+        (60, 80, raise("80")),
+        (60, 110, raise("95")),
+        (100, 110, raise("95")),
+    ] {
+        let mut app = app_at(kept);
+        relinked(&mut app);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let sent = press_bar(&mut app, volume, wide(), col(at));
+        assert_eq!(sent, vec![written], "kept {kept}, pressed at {at}");
+    }
 }
 
 /// A step the daemon did not write leaves nothing on its way: the climb is over, and the next
@@ -1708,4 +1742,614 @@ fn a_drag_on_a_kept_volume_goes_by_what_the_device_says_then() {
         highest(&sent) <= 95 && climbed.is_empty(),
         "{sent:?} {climbed:?}"
     );
+}
+
+/// What `app` writes in three seconds of its loop, each write read back at once.
+fn left_alone(app: &mut App) -> Vec<i64> {
+    let t0 = app.now;
+    let climbed = run_climb(app, t0, Duration::ZERO, Duration::from_secs(3));
+    climbed.iter().map(|(_, value)| *value).collect()
+}
+
+/// A drag down from 110 finds the knob turned to 10, told by the answer to a step that was not
+/// written or read before the step's own echo: nothing it asks for at or below 110 goes above 10
+/// from then on, while the bar is held, when it is let go, and when a key lets go of it.
+#[test]
+fn a_drag_down_stays_at_a_knob_turned_below_it() {
+    let finish: [fn(&mut App) -> Vec<Intent>; 3] = [
+        |app| release(app, Some((wide(), col(105)))),
+        |app| release(app, None),
+        |app| press(app, KeyCode::Char('x')),
+    ];
+    for told in [true, false] {
+        for finish in finish {
+            for held in [105, 109, 60] {
+                let mut app = app_at(110);
+                let volume = Bar::Row(row_of(&app, "volume"));
+                let mut sent = press_bar(&mut app, volume, wide(), col(107));
+                assert_eq!(volumes(&sent), vec![107]);
+                sent = to(&mut app, wide(), col(105));
+                assert!(sent.is_empty(), "held until the answer: {sent:?}");
+                match told {
+                    true => {
+                        let now = app.now;
+                        app.not_written(crate::tui::test_support::plain_vo(VOLUME, 10), now);
+                    }
+                    false => hear(&mut app, VOLUME, 10),
+                }
+                sent.extend(confirmed(&mut app));
+                answer(&mut app);
+                sent.extend(to(&mut app, wide(), col(held)));
+                answer(&mut app);
+                sent.extend(finish(&mut app));
+                answer(&mut app);
+                sent.retain(|intent| matches!(intent, Intent::Set { .. } | Intent::SetFrom { .. }));
+                assert!(highest(&sent) <= 10, "told {told}, to {held}: {sent:?}");
+                assert_eq!(left_alone(&mut app), Vec::<i64>::new(), "to {held}");
+            }
+        }
+    }
+}
+
+/// A way to let go of a held bar at the value given, and its name.
+type LetGo = (&'static str, fn(&mut App, i64) -> Vec<Intent>);
+
+/// A way another hand lowers the volume: its name, the level it ends at, and how it is told.
+type Lowered = (&'static str, i64, fn(&mut App));
+
+/// Lets go of the held bar in each way there is, the pointer where it stood: the button's release
+/// read; that release lost, and something else clicked; and a key.
+const LET_GO: [LetGo; 3] = [
+    ("let go", |app, at| release(app, Some((wide(), col(at))))),
+    ("another click", |app, _| {
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        super::lost(app, &down)
+    }),
+    ("a key", |app, _| press(app, KeyCode::Char('x'))),
+];
+
+/// `app` at `start` with its Volume bar pressed at `at` and held for `held`, each step read back.
+fn held_at(start: i64, at: i64, held: Duration) -> App {
+    let mut app = app_at(start);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    press_bar(&mut app, volume, wide(), col(at));
+    answer(&mut app);
+    let t0 = app.now;
+    run_climb(&mut app, t0, Duration::ZERO, held);
+    answer(&mut app);
+    app
+}
+
+/// The volume writes among `intents`.
+fn volume_writes(mut intents: Vec<Intent>) -> Vec<i64> {
+    intents.retain(|intent| matches!(intent, Intent::Set { .. } | Intent::SetFrom { .. }));
+    volumes(&intents)
+}
+
+/// The device refreshed: every reading taken in afresh, the Volume at `raw`.
+fn refresh_at(app: &mut App, raw: i64) {
+    let held = app.readings.values.values();
+    let mut values: Vec<_> = held.map(|reading| reading.value.clone()).collect();
+    for value in values.iter_mut().filter(|value| value.id == VOLUME) {
+        *value = crate::tui::test_support::plain_vo(VOLUME, raw);
+    }
+    app.replace_all(values, app.now);
+}
+
+/// The bar pressed above the volume and held, and the volume lowered meanwhile by another hand (the
+/// device's knob, Home Assistant, another terminal), once or twice, or lowered and then raised a
+/// little, told as a status, as the answer to a step not written, or by a refresh, of a link that
+/// was lost too: letting go where the pointer stood writes nothing, with the climb on its way or
+/// done, and nothing climbs after it.
+#[test]
+fn letting_go_where_the_pointer_stood_leaves_another_hands_lowering() {
+    let told: [Lowered; 7] = [
+        ("lowered", 10, |app| hear(app, VOLUME, 10)),
+        ("lowered twice", 10, |app| {
+            hear(app, VOLUME, 35);
+            hear(app, VOLUME, 10);
+        }),
+        ("lowered, then up a little", 14, |app| {
+            hear(app, VOLUME, 10);
+            hear(app, VOLUME, 14);
+        }),
+        ("lowered bit by bit", 30, |app| {
+            for raw in (30..40).rev() {
+                hear(app, VOLUME, raw);
+            }
+        }),
+        ("a step not written", 10, |app| {
+            let now = app.now;
+            app.not_written(crate::tui::test_support::plain_vo(VOLUME, 10), now);
+        }),
+        ("a refresh", 10, |app| refresh_at(app, 10)),
+        ("a link lost and back", 10, |app| {
+            app.link_changed(false);
+            app.link_changed(true);
+            refresh_at(app, 10);
+        }),
+    ];
+    for (start, at, held) in [
+        (40, 120, 400),
+        (90, 120, 400),
+        (110, 120, 400),
+        (90, 110, 3000),
+        (110, 111, 1000),
+        (40, 80, 200),
+    ] {
+        for (how, level, lowered) in told {
+            for (what, let_go) in LET_GO {
+                let case = format!("from {start}, held at {at} for {held} ms, {how}, {what}");
+                let mut app = held_at(start, at, Duration::from_millis(held));
+                lowered(&mut app);
+                assert!(left_alone(&mut app).is_empty(), "{case}: held");
+                let wrote = volume_writes(let_go(&mut app, at));
+                assert!(wrote.is_empty(), "{case}: {wrote:?}");
+                assert!(left_alone(&mut app).is_empty(), "{case}: after");
+                assert_eq!(app.raw_of(VOLUME.parse().unwrap()), Some(level), "{case}");
+            }
+        }
+    }
+}
+
+/// Nor is the pointer sliding down from where it stood a raise, however far above the lowered
+/// volume it still is, nor going below the bar's first level and back to where it stood. Higher
+/// than it stood it asks for a raise: three quarters at once, and a climb from there.
+#[test]
+fn only_a_pointer_going_higher_than_it_stood_raises_a_volume_lowered_meanwhile() {
+    let held = Duration::from_millis(400);
+    for path in [
+        &[118][..],
+        &[118, 100, 119],
+        &[60, 120],
+        &[60, 30, 120],
+        &[11, 120],
+    ] {
+        let mut app = held_at(90, 120, held);
+        hear(&mut app, VOLUME, 10);
+        let mut wrote = Vec::new();
+        for &raw in path {
+            wrote.extend(to(&mut app, wide(), col(raw)));
+            wrote.extend(confirmed(&mut app));
+        }
+        let last = path[path.len() - 1];
+        wrote.extend(release(&mut app, Some((wide(), col(last)))));
+        assert!(wrote.is_empty(), "{path:?}: {wrote:?}");
+        assert!(left_alone(&mut app).is_empty(), "{path:?}");
+    }
+    for path in [&[122][..], &[60, 122], &[60, 30, 119, 122]] {
+        let mut app = held_at(90, 120, held);
+        hear(&mut app, VOLUME, 10);
+        let (above, below) = path.split_last().expect("a path");
+        for &raw in below {
+            assert!(to(&mut app, wide(), col(raw)).is_empty(), "{path:?}");
+        }
+        let sent = to(&mut app, wide(), col(*above));
+        assert_eq!(volumes(&sent), vec![95], "{path:?}");
+        answer(&mut app);
+        assert_eq!(left_alone(&mut app), (96..=122).collect::<Vec<_>>());
+        assert!(release(&mut app, Some((wide(), col(122)))).is_empty());
+    }
+}
+
+/// The volume lowered while a step of the held bar is on its way: the step lands over it, and
+/// letting go puts back the level it was lowered to, never more. A key leaves it where it is.
+#[test]
+fn a_lowering_before_the_held_bars_step_lands_is_put_back_as_it_is_let_go() {
+    for (what, let_go) in LET_GO {
+        let mut app = app_at(90);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let began = press_bar(&mut app, volume, wide(), col(120));
+        assert_eq!(volumes(&began), vec![95]);
+        hear(&mut app, VOLUME, 10);
+        hear(&mut app, VOLUME, 95);
+        assert!(left_alone(&mut app).is_empty(), "{what}: held");
+        let wrote = volume_writes(let_go(&mut app, 120));
+        let expected: &[i64] = if what == "a key" { &[] } else { &[10] };
+        assert_eq!(wrote, expected, "{what}");
+        answer(&mut app);
+        assert!(left_alone(&mut app).is_empty(), "{what}: after");
+    }
+}
+
+/// The volume lowered once more before the first step of a pointer gone higher is read back: where
+/// the pointer stands is no raise from the new level either, and that level is put back.
+#[test]
+fn a_second_lowering_before_the_raises_step_lands_stands_too() {
+    let mut app = held_at(90, 120, Duration::from_millis(400));
+    hear(&mut app, VOLUME, 10);
+    assert_eq!(volumes(&to(&mut app, wide(), col(122))), vec![95]);
+    hear(&mut app, VOLUME, 5);
+    hear(&mut app, VOLUME, 95);
+    assert!(left_alone(&mut app).is_empty());
+    let wrote = volumes(&release(&mut app, Some((wide(), col(122)))));
+    assert_eq!(wrote, vec![5]);
+}
+
+/// The bar pressed above a volume kept from before the link, whose first report is lower and comes
+/// before the first step's echo: that volume was lowered by nobody, so the bar let go still climbs.
+#[test]
+fn a_first_report_below_the_kept_volume_is_no_lowering() {
+    let mut app = app_at(100);
+    app.link_changed(false);
+    app.link_changed(true);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let began = press_bar(&mut app, volume, wide(), col(110));
+    assert_eq!(volumes(&began), vec![95]);
+    hear(&mut app, VOLUME, 40);
+    hear(&mut app, VOLUME, 95);
+    let mut wrote = volumes(&release(&mut app, Some((wide(), col(110)))));
+    answer(&mut app);
+    wrote.extend(left_alone(&mut app));
+    assert_eq!(wrote, (96..=110).collect::<Vec<_>>());
+}
+
+/// The volume raised by another hand while the bar is held above it is no lowering: letting go
+/// where the pointer stands asks for that level still.
+#[test]
+fn letting_go_after_another_hand_raised_the_volume_climbs_on() {
+    let mut app = held_at(60, 120, Duration::ZERO);
+    hear(&mut app, VOLUME, 97);
+    let mut wrote = volumes(&release(&mut app, Some((wide(), col(120)))));
+    answer(&mut app);
+    wrote.extend(left_alone(&mut app));
+    assert_eq!(wrote, (98..=120).collect::<Vec<_>>());
+}
+
+/// A step of the held bar whose echo never came, and another hand's level below that step read in
+/// its place, above where the volume stood as the bar was pressed: letting go where the pointer
+/// stood, or moving along no further, raises nothing over it. A pointer that goes on asks for more.
+#[test]
+fn a_bar_let_go_after_a_lost_echo_leaves_another_hands_level() {
+    for (start, at, first, other) in [(40, 80, 80, 60), (90, 110, 95, 92), (40, 80, 80, 79)] {
+        for (what, let_go) in LET_GO {
+            let case = format!("from {start} to {at}, {other} read for {first}, {what}");
+            let mut app = app_at(start);
+            let volume = Bar::Row(row_of(&app, "volume"));
+            let began = press_bar(&mut app, volume, wide(), col(at));
+            assert_eq!(volumes(&began), vec![first], "{case}");
+            hear(&mut app, VOLUME, other);
+            assert!(left_alone(&mut app).is_empty(), "{case}: held");
+            let still = to(&mut app, wide(), col(at));
+            assert!(still.is_empty(), "{case}: {still:?}");
+            let wrote = volume_writes(let_go(&mut app, at));
+            assert!(wrote.is_empty(), "{case}: {wrote:?}");
+            assert!(left_alone(&mut app).is_empty(), "{case}: after");
+        }
+        let mut app = app_at(start);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        press_bar(&mut app, volume, wide(), col(at));
+        hear(&mut app, VOLUME, other);
+        let mut wrote = volumes(&to(&mut app, wide(), col(at + 5)));
+        answer(&mut app);
+        wrote.extend(left_alone(&mut app));
+        assert_eq!(wrote.last(), Some(&(at + 5)), "from {start}: {wrote:?}");
+    }
+}
+
+/// The hand above where its drag began asks for a raise, whatever the knob did: three quarters at
+/// once and a climb above that.
+#[test]
+fn a_drag_above_where_it_began_climbs_from_a_knob_turned_down() {
+    let mut app = app_at(100);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    press_bar(&mut app, volume, wide(), col(98));
+    answer(&mut app);
+    hear(&mut app, VOLUME, 10);
+    assert!(to(&mut app, wide(), col(100)).is_empty(), "where it began");
+    let sent = to(&mut app, wide(), col(103));
+    assert_eq!(volumes(&sent), vec![95]);
+    answer(&mut app);
+    assert_eq!(left_alone(&mut app), (96..=103).collect::<Vec<_>>());
+}
+
+/// With nobody else at the volume a drag goes down and back up under the hand, below where it began
+/// too, and a report repeated or a refresh meanwhile changes nothing of that.
+#[test]
+fn a_drag_down_and_back_up_follows_the_hand() {
+    let nothing: fn(&mut App) = |_| {};
+    let again: fn(&mut App) = |app| hear(app, VOLUME, 60);
+    let refreshed: fn(&mut App) = |app| {
+        let held = app.readings.values.values();
+        let values = held.map(|reading| reading.value.clone()).collect();
+        app.replace_all(values, app.now);
+    };
+    for meanwhile in [nothing, again, refreshed] {
+        let mut app = app_at(110);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let sent = press_bar(&mut app, volume, wide(), col(60));
+        assert_eq!(volumes(&sent), vec![60]);
+        answer(&mut app);
+        meanwhile(&mut app);
+        assert_eq!(volumes(&to(&mut app, wide(), col(80))), vec![80]);
+        answer(&mut app);
+        assert_eq!(volumes(&to(&mut app, wide(), col(98))), vec![95]);
+        answer(&mut app);
+        assert_eq!(left_alone(&mut app), vec![96, 97, 98]);
+        assert!(release(&mut app, Some((wide(), col(98)))).is_empty());
+    }
+}
+
+/// A hand that goes below the knob has the volume again: from there it goes up as it is dragged.
+#[test]
+fn a_drag_below_a_knob_turned_down_has_the_volume_again() {
+    let mut app = app_at(110);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    press_bar(&mut app, volume, wide(), col(100));
+    answer(&mut app);
+    hear(&mut app, VOLUME, 10);
+    assert!(to(&mut app, wide(), col(50)).is_empty());
+    assert_eq!(volumes(&to(&mut app, wide(), col(5))), vec![5]);
+    answer(&mut app);
+    assert_eq!(volumes(&to(&mut app, wide(), col(20))), vec![20]);
+}
+
+/// Nor does a drag that is on its way back up go over a knob turned before its last step was read.
+#[test]
+fn a_drag_back_up_stays_at_a_knob_turned_before_its_step_was_read() {
+    let mut app = app_at(110);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    press_bar(&mut app, volume, wide(), col(60));
+    answer(&mut app);
+    assert_eq!(volumes(&to(&mut app, wide(), col(80))), vec![80]);
+    hear(&mut app, VOLUME, 65);
+    let mut sent = to(&mut app, wide(), col(82));
+    sent.extend(confirmed(&mut app));
+    sent.extend(release(&mut app, Some((wide(), col(82)))));
+    assert!(highest(&sent) <= 65, "{sent:?}");
+}
+
+/// The echo of a step sent before the knob was turned does not undo the turn: a drag down goes no
+/// higher than the knob's 33 after it, whether that was written back meanwhile or not, however often
+/// the device says the echo's level again, until another hand has the volume elsewhere.
+#[test]
+fn a_late_echo_of_the_drags_own_step_leaves_it_at_the_knob() {
+    for written_back in [false, true] {
+        for reports in 1..=2 {
+            let mut app = app_at(90);
+            let volume = Bar::Row(row_of(&app, "volume"));
+            let sent = press_bar(&mut app, volume, wide(), col(84));
+            assert_eq!(volumes(&sent), vec![84]);
+            hear(&mut app, VOLUME, 33);
+            let mut sent = Vec::new();
+            if written_back {
+                sent.extend(to(&mut app, wide(), col(83)));
+                sent.extend(confirmed(&mut app));
+            }
+            for _ in 0..reports {
+                hear(&mut app, VOLUME, 84);
+            }
+            for want in [83, 80, 85] {
+                sent.extend(to(&mut app, wide(), col(want)));
+                sent.extend(confirmed(&mut app));
+            }
+            let case = format!("written back {written_back}, {reports} reports: {sent:?}");
+            assert!(highest(&sent) <= 33, "{case}");
+            hear(&mut app, VOLUME, 33);
+            hear(&mut app, VOLUME, 70);
+            let let_go = release(&mut app, Some((wide(), col(80))));
+            assert!(highest(&let_go) <= 70, "{case}, {let_go:?}");
+        }
+    }
+}
+
+/// The knob's level written back is no step of the hand below the knob: the knob turned from 52 to 60
+/// before that write's echo leaves the drag at 60. Nor does a level the device repeats answer for a
+/// step still on its way: the echo of the 96 after it is the drag's own too. A hand that has gone
+/// below the 60 has the volume again.
+#[test]
+fn a_drag_stays_at_the_knobs_last_turn_through_the_echoes_before_it() {
+    let moved = |app: &mut App, want: i64| {
+        let mut sent = to(app, wide(), col(want));
+        sent.extend(confirmed(app));
+        sent
+    };
+    for repeated in [false, true] {
+        let mut app = app_at(100);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let began = press_bar(&mut app, volume, wide(), col(96));
+        assert_eq!(volumes(&began), vec![96]);
+        hear(&mut app, VOLUME, 52);
+        assert_eq!(volumes(&moved(&mut app, 95)), vec![52], "written back");
+        if repeated {
+            hear(&mut app, VOLUME, 52);
+        }
+        hear(&mut app, VOLUME, 96);
+        let mut sent = moved(&mut app, 89);
+        assert!(highest(&sent) <= 52, "repeated {repeated}: {sent:?}");
+        hear(&mut app, VOLUME, 60);
+        hear(&mut app, VOLUME, 52);
+        sent = moved(&mut app, 88);
+        assert!(highest(&sent) <= 60, "repeated {repeated}: {sent:?}");
+        hear(&mut app, VOLUME, 60);
+        assert_eq!(volumes(&moved(&mut app, 40)), vec![40]);
+        hear(&mut app, VOLUME, 40);
+        let up = release(&mut app, Some((wide(), col(70))));
+        assert_eq!(volumes(&up), vec![70], "repeated {repeated}");
+    }
+}
+
+/// A knob turned while a climb's step is on its way ends the climb, whatever comes after it: the late
+/// echo of the step, which is where the climb had got to, does not take it up again, with the bar
+/// held or let go. The level the device was at said once more ends nothing.
+#[test]
+fn a_climb_does_not_go_on_from_a_late_echo_after_a_knob_turned() {
+    for (let_go, said, climbs) in [
+        (true, 18, false),
+        (false, 18, false),
+        (true, 90, true),
+        (false, 90, true),
+    ] {
+        let mut app = app_at(90);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let began = press_bar(&mut app, volume, wide(), col(99));
+        assert_eq!(volumes(&began), vec![95]);
+        if let_go {
+            let sent = release(&mut app, Some((wide(), col(99))));
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+        hear(&mut app, VOLUME, said);
+        hear(&mut app, VOLUME, 95);
+        let expected = match climbs {
+            true => vec![96, 97, 98, 99],
+            false => Vec::new(),
+        };
+        let wrote = left_alone(&mut app);
+        assert_eq!(wrote, expected, "let go {let_go}, the device says {said}");
+    }
+}
+
+// ---- a step that waits for the device to say where the volume stands ----
+
+/// The step `raw` was asked of a daemon, or of a direct link, that has yet to hear where the volume
+/// stands.
+fn waits(app: &mut App, sent: &[Intent], raw: i64) {
+    assert_eq!(volumes(sent), vec![raw]);
+    let lowers = matches!(sent, [Intent::SetFrom { raw, from, .. }] if raw <= from);
+    assert!(lowers, "{sent:?}");
+    app.step_waits(raw, app.now);
+}
+
+/// While a step waits every other one of the drag goes out at once, to take its place, whether
+/// lower or higher, and the same one is not sent twice.
+#[test]
+fn a_drag_whose_step_waits_sends_each_step_after_it() {
+    let mut app = app_at(120);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(110));
+    waits(&mut app, &sent, 110);
+    for want in [60, 30, 80, 120] {
+        let sent = to(&mut app, wide(), col(want));
+        waits(&mut app, &sent, want);
+        assert!(to(&mut app, wide(), col(want)).is_empty(), "{want} again");
+        assert!(confirmed(&mut app).is_empty(), "{want}, nothing held");
+    }
+    assert!(release(&mut app, Some((wide(), col(120)))).is_empty());
+}
+
+/// So is one above the level shown, which is no raise and starts no climb: nothing says yet what it
+/// would go up from. The volume is left at the level heard.
+#[test]
+fn a_drag_whose_step_waits_goes_over_the_level_shown_no_sooner() {
+    let mut app = app_at(60);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(50));
+    waits(&mut app, &sent, 50);
+    for want in [94, 97, 120, 61] {
+        let sent = to(&mut app, wide(), col(want));
+        waits(&mut app, &sent, want);
+        assert!(!app.climbing(), "{want}");
+    }
+    hear(&mut app, VOLUME, 40);
+    let mut sent = to(&mut app, wide(), col(100));
+    sent.extend(release(&mut app, Some((wide(), col(110)))));
+    sent.extend(confirmed(&mut app));
+    assert!(highest(&sent) <= 40, "{sent:?}");
+}
+
+/// The step that waited is over after two seconds, whether the device has said a level or not: the
+/// same one pressed again is sent.
+#[test]
+fn a_level_pressed_again_after_the_wait_is_sent() {
+    let mut app = app_at(120);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(30));
+    waits(&mut app, &sent, 30);
+    assert!(release(&mut app, Some((wide(), col(30)))).is_empty());
+    app.tick(app.now + Duration::from_secs(10));
+    let sent = press_bar(&mut app, volume, wide(), col(30));
+    assert_eq!(volumes(&sent), vec![30]);
+}
+
+/// Once the device has said where the volume stands, a held bar goes no higher than that: over it,
+/// or below it and up again. A new press asks for what it likes.
+#[test]
+fn a_drag_whose_step_waited_goes_no_higher_than_the_level_heard() {
+    for waited in [110, 60, 30] {
+        let mut app = app_at(120);
+        let volume = Bar::Row(row_of(&app, "volume"));
+        let sent = press_bar(&mut app, volume, wide(), col(waited));
+        waits(&mut app, &sent, waited);
+        hear(&mut app, VOLUME, 40);
+        if waited < 40 {
+            // It is written now, and read back.
+            hear(&mut app, VOLUME, waited);
+        }
+        let mut sent = confirmed(&mut app);
+        for want in [100, 45, 20, 70, 125] {
+            sent.extend(to(&mut app, wide(), col(want)));
+            sent.extend(confirmed(&mut app));
+            if let Some(last) = sent.last() {
+                hear(&mut app, VOLUME, volume_of(last));
+            }
+        }
+        sent.extend(release(&mut app, Some((wide(), col(125)))));
+        assert!(highest(&sent) <= 40, "waited with {waited}: {sent:?}");
+        let sent = press_bar(&mut app, volume, wide(), col(90));
+        assert_eq!(volumes(&sent), vec![90], "waited with {waited}");
+    }
+}
+
+/// The daemon can hear the level, and take a lower step, a moment before the app reads it: until it
+/// does, the bar asks for nothing above that step, and then for no more than the level.
+#[test]
+fn a_drag_is_no_raise_before_the_level_heard_is_read() {
+    for (up, ends) in [(16, 14), (110, 14), (12, 12)] {
+        for let_go in [false, true] {
+            let mut app = app_at(120);
+            let volume = Bar::Row(row_of(&app, "volume"));
+            let sent = press_bar(&mut app, volume, wide(), col(30));
+            waits(&mut app, &sent, 30);
+            assert_eq!(volumes(&to(&mut app, wide(), col(1))), vec![1]);
+            let mut sent = to(&mut app, wide(), col(up));
+            if let_go {
+                sent.extend(release(&mut app, Some((wide(), col(up)))));
+            }
+            sent.extend(confirmed(&mut app));
+            assert_eq!(volumes(&sent), Vec::<i64>::new(), "{up}, not read yet");
+            hear(&mut app, VOLUME, 14);
+            let mut sent = confirmed(&mut app);
+            hear(&mut app, VOLUME, 1);
+            sent.extend(confirmed(&mut app));
+            sent.extend(release(&mut app, Some((wide(), col(up)))));
+            let sent = volumes(&sent);
+            let last = (!let_go).then_some(ends);
+            assert_eq!(sent.last().copied(), last, "{up}, let go: {let_go}");
+            assert!(sent.iter().all(|&raw| raw <= 14), "{up}: {sent:?}");
+        }
+    }
+}
+
+/// A bar let go at the step that waits sends nothing more: the step goes out below the level heard,
+/// and its echo is this hand's own.
+#[test]
+fn a_bar_let_go_at_the_step_that_waits_leaves_it_to_that() {
+    let mut app = app_at(120);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(30));
+    waits(&mut app, &sent, 30);
+    hear(&mut app, VOLUME, 90);
+    assert!(to(&mut app, wide(), col(30)).is_empty());
+    assert!(release(&mut app, Some((wide(), col(30)))).is_empty());
+    hear(&mut app, VOLUME, 30);
+    assert!(confirmed(&mut app).is_empty());
+    assert_eq!(app.raw_of(VOLUME.parse().unwrap()), Some(30));
+}
+
+/// A step that waits goes with its link: what the device says on the next one is no answer to it.
+#[test]
+fn a_step_that_waits_goes_with_its_link() {
+    let mut app = app_at(80);
+    let volume = Bar::Row(row_of(&app, "volume"));
+    let sent = press_bar(&mut app, volume, wide(), col(60));
+    waits(&mut app, &sent, 60);
+    assert!(release(&mut app, None).is_empty());
+    relinked(&mut app);
+    let sent = press_bar(&mut app, volume, wide(), col(60));
+    assert_eq!(volumes(&sent), vec![60], "asked for again");
 }

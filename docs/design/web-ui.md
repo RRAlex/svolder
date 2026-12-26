@@ -129,7 +129,7 @@ and the host in `events/page.rs`). Every event but `model`, `fleet` and `host` n
 - `model`: the shown device's shape changed, so the whole model again; `device` the same for a
   followed device (`{device, data}`);
 - `part`: a part's JSON changed (`{device, name, data}`), coalesced over `PARTS_AFTER` (100 ms),
-  the link and the card also on the second's turn, since a row changes without a feed;
+  the link, the card and `playing` also on the second's turn, since a row changes without a feed;
 - `volume`, `level`, `meters`: what each component reads, at most twenty a second
   (`COMPONENTS_AFTER`), the `meters` only to a page that needs them;
 - the `playing` part only when what it says changes, never for the clock it carries ([Now
@@ -137,8 +137,8 @@ and the host in `events/page.rs`). Every event but `model`, `fleet` and `host` n
   below), at most once a second (`FACTS_AFTER`);
 - `strip`: the shown device's bars of each second not sent yet; a keep-alive every 15 s;
 - `fleet`: the links, families, list or hops changed (an entry's `key` is an opaque hash of its
-  unit, kept through a rename); `host` (with `needs=host`): the player, route or controls changed;
-  `scenes` (a writer's, no `needs`): the scenes view changed ([scenes.md](scenes.md)).
+  unit, kept through a rename); `host` (with `needs=host`): the player, route or controls changed,
+  or a DAC came or went; `scenes` (a writer's, no `needs`): its view ([scenes.md](scenes.md)).
 
 A write answers with the parts it changed (`parts`) and the words of its toast (`toast`).
 
@@ -280,9 +280,9 @@ daemon with `SVOLDER_HOST=off` draws nothing, and an amp or a preamp gets the ca
   meters on an amp's page), for which the band and the columns dissolve into the screen's own
   (`display: contents`) and the parts are ordered, which leaves the card before the volume in the
   tab order (a known issue). An amp's or a preamp's page, which has no tone control, takes the same
-  band and line in its own layout, with the transport and no path, since the path ends at a DAC. The
-  card is drawn only while the host is available, and its buttons only for a viewer who may write; a
-  guest who was let in sees the card and presses nothing.
+  band and line in its own layout, with the transport and no path: it takes no sound over the
+  computer's audio. The card is drawn only while the host is available, and its buttons only for a
+  viewer who may write; a guest who was let in sees the card and presses nothing.
 
 ## Writes
 

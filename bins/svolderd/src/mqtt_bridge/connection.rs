@@ -75,6 +75,10 @@ impl BridgeTask {
                 .retain(topics::device_availability(base, unit), payload::OFFLINE);
         }
         self.computer_farewell();
+        // Nothing is left of it on the broker: the next run announces its entities afresh.
+        if let Some(topic) = self.commands_off_topic() {
+            self.client.clear(topic);
+        }
         let address = address(self.host(), self.config.port);
         self.client.stop(STOP_WITHIN).await;
         log::info(&format!("mqtt: disconnected from {address}"));
@@ -124,12 +128,49 @@ impl BridgeTask {
                  again until the bridge restarts, so old entries there are not cleared",
                 filters.join(", ")
             )),
+            ClientEvent::Deafened { filters } => self.stop_commands(&filters),
             ClientEvent::Message {
                 topic,
                 payload,
                 retained,
             } => self.message(&topic, &payload, retained),
         }
+    }
+
+    /// Take no commands from now on, the client having left `filters` out: say why once, and
+    /// announce every entity that takes commands again as unavailable.
+    fn stop_commands(&mut self, filters: &[String]) {
+        let base = self.config.base_topic.clone();
+        let why = format!(
+            "not taking commands: a message too large to read came twice in a row on a command \
+             topic. Remove the retained message on the broker (a topic ending in /set under \
+             {base}/), then restart svolderd, or change [mqtt] and reload"
+        );
+        log::warn(&format!(
+            "mqtt: {why}. The topics listened to were {}",
+            filters.join(", ")
+        ));
+        let _ = self.commands_off.set(why);
+        self.client.retain(
+            topics::commands_availability(&base, self.me.id()),
+            payload::OFFLINE,
+        );
+        for published in self.devices.values_mut() {
+            published.configs_from = None;
+        }
+        let mut changed: Vec<String> = self.devices.keys().cloned().collect();
+        changed.push(self.me.unit().to_string());
+        changed.push(super::scenes::CHANGED.to_string());
+        for unit in changed {
+            self.changed(&unit);
+        }
+    }
+
+    /// The topic the entities that take commands depend on while none is taken.
+    pub(super) fn commands_off_topic(&self) -> Option<String> {
+        self.commands_off
+            .get()
+            .map(|_| topics::commands_availability(&self.config.base_topic, self.me.id()))
     }
 
     /// The broker's host, which a started bridge always has.

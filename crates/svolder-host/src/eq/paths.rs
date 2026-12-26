@@ -39,6 +39,20 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
         .find(|candidate| is_executable(candidate))
 }
 
+/// Where the program called `name` is: the one `named` (the value of the variable that names it) a
+/// path, or a name with no directory looked up on `PATH` as a shell would, and with nothing named
+/// `name` on `PATH`; `None` when there is no such executable.
+pub fn program(named: Option<&std::ffi::OsStr>, name: &str) -> Option<PathBuf> {
+    let Some(named) = named.filter(|named| !named.is_empty()) else {
+        return on_path(name);
+    };
+    let path = Path::new(named);
+    match path.components().count() > 1 {
+        true => is_executable(path).then(|| path.to_path_buf()),
+        false => on_path(&named.to_string_lossy()),
+    }
+}
+
 /// `path` made absolute against the current directory; a path already absolute, or one that
 /// cannot be joined because there is no current directory, comes back as it is.
 pub fn absolute(path: &Path) -> PathBuf {

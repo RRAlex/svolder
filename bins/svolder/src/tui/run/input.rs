@@ -4,6 +4,9 @@
 //! Carrying out what the user asked for: a key press, a click, or an intent, against what
 //! the loop is watching.
 
+use crate::tui::app::Side;
+
+use super::arrival::show_found;
 use super::*;
 
 /// Press `button` on the player the daemon follows, which the daemon does: a toast says why if
@@ -248,11 +251,23 @@ pub(super) async fn take_intent<O: Open, M: MouseCapture>(
             // Whatever a wait for the daemon would find, this open looks at it first.
             watching.reconnect = None;
             let landing = matches!(watching.app.session.holding, Some(Holding::Nothing { .. }));
-            match Box::pin(switch(opener, &mut watching, None, look, screen)).await {
+            let app = &watching.app;
+            // The computer's side stays where a device is waited for behind it, or the user went
+            // to it themselves.
+            let stays = app.computer_alone() && (!landing || app.side_picked);
+            // A start that found no computer to show has shown neither side yet.
+            let switched = match landing && app.side == Side::Dac && !app.side_picked {
+                true => Box::pin(start_again(opener, &mut watching, look, screen)).await,
+                false => Box::pin(switch(opener, &mut watching, None, look, screen)).await,
+            };
+            match switched {
                 Switched::GaveUp => return gave_up(watching),
+                Switched::Opened if stays && watching.app.session.holding.is_none() => {
+                    watching.app.say_here();
+                }
                 // A retry of a start that opened nothing is a start: it lands on the device
                 // screen, the way a switch from the list does, not on the list it was asked from.
-                Switched::Opened if landing => watching.app.settle_on(Screen::Device),
+                Switched::Opened if landing => show_found(&mut watching.app, false),
                 Switched::Opened | Switched::Stayed => {}
             }
         }

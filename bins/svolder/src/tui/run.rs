@@ -45,7 +45,7 @@ use svolder_ipc::{Config, DeviceConfigOp, PresetOp, TuiConfig};
 use svolder_profiles::Registry;
 
 use crate::backend::{
-    Backend, DaemonInfo, DeviceRow, Failure, Held, OwnedGlobals, Update, WriteError,
+    Backend, DaemonInfo, DeviceRow, Failure, Held, OwnedGlobals, Stepped, Update, WriteError,
 };
 use crate::recovery::Kind;
 use crate::wizard::Wizard;
@@ -66,6 +66,7 @@ use super::visualizer::text::waterfall;
 use super::widgets::hyperlink;
 
 mod adapters;
+mod arrival;
 mod computer;
 mod connect;
 mod devices;
@@ -96,14 +97,14 @@ use connect::{
 };
 use devices::{
     Added, RELIST_BOUND, RELIST_PERIOD, Removed, Switched, add_device, preset_landed, relist_held,
-    relisted, relisting, remove_device, switch, switch_device, switch_via, update_device,
-    write_device, written,
+    relisted, relisting, remove_device, start_again, switch, switch_device, switch_via, take_rows,
+    update_device, write_device, written,
 };
 #[cfg(test)]
 use events::execute;
 use events::{
-    dispatch, fetched, found, heard, match_host_feed, next_status, reads_another, refresh_note,
-    send, send_held, take_fetched, wait_over, waiting,
+    dispatch, fetched, found, heard, match_host_feed, next_status, of_a_device_not_open,
+    reads_another, refresh_note, send, send_held, take_fetched, wait_over, waiting,
 };
 pub(in crate::tui) use host::HostLink;
 #[cfg(test)]
@@ -117,7 +118,9 @@ use look::{arm_effects, colour, spectrum_over, tick_period};
 #[cfg(test)]
 use open::Opened;
 pub(super) use open::{Adding, Live, Open, Opener};
-pub use reopen::{Landing, land};
+use reopen::Landing;
+#[cfg(test)]
+pub(in crate::tui) use reopen::land;
 #[cfg(test)]
 pub(in crate::tui) use test_support::drawn_turn;
 use watching::OnScreen;
@@ -314,7 +317,7 @@ fn delayed(period: Duration) -> tokio::time::Interval {
 }
 
 /// What the loop carries from one turn to the next.
-struct Turns {
+struct Turns<'p> {
     /// The loop's clocks.
     timers: Timers,
     /// Where the last drawn frame put its clickable areas, which a click or a hover is read
@@ -332,13 +335,15 @@ struct Turns {
     /// Whether the device a wait is for came up while a box was open: the reopen is held until
     /// the box has closed, so it never takes a half-typed edit or a keystroke with it.
     found_under_box: bool,
+    /// The waited device being opened while the computer's side shows.
+    arrival: Option<arrival::Arrival<'p>>,
     /// Whether the Connect category showed on the turn before, so it is read once as it comes up.
     connect_was_shown: bool,
     /// The text Waterfall as the last frame drew it, which the next frame scrolls on from.
     waterfall: Option<waterfall::Shown>,
 }
 
-impl Turns {
+impl Turns<'_> {
     fn new(period: Duration) -> Self {
         Self {
             timers: Timers::new(period),
@@ -347,6 +352,7 @@ impl Turns {
             adding: false,
             quiet: false,
             found_under_box: false,
+            arrival: None,
             connect_was_shown: false,
             waterfall: None,
         }
@@ -414,6 +420,30 @@ where
     Ok(watching)
 }
 
+/// Opens the device a wait is for: beside the loop while the computer's side shows, else as a
+/// switch to it does ([`switch_or_end`]).
+#[allow(
+    clippy::result_large_err,
+    reason = "the end carries what the loop was watching, once per run"
+)]
+async fn take_up<'p, O, B, S, M>(
+    seams: &mut Seams<'p, O, B, S, M>,
+    watching: Watching,
+    look: &Look,
+    turns: &mut Turns<'p>,
+) -> Result<Watching, LoopEnd>
+where
+    O: Open,
+    B: ratatui::backend::Backend,
+    S: Stream<Item = std::io::Result<Event>> + Unpin,
+{
+    if !watching.app.on_computer() {
+        return switch_or_end(seams, watching, look, &mut turns.hits).await;
+    }
+    turns.found_under_box |= arrival::start(seams.opener, &watching, &mut turns.arrival);
+    Ok(watching)
+}
+
 /// What happens before a frame: the host is told it may look for players, the Connect category is
 /// read the turn it first shows, a device walk a key asked for is run, and a find a box held back
 /// is taken up once the box has closed.
@@ -423,12 +453,12 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn before_frame<O, A, B, S, M>(
+async fn before_frame<'p, O, A, B, S, M>(
     adder: &A,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &mut Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -476,7 +506,7 @@ where
     // The first turn without a box open takes up a find the box held back.
     if turns.found_under_box && !watching.app.modal_open() {
         turns.found_under_box = false;
-        watching = switch_or_end(seams, watching, look, &mut turns.hits).await?;
+        watching = take_up(seams, watching, look, turns).await?;
     }
     Ok(watching)
 }
@@ -607,6 +637,7 @@ where
             return Err(e.to_string());
         }
     }
+    arrival::drawn(&mut watching.app, Instant::now());
     // A tooltip whose target the frame no longer draws under it goes.
     tooltip::settle(&mut watching.app, areas.tooltip_stands);
     // The title is decoration over the frame just drawn: it says what the level's one
@@ -708,8 +739,8 @@ where
 }
 
 /// The turns of the loop, one after another, until the loop ends.
-async fn turn_loop<O, A, B, S, M>(
-    mut seams: Seams<'_, O, B, S, M>,
+async fn turn_loop<'p, O, A, B, S, M>(
+    mut seams: Seams<'p, O, B, S, M>,
     adder: &A,
     mut watching: Watching,
     look: &mut Look,
@@ -751,11 +782,11 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn race<O, B, S, M>(
-    seams: &mut Seams<'_, O, B, S, M>,
+async fn race<'p, O, B, S, M>(
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &mut Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -790,6 +821,12 @@ where
             if watching.reconnect.is_some() =>
         {
             watching = match boxed(on_daemon_back(answered, seams, watching, look, turns)).await {
+                Ok(next) => next,
+                Err(end) => return Err(end),
+            };
+        }
+        (device, opened) = arrival::opened(&mut turns.arrival), if turns.arrival.is_some() => {
+            watching = match boxed(on_arrival(&device, opened, seams, watching, look, turns)).await {
                 Ok(next) => next,
                 Err(end) => return Err(end),
             };
@@ -916,6 +953,33 @@ where
     Ok(watching)
 }
 
+/// Takes the open of the waited device. A key or a click already waiting is carried out first,
+/// on the screen it was made on.
+#[allow(
+    clippy::result_large_err,
+    reason = "the end carries what the loop was watching, once per run"
+)]
+async fn on_arrival<'p, O, B, S, M>(
+    device: &str,
+    opened: Result<Watching, Failure>,
+    seams: &mut Seams<'p, O, B, S, M>,
+    mut watching: Watching,
+    look: &mut Look,
+    turns: &mut Turns<'p>,
+) -> Result<Watching, LoopEnd>
+where
+    O: Open,
+    B: ratatui::backend::Backend,
+    S: Stream<Item = std::io::Result<Event>> + Unpin,
+    M: MouseCapture,
+{
+    while let std::task::Poll::Ready(event) = futures::poll!(seams.events.next()) {
+        watching = on_terminal_event(event, seams, watching, look, turns).await?;
+    }
+    turns.found_under_box |= arrival::arrive(&mut watching, device, opened, look).await;
+    Ok(watching)
+}
+
 /// Takes the answer to the pairing-code ask, which is no longer pending.
 fn web_code_back(watching: &mut Watching, look: &mut Look, asked: Option<web_box::Asked>) {
     watching.web_code = None;
@@ -948,12 +1012,12 @@ fn computer_view_back(watching: &mut Watching, view: Box<svolder_host::eq::EqVie
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_terminal_event<O, B, S, M>(
+async fn on_terminal_event<'p, O, B, S, M>(
     event: Option<std::io::Result<Event>>,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &mut Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -961,9 +1025,15 @@ where
     S: Stream<Item = std::io::Result<Event>> + Unpin,
     M: MouseCapture,
 {
+    if let Some(Ok(event)) = &event
+        && arrival::keeps_off(&mut watching.app, event, Instant::now())
+    {
+        return Ok(watching);
+    }
     match event {
         // A release is the other half of a press this loop has already acted on.
         Some(Ok(Event::Key(key))) if key.kind != KeyEventKind::Release => {
+            watching.app.session.touched = true;
             look.effects.on_key(Instant::now());
             let (mut screen, opener, mouse) = seams.split(&mut turns.hits);
             let flow = take_key(key, opener, watching, mouse, look, &mut screen).await;
@@ -992,6 +1062,9 @@ where
         // Mouse support turns a position back into the intent a key asks for, and this
         // loop carries it out exactly the same way.
         Some(Ok(Event::Mouse(event))) if watching.app.mouse => {
+            if !matches!(event.kind, MouseEventKind::Up(_)) {
+                watching.app.session.touched = true;
+            }
             // A press, a drag, a release or the wheel hides the tooltip, and ends the
             // pointer's rest on the link.
             tooltip::hover(&mut watching.app, &turns.hits, &event, Instant::now());
@@ -1042,18 +1115,24 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_update<O, B, S, M>(
+async fn on_update<'p, O, B, S, M>(
     update: Result<Option<Update>, BleError>,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
     B: ratatui::backend::Backend,
     S: Stream<Item = std::io::Result<Event>> + Unpin,
 {
+    // With no device open the feed is the computer's, and names no device: what the daemon's
+    // devices say on it belongs to none that is shown.
+    if of_a_device_not_open(&watching, &update) {
+        turns.quiet = true;
+        return Ok(watching);
+    }
     // The device a wait is for coming up is the whole of what it waits on: it is
     // opened in full, as a reconnect opens it, so its real profile and readings
     // replace the panel without a key from the user.
@@ -1062,7 +1141,19 @@ where
             turns.found_under_box = true;
             return Ok(watching);
         }
-        return switch_or_end(seams, watching, look, &mut turns.hits).await;
+        return take_up(seams, watching, look, turns).await;
+    }
+    // What the device says while it is being opened beside the wait is read again by that open.
+    if turns.arrival.is_some()
+        && matches!(
+            update,
+            Ok(Some(
+                Update::Status(_) | Update::Connection { .. } | Update::Recalled(_)
+            ))
+        )
+    {
+        turns.quiet = true;
+        return Ok(watching);
     }
     let socket = watching.backend.as_ref().and_then(Backend::daemon_socket);
     match socket {
@@ -1074,7 +1165,10 @@ where
         _ => {
             if let Some(backend) = watching.backend.as_mut() {
                 let now = Instant::now();
+                // The computer's side goes and comes with what the daemon says of the computer.
+                let on_computer = watching.app.on_computer();
                 watching.feed_open = heard(update, backend, &mut watching.app, now).await;
+                arrival::moved(&mut watching.app, on_computer);
             }
             // Before anything is sent, since the screen's steps are on the other device's scale:
             // a box that is open closes with it.
@@ -1113,11 +1207,11 @@ async fn on_tick(watching: &mut Watching) {
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_relist<O, B, S, M>(
-    seams: &mut Seams<'_, O, B, S, M>,
+async fn on_relist<'p, O, B, S, M>(
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -1128,7 +1222,7 @@ where
     // up again while it is closed, and asks the daemon's list whether the device is
     // up, so a missed event or a daemon that restarted still ends it.
     if waiting(&watching) && !watching.app.modal_open() && wait_over(&mut watching).await {
-        watching = switch_or_end(seams, watching, look, &mut turns.hits).await?;
+        watching = take_up(seams, watching, look, turns).await?;
     } else if relisting(&watching) {
         relist_held(&mut watching).await;
     }
@@ -1140,12 +1234,12 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_daemon_back<O, B, S, M>(
+async fn on_daemon_back<'p, O, B, S, M>(
     answered: bool,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -1157,6 +1251,8 @@ where
         .take()
         .map(|wait| wait.socket.clone())
         .unwrap_or_default();
+    // An open begun over the connection that closed is let go: the reopen here looks afresh.
+    turns.arrival = None;
     let (mut screen, opener, _) = seams.split(&mut turns.hits);
     match daemon_back(answered, socket, opener, watching, look, &mut screen).await {
         Flow::Continue(next) => Ok(next),
@@ -1172,12 +1268,12 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_computer_answer<O, B, S, M>(
+async fn on_computer_answer<'p, O, B, S, M>(
     answer: computer::Answer,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &mut Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,
@@ -1215,12 +1311,12 @@ where
     clippy::result_large_err,
     reason = "the end carries what the loop was watching, once per run"
 )]
-async fn on_job_done<O, B, S, M>(
+async fn on_job_done<'p, O, B, S, M>(
     done: presets::Done,
-    seams: &mut Seams<'_, O, B, S, M>,
+    seams: &mut Seams<'p, O, B, S, M>,
     mut watching: Watching,
     look: &mut Look,
-    turns: &mut Turns,
+    turns: &mut Turns<'p>,
 ) -> Result<Watching, LoopEnd>
 where
     O: Open,

@@ -58,6 +58,8 @@ mod status;
 mod art;
 // the Host group
 mod host_group;
+// the computer's side with no device open
+mod computer;
 // the Path row where it is too long for its room
 mod path_scroll;
 

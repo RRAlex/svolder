@@ -30,18 +30,30 @@
 //!
 //! A lowering whose answer was lost, or that was refused, leaves it open where the volume is: at the
 //! level asked for, or still at the louder reading. A raise from there writes that level again
-//! first, which the daemon always lets through, and climbs from its answer ([`unconfirmed`]).
+//! first, which is no raise to the daemon, and climbs from its answer ([`unconfirmed`]).
 //!
 //! A Volume reading kept from before a lost link is no base for either: the knob may have been
 //! turned since. [`safety::SAFE_FRACTION`] or below is written as it is; a value above it writes
 //! [`safety::SAFE_FRACTION`] first, and climbs on only when it is above the kept reading too, since
 //! a press at or below what the bar shows was meant as a lowering ([`meant`]).
 //!
+//! Nor does a drag down undo another hand's: once the Volume reads anything but where the drag has
+//! it, what the pointer asks for at or below where the drag began goes no higher than that
+//! ([`meant`]). A bar held above the Volume as another hand lowers it counts as begun where the
+//! pointer stands then, so letting go there raises nothing. The late echo of a step of its own does
+//! not lift that ([`App::heard_at`]).
+//!
+//! A device that comes back on, or on a new link, reads as it did before until it says where the
+//! Volume stands. A lowering asked for until then waits, in the daemon or the direct link, and is
+//! written only below the level the device says; the bar goes on as from there, and never above
+//! that level while it is held ([`BarDrag::ceiling`]).
+//!
 //! What another front end has asked for reaches the app only as a reading, after it. So every step
-//! above [`safety::SAFE_FRACTION`] goes out with the value it was worked out from
-//! ([`Intent::SetFrom`]), and the daemon writes a raise only while that value still holds and
+//! above [`safety::SAFE_FRACTION`], and every lowering, goes out with the value it was worked out
+//! from ([`Intent::SetFrom`]). The daemon writes such a raise only while that value still holds and
 //! nothing has muted the device: a step already on its way never undoes someone else's lowering or
-//! mute. A lowering always goes, held to a deeper one.
+//! mute. A lowering is held to a deeper one, and is no write at all where the device reads lower by
+//! then.
 
 use std::time::Instant;
 
@@ -117,6 +129,23 @@ pub struct BarDrag {
     /// The Volume's reading kept from before the link, when the bar was held on one: what the
     /// pointer asks for at or below it is a lowering, for as long as the bar is held ([`meant`]).
     kept: Option<i64>,
+    /// Where the drag began: what the function read as the bar was pressed, or where the pointer
+    /// stood as another hand lowered it, if that is higher. What the pointer asks for at or below
+    /// it never goes above another hand's lower level ([`meant`]).
+    start: Option<i64>,
+    /// The level this hand has the function at: what the device last reported as the bar was
+    /// pressed, and then each step sent once the device reads it ([`App::heard_at`]); `None` once
+    /// another hand has moved it.
+    level: Option<i64>,
+    /// The level another hand has moved the function to since the bar was pressed, until this hand
+    /// has it lower: what the pointer asks for at or below `start` goes no higher than that
+    /// ([`meant`]).
+    other: Option<i64>,
+    /// Whether the pointer has asked for less than `other` since that was read.
+    below: bool,
+    /// What the device said the Volume is at as a step of this bar waited for that: what the
+    /// pointer asks for goes no higher for as long as the bar is held.
+    ceiling: Option<i64>,
     /// Whether the computer's strength bar has had a value written to the controller since the
     /// press: a press on the value it stands at writes nothing.
     heard: bool,
@@ -176,6 +205,60 @@ impl App {
         match self.pointer.climb.as_ref().filter(|climb| climb.id == id) {
             Some(climb) => self.planned_raw(climb.id),
             None => drag.last,
+        }
+    }
+
+    /// The device says function `id` is at `raw`. Where that is a step sent to the Volume, it is this
+    /// hand's, and so is a level said again; anything else is another hand's, and ends a climb that
+    /// is on. Another hand's level stands until the pointer has gone below it and the device with
+    /// it: a step of a held bar that lands above it was on its way before that hand moved it, and
+    /// one that lands below it with the pointer above is an earlier level of that hand's, written
+    /// back. Where it is a lowering, the value the pointer stands at was asked for before it, and
+    /// is no raise from there.
+    ///
+    /// Where a step waited for the device to say so, that step goes out now if it is lower and no
+    /// other went out in its place, and is this hand's as any other step sent.
+    pub(super) fn heard_at(&mut self, id: FunctionId, raw: i64) {
+        if self.volume().is_none_or(|volume| volume.id != id) {
+            return;
+        }
+        let before = self.current_raw(id);
+        if let Some(waited) = self.pointer.waiting.take()
+            && self.now < waited.until
+        {
+            let held = self.pointer.bar_drag.as_mut();
+            if let Some(drag) = held.filter(|drag| drag.id == Some(id)) {
+                drag.ceiling = Some(raw);
+            }
+            if waited.raw < raw && !self.readings.sent.contains_key(&id) {
+                self.expect_raw(id, waited.raw);
+                self.readings.sent.insert(id, waited.raw);
+                self.pointer.wrote.push_back(waited.raw);
+            }
+        }
+        let own = self.pointer.wrote.iter().position(|&step| step == raw);
+        if let Some(own) = own {
+            self.pointer.wrote.remove(own);
+        } else if before.is_some_and(|before| before != raw) {
+            // The echo of the climb's last step may come yet, and is no reason to go on.
+            self.pointer.climb = None;
+        }
+        let held = self.pointer.bar_drag.as_mut();
+        let Some(drag) = held.filter(|drag| drag.id == Some(id)) else {
+            return;
+        };
+        if own.is_some() {
+            drag.level = Some(raw);
+            drag.other = drag.other.filter(|&other| other <= raw || !drag.below);
+        } else if drag.level != Some(raw) {
+            // A refresh has let go of the reading before it, and a lost link's is none to go by.
+            let before = before.or(drag.level).or(drag.other);
+            if before.is_some_and(|before| raw < before) {
+                drag.start = drag.start.max(drag.last);
+            }
+            drag.level = None;
+            drag.other = Some(raw);
+            drag.below = false;
         }
     }
 
@@ -308,15 +391,35 @@ fn silent(app: &App) -> bool {
     })
 }
 
+/// Whether the step `raw` of the Volume is a lowering: no louder than its [`base`], or, with
+/// nothing reported on this link, than the kept reading, where it is no climb's step.
+fn lowers(app: &App, spec: &Spec, raw: i64) -> bool {
+    let kept = || app.kept_raw(spec.id).filter(|_| !app.climbing());
+    base(app, spec.id)
+        .or_else(kept)
+        .is_some_and(|from| raw <= from)
+}
+
+/// Whether a step of the bar is the Volume's and waits for the device to say where that stands.
+fn waits(app: &App, spec: &Spec) -> bool {
+    let waiting = app.pointer.waiting;
+    spec.volume && waiting.is_some_and(|waiting| app.now < waiting.until)
+}
+
 /// The write that sets the bar's function to `raw`, noted as asked for ([`App::planned_raw`]). A
-/// step of the Volume above [`safety::SAFE_FRACTION`] goes with the value it was worked out from.
+/// step of the Volume that is a lowering, or above [`safety::SAFE_FRACTION`], goes with the value
+/// it was worked out from. While a step waits any other goes as a lowering too, so that it waits as
+/// well: nothing says yet what it would be a raise from.
 fn write(app: &mut App, spec: &Spec, raw: i64) -> Intent {
-    let loud = spec.volume && raw > safety::safe_step(spec.range);
+    let loud = raw > safety::safe_step(spec.range);
+    let waits = waits(app, spec);
+    let named = spec.volume && (waits || loud || lowers(app, spec, raw));
+    let from = base(app, spec.id).unwrap_or(raw);
     let intent = match &spec.key {
-        Some(key) if loud => Intent::SetFrom {
+        Some(key) if named => Intent::SetFrom {
             key: key.clone(),
             raw,
-            from: base(app, spec.id).unwrap_or(raw),
+            from: if waits { from.max(raw) } else { from },
         },
         Some(key) => Intent::Set {
             key: key.clone(),
@@ -330,6 +433,9 @@ fn write(app: &mut App, spec: &Spec, raw: i64) -> Intent {
     };
     app.expect_raw(spec.id, raw);
     app.readings.sent.insert(spec.id, raw);
+    if spec.volume {
+        app.pointer.wrote.push_back(raw);
+    }
     intent
 }
 
@@ -344,6 +450,11 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
             held: None,
             last: None,
             kept: None,
+            start: None,
+            level: None,
+            other: None,
+            below: false,
+            ceiling: None,
             heard: false,
         });
         return to(app, area, col);
@@ -356,12 +467,24 @@ pub(in crate::tui) fn press(app: &mut App, bar: Bar, area: Rect, col: u16) -> Ve
         Bar::Loudness => app.focus_loudness(),
         Bar::Ld => {}
     }
+    if spec.volume {
+        app.pointer.hold_bar();
+    }
+    if spec.volume && !app.readings.pending.contains_key(&spec.id) {
+        // Every step sent before has been read, or is waited for no longer.
+        app.pointer.wrote.clear();
+    }
     app.pointer.bar_drag = Some(BarDrag {
         bar,
         id: Some(spec.id),
         held: None,
         last: None,
         kept: None,
+        start: app.raw_of(spec.id),
+        level: app.current_raw(spec.id),
+        other: None,
+        below: false,
+        ceiling: None,
         heard: false,
     });
     to(app, area, col)
@@ -381,6 +504,10 @@ pub(in crate::tui) fn to(app: &mut App, area: Rect, col: u16) -> Vec<Intent> {
         return Vec::new();
     };
     let want = value_for(&spec, area, col);
+    if rests(app, &spec, &drag, want) {
+        app.pointer.bar_drag = Some(drag);
+        return Vec::new();
+    }
     drag.last = Some(want);
     let want = meant(app, &spec, &mut drag, want);
     let writes = aim(app, &spec, &mut drag.held, want, false);
@@ -424,13 +551,22 @@ fn ld_end(app: &mut App, drag: &BarDrag, end: Option<(Rect, u16)>) -> Vec<Intent
 }
 
 /// What the held bar `drag` asks for with `want` under its pointer: `want` itself, but for the
-/// Volume held on a reading kept from before the link, where a value at or below that reading
-/// is asked for as a lowering, and is at most the higher of [`safety::safe_step`] and what the
-/// device has reported by now. A drag never climbs past those on the way down.
+/// Volume in two cases. Where another hand has turned it since the bar was pressed, a value at or
+/// below where the drag began ([`BarDrag::start`]) is at most that hand's level: it is no raise
+/// from there until the pointer has gone below it, or above where the drag began. Held on a reading
+/// kept from before the link, a value at or below that reading is asked for as a lowering, and is
+/// at most the higher of [`safety::safe_step`] and what the device has reported by now. A drag
+/// never climbs past those on the way down. Nothing goes above [`BarDrag::ceiling`].
 fn meant(app: &App, spec: &Spec, drag: &mut BarDrag, want: i64) -> i64 {
     if !spec.volume {
         return want;
     }
+    let want = drag.ceiling.map_or(want, |ceiling| want.min(ceiling));
+    if Some(want) > drag.start {
+        drag.other = None;
+    }
+    drag.below |= drag.other.is_some_and(|other| want < other);
+    let want = drag.other.map_or(want, |other| want.min(other));
     drag.kept = app.kept_raw(spec.id).or(drag.kept);
     match drag.kept {
         Some(kept) if want <= kept => {
@@ -441,10 +577,29 @@ fn meant(app: &App, spec: &Spec, drag: &mut BarDrag, want: i64) -> i64 {
     }
 }
 
+/// Whether the pointer of the held bar `drag`, at `want`, asks for nothing: it stands where it
+/// stood as another hand's level came, and a louder step of the bar's was not read before that. The
+/// step lands yet, or was turned down since: only a pointer that moves asks for a raise over that
+/// level.
+fn rests(app: &App, spec: &Spec, drag: &BarDrag, want: i64) -> bool {
+    let unread = |other| app.pointer.wrote.iter().any(|&step| step > other);
+    spec.volume
+        && drag.last == Some(want)
+        && Some(want) > drag.start
+        && drag.other.is_some_and(unread)
+}
+
 /// Ask for `want` of the bar's function: the Volume through the climb where `want` is above
 /// what it may jump to, everything else as a step paced by the device's answers. `forced` writes
 /// a step even while the device has not answered the one before it.
 fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bool) -> Vec<Intent> {
+    if spec.volume && outruns_level(app, spec, want) {
+        *held = Some(want);
+        return Vec::new();
+    }
+    if waits(app, spec) {
+        return instant(app, spec, held, want, forced);
+    }
     if spec.volume {
         // A volume that has not been read at all is not raised from, or lowered blind.
         let motion = app.volume().map(|volume| {
@@ -471,10 +626,20 @@ fn aim(app: &mut App, spec: &Spec, held: &mut Option<i64>, want: i64, forced: bo
     instant(app, spec, held, want, forced)
 }
 
+/// Whether the volume `want` would be a raise from a step sent since another one began to wait for
+/// the device to say where the Volume stands: the one who writes has heard that, for the step went
+/// out, and the app is yet to read it. Until then nothing says how high the bar may go
+/// ([`BarDrag::ceiling`]).
+fn outruns_level(app: &App, spec: &Spec, want: i64) -> bool {
+    let sent = app.readings.sent.get(&spec.id);
+    waits(app, spec) && sent.is_some_and(|&sent| want > sent)
+}
+
 /// Write `want` now, or hold it while a write to the function is unanswered (and `forced` is not
 /// set), replacing any step held before. Nothing for a step the function is on, or on its way to,
 /// already; but a step below the last one sent is always written, for that one may have reached the
-/// device with its answer lost.
+/// device with its answer lost. While a step waits for the device to say where the Volume stands,
+/// any other one is written, to take its place.
 fn instant(
     app: &mut App,
     spec: &Spec,
@@ -483,6 +648,13 @@ fn instant(
     forced: bool,
 ) -> Vec<Intent> {
     *held = None;
+    if waits(app, spec) {
+        let waiting = app.pointer.waiting.map(|waiting| waiting.raw);
+        return match waiting == Some(want) {
+            true => Vec::new(),
+            false => vec![write(app, spec, want)],
+        };
+    }
     let louder_sent = app
         .readings
         .sent
@@ -675,10 +847,10 @@ pub(in crate::tui) fn confirmed(app: &mut App) -> Vec<Intent> {
         .filter(|drag| drag.held.is_some());
     if let Some(mut drag) = held
         && let Some(spec) = drag_spec(app, &drag)
-        && let Some(held) = drag.held
+        && let Some(held) = drag.held.take().and(drag.last)
         && !app.readings.pending.contains_key(&spec.id)
     {
-        drag.held = None;
+        // What the pointer asks for is judged afresh, not what it came to as the step was held.
         let held = meant(app, &spec, &mut drag, held);
         app.pointer.bar_drag = Some(drag);
         if spec.volume {
@@ -711,11 +883,11 @@ pub(in crate::tui) fn release(app: &mut App, end: Option<(Rect, u16)>) -> Vec<In
         None => drag.last,
     };
     match want {
-        Some(want) => {
+        Some(want) if !rests(app, &spec, &drag, want) => {
             let want = meant(app, &spec, &mut drag, want);
             aim(app, &spec, &mut drag.held, want, true)
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     }
 }
 
@@ -784,17 +956,19 @@ pub(super) fn stop_ld(app: &mut App) -> Vec<Intent> {
 /// raise the climb has not paid for. Called before the key does what it does.
 pub(super) fn stop(app: &mut App) -> Vec<Intent> {
     app.pointer.climb = None;
-    let Some(drag) = app.pointer.bar_drag.take() else {
+    let Some(mut drag) = app.pointer.bar_drag.take() else {
         return Vec::new();
     };
     if drag.bar == Bar::Ld {
         return ld_end(app, &drag, None);
     }
-    match (drag_spec(app, &drag), drag.held) {
-        (Some(spec), Some(held)) if !spec.volume || permitted(app, &spec, held) => {
-            instant(app, &spec, &mut None, held, true)
-        }
-        _ => Vec::new(),
+    let (Some(spec), Some(held)) = (drag_spec(app, &drag), drag.held.take().and(drag.last)) else {
+        return Vec::new();
+    };
+    let held = meant(app, &spec, &mut drag, held);
+    match !spec.volume || permitted(app, &spec, held) {
+        true => instant(app, &spec, &mut None, held, true),
+        false => Vec::new(),
     }
 }
 

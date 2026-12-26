@@ -37,11 +37,20 @@ a reboot. Check a download with `sha256sum -c SHA256SUMS`. To build from source 
 
 ## Getting started
 
-Bare `svolder` is the front door. On a terminal: the TUI when at least one device is configured, the
-setup wizard (see ["setup"](cli.md#setup)) when none is. The TUI always opens, whatever the state of
-the device or the daemon: a device the daemon has not found yet gives a waiting panel that fills in
-by itself when it is found, and a device or a daemon that cannot be reached gives the Devices screen
-with the failure and its next step above the configured devices (see ["tui"](tui.md#tui)).
+Bare `svolder` is the front door. On a terminal: the TUI when at least one device is configured, or
+when [`computer_only`](config.md#the-computer_only-key) is set, else the setup wizard (see
+["setup"](cli.md#setup)). The TUI always opens, whatever the state of
+the device or the daemon. With no connected device it begins on the computer's side, where the daemon
+has a computer to control, and a configured device opens by itself once it is found. Without such a
+computer a device the daemon has not found yet gives a waiting panel, and a device or a daemon that
+cannot be reached the Devices screen with the failure and its next step (see ["tui"](tui.md#tui)).
+
+With no Schiit device, pick `Use svolder with this computer only` on the wizard's first step. It
+writes [`computer_only`](config.md#the-computer_only-key) and goes on to the daemon step, since the
+web UI and the visualizer need the service. From then on bare `svolder` opens the TUI on the
+computer and `svolder status` prints the computer's state. `svolder web on` turns the web UI on, once,
+and `svolder web` then opens it. Bluetooth is not needed; the PipeWire tools above are, and
+`svolder doctor` says which are missing or that PipeWire does not answer.
 
 Before it chooses, the front door (and `svolder tui`) looks at a daemon that is already answering:
 when that daemon reads this same configuration file and holds other device names than the file
@@ -56,8 +65,10 @@ socket unit is listening starts the daemon behind it, which reads the current fi
 reload. A daemon that does not answer within two seconds is left alone, with no note. Off a terminal
 — a script, or a shell over SSH — it prints one summary instead: the host's health in one line, each
 configured device and its state (a device the daemon is waiting to try again for carries the wait,
-as in `not connected, next attempt in 15 s`), and the next command to run, then exits 0 without
-asking anything. Prompts appear only on a terminal, on every verb this reference documents.
+as in `not connected, next attempt in 15 s`, or says that Bluetooth cannot be reached, and why), and
+the next command to run, `svolder tui`, then exits 0 without asking anything. With no device
+configured it lists the devices the daemon holds, or `this computer` when it holds none. Prompts
+appear only on a terminal, on every verb this reference documents.
 
 Where a daemon is running, the walk that finds, names and writes a device is the daemon's: the
 wizard (`svolder setup`, `svolder add` with no unit id, the TUI's `n`) and the web page's
@@ -82,7 +93,7 @@ Getting started:
 
 Everyday:
   tui         Open the interactive terminal UI
-  status      Connect to a device and print every control's current value
+  status      Print every control's current value, or the computer's sound with no device
   get         Read one control's current value
   set         Set one control's value
   watch       Connect to a device and print every status it reports until Ctrl-C

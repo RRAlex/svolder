@@ -9,12 +9,13 @@ use std::sync::Arc;
 use svolder_ipc::scenes::Scene;
 use svolder_ipc::socket::protocol::{PartOutcome, PartStatus, Reason};
 use svolder_ipc::{CODE_USAGE, Config, ConfigError, Response};
+use svolder_profiles::Profile;
 use svolder_profiles::scene::{self, DevicePart};
 use svolder_profiles::tone::preset::Preset;
 
 use super::view::raw_of;
 use super::{Turn, words};
-use crate::device::DeviceHandle;
+use crate::device::{DeviceHandle, Feed};
 use crate::handler::{ConfigEdit, ConfigWriteError, Daemon};
 
 /// A refusal in `words` with `reason`.
@@ -24,7 +25,8 @@ pub(super) fn refuse(words: impl Into<String>, reason: Reason) -> Response {
 
 /// Save the settings under `name` as the recalls asked before it leave them; with `force`, over the
 /// scene of that name. `turn`, its place in the line ([`Scenes::take_turn`](super::Scenes::take_turn)),
-/// is held until every part of them is read or in line to be, so no later recall is in them.
+/// is held until every part of them is read or in line to be, so no later recall is in them, and no
+/// longer: a recall does not wait for the fits a device's tone is named by.
 ///
 /// Refused `busy`, in words, when an earlier recall does not end or a later one comes before it
 /// does, and while a connected device's settings are unread or its writer runs or holds a recall or
@@ -46,23 +48,31 @@ pub(crate) async fn save(daemon: &Daemon, name: String, force: bool, turn: Turn)
         Ok(turn) => turn,
         Err(why) => return refuse(why, Reason::Busy),
     };
-    let devices = match capture_devices(daemon, &held).await {
-        Ok(parts) => parts,
+    let found = match find_devices(daemon) {
+        Ok(found) => found,
         Err(refused) => return *refused,
     };
-    // The computer's part takes its place in the controller's line before the next recall can take
-    // one, and the wait for it keeps no recall waiting.
-    let mut computer = std::pin::pin!(async {
-        match daemon.host().scene_eq() {
-            Some(_) => daemon.host().scene_part().await.ok(),
-            None => None,
+    // The computer's part takes its place in the controller's line, and the save its place among the
+    // saves, before the next recall or save can take one. No recall waits for either, nor for the
+    // devices' parts, which are made from what was read during the turn.
+    let mut places = std::pin::pin!(futures::future::join(
+        daemon.scenes().saving.lock(),
+        async {
+            match daemon.host().scene_eq() {
+                Some(_) => daemon.host().scene_part().await.ok(),
+                None => None,
+            }
         }
-    });
-    let first = futures::poll!(computer.as_mut());
+    ));
+    let first = futures::poll!(places.as_mut());
     drop(turn);
-    let computer = match first {
-        std::task::Poll::Ready(part) => part,
-        std::task::Poll::Pending => computer.await,
+    let (_saving, computer) = match first {
+        std::task::Poll::Ready(taken) => taken,
+        std::task::Poll::Pending => places.await,
+    };
+    let devices = match capture_devices(&held, &found).await {
+        Ok(parts) => parts,
+        Err(refused) => return *refused,
     };
     if computer.is_none() && devices.is_empty() {
         return refuse(words::NOTHING_TO_SAVE, Reason::NothingToSave);
@@ -104,13 +114,19 @@ pub(crate) async fn save(daemon: &Daemon, name: String, force: bool, turn: Turn)
     }
 }
 
-/// The part of every connected device that has been seen, in the daemon's device order; a
-/// refusal when one is unread or its writer is busy.
-async fn capture_devices(
-    daemon: &Daemon,
-    config: &Config,
-) -> Result<Vec<DevicePart>, Box<Response>> {
-    let mut parts = Vec::new();
+/// A connected device as a save found it in its turn.
+struct Found {
+    device: Arc<DeviceHandle>,
+    profile: Arc<Profile>,
+    feed: Feed,
+    /// The preset last recalled on it.
+    recalled: Option<String>,
+}
+
+/// Every connected device that has been seen, as it is this moment, in the daemon's device order; a
+/// refusal when the writer of one is busy.
+fn find_devices(daemon: &Daemon) -> Result<Vec<Found>, Box<Response>> {
+    let mut found = Vec::new();
     for device in daemon.devices() {
         let feed = device.feed.borrow().clone();
         let (true, Some(profile)) = (feed.connected, feed.profile.clone()) else {
@@ -120,13 +136,38 @@ async fn capture_devices(
             let why = words::still_applying(&device.name);
             return Err(Box::new(refuse(why, Reason::Busy)));
         }
-        let fitting = fitting_of(config, &profile);
+        let recalled = device.writer.recalled().borrow().clone();
+        found.push(Found {
+            device,
+            profile,
+            feed,
+            recalled,
+        });
+    }
+    Ok(found)
+}
+
+/// The part of every device of `found`, in that order; a refusal when one was unread. A tone is
+/// named by the presets that fit the device, and the fits not made yet are made first, a second or
+/// so each.
+async fn capture_devices(
+    config: &Config,
+    found: &[Found],
+) -> Result<Vec<DevicePart>, Box<Response>> {
+    let mut parts = Vec::new();
+    for Found {
+        device,
+        profile,
+        feed,
+        recalled,
+    } in found
+    {
+        let fitting = fitting_of(config, profile);
         if let Some(eq) = profile.eq.as_ref() {
             crate::recall::warm(eq, &fitting).await;
         }
-        let recalled = device.writer.recalled().borrow().clone();
         let part = scene::capture(
-            &profile,
+            profile,
             &device.udid,
             &device.name,
             &fitting,
@@ -136,7 +177,7 @@ async fn capture_devices(
         match part {
             Ok(part) => parts.push(part),
             Err(unread) => {
-                let why = words::still_reading(&device.name, &profile, &unread.what);
+                let why = words::still_reading(&device.name, profile, &unread.what);
                 return Err(Box::new(refuse(why, Reason::Busy)));
             }
         }

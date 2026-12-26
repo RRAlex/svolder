@@ -16,7 +16,7 @@ use std::sync::Arc;
 use svolder_mqtt::{Client, discovery, payload, topics};
 use tokio::time::Instant;
 
-use super::discovery::fitting_presets;
+use super::discovery::{config_body, fitting_presets};
 use super::{BridgeTask, ConfigsFrom, METERS_EVERY, PublishedDevice, STATE_EVERY};
 use crate::device::Feed;
 
@@ -97,6 +97,7 @@ impl BridgeTask {
         // A device is `via_device` of the computer: its first discovery waits, bounded by the
         // computer's own wait for its first EQ view, so the computer is announced first.
         let computer_pending = self.computer.as_ref().is_some_and(|c| !c.swept);
+        let commands_off = self.commands_off_topic();
         let config = &self.config;
         let client = &self.client;
         let published = self.devices.get_mut(unit)?;
@@ -142,7 +143,10 @@ impl BridgeTask {
                 &names,
             )
             .into_iter()
-            .map(|entry| (entry.topic, entry.payload.to_string()))
+            .map(|entry| {
+                let body = config_body(entry.payload, commands_off.as_deref());
+                (entry.topic, body)
+            })
             .collect();
             for (topic, body) in &next {
                 if published.configs.get(topic) != Some(body) {

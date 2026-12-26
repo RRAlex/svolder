@@ -179,8 +179,30 @@ pub(super) fn tone_lines_in(
     }
 }
 
+/// Why the computer's EQ cannot be used, wrapped to a pane `width` cells wide less a blank each
+/// side, for the place its table has: empty while the EQ can be used and beside an open device
+/// ([`App::eq_refused`]).
+pub(in crate::tui::screens) fn refusal(app: &App, width: usize) -> Vec<String> {
+    app.eq_refused()
+        .map(|why| widgets::text::wrap(why, width.saturating_sub(2).max(1)))
+        .unwrap_or_default()
+}
+
+/// [`refusal`] as the lines a pane draws.
+pub(in crate::tui::screens) fn refusal_lines(
+    app: &App,
+    theme: &Theme,
+    width: usize,
+) -> Vec<Line<'static>> {
+    refusal(app, width)
+        .into_iter()
+        .map(|words| Line::from(Span::styled(format!(" {words}"), theme.style(Role::Warn))))
+        .collect()
+}
+
 /// The Tone pane on the computer side: the mode as `‹ Off | EQ ›`, the preset the points came
-/// from, and a row per point.
+/// from, and a row per point; where the EQ cannot be used, why ([`refusal_lines`]), over the
+/// table or in place of an empty one.
 fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize) -> TonePane {
     let mode_focused = app.tone.row == ToneRow::Mode;
     let (mode_raw, mode_width) =
@@ -190,7 +212,7 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
     let mode = row_style(
         widgets::rows::with_cursor(Line::from(mode_raw), mode_focused, theme),
         false,
-        !app.session.connected,
+        app.stale(),
         theme,
         max_width,
     );
@@ -219,7 +241,10 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
         max_width,
     );
     let mut lines = vec![mode, preset, Line::default()];
-    if !folded {
+    let refusal = refusal_lines(app, theme, max_width);
+    let bare = !refusal.is_empty() && points.is_empty();
+    lines.extend(refusal);
+    if !folded && !bare {
         lines.push(Line::from(Span::styled(
             POINT_TITLES,
             theme.style(Role::Dim),
@@ -293,7 +318,7 @@ fn computer_lines(app: &App, theme: &Theme, max_width: usize, max_height: usize)
         lines.push(row_style(
             line,
             focused,
-            !app.session.connected || (!on && !focused),
+            app.stale() || (!on && !focused),
             theme,
             max_width,
         ));
@@ -425,8 +450,10 @@ pub(crate) fn computer_folds(app: &App, (width, height): (usize, usize)) -> bool
         true => 1 + detail_rows(app) + 1,
         false => 0,
     } + usize::from(tube);
-    // the mode, the preset, the blank, the titles, the points and what is under them
-    height < 4 + app.computer_points().len() + under
+    let why = refusal(app, width).len();
+    // the mode, the preset, the blank, why the EQ cannot be used, the titles, the points and what
+    // is under them
+    height < 4 + why + app.computer_points().len() + under
 }
 
 /// The Crossfeed row of the pane: `Crossfeed ‹ on › Bauer · Chu Moy`, and where its `‹` and `›`
@@ -454,7 +481,7 @@ fn crossfeed_line(
     );
     // the cursor marks the row; the focus is the label and the word, as the Target switch has it
     let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, !app.session.connected, theme, max_width);
+    let line = row_style(line, false, app.stale(), theme, max_width);
     (line, arrows)
 }
 
@@ -481,7 +508,7 @@ fn tube_line(
         CURSOR_WIDTH + TONE_FIELD + 2 + word.len() + 1,
     );
     let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, !app.session.connected, theme, max_width);
+    let line = row_style(line, false, app.stale(), theme, max_width);
     (line, arrows)
 }
 
@@ -511,7 +538,7 @@ fn space_line(app: &App, theme: &Theme, max_width: usize) -> (Line<'static>, (us
         CURSOR_WIDTH + TONE_FIELD + 2 + widgets::text::cells(word) + 1,
     );
     let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    let line = row_style(line, false, !app.session.connected, theme, max_width);
+    let line = row_style(line, false, app.stale(), theme, max_width);
     (line, arrows)
 }
 
@@ -589,7 +616,7 @@ fn xf_pick_lines(
                 CURSOR_WIDTH + TONE_FIELD + 2 + width + 1,
             );
             let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-            let line = row_style(line, false, !app.session.connected, theme, max_width);
+            let line = row_style(line, false, app.stale(), theme, max_width);
             (line, Some((row, arrows)))
         })
         .collect()
@@ -685,7 +712,7 @@ fn tone_row(
     max_width: usize,
 ) -> Line<'static> {
     let line = widgets::rows::with_cursor(Line::from(spans), focused, theme);
-    row_style(line, focused, !app.session.connected, theme, max_width)
+    row_style(line, focused, app.stale(), theme, max_width)
 }
 
 /// The functions one band's row shows: its frequency, its gain and its Q.
@@ -945,7 +972,7 @@ fn band_line(
 /// style rather than fading it to grey — while the mode the tone control is in does not
 /// apply the bands at all ([`bands_apply`]).
 pub(in crate::tui::screens) fn band_dim(app: &App, focused: bool) -> bool {
-    !app.session.connected || (!bands_apply(app) && !focused)
+    app.stale() || (!bands_apply(app) && !focused)
 }
 
 /// Whether the tone control's bands shape what the device plays: in EQ mode, and until the

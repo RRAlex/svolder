@@ -330,6 +330,32 @@ await ok('a_press_down_behind_a_raise_still_waiting_is_one_step_below_it', async
   }
 });
 
+await ok('two_presses_up_and_one_down_before_any_reading_end_one_step_up', async () => {
+  for (const write of [20, 120, 250]) {
+    const r = room({ level: 70, write });
+    r.at(0, r.press);
+    r.at(1, r.press);
+    r.at(2, () => { assert.equal(r.reading(), 70); r.down(); });
+    await r.play(3000);
+    assert.equal(r.level(), 71, `${write} ms a write: ${JSON.stringify(r.posts)}`);
+    assert.equal(r.louder(), 0);
+  }
+});
+
+await ok('a_press_down_behind_a_level_still_waiting_counts_from_it_once_the_pages_own_step_is_read', async () => {
+  // 20 is read, 60 is on its way or still waits
+  for (const [at, other, level] of [[200, null, 59], [200, 10, 10]]) {
+    const r = room({ level: 70, write: 120 });
+    r.at(0, () => r.ask(20));
+    r.at(40, () => r.ask(60));
+    r.at(at, () => { assert.equal(r.reading(), 20); r.down(); });
+    if (other !== null) r.at(at - 5, () => r.lower(other));
+    await r.play(3000);
+    assert.ok(other === null ? r.level() === level : r.level() <= level,
+      `another hand: ${other}: ${r.level()} ${JSON.stringify(r.posts)}`);
+  }
+});
+
 await ok('quick_presses_down_add_up_when_another_hand_lowers_the_volume', async () => {
   const presses = [0, 48, 74, 118, 140, 185, 225, 273];
   for (const write of [20, 60, 120]) {
@@ -399,10 +425,12 @@ await ok('a_reading_of_the_pages_own_earlier_step_after_the_next_ones_answer_cos
   assert.equal(r.level(), 43);
 });
 
-await ok('a_drag_ends_where_it_was_asked_to_and_what_is_shown_goes_only_its_way_with_readings_up_to_300_ms_late', async () => {
+await ok('a_drag_ends_where_it_was_asked_to_and_what_is_shown_goes_only_its_way_however_late_the_readings', async () => {
   const drags = {
     up: [40, [[25, 1]]],
     down: [40, [[25, -1]]],
+    up_and_back: [40, [[15, 1], [8, -1]]],
+    down_and_back: [40, [[15, -1], [8, 1]]],
     // past three quarters, where the daemon climbs, and in the climb from its start
     'up into the climb': [70, [[25, 1]]],
     'up in the climb': [80, [[12, 1]]],
@@ -424,6 +452,20 @@ await ok('a_drag_ends_where_it_was_asked_to_and_what_is_shown_goes_only_its_way_
           }
         }
       }
+    }
+  }
+});
+
+await ok('a_press_down_before_the_page_has_read_a_climb_ends_it_where_the_device_is', async () => {
+  for (const write of [20, 60, 100]) {
+    for (const ms of [0, 100, 300]) {
+      const r = room({ level: 70, write, net: 2, late: lateness(ms) });
+      for (let i = 0; i < 12; i++) r.at(20 + i * 16, r.press);
+      let was = null;
+      r.at(205, () => { was = r.level(); r.down(); });
+      await r.play(8000);
+      assert.ok(r.level() < Math.max(was, SAFE), `from ${was} it went to ${r.level()}: ${JSON.stringify(r.posts)}`);
+      assert.equal(r.louder(), 0);
     }
   }
 });
@@ -495,13 +537,14 @@ await ok('in_any_order_no_press_is_louder_than_itself_and_none_is_lost_without_a
         answer: net + pick([0, 0, 60, 200]),
         phase: Math.floor(random() * STREAM),
       };
-      // each reading comes up to `most` later
+      // each reading comes up to `most` later, and a drag goes back some of its way
       const most = late ? pick([20, 100, 300]) : 0;
+      const back = late && setup.level === 40 && random() < 0.5;
       const r = room({ ...setup, late: late ? () => (random() < 0.5 ? random() * most : 0) : undefined });
       let ms = 0;
       const count = held ? 18 : 3 + Math.floor(random() * 8);
       for (let i = 0; i < count; i++) {
-        r.at(ms, r.press);
+        r.at(ms, back && i > count / 2 ? r.down : r.press);
         ms += held ? 90 : (late ? 10 : 80) + Math.floor(random() * 320);
       }
       const later = random() < 0.5;

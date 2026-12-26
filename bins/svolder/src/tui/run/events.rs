@@ -15,14 +15,31 @@ pub(super) fn found(watching: &Watching, update: &Result<Option<Update>, BleErro
         && matches!(update, Ok(Some(Update::Connection { connected: true })))
 }
 
+/// Whether `update` is what a device said while this session has none, open or waited for: a feed
+/// that names no device carries what every device of the daemon says.
+pub(super) fn of_a_device_not_open(
+    watching: &Watching,
+    update: &Result<Option<Update>, BleError>,
+) -> bool {
+    matches!(watching.app.session.holding, Some(Holding::Nothing { .. }))
+        && matches!(
+            update,
+            Ok(Some(
+                Update::Status(_) | Update::Connection { .. } | Update::Recalled(_)
+            ))
+        )
+}
+
 /// Whether the loop is waiting for a device the daemon has not found yet.
 pub(super) fn waiting(watching: &Watching) -> bool {
     matches!(watching.app.session.holding, Some(Holding::Waiting { .. }))
         && watching.backend.is_some()
 }
 
-/// Take up the wait's subscription again if it is closed, and say whether the daemon's own list
-/// now has the waited device connected.
+/// Take up the wait's subscription again if it is closed, take the daemon's own list into the
+/// rows, and say whether it now has the waited device connected. A daemon that has its Bluetooth
+/// back looks for the device again, so the reason it gave for not looking goes; a device that is
+/// away is looked for again, so why it did not open goes.
 pub(super) async fn wait_over(watching: &mut Watching) -> bool {
     let name = watching.app.session.device_name.clone();
     let Some(backend) = watching.backend.as_mut() else {
@@ -39,24 +56,52 @@ pub(super) async fn wait_over(watching: &mut Watching) -> bool {
         .is_ok()
     {
         watching.feed_open = true;
-        watching.app.session.feed_open = true;
     }
-    let Ok(Ok(rows)) = tokio::time::timeout(RELIST_BOUND, backend.held_rows()).await else {
+    let rows = tokio::time::timeout(RELIST_BOUND, backend.held_rows()).await;
+    let there = rows
+        .as_ref()
+        .ok()
+        .and_then(|rows| rows.as_ref().ok())
+        .map(|rows| {
+            rows.iter()
+                .any(|row| row.name == name && row.connected == Some(true))
+        });
+    let session = &mut watching.app.session;
+    if there == Some(false) {
+        session.refused = None;
+    }
+    if let Some(Holding::Waiting { why, .. }) = &mut session.holding {
+        if let Ok(Ok(rows)) = &rows
+            && rows
+                .iter()
+                .any(|row| row.name.eq_ignore_ascii_case(&name) && row.unreachable.is_none())
+        {
+            *why = None;
+        }
+        session.feed_open = watching.feed_open && why.is_none() && session.refused.is_none();
+    }
+    let Ok(Ok(rows)) = rows else {
         return false;
     };
-    rows.iter()
-        .any(|row| row.name == name && row.connected == Some(true))
+    take_rows(&mut watching.app, &rows);
+    there == Some(true)
 }
 
 /// Keep the daemon's feed asking for the host's view exactly while this session wants it
 /// ([`App::asks_host`]): a `[tui] host_audio` turned off in Settings opens the feed again without
 /// it, so the daemon stops reading the computer's audio graph for this TUI and what it said of the
 /// host is dropped; turned on, the feed asks again and the daemon is asked for its view afresh,
-/// so no view from before is shown. Nothing is done with no daemon, no open feed, or no device.
+/// so no view from before is shown. With no device open there may be no feed at all, since the
+/// host is all there is to hear on one: turned on, it is opened, once. Nothing is done with no
+/// daemon or while one is waited for.
 pub(super) async fn match_host_feed(watching: &mut Watching) {
     let want = watching.app.asks_host();
-    if !watching.feed_open || watching.reconnect.is_some() || watching.app.session.holding.is_some()
-    {
+    if watching.reconnect.is_some() {
+        return;
+    }
+    let turned_on = !std::mem::replace(&mut watching.host_wanted, want) && want;
+    let opens = turned_on && matches!(watching.app.session.holding, Some(Holding::Nothing { .. }));
+    if !(watching.feed_open || opens) {
         return;
     }
     let Some(backend) = watching.backend.as_mut() else {
@@ -68,21 +113,36 @@ pub(super) async fn match_host_feed(watching: &mut Watching) {
     if backend.resubscribe(want).await.is_err() {
         return;
     }
-    // What the old feed had not delivered is read again, as a reconnect reads it; and the view
-    // is asked for afresh, so none from before is shown. A daemon slow to answer holds up
-    // nothing: the answers arrive on a task of their own ([`fetched`]).
+    watching.feed_open = true;
+    // What the old feed had not delivered of an open device is read again, as a reconnect reads
+    // it; and the view is asked for afresh, so none from before is shown. A daemon slow to answer
+    // holds up nothing: the answers arrive on a task of their own ([`fetched`]).
     watching.app.host.daemon = None;
-    watching.host_refresh = Some(ask_again(backend, want));
+    let open = watching.app.session.holding.is_none();
+    watching.host_refresh = Some(ask_again(backend, open, want));
 }
 
-/// Ask the daemon for what a feed opened afresh missed — the device's facts and readings, and
-/// when `host` its host view — on a task of its own; a function of its own so the futures it
-/// builds are not part of the loop's.
+/// Ask the daemon for what a feed opened afresh missed — of a device that is `open` its facts and
+/// readings, and when `host` its host view — on a task of its own; a function of its own so the
+/// futures it builds are not part of the loop's.
 #[inline(never)]
-fn ask_again(backend: &Backend, host: bool) -> Fetching {
-    let (facts, values) = (backend.own_facts_request(), backend.snapshot_request());
+fn ask_again(backend: &Backend, open: bool, host: bool) -> Fetching {
+    let facts = open.then(|| backend.own_facts_request());
+    let values = open.then(|| backend.snapshot_request());
     let view = backend.host_view_request().filter(|_| host);
     host::Aborting(tokio::spawn(Box::pin(async move {
+        let facts = async {
+            match facts {
+                Some(facts) => Some(facts.await),
+                None => None,
+            }
+        };
+        let values = async {
+            match values {
+                Some(values) => Some(values.await),
+                None => None,
+            }
+        };
         let view = async {
             match view {
                 Some(view) => view.await,
@@ -102,10 +162,11 @@ fn ask_again(backend: &Backend, host: bool) -> Fetching {
 /// loop's futures do not carry it by value.
 pub(super) type Fetching = host::Aborting<Box<Fetched>>;
 
-/// What the daemon answered when the feed was opened afresh (see [`match_host_feed`]).
+/// What the daemon answered when the feed was opened afresh (see [`match_host_feed`]): nothing of
+/// a device where none is open.
 pub(super) struct Fetched {
-    facts: crate::backend::OwnFacts,
-    values: Result<Vec<svolder_ipc::ValueObject>, crate::recovery::Failure>,
+    facts: Option<crate::backend::OwnFacts>,
+    values: Option<Result<Vec<svolder_ipc::ValueObject>, crate::recovery::Failure>>,
     view: Option<svolder_ipc::host::HostView>,
 }
 
@@ -122,16 +183,21 @@ pub(super) async fn fetched(job: &mut Option<Fetching>) -> Option<Box<Fetched>> 
 /// answer can be older than the feed by the time it lands, so a value an event changed meanwhile
 /// is overwritten until the next event for it.
 pub(super) fn take_fetched(app: &mut App, fetched: Box<Fetched>, now: Instant) {
-    app.session.passphrase_note = fetched.facts.note;
-    if let Some(row) = fetched.facts.row {
-        app.session.facts = Some(row);
+    if let Some(facts) = fetched.facts {
+        app.session.passphrase_note = facts.note;
+        if let Some(row) = facts.row {
+            app.session.facts = Some(row);
+        }
     }
     match fetched.values {
-        Ok(values) => app.replace_all(values, now),
-        Err(_) => app.warn(NO_SNAPSHOT),
+        Some(Ok(values)) => app.replace_all(values, now),
+        Some(Err(_)) => app.warn(NO_SNAPSHOT),
+        None => {}
     }
     if let Some(view) = fetched.view {
         app.host.fold_daemon(view, now);
+        app.settle_no_device();
+        app.begin_on_computer();
     }
 }
 
@@ -282,11 +348,17 @@ pub(super) async fn execute(
 ) -> Result<(), WriteError> {
     match intent {
         Intent::Set { key, value, step } => {
-            backend.set(&key, &value, step, true).await?;
+            let volume = app.volume().is_some_and(|volume| volume.key == key);
+            let waits = backend.send(&key, &value, step).await? == Stepped::Waits;
+            if let (true, true, Ok(raw)) = (volume, waits, value.parse()) {
+                app.step_waits(raw, Instant::now());
+            }
         }
         Intent::SetFrom { key, raw, from } => {
-            if let Some(reading) = backend.set_from(&key, raw, from).await? {
-                app.not_written(reading, Instant::now());
+            match backend.set_from(&key, raw, from, app.pointer.hold).await? {
+                Stepped::Sent => {}
+                Stepped::Instead(reading) => app.not_written(*reading, Instant::now()),
+                Stepped::Waits => app.step_waits(raw, Instant::now()),
             }
         }
         Intent::Unreported => app.warn(match app.session.connected {

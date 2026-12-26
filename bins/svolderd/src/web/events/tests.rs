@@ -151,6 +151,7 @@ async fn a_reading_sends_the_part_it_changes() {
                     value: "on".into(),
                     step: 1,
                     no_wait: false,
+                    early: false,
                 })
                 .await;
         });
@@ -260,6 +261,70 @@ async fn a_change_of_the_retry_seconds_sends_the_card_part_again() {
     assert_eq!(all(&seen, "model").len(), 1, "{seen:?}");
 }
 
+/// A track playing to an HDMI output.
+fn hdmi_host() -> svolder_ipc::host::HostView {
+    svolder_ipc::host::HostView {
+        available: true,
+        playing: Some(svolder_ipc::host::PlayingView {
+            title: "Test Pressing".into(),
+            status: "playing".into(),
+            ..Default::default()
+        }),
+        route: Some(svolder_host::RouteFacts {
+            sink: Some(svolder_host::SinkFacts {
+                description: "DELL S2721QS".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Another DAC that connects changes what the page of the one that is away says of the path: it
+/// reaches the page with nothing else changed.
+#[tokio::test]
+async fn another_dac_that_connects_changes_the_away_dacs_path() {
+    let stub = Stub::new(false, true);
+    stub.host.send_replace(hdmi_host());
+    let body = stub_stream(&stub, "").await;
+    let later = stub.clone();
+    let connects = move || {
+        later
+            .other_dac
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let elsewhere = |seen: &[(String, String)]| {
+        parts(seen, "dac", "playing")
+            .iter()
+            .any(|part| part["data"]["path"]["verdict"] == "not_this_dac")
+    };
+    let seen = events_until(body, after_model(connects, elsewhere)).await;
+    let first = &data(&seen, "model")["device"]["playing"]["path"];
+    assert_eq!(first["verdict"], "unknown", "{first}");
+    assert_eq!(first["hops"].as_array().map(Vec::len), Some(2), "{first}");
+    assert!(elsewhere(&seen), "{seen:?}");
+}
+
+/// A page with no device loses its path when a DAC connects, with nothing else changed.
+#[tokio::test]
+async fn a_dac_that_connects_takes_the_path_off_a_page_with_no_device() {
+    let stub = Stub::new(false, true);
+    stub.host.send_replace(hdmi_host());
+    let body = open_stream(stub.clone(), "/api/v1/events?needs=host").await;
+    let later = stub.clone();
+    let connects = move || {
+        later
+            .other_dac
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let gone = |seen: &[(String, String)]| all(seen, "host").iter().any(|h| h["path"].is_null());
+    let seen = events_until(body, after_model(connects, gone)).await;
+    let model = data(&seen, "model");
+    assert!(model["host"]["path"].is_object(), "{model}");
+    assert!(gone(&seen), "{seen:?}");
+}
+
 /// Meters go to a page that asks for them, and to no other.
 #[tokio::test]
 async fn meters_go_only_to_a_page_that_needs_them() {
@@ -354,7 +419,10 @@ async fn a_page_with_no_device_gets_the_model_fleet_and_host() {
     let hosts = all(&seen, "host");
     let host = hosts.last().expect("a host event");
     assert_eq!(host["track"]["status"], "paused", "{host}");
-    assert!(host["path"].is_null(), "no device, no path: {host}");
+    assert!(
+        host["path"].is_null(),
+        "a DAC is connected, so no path here: {host}"
+    );
     assert!(
         seen.iter()
             .all(|(n, _)| !["volume", "level", "meters", "strip"].contains(&n.as_str()))
@@ -923,6 +991,7 @@ async fn a_reading_pushes_the_volume_and_a_recall_the_presets() {
                     value: "50".into(),
                     step: 1,
                     no_wait: false,
+                    early: false,
                 })
                 .await;
             let profile = fleet.profile(&info).expect("a profile");

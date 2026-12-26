@@ -115,6 +115,8 @@ struct Scripted {
     host_reads: StdMutex<Option<HostReads>>,
     /// How often the computer was asked for less.
     quieted: AtomicU64,
+    /// Whether the computer's controller is busy: its EQ in turn never comes.
+    controller_busy: StdMutex<bool>,
 }
 
 /// See [`Scripted::host_reads`].
@@ -188,6 +190,7 @@ fn scripted_over(profile: Profile, readings: &[(&str, i64)]) -> Arc<Scripted> {
         stall: StdMutex::new(None),
         host_reads: StdMutex::new(None),
         quieted: AtomicU64::new(0),
+        controller_busy: StdMutex::new(false),
     })
 }
 
@@ -245,10 +248,14 @@ impl Fleet for Scripted {
             recalled: self.recalled.lock().unwrap().clone(),
             key_readings: Vec::new(),
             adapter_hint: None,
+            unreachable: None,
         })
     }
 
     async fn computer_eq(&self) -> Option<EqNow> {
+        if *self.controller_busy.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
         self.now()
     }
 

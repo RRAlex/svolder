@@ -26,6 +26,10 @@ const PRESET_OPEN: &str = "  ";
 /// line opens with.
 const PRESET_GAP: usize = 1;
 
+/// The fewest cells of why the computer's EQ cannot be used that the header says beside the
+/// computer: `computer controls un…`.
+const WHY_KEPT: usize = 21;
+
 /// The header of a screen whose header area is `area`: what the device is, the preset on it, and
 /// what its tone control is set to. This screen's header has no clock, so the mouse-capture
 /// indicator sits at the far right instead, past the loudness bar.
@@ -100,6 +104,16 @@ pub(super) fn header_line(
                 spans[0] = Span::raw(" ".repeat(widgets::text::cells(lead)));
             }
             spans.push(Span::raw(" ".repeat(CURSOR)));
+        }
+        (false, _) if app.computer_alone() => {
+            let words = device::computer_words(app, name_room);
+            // Why the EQ cannot be used, in what the line has left: its panel says it whole.
+            let left = name_room.saturating_sub(widgets::text::cells(&words) + PRESET_OPEN.len());
+            spans.push(Span::styled(words, theme.style(Role::Header)));
+            if let Some(why) = app.eq_refused().filter(|_| left >= WHY_KEPT) {
+                let why = format!("{PRESET_OPEN}{}", device::cut_cells(why, left));
+                spans.push(Span::styled(why, theme.style(Role::Dim)));
+            }
         }
         (false, Some((words, cells)))
             if widgets::text::cells(lead) + cells.0 <= usize::from(width) =>

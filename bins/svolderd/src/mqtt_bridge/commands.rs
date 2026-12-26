@@ -301,6 +301,7 @@ impl BridgeTask {
             WriteRequest::EqBand { .. } => Options {
                 mode: Mode::Latest,
                 flat_to_eq: true,
+                early: false,
             },
             // A slot's recall replaces the one waiting too, so a flood of picks never queues
             // up.
@@ -537,6 +538,7 @@ fn glided(glided: Result<Glided, oneshot::error::RecvError>, device: &str) -> Ou
             ));
             Outcome::Done(first.unwrap_or(Response::Ack))
         }
+        Ok(Glided::Waiting { .. }) => Outcome::Done(Response::Waiting),
         Ok(Glided::Superseded) => Outcome::Superseded,
         Err(_) => Outcome::Done(not_running(device)),
     }

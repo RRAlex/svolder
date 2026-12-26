@@ -39,7 +39,7 @@ that branch rather than listed here.
   adapters through (btleplug 0.13 over bluez-async 0.9) leaves an adapter that exposes no
   `Modalias` property out of its list, and some on-board and UART controllers expose none, so a
   session cannot open it: naming it with `--adapter` exits 3, and so does naming none on a host
-  with no other controller. `doctor` and the setup wizard read BlueZ directly and still list it;
+  with no other controller; the daemon runs without Bluetooth there. `doctor` and the setup wizard read BlueZ directly and still list it;
   the wizard's Adapter step grades it 0 out of 5 with the open error as its note
   (`crates/svolder-ble/src/bluez/transport.rs`, documented in `docs/usage/bluetooth.md`).
 - [limit] **The fresh reading after a refusal can wait out a scan window and a second connect.**
@@ -495,14 +495,10 @@ that branch rather than listed here.
   recall that scene from the TUI, the web page, the CLI or MCP. The `outcome` and `saved` attributes
   are the last answers made through Home Assistant and are lost on a daemon restart
   (`bins/svolderd/src/mqtt_bridge/scenes.rs`).
-- [limit] **A too long retained message on a command topic keeps the MQTT bridge reconnecting.**
-  A message over 256 KiB ends the connection. The bridge goes back without its discovery
-  subscription, but it needs its command topics, so a retained one there comes again on every
-  connect; the waits grow to a minute until it is removed on the broker
-  (`crates/svolder-mqtt/src/client.rs`).
-- [limit] **A refused scene's words go to the broker as the daemon says them.** When the
-  configuration cannot be written they name its path, which holds the account's name, in the scene
-  select's `outcome` or `saved` attribute (`bins/svolderd/src/mqtt_bridge/scenes.rs`).
+- [limit] **A too long retained message on a command topic turns MQTT commands off.** A message
+  over 256 KiB ends the connection; the second in a row and the bridge takes no commands until
+  svolderd restarts or `[mqtt]` changes. It cannot name the topic, since the message is never read:
+  remove it on the broker first (`crates/svolder-mqtt/src/client.rs`).
 - [limit] **A scene recall rebuilds the chain when it needs another speakers set or a stage the
   running chain lacks.** Live updates being off, a crossfeed, speakers, loudness or tube stage the
   running chain lacks, a config-held crossfeed or speakers stage going off, and another virtual
@@ -597,6 +593,8 @@ that branch rather than listed here.
   computer as its side, so the computer's 16-filter limit applies, where a library entry may hold up
   to 63 filters. AutoEq's published files have ten filters, so only a mirror or a hand-made index
   trips it (`bins/svolderd/src/handler/autoeq.rs`).
+- [bug] **Two `svolder scene save NAME --force` at once can refuse the second.** For a name no scene
+  has yet, it is told the name is already configured; save it again (`bins/svolderd/src/scenes/save.rs`).
 - [limit] **The process manager's pid file is written after the old chain stops.** `host eq apply`
   tries the runtime directory before anything of the chain that is on is touched, but the pid it
   keeps there is only known once the new chain starts; a runtime directory that fills up between
@@ -638,6 +636,62 @@ that branch rather than listed here.
   (`bins/svolder/src/commands/device/values.rs`). The keys' and wheel's pace keeps its own credit,
   apart from the bar's glide, so bar drags interleaved with wheel notches can approach twice the
   glide's rate (`bins/svolder/src/tui/app/glide.rs`).
+- [limit] **Home Assistant sets a level, not a step.** The faceplate card works out where a turn or
+  an arrow key ends and sends that level. When the device's knob is turned down in the moment a turn
+  up of the card is on its way, the volume goes to the level sent, above the knob, up to three
+  quarters of the range. A turn down of the card leaves it at the knob once svolder has read the
+  knob's turn; a step already on its way lands, as the next entry says. The web page's `+` and `−`,
+  the terminal and `svolder set volume up` or `down` send the step itself, which is counted from the
+  knob (`bins/svolderd/src/mqtt_bridge/commands.rs`, `enqueue`). A level set on the web page's dial
+  is one too. So just after the device is switched on or connected again, when svolder has heard its
+  volume and the page or the card still shows a louder one from before, a level asked for between
+  the two is a raise, up to three quarters of the range.
+- [limit] **A step sent just before the knob is turned undoes the turn.** A press, a drag or a level
+  already on its way to the device when its knob is turned down lands after the turn: the volume
+  ends at the step sent, not at the knob. svolder cannot call a write back, and writing the knob's
+  level after it could undo a knob turned once more meanwhile. Only a lowering (a drag or a slider
+  down, a touch on the page's dial) that finds the knob below it behind another step of the volume
+  writes the knob's level: a knob still turning down then can end where it stood at that write,
+  never above what the lowering asked for. The next press counts from what the device reports then
+  (`crates/svolder-ble/src/session.rs`, `last_look`).
+- [limit] **A level asked for right behind two quick ones can end at the lower of them.** One front
+  end sends 30 and then 90, and another asks for a level between them before the 90 is read: the
+  30, read as that level goes out, is taken for a knob turned down, and the volume ends there. Ask
+  again then (`crates/svolder-ble/src/session.rs`, `last_look`).
+- [trade-off] **`+` and `−` are refused just after the device is switched on, and a lower volume
+  waits.** The volume svolder shows is from before, so a `−` from it could be a rise. Both are
+  refused, `no current value for volume`, until the device has reported its volume, which svolder
+  asks for at once: as long as the device takes to answer. A volume asked for as a number, at or
+  below the one svolder shows, waits for that report, two seconds at most, and is not written when
+  the device turns out to be lower already (`crates/svolder-ble/src/session.rs`, `unheard`). A
+  number above the one shown goes out at once, as a raise, and so does `svolder raw`. So does a
+  mute.
+- [limit] **A device that does not report its volume may be raised by a lowering.** Where it says
+  nothing for two seconds after it was switched on or connected again, a lower volume that waited is
+  written all the same, so that it is not lost: to the level asked for, three quarters of the range
+  at most, which can be above where the device is. It stays there when the report comes later; the
+  next lower level is judged by that report (`crates/svolder-ble/src/session.rs`, `lower_unread`).
+- [limit] **A drag that began before svolder was restarted may raise the volume.** svolder knows by
+  its own memory that a finger on Paper's ruler or Signal's track is above the level the device
+  reads. With the daemon restarted while the finger is down, the next step of the drag is a level
+  asked for like any other, and is written also where that is a raise. Lift the finger first
+  (`bins/svolderd/src/writer.rs`, `Dragged`).
+- [limit] **Two hands that raise the volume at the same moment can end at the older level.** Where a
+  finger on Paper's ruler or Signal's track goes up while a higher level from another front end is
+  still on its way to the device, the volume goes back to where it was before both, and the finger
+  raises it again only once it was lifted or came down to it (`bins/svolderd/src/writer.rs`,
+  `above_level`).
+- [limit] **Volume down, mute and unmute within the wait can leave the device muted.** Asked for one
+  right after the other just after the device is switched on, the unmute can be dropped, because the
+  late report of the mute is taken for somebody muting at the device: unmute again
+  (`bins/svolderd/src/writer.rs`, `note_silence`).
+- [limit] **A volume raised, lowered and switched off within the wait stays at the raised level.**
+  With all three asked for just after the device is switched on, it goes off before the lower volume
+  is written, and comes back on at the louder one (`bins/svolderd/src/writer.rs`, `level_awaited`).
+- [limit] **A lower volume asked for right after the device was switched off and on can be
+  dropped.** Where the device still owes an answer from before, its late word that it is off drops
+  what waits, so the volume stays at the device's own level, and who asked is told so
+  (`crates/svolder-ble/src/power.rs`, `offs`).
 - [trade-off] **The wizard's Adapter step takes seconds per adapter.** The wizard's Adapter step
   grades the adapters one after another, so that each count is what that adapter heard alone, for
   `GRADE_WINDOWS × GRADE_WINDOW` (five 1-second windows) each: on a host with three dongles,
@@ -750,6 +804,11 @@ that branch rather than listed here.
   step whose starting level no longer holds. A daemon from before the `set_from` request cannot
   tell, so there a step on its way can undo a lowering made in the same instant
   (`bins/svolder/src/tui/app/glide.rs`, `bins/svolderd/src/writer.rs`).
+- [limit] **`−` just before a click on the Volume bar can win over the click.** A step from `−` or
+  the wheel that the device has not repeated yet as the bar is pressed is taken for another hand's
+  lowering, since a knob turned to that very level looks the same. The volume goes to where the
+  pointer is, three quarters of the range at most, and as the button is let go to one step below
+  where it was. Press the bar again (`bins/svolder/src/tui/app/glide.rs`, `App::heard_at`).
 - [limit] **A key that steps a gain, a band or the loudness does not have the device asked again.**
   A device that answered nothing to the refresh of a reconnect leaves its readings as kept from
   before the link. These keys then write nothing and say `the device has not reported this since it
@@ -1099,6 +1158,10 @@ that branch rather than listed here.
 
 ### GNOME indicator
 
+- [limit] **The popup's volume slider writes the level it is let go at.** It does not follow the
+  volume while it is held, so where the device was turned down meanwhile, or came back on quieter,
+  letting go raises the volume to that level at once
+  (`contrib/gnome-shell/svolder-indicator@rralex.github.io/indicator.js`, `_commitSlider`).
 - [observed] **With a UI font that has no minus sign, a hover can nudge the popup's rows.** Every
   line beside the Path strip carries a mark that gives it the height of the dB unit's line, so the
   row keeps one height as the line changes. A font without U+2212 draws the minus of `−24.1 dB`

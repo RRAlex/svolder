@@ -52,7 +52,9 @@ impl App {
                     .collect(),
             })
             .filter(|sig| !sig.raws.is_empty());
-        let link = if self.session.holding.is_some() {
+        let link = if self.computer_alone() {
+            Link::Connected
+        } else if self.session.holding.is_some() {
             Link::Offline
         } else if self.session.connected {
             Link::Connected

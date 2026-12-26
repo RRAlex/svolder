@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 the svolder authors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The checks on the config file, the container and WirePlumber.
+//! The checks on the config file, the container, PipeWire and WirePlumber.
 
 use super::{
-    BluezFacts, CONFIG, CONTAINER, EnvFacts, Fix, Outcome, SETUP, State, SystemdFacts, WIREPLUMBER,
-    first_line, pass,
+    BluezFacts, CONFIG, CONTAINER, EnvFacts, Fix, Outcome, PIPEWIRE, PIPEWIRE_PACKAGES,
+    PipewireFacts, SETUP, State, SystemdFacts, WIREPLUMBER, first_line, pass,
 };
 use crate::config::Config;
 
@@ -118,6 +118,58 @@ pub(super) fn config(
             }
         ),
     )
+}
+
+/// Whether the computer's own sound can be used, asked where svolder is used with nothing else:
+/// PipeWire and the tools svolder runs are there, and nothing holds host audio off.
+pub(super) fn pipewire(facts: &PipewireFacts, config: &Config) -> Outcome {
+    let (state, reason) = match facts {
+        PipewireFacts::Off => (
+            State::Warn,
+            "SVOLDER_HOST=off holds host audio off, and this computer's sound is all there is \
+             to use"
+                .to_string(),
+        ),
+        _ if !config.host.enabled => (
+            State::Warn,
+            "`enabled = false` under [host] in config.toml keeps the daemon from this \
+             computer's sound, which is all there is to use"
+                .to_string(),
+        ),
+        PipewireFacts::Missing(tools) => {
+            let mut missing = String::new();
+            for (at, tool) in tools.iter().enumerate() {
+                missing.push_str(match at {
+                    0 => "",
+                    _ if at + 1 == tools.len() => " and ",
+                    _ => ", ",
+                });
+                missing.push_str(&format!("no {tool}"));
+            }
+            (
+                State::Fail,
+                format!("{missing} on this computer: install {PIPEWIRE_PACKAGES}"),
+            )
+        }
+        PipewireFacts::Silent => (
+            State::Fail,
+            "PipeWire does not answer in this session: `systemctl --user status pipewire \
+             wireplumber` says whether it runs"
+                .to_string(),
+        ),
+        PipewireFacts::Answers => {
+            return pass(
+                PIPEWIRE,
+                "PipeWire answers, and the tools svolder runs are here",
+            );
+        }
+    };
+    Outcome {
+        check: PIPEWIRE,
+        state,
+        reason,
+        fix: None,
+    }
 }
 
 /// What a container needs from its host: the system bus, an adapter, and no systemd of its own.

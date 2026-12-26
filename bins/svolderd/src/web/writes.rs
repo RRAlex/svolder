@@ -53,7 +53,7 @@ use super::router::{bare, error, parse};
 use super::view::{self, minus};
 use super::{Viewer, Web, viewer};
 use crate::device::Command;
-use crate::writer::{Glided, Mode, Options, Outcome};
+use crate::writer::{Glided, Hand, Mode, Options, Outcome};
 
 pub(crate) use autoeq::{UPLOAD_BODY_MAX, UPLOAD_PATH};
 pub(crate) use speakers::{
@@ -154,7 +154,7 @@ async fn control(
             Ok(raw) => raw,
             Err(refused) => return refused,
         };
-        return glide(&web, &device, &control, raw, None).await;
+        return glide(&web, &device, &control, raw, Hand::Value).await;
     }
     let value = match text_of(&control, &asked) {
         Ok(value) => value,
@@ -270,10 +270,17 @@ fn in_range(control: &Control, raw: i64) -> Result<i64, Response> {
 struct VolumeWrite {
     raw: i64,
     from: Option<i64>,
+    drag: Option<u64>,
+    /// Whether the pointer of the `drag` only took hold where the volume is shown, or came down to
+    /// it: nothing is asked.
+    #[serde(default)]
+    hold: bool,
 }
 
 /// Set the volume, by the shared rule: to the level asked for, or a press on from where the device
-/// is or climbs to ([`safety::pressed`]).
+/// is or climbs to ([`safety::pressed`]). A level with a `drag` number is a step of that drag
+/// ([`Fleet::drag`](crate::fleet::Fleet::drag)); one that is a `hold` writes nothing
+/// ([`Fleet::hold`](crate::fleet::Fleet::hold)).
 async fn volume(
     State(web): State<Web>,
     headers: HeaderMap,
@@ -296,8 +303,15 @@ async fn volume(
         Ok(raw) => raw,
         Err(refused) => return refused,
     };
+    if asked.hold {
+        if let Some(drag) = asked.drag {
+            web.fleet.hold(&device.info, &control.key, raw, drag);
+        }
+        return bare(StatusCode::NO_CONTENT);
+    }
     let Some(from) = asked.from else {
-        return glide(&web, &device, control, raw, None).await;
+        let hand = asked.drag.map_or(Hand::Value, Hand::Drag);
+        return glide(&web, &device, control, raw, hand).await;
     };
     let by = raw.saturating_sub(from);
     match device.feed.current(control.id) {
@@ -307,7 +321,7 @@ async fn volume(
             let climb = climb.filter(|climb| climb.key == control.key);
             let level = safety::pressed_from(by, climb.map(|climb| climb.target), now);
             let raw = safety::pressed(raw, by, level).max(lowest);
-            glide(&web, &device, control, raw, Some(by)).await
+            glide(&web, &device, control, raw, Hand::Press(by)).await
         }
         None => ask_reading(&web, &device, control, by).await,
     }
@@ -368,18 +382,13 @@ fn volume_of(device: &Loaded) -> Result<&Control, Response> {
     })
 }
 
-/// Judge setting the volume to `raw` by the web's rules (the cap clamps) and glide the
-/// capped step through the writer: `{"landed": {"raw","text"}}`, `{"climbing": {"target",
-/// "text"}}`, 204 when a newer write took its place, 409 with the words of a refusal. With `by`,
-/// `raw` is what a press of that many steps came to, which the writer holds to where the volume is
-/// heading ([`Fleet::press`](crate::fleet::Fleet::press)): a page reads no write on its way.
-async fn glide(
-    web: &Web,
-    device: &Loaded,
-    control: &Control,
-    raw: i64,
-    by: Option<i64>,
-) -> Response {
+/// Judge setting the volume to `raw` by the web's rules (the cap clamps) and glide the capped step
+/// through the writer: `{"landed": {"raw","text"}}`, `{"climbing": {"target", "text"}}`,
+/// `{"waiting": {"raw","text"}}` for a step of a drag that is written once the device has said
+/// where the volume stands, 204 when a newer write took its place, 409 with the words of a refusal.
+/// A press the writer holds to where the volume is heading
+/// ([`Fleet::press`](crate::fleet::Fleet::press)): a page reads no write on its way.
+async fn glide(web: &Web, device: &Loaded, control: &Control, raw: i64, hand: Hand) -> Response {
     let reading = device.feed.current(control.id);
     let situation = Situation {
         reading,
@@ -405,9 +414,10 @@ async fn glide(
     }
     let words = |raw: i64| minus(&units::text(control, raw).unwrap_or_else(|| raw.to_string()));
     let (key, target) = (&control.key, judged.target);
-    let glided = match by {
-        Some(by) => web.fleet.press(&device.info, key, target, by).await,
-        None => web.fleet.glide(&device.info, key, target).await,
+    let glided = match hand {
+        Hand::Press(by) => web.fleet.press(&device.info, key, target, by).await,
+        Hand::Drag(drag) => web.fleet.drag(&device.info, key, target, drag).await,
+        Hand::Value => web.fleet.glide(&device.info, key, target).await,
     };
     match glided {
         Glided::Landed(Answer::Value(value)) => {
@@ -415,6 +425,10 @@ async fn glide(
         }
         Glided::Climbing { target, .. } => axum::Json(serde_json::json!({
             "climbing": { "target": target, "text": words(target) }
+        }))
+        .into_response(),
+        Glided::Waiting { target } => axum::Json(serde_json::json!({
+            "waiting": { "raw": target, "text": words(target) }
         }))
         .into_response(),
         Glided::Superseded => bare(StatusCode::NO_CONTENT),
@@ -441,7 +455,7 @@ async fn stop(State(web): State<Web>, headers: HeaderMap, Path(name): Path<Strin
         };
         return error(StatusCode::CONFLICT, why);
     };
-    glide(&web, &device, control, reading, Some(0)).await
+    glide(&web, &device, control, reading, Hand::Press(0)).await
 }
 
 /// Try now: end the device's wait between connect attempts.

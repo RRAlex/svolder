@@ -113,14 +113,7 @@ async fn walk<E: Effects, F: Future<Output = Option<String>>>(
             continue;
         }
         if prompt.step == Step::Done {
-            // The last step says what was written; where to go from here is this front end's
-            // own to add, since it is handing the terminal back rather than opening anything.
-            // It reads as the last thing the step says, above the choice that ends the run.
-            let mut ending = prompt;
-            ending
-                .body
-                .push(super::next_command(wizard.added().is_some()).to_string());
-            show(&ending);
+            show(&ending(wizard, prompt));
             return ExitCode::SUCCESS;
         }
         show(&prompt);
@@ -146,13 +139,23 @@ async fn walk<E: Effects, F: Future<Output = Option<String>>>(
             eprintln!("svolder: {failure}");
         }
     }
-    if wizard.is_later() {
-        eprintln!("{}", super::OPEN_AGAIN);
-        return ExitCode::SUCCESS;
-    }
     // A run the machine stopped leaves with the code that effect earned; one that reached the
     // last step leaves with success.
     ExitCode::from(wizard.stopped().unwrap_or(0))
+}
+
+/// The last step as the plain walk shows it.
+///
+/// The step says what was written; where to go from here is this front end's own to add, since it
+/// is handing the terminal back rather than opening anything. It reads as the last thing the step
+/// says, above the choice that ends the run.
+fn ending<E: Effects>(wizard: &Wizard<E>, mut done: Prompt) -> Prompt {
+    let next = match wizard.is_later() {
+        true => super::OPEN_AGAIN,
+        false => super::next_command(wizard.added().is_some()),
+    };
+    done.body.push(next.to_string());
+    done
 }
 
 /// Put one prompt on the screen: the title, its body, and the choices as numbers.
@@ -282,6 +285,50 @@ mod tests {
         let (code, _) = run_reading(wizard, |_| async { None }).await;
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::from(1)));
         assert_eq!(fx.reloads(), 1, "the daemon was told of the device once");
+    }
+
+    /// Walk a wizard over `fx` with `lines` typed at its prompts, and nothing after the last.
+    async fn typed<const N: usize>(fx: &FakeEffects, lines: [&str; N]) -> ExitCode {
+        let mut lines = lines.map(str::to_string).into_iter();
+        let (code, _) = run_reading(Wizard::new(fx.clone()), |_| {
+            let line = lines.next();
+            async { line }
+        })
+        .await;
+        code
+    }
+
+    /// This computer only, then the service: the key is written and the run ends in success, its
+    /// last step ending on how the interface is opened.
+    #[tokio::test]
+    async fn this_computer_only_ends_in_success_and_says_how_to_open_the_interface() {
+        let fx = FakeEffects::healthy();
+        assert_eq!(typed(&fx, ["2", "1"]).await, ExitCode::SUCCESS);
+        assert!(fx.written_computer_only());
+        assert!(fx.daemon_installed());
+
+        let mut wizard = Wizard::new(FakeEffects::healthy());
+        wizard.prompt().await.expect("the first step");
+        wizard.answer(1, None).await.expect("the key is written");
+        wizard.answer(0, None).await.expect("the units install");
+        let done = wizard.prompt().await.expect("the last step");
+        assert_eq!(
+            ending(&wizard, done).body.last().map(String::as_str),
+            Some("Run svolder again to open the interface.")
+        );
+    }
+
+    /// A service that will not install after this computer only was chosen ends the run with that
+    /// failure's code, not as a success.
+    #[tokio::test]
+    async fn an_install_that_fails_after_this_computer_only_leaves_with_its_code() {
+        let fx = FakeEffects::healthy().refusing_the_units();
+        let code = typed(&fx, ["2", "1"]).await;
+        assert!(fx.written_computer_only());
+        assert_eq!(
+            code,
+            ExitCode::from(crate::recovery::Kind::DaemonError.code())
+        );
     }
 
     /// A signal at the prompt (Ctrl-C, a closed terminal) ends the run with 130 and cancels this

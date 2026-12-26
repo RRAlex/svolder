@@ -278,12 +278,20 @@ pub(crate) fn host_route_model(web: &Web) -> Option<RouteModel> {
     Some(route_model(route, eq.as_ref()))
 }
 
-/// The computer's player and route as `web`'s daemon has them, for a viewer with `access`, with
-/// no device to judge the path against: the card, and the route read once. `None` while the host
-/// is not watched.
-pub(crate) fn host_parts(web: &Web, access: Access) -> Option<(view::Playing, Option<RouteModel>)> {
+/// The computer's player and route as `web`'s daemon has them, for a viewer with `access` on a
+/// page showing `shown`: the card, and the route read once. The card judges the path only on a
+/// page showing no device while no DAC is connected: a shown device's own card carries it, and a
+/// connected DAC's verdict is the one on its page. `None` while the host is not watched.
+pub(crate) fn host_parts(
+    web: &Web,
+    access: Access,
+    shown: Option<&DeviceInfo>,
+) -> Option<(view::Playing, Option<RouteModel>)> {
     let view = web.fleet.host_view();
-    let playing = view::playing_of(&view, access, None)?;
+    let mut playing = view::playing_of(&view, access, None)?;
+    if playing.path.is_some() && (shown.is_some() || web.fleet.dac_connected()) {
+        playing.path = None;
+    }
     Some((playing, host_route_model(web)))
 }
 
@@ -314,14 +322,14 @@ pub(crate) async fn host_computer(
 }
 
 /// The computer's player, route and controls as `web`'s daemon has them, for a viewer with
-/// `access` on a page showing `shown`, with no device to judge the path against; `None` while
-/// the host is not watched.
+/// `access` on a page showing `shown`, the path only where that is no device ([`host_parts`]);
+/// `None` while the host is not watched.
 pub(crate) async fn host_model(
     web: &Web,
     access: Access,
     shown: Option<&DeviceInfo>,
 ) -> Option<HostModel> {
-    let (card, route) = host_parts(web, access)?;
+    let (card, route) = host_parts(web, access, shown)?;
     Some(HostModel::new(
         &card,
         route,
@@ -352,7 +360,12 @@ pub(crate) async fn page_model(
     let card = match (&device, shown) {
         (Some(_), _) => None,
         (None, Some(info)) => Some(view::unavailable(&info.name)),
-        (None, None) => Some(view::no_devices()),
+        (None, None) => {
+            let config = web.fleet.config();
+            Some(view::no_devices(
+                config.is_ok_and(|config| config.uses_computer_only()),
+            ))
+        }
     };
     PageModel {
         v: 1,

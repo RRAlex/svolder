@@ -1055,3 +1055,71 @@ fn the_key_holds_the_row() {
     card.path.as_mut().expect("a path").end_to_end = "changed";
     assert_ne!(card.key(), first);
 }
+
+/// A track playing to an HDMI output whose config check passes.
+fn hdmi_host() -> HostView {
+    let mut route = route_with(Some(passing_setup()));
+    let sink = route.sink.as_mut().expect("a sink");
+    sink.description = "DELL S2721QS".into();
+    sink.usb_vendor_id = None;
+    sink.usb_product = None;
+    host(Some(track_view()), Some(route))
+}
+
+/// The path of a Gungnir 2's card on [`hdmi_host`], itself `connected` or not, with a listed DAC
+/// connected (`dac_connected`) or not.
+fn hdmi_path(connected: bool, dac_connected: bool) -> Path {
+    let p = profile_named("gungnir2-v2");
+    let mut row = info("Gungnir 2");
+    row.connected = connected;
+    let s = Snapshot {
+        host: &hdmi_host(),
+        dac_connected,
+        ..shot(&row, &p, &[])
+    };
+    playing(&s, Family::Dac)
+        .and_then(|card| card.path)
+        .expect("a path")
+}
+
+/// A DAC whose link is down, with no other connected: its card judges the output that plays,
+/// with its config check.
+#[test]
+fn the_card_of_a_dac_that_is_away_judges_the_computers_output() {
+    let path = hdmi_path(false, false);
+    let line = svolder_ipc::host::computer_line(hdmi_host().route.as_ref().expect("a route"));
+    assert_eq!(path.verdict, line.verdict.key());
+    assert_eq!(path.words, line.words);
+    assert_eq!(path.hops.len(), 2, "no DAC hop: {:?}", path.hops);
+    assert!(path.setup.is_some());
+}
+
+/// A connected DAC's card names the other sink the sound goes to, and has no config check.
+#[test]
+fn the_card_of_a_connected_dac_names_the_other_sink() {
+    let path = hdmi_path(true, true);
+    assert_eq!(path.verdict, "not_this_dac");
+    assert_eq!(path.row.words.as_deref(), Some("\u{2192} DELL S2721QS"));
+    assert!(path.setup.is_none());
+}
+
+/// While another DAC is connected the card of the one that is away judges nothing either.
+#[test]
+fn the_card_of_a_dac_that_is_away_names_the_sink_while_another_is_connected() {
+    let path = hdmi_path(false, true);
+    assert_eq!(path.verdict, "not_this_dac");
+    assert_eq!(path.row.words.as_deref(), Some("\u{2192} DELL S2721QS"));
+    assert!(path.setup.is_none());
+}
+
+/// With no device the card judges the computer's own output, with its config check.
+#[test]
+fn a_card_with_no_device_judges_the_computers_output() {
+    let view = hdmi_host();
+    let card = playing_of(&view, OPEN, None).expect("a card");
+    let path = card.path.expect("a path");
+    let line = svolder_ipc::host::computer_line(view.route.as_ref().expect("a route"));
+    assert_eq!(path.verdict, line.verdict.key());
+    assert_eq!(path.words, line.words);
+    assert!(path.setup.is_some());
+}

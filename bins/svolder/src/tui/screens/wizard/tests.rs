@@ -116,7 +116,7 @@ async fn the_health_step_draws_every_row_and_the_one_way_on() {
             "     fix: sudo systemctl daemon-reload && sudo systemctl restart bluetooth      ",
             "                                                                                ",
             " ▶ Continue                                                                     ",
-            "   Later: open svolder without a device                                         ",
+            "   Use svolder with this computer only                                          ",
         ],
         &[FOOTER],
     );
@@ -435,7 +435,7 @@ async fn a_step_that_says_more_than_the_screen_holds_keeps_the_answer_on_it() {
     );
     assert_eq!(
         rows[22],
-        "   Later: open svolder without a device                                         "
+        "   Use svolder with this computer only                                          "
     );
     assert_eq!(rows[23], FOOTER);
 }

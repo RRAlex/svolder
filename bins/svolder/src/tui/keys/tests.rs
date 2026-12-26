@@ -198,7 +198,7 @@ fn every_hint_on_a_screen_does_something_when_pressed() {
                     source: svolder_ipc::token::TokenSource::Generated("/x".into()),
                 };
             }
-            if matches!(hint.when, When::HasComputer | When::OnComputer) {
+            if matches!(hint.when, When::HasSwitch | When::OnComputer) {
                 app.host.computer.eq = Some(crate::tui::test_support::computer_eq(
                     true,
                     &[("PK", 1000.0, 0.0, 1.0), ("LSC", 100.0, 1.0, 1.0)],

@@ -203,6 +203,22 @@ fn a_device_row_that_could_not_be_looked_for_says_why() {
     assert_eq!(row.state, State::Warn);
     assert_eq!(row.reason, "amp: no adapter named hci9");
     assert!(row.fix.is_none(), "{row:?}");
+
+    // A daemon that runs without Bluetooth could not look either; the rows about the service and
+    // the adapter carry the fix.
+    let what = svolder_ipc::no_bluetooth("the Bluetooth service is not running");
+    let reason = Some(svolder_ipc::Reason::NoBluetooth);
+    let refused = Failure {
+        next: crate::recovery::daemon_step(3, &what, reason).to_string(),
+        ..Failure::of(Kind::DaemonError, what)
+    };
+    let row = device_row("amp", "0102030405060708", Err(refused), false);
+    assert_eq!(row.state, State::Warn);
+    assert_eq!(
+        row.reason,
+        "amp: Bluetooth cannot be reached: the Bluetooth service is not running"
+    );
+    assert!(row.fix.is_none(), "{row:?}");
 }
 
 /// The grade row lists every adapter's catch rate, and warns with the one-line config
@@ -1115,6 +1131,7 @@ fn the_mqtt_row_grades_the_bridge_in_words() {
             host: "ha.lan".into(),
             port: 1883,
             commands: false,
+            commands_off: None,
         }),
     )
     .expect("a row");

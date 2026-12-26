@@ -88,6 +88,7 @@ fn answering_device(
         tokio::sync::mpsc::channel::<(Command, oneshot::Sender<Response>)>(4);
     tokio::spawn(async move {
         while let Some((command, reply)) = inbox.recv().await {
+            let command = command.into_set();
             tokio::time::sleep(delay_of(&command)).await;
             let _ = reply.send(Response::Ack);
         }
@@ -629,6 +630,7 @@ fn volume_device(name: &str) -> (Arc<DeviceHandle>, Arc<tokio::sync::Semaphore>)
     let known = Arc::clone(feed.borrow().profile.as_ref().expect("a profile"));
     tokio::spawn(async move {
         while let Some((command, reply)) = inbox.recv().await {
+            let command = command.into_set();
             opened.acquire().await.expect("the gate").forget();
             // The device echoes a set as a reading and answers it with the value, as a real
             // one does.
@@ -750,6 +752,50 @@ async fn a_fleet_glide_waits_in_the_mode_the_fleet_carries() {
     assert!(matches!(replaced, Glided::Superseded), "{replaced:?}");
     assert!(matches!(in_flight.await.unwrap(), Glided::Landed(_)));
     assert!(matches!(replacing.await.unwrap(), Glided::Landed(_)));
+}
+
+/// A `set` that lets sound through behind a lower volume is answered at once where it asks to be,
+/// and else once it is written, which is behind that volume either way.
+#[tokio::test(start_paused = true)]
+async fn a_set_that_waits_behind_a_lower_volume_is_answered_early_where_it_asks() {
+    for early in [true, false] {
+        let daemon = daemon().shared();
+        let (device, gate) = volume_device("amp");
+        daemon
+            .devices
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .devices = vec![Arc::clone(&device)];
+        let set = |key: &str, value: &str| {
+            let request = Request::Set {
+                device: None,
+                key: key.into(),
+                value: value.into(),
+                step: 1,
+                no_wait: false,
+                early,
+            };
+            let daemon = Arc::clone(&daemon);
+            tokio::spawn(async move { daemon.handle_from(Origin::Socket, request).await })
+        };
+        let lower = set("volume", "50");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let unmute = set("mute", "off");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(unmute.is_finished(), early);
+        assert!(!lower.is_finished(), "a volume waits for its own answer");
+        gate.add_permits(1000);
+        assert!(matches!(lower.await.unwrap(), Response::Value(_)));
+        let answer = unmute.await.unwrap();
+        match early {
+            true => assert!(matches!(answer, Response::Waiting), "{answer:?}"),
+            false => assert!(matches!(answer, Response::Value(_)), "{answer:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        let unmuted = svolder_proto::FunctionId::one(5);
+        let feed = device.feed.borrow();
+        assert!(feed.readings.iter().any(|m| m.id == unmuted), "it is sent");
+    }
 }
 
 /// A `recalled` request for a device the daemon does not have is refused as any request is.
@@ -1394,6 +1440,29 @@ async fn a_reload_that_meets_the_stop_starts_no_actor() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A file with no device is no fault: one line of information, in other words where the file says
+/// this computer only.
+#[tokio::test]
+async fn a_file_with_no_device_is_said_once_and_is_no_warning() {
+    use crate::log::Level;
+    let daemon = daemon();
+    for (text, words) in [
+        ("", "serving the computer only"),
+        ("computer_only = true\n", "using this computer only"),
+    ] {
+        crate::log::hold_lines();
+        daemon.reconcile(&Config::parse(text).unwrap()).await;
+        let said: Vec<_> = crate::log::held_lines()
+            .into_iter()
+            .filter(|(at, _)| matches!(at, Level::Warn | Level::Info))
+            .collect();
+        assert!(
+            matches!(&said[..], [(Level::Info, line)] if line.contains(words)),
+            "{text:?}: {said:?}"
+        );
+    }
+}
+
 /// A reconcile after the stop starts no actor either, and one that was past its start when the
 /// stop came does not publish what it started: it asks that actor to close and leaves the set
 /// as the stop found it.
@@ -1811,7 +1880,7 @@ async fn watched_daemon(
     (path, daemon, events, watching)
 }
 
-const DEVICE_BLOCK: &str = "[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n";
+pub(super) const DEVICE_BLOCK: &str = "[[device]]\nname = \"amp\"\nudid = \"0102030405060708\"\n";
 
 /// A writer that creates the file and writes it slowly, as some editors and tools do, leaves the
 /// daemon where it is until the file is closed with its content: the empty file a creation shows
@@ -1923,7 +1992,7 @@ async fn an_edit_of_a_symlinked_config_is_followed() {
 }
 
 /// The next link change the device publishes within `within`, `None` when there is none.
-async fn next_link(
+pub(super) async fn next_link(
     events: &mut tokio::sync::broadcast::Receiver<svolder_ipc::Event>,
     within: Duration,
 ) -> Option<bool> {
@@ -1990,9 +2059,9 @@ async fn a_reload_with_a_new_adapter_connects_every_device_again() {
 }
 
 /// The fake device behind an adapter of a name.
-struct Behind {
-    adapter: &'static str,
-    device: Arc<dyn svolder_ble::Transport>,
+pub(super) struct Behind {
+    pub(super) adapter: &'static str,
+    pub(super) device: Arc<dyn svolder_ble::Transport>,
 }
 
 #[async_trait::async_trait]
@@ -2060,8 +2129,9 @@ fn over_a_dongle(
     let open: crate::transport::Opener = {
         let (dongle, looks) = (Arc::clone(&dongle), Arc::clone(&looks));
         let device = Arc::clone(&device);
-        Box::new(move |adapter, _| {
+        Box::new(move |adapter, _, if_off| {
             assert_eq!(adapter, Some(DONGLE));
+            assert_eq!(if_off, crate::transport::IfOff::Start);
             looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let (now, device) = (*dongle.lock().unwrap(), Arc::clone(&device));
             Box::pin(async move {

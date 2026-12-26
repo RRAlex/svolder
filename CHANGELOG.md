@@ -8,6 +8,76 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.47.0
+
+svolder is now of use with no Schiit device connected, or none at all, and on a computer without
+Bluetooth.
+
+- **The terminal opens on the computer.** With no device connected, Controls, EQ and Status show
+  the computer: volume, transport, the signal path and its check, the EQ, the cover and what plays.
+  The header says `This computer` and what became of the device you asked for. A daemon restart
+  keeps that screen and the row you were on, and a key held across it changes no volume.
+- **Your device comes back by itself.** A device found while you use the computer's side opens
+  behind it: a screen you have not touched goes to the device, otherwise a note says
+  `NAME is here: C shows it`. What you type as it turns up never changes the device's volume. A
+  device that does not open is told of once.
+- **No device, no nagging.** The setup wizard offers `Use svolder with this computer only` while no
+  device is configured, and does not ask again. `svolder doctor` then notes a missing device or
+  Bluetooth instead of warning, and checks PipeWire and its tools. With no device at all the Target
+  switch and the Telemetry tab are not shown.
+- **No Bluetooth needed.** `svolderd` starts on a computer without it: the computer's sound, the
+  web page and the terminal work. It goes on looking, at 0, 1, 3 and 5 seconds, every 5 seconds in
+  the first minute and then every 10, and connects your devices once Bluetooth is there.
+- **A missing Bluetooth says so.** The Devices screen, the web page, `svolder devices`,
+  `svolder daemon status` and the summary give the reason instead of counting down to an attempt.
+- **The path verdict for any output.** While no DAC is connected, the verdict and the PipeWire
+  config check judge whatever output plays, in the terminal and on the web page.
+- **`svolder status` with no device** shows the computer: output, volume, path, what is on and what
+  plays. The summary printed off a terminal says `this computer` and points to `svolder tui`.
+- **A knob turned down stops a climb.** A volume on its way up in steps stops when you turn the
+  device's knob down, and only a step sent before svolder hears of the turn can still land. A knob
+  turned up may leave it climbing, never above what was asked.
+- **`+` and `−` count from the knob.** When the device's knob is turned down just as you press, `+`
+  ends one step above the knob and `−` one step below it. A press that had to wait for another
+  change used to put the volume back to about where it was. A press sent before svolder hears of the
+  turn still lands, and on the web page a press above three quarters stops with its climb.
+- **A drag down stays down.** Dragging the volume down, on the terminal's bar, on Paper's ruler or
+  on Signal's track, no longer brings it back up when the device's knob is turned below it
+  meanwhile, neither while you hold on nor as you let go. Nor does a lower level from another page
+  or Home Assistant, or a device that comes back on quieter. Go down to where the volume is, and
+  your finger has it again. Only a step sent before svolder hears of the turn can still land.
+- **Letting go of the Volume bar is no raise.** With the terminal's bar held above the volume and
+  the device's knob turned down, letting go where the pointer stood no longer brings the volume back
+  up.
+- **Careful just after power-on.** A device that was switched on, or came back after a lost
+  connection, takes about a third of a second to say where its volume is. Until then `+`, `−` and a
+  turn of Ember's dial are refused, and a lower level waits, whether it comes from the terminal, the
+  web page, Home Assistant, an assistant or `svolder set`. The volume then ends at the lower of the
+  two: the level you asked for or the one the device has. A drag that had to wait does not take it
+  above that on its way down. An unmute, a higher gain or a power-on asked for meanwhile goes out
+  behind that volume, so nothing plays above the level you asked for. A mute or a power-off does not
+  wait for any of this. If the device says nothing for two seconds, the level you asked for is
+  written, three quarters of the range at most, and `svolder set` says that nothing has confirmed
+  it. Switched off meanwhile, the device keeps the level it has.
+- **Quick presses on the web page add up.** `+`, `+`, `−` pressed before the volume is read back
+  ends one step up, not one step down, as long as they stay within three quarters of the volume's
+  range. Above that a raise climbs in steps, and `−` goes one step down from the volume the device
+  last reported.
+- **Error messages sent over MQTT name no file paths.** A scene that cannot be saved or recalled
+  says what failed and points to the daemon's log, which has the details.
+- **A huge retained MQTT command no longer keeps the connection dropping.** After two in a row
+  svolder takes no more commands: the controls show unavailable in Home Assistant, the readings go
+  on, and `svolder daemon status` says what to remove on the broker.
+- **No profile on the web page for a device svolder has not heard since it started.** The page says
+  why under the picker: switch the device on, wait until it is found, then pick again. The terminal
+  still pins any profile.
+- **Also fixed:** a device that only the daemon knows is listed, and a device you pick or add opens
+  on its own side. Where the computer's EQ cannot be used, the screen says why, and where nothing
+  of the computer can be, what to install. Recalling a scene no longer waits while another is
+  saved with imported presets, and an assistant's recall of a scene for devices alone no longer
+  waits for the computer's sound to start. On WebGPU, resizing the window while Void Garden gets
+  its next scene ready no longer loses that work, and the browser's console shows no error for it.
+
 ## 0.46.2
 
 The first packaged release since 0.45.4. It holds 0.46.0 and 0.46.1 too, which came out as source

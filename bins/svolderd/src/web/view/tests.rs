@@ -269,7 +269,7 @@ fn the_lost_link_card_carries_try_now_and_its_countdown() {
         retry_in_secs: Some(5),
         ..info("Gungnir 2")
     };
-    let seen = vec![read(&p, "volume", "40")];
+    let seen = [read(&p, "volume", "40")];
     let model = model_of(&screen(&shot(&lost, &p, &seen)));
     assert_eq!(model["card"]["try_now"], true);
     assert_eq!(model["card"]["retry_in"], 5);
@@ -650,11 +650,42 @@ fn a_device_after_a_restart_looks_for_the_device_and_keeps_try_now() {
     assert!(!card.detail.contains("Next attempt"), "{}", card.detail);
 }
 
+/// A device no Bluetooth reaches says that and why, in place of the search or the wait: never
+/// seen or seen before, with no countdown and no Try now, since a try would reach nothing. The
+/// link pill holds still through the attempts made meanwhile.
+#[test]
+fn a_device_out_of_reach_for_want_of_bluetooth_says_so() {
+    let p = profile_named("gungnir2-v2");
+    let seen = [read(&p, "volume", "40")];
+    for (readings, kind) in [(&[][..], "dim"), (&seen[..], "warn")] {
+        for retry_in_secs in [Some(12), None] {
+            let away = DeviceInfo {
+                connected: false,
+                retry_in_secs,
+                unreachable: Some("no Bluetooth adapter found".into()),
+                ..info("Gungnir 2")
+            };
+            let s = screen(&shot(&away, &p, readings));
+            assert_eq!(s.link.word, "not connected");
+            let card = s.card.expect("a card");
+            assert_eq!(
+                (card.kind, card.title.as_str(), card.detail.as_str()),
+                (
+                    kind,
+                    "Gungnir 2 is out of reach",
+                    "Bluetooth cannot be reached: no Bluetooth adapter found."
+                )
+            );
+            assert_eq!((card.retry_in, card.try_now), (None, false));
+        }
+    }
+}
+
 /// A daemon with no device says so.
 #[test]
 fn a_daemon_with_no_device_has_a_card() {
     assert_eq!(
-        no_devices().detail,
+        no_devices(false).detail,
         "No devices yet. `svolder setup` adds one."
     );
 }
@@ -668,7 +699,7 @@ fn a_guest_and_a_read_only_page_see_the_controls_inert() {
         retry_in_secs: Some(5),
         ..info("Gungnir 2")
     };
-    let seen = vec![read(&p, "volume", "40")];
+    let seen = [read(&p, "volume", "40")];
     for access in [
         Access {
             writes: false,
@@ -1455,7 +1486,7 @@ fn a_lost_link_dims_and_locks_the_view_and_a_fault_leaves_it_alone() {
 #[test]
 fn the_shape_changes_when_the_page_turns_inert() {
     let p = profile_named("gungnir2-v2");
-    let seen = vec![read(&p, "volume", "40")];
+    let seen = [read(&p, "volume", "40")];
     let open = screen(&shot(&info("Gungnir 2"), &p, &seen)).shape;
     let read_only = screen(&Snapshot {
         access: Access {
@@ -2070,7 +2101,7 @@ fn the_builtin_the_bands_match_is_lit_and_no_slot_is() {
 /// page takes when its last device is removed while it is open): the two are the same words.
 #[test]
 fn the_no_devices_card_words_are_the_ones_the_page_takes_when_the_last_device_goes() {
-    let card = no_devices();
+    let card = no_devices(false);
     let stream = include_str!("../../../web/core/stream.js");
     assert!(stream.contains(&format!("title: '{}'", card.title)));
     assert!(stream.contains(&format!("detail: '{}'", card.detail)));

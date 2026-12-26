@@ -115,7 +115,7 @@ pub async fn devices(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
         let path = socket::path::resolve(g.socket, config.socket.as_deref());
         if svolder_ipc::is_running(&path).await {
             crate::backend::daemon_note(g, &path);
-            return devices_over_daemon(&path, json).await;
+            return devices_over_daemon(&path, &config, json).await;
         }
     }
     if g.verbose {
@@ -125,7 +125,11 @@ pub async fn devices(g: &Globals<'_>, json: bool) -> Result<ExitCode, String> {
 }
 
 /// Ask the daemon for `Request::Devices` and print what it answers.
-async fn devices_over_daemon(path: &std::path::Path, json: bool) -> Result<ExitCode, String> {
+async fn devices_over_daemon(
+    path: &std::path::Path,
+    config: &Config,
+    json: bool,
+) -> Result<ExitCode, String> {
     let mut client = match Client::connect(path).await {
         Ok(client) => client,
         Err(e) => {
@@ -136,7 +140,7 @@ async fn devices_over_daemon(path: &std::path::Path, json: bool) -> Result<ExitC
     match client.request(Request::Devices).await {
         Ok(Response::Devices { devices }) => {
             if devices.is_empty() {
-                eprintln!("svolder: {NO_DEVICES_HINT}");
+                eprintln!("svolder: {}", none_listed(config));
                 return Ok(ExitCode::SUCCESS);
             }
             for info in &devices {
@@ -177,14 +181,14 @@ fn print_device_info(info: &DeviceInfo, json: bool) -> Result<(), String> {
 }
 
 /// One device the daemon holds as the line `devices` prints: its name, what it is, its
-/// firmware, its link — with when the daemon tries it again while it waits to — and its signal
-/// strength with where it was heard and how long ago, as of `now_ms` (unix milliseconds); with no
+/// firmware, its link — with when the daemon tries it again while it waits to, or that it has no
+/// Bluetooth to try with — and its signal strength with where it was heard and how long ago, as of `now_ms` (unix milliseconds); with no
 /// clock to age it by, the strength is said without an age rather than with a false one.
 pub(super) fn device_info_line(info: &DeviceInfo, now_ms: Option<u64>) -> String {
     let product = info.product.as_deref().unwrap_or("unknown");
     let state = match info.connected {
         true => "connected".to_string(),
-        false => crate::format::link_down("disconnected", info.retry_in_secs),
+        false => crate::format::device_down("disconnected", info),
     };
     let flags = crate::format::link_flags(info.stale, info.refused)
         .map(|flags| format!(" \u{b7} {flags}"))
@@ -204,11 +208,22 @@ pub(super) fn device_info_line(info: &DeviceInfo, now_ms: Option<u64>) -> String
 const NO_DEVICES_HINT: &str =
     "no devices configured; add one with `svolder add <udid> --name NAME`";
 
+/// The same where the configuration says this computer only.
+const COMPUTER_ONLY_HINT: &str = "using this computer only; `svolder setup` adds a device";
+
+/// What `devices` says under `config` when there is nothing to list.
+fn none_listed(config: &Config) -> &'static str {
+    match config.uses_computer_only() {
+        true => COMPUTER_ONLY_HINT,
+        false => NO_DEVICES_HINT,
+    }
+}
+
 /// List the configured devices with `no daemon` as their state, or a hint when none are
 /// configured.
 fn devices_from_config(config: &Config, json: bool) -> Result<ExitCode, String> {
     if config.devices.is_empty() {
-        eprintln!("svolder: {NO_DEVICES_HINT}");
+        eprintln!("svolder: {}", none_listed(config));
         return Ok(ExitCode::SUCCESS);
     }
     for device in &config.devices {

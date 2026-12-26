@@ -423,6 +423,36 @@ fn a_toggle_set_to_a_value_not_known_lets_sound_through() {
     );
 }
 
+/// A gain set to the step it reads may be a raise on a device that has just come back on, and one
+/// set below it is none. A mute set on and a power switched off silence the device, and nothing
+/// else does.
+#[test]
+fn a_gain_read_before_the_device_came_back_is_no_step_to_trust() {
+    let gain = control("hati", "gain");
+    for (to, from, through) in [
+        (2, Some(1), true),
+        (1, Some(1), true),
+        (0, Some(1), false),
+        (0, None, true),
+    ] {
+        let judged = may_let_sound_through(&gain, &Value::U8(to), from);
+        assert_eq!(judged, through, "{to} from {from:?}");
+        assert!(!silences(&gain, &Value::U8(to)));
+    }
+    let mute = control("gungnir2-v2", "mute");
+    let power = control("tyr", "power");
+    for on in [false, true] {
+        let value = Value::Bool(on);
+        assert_eq!(may_let_sound_through(&mute, &value, Some(1)), !on);
+        assert_eq!(silences(&mute, &value), on);
+        assert_eq!(may_let_sound_through(&power, &value, Some(0)), on);
+        assert_eq!(silences(&power, &value), !on);
+    }
+    let input = control("gungnir2-v2", "input");
+    assert!(!may_let_sound_through(&input, &Value::U8(3), None));
+    assert!(!silences(&input, &Value::U8(0)));
+}
+
 #[test]
 fn a_stall_counts_one_second_of_credit_at_most() {
     let mut credit = Credit::NONE;

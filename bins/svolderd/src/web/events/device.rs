@@ -374,8 +374,9 @@ impl Task {
     }
 
     /// The device's row changes without the feed changing (the seconds to the next attempt, an
-    /// attempt under way): once a second, send the pill, the card and the facts as they are now,
-    /// or the whole device when its shape has changed. `false` when the page has gone.
+    /// attempt under way), and its path is judged by whether another DAC is connected: once a
+    /// second, send the pill, the card, the facts and the Now playing card as they are now, or the
+    /// whole device when its shape has changed. `false` when the page has gone.
     async fn row_turn(&mut self, tx: &mpsc::Sender<Event>) -> bool {
         let Some(read) = Read::live(&self.cx, &self.name) else {
             return true;
@@ -386,6 +387,7 @@ impl Task {
         let model = read.model();
         let mut out = parts_out(&self.url, &model, &[Part::Link, Part::Card], &mut self.sent);
         out.extend(facts_out(&self.url, &read.screen, &model, &mut self.sent));
+        out.extend(playing_out(&self.url, &read.screen, &model, &mut self.sent));
         send_all(tx, out).await
     }
 

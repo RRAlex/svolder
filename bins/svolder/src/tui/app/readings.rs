@@ -8,6 +8,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use svolder_ble::LEVEL_WAIT;
 use svolder_ipc::ValueObject;
 use svolder_profiles::{Control, ControlKind};
 use svolder_proto::FunctionId;
@@ -17,6 +18,7 @@ use crate::backend::Update;
 use crate::tui::boxes::presets::Loading;
 use crate::tui::widgets::graph::{self, Histories, Link};
 
+use super::pointer::WaitingStep;
 use super::{App, Pending, Screen};
 
 /// Weight the newest interval carries in an update-rate estimate.
@@ -138,6 +140,7 @@ impl App {
                     self.host.fold_daemon(*view, now);
                     self.follow_point(&before);
                     self.note_computer_view();
+                    self.settle_no_device();
                 }
             }
         }
@@ -150,8 +153,30 @@ impl App {
         if let Ok(id) = reading.id.parse::<FunctionId>() {
             self.readings.pending.remove(&id);
             self.readings.sent.remove(&id);
+            if self.volume().is_some_and(|volume| volume.id == id) {
+                self.pointer.wrote.pop_back();
+            }
         }
+        // The reading may be from before the device came back on, and is no answer to a step that
+        // waits for one from after.
+        let waiting = self.pointer.waiting.take();
         self.apply(Update::Status(reading), now);
+        self.pointer.waiting = waiting;
+    }
+
+    /// Take that the step `raw` of the Volume, just asked for, waits: the device is back on, or on
+    /// a new link, and has not said where the Volume stands. Nothing of it is on its way, and the
+    /// steps of the bar after it take its place ([`App::heard_at`] says what comes of it).
+    pub(in crate::tui) fn step_waits(&mut self, raw: i64, now: Instant) {
+        let Some(id) = self.volume().map(|volume| volume.id) else {
+            return;
+        };
+        self.readings.pending.remove(&id);
+        self.readings.sent.remove(&id);
+        self.pointer.wrote.pop_back();
+        let since = self.pointer.waiting.map(|waiting| waiting.until);
+        let until = since.unwrap_or_else(|| now + LEVEL_WAIT);
+        self.pointer.waiting = Some(WaitingStep { raw, until });
     }
 
     /// Sets whether the link is up and records the change in the strip's history at the wall
@@ -162,6 +187,7 @@ impl App {
         if self.readings.values.is_empty() {
             self.session.awaiting_fresh = false;
         } else if !connected {
+            self.pointer.waiting = None;
             self.session.awaiting_fresh = true;
             for reading in self.readings.values.values_mut() {
                 reading.value.kept = true;
@@ -203,12 +229,13 @@ impl App {
         // The device now reads the last value sent, so the reading alone is the base a raise is
         // judged from again: a change made elsewhere afterwards (a key, the wheel, the knob) is
         // not held back by a value the device has already moved past.
-        if value
-            .raw
-            .as_i64()
-            .is_some_and(|raw| self.readings.sent.get(&id) == Some(&raw))
+        if let Some(raw) = value.raw.as_i64()
+            && self.readings.sent.get(&id) == Some(&raw)
         {
             self.readings.sent.remove(&id);
+        }
+        if let Some(raw) = value.raw.as_i64().filter(|_| !value.kept) {
+            self.heard_at(id, raw);
         }
         if self
             .readings

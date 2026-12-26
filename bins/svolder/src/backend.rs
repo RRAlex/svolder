@@ -190,6 +190,9 @@ pub struct DeviceRow {
     /// Whole seconds until the daemon's next connect attempt, while it is waiting between
     /// attempts: as of when the row was asked for, so a front end that shows it asks again.
     pub retry_in_secs: Option<u64>,
+    /// Why the daemon cannot reach the device over Bluetooth at all while it runs without it, in
+    /// which case no attempt is coming.
+    pub unreachable: Option<String>,
     /// How strong the device's radio signal last was, where it was measured and when. A daemon
     /// lists the last one it heard; a direct session has the advertisement it opened on.
     pub signal: Option<svolder_ipc::Signal>,
@@ -303,6 +306,18 @@ fn host_of(response: Option<Response>) -> Option<svolder_ipc::host::HostView> {
         Response::Host(view) => Some(view),
         _ => None,
     }
+}
+
+/// What became of a level's step ([`Backend::set_from`]) or of another write ([`Backend::send`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stepped {
+    /// It was sent.
+    Sent,
+    /// It was not written: the level reads this.
+    Instead(Box<ValueObject>),
+    /// It is written once the device has said where the volume stands: a step where that is louder,
+    /// and a write that lets sound through behind the step.
+    Waits,
 }
 
 /// What an identify request came to, with the device the daemon (or the session) answered for.
@@ -843,34 +858,36 @@ impl Backend {
     ) -> Result<Option<ValueObject>, WriteError> {
         match self {
             Backend::Direct(direct) => direct.set(key, value, step, no_wait).await,
-            Backend::Remote(remote) => {
-                let request = Request::Set {
-                    device: remote.device.clone(),
-                    key: key.to_string(),
-                    // The daemon resolves `up`/`down` against the readings it holds.
-                    value: value.to_string(),
-                    step,
-                    no_wait,
-                };
-                remote.write(request).await
-            }
+            Backend::Remote(remote) => remote.set(key, value, step, no_wait).await,
+        }
+    }
+
+    /// Set one control as [`Backend::set`] does, without waiting for anything: not for the echo,
+    /// nor for the device to say where the volume stands, which a lowering of it waits for as one
+    /// of [`Backend::set_from`] does, nor for that lowering, which a write that lets sound through
+    /// goes out behind.
+    pub async fn send(&mut self, key: &str, value: &str, step: i64) -> Result<Stepped, WriteError> {
+        match self {
+            Backend::Direct(direct) => direct.send_now(key, value, step).await,
+            Backend::Remote(remote) => remote.send(key, value, step).await,
         }
     }
 
     /// Set the level `key` to raw step `raw`, worked out while it was heading for `from`, without
     /// waiting for the echo. The daemon writes a raise only while that still holds, and answers
-    /// with the level's reading when it did not; nothing comes back for a step that was sent. A
-    /// direct link, where no other front end writes but a knob can turn, judges the step the same
-    /// way.
+    /// with the level's reading when it did not. A lowering of a volume the device has not said the
+    /// level of yet waits there, the newest step of the bar's hold `drag` alone. A direct link,
+    /// where no other front end writes but a knob can turn, judges the step the same way.
     pub async fn set_from(
         &mut self,
         key: &str,
         raw: i64,
         from: i64,
-    ) -> Result<Option<ValueObject>, WriteError> {
+        drag: u64,
+    ) -> Result<Stepped, WriteError> {
         match self {
             Backend::Direct(direct) => direct.set_from(key, raw, from).await,
-            Backend::Remote(remote) => remote.set_from(key, raw, from).await,
+            Backend::Remote(remote) => remote.set_from(key, raw, from, drag).await,
         }
     }
 

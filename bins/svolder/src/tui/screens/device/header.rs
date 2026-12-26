@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::format::READINGS_OLD;
-use crate::tui::app::{App, Screen};
+use crate::tui::app::{App, Holding, Screen};
 use crate::tui::decoration::wordmark::{self, Size};
 use crate::tui::layout_tier::Tier;
 use crate::tui::mouse::{Hit, HitMap};
@@ -46,6 +46,9 @@ pub(crate) enum Rule {
         /// Whether the tone-control screen has something to draw: the device's tone control, or the
         /// computer's while its side is shown.
         has_tone: bool,
+        /// Whether there is a device whose telemetry could be shown: the tab is left out
+        /// without one.
+        has_telemetry: bool,
     },
 }
 
@@ -168,7 +171,12 @@ const TABS: [(Screen, &str, Option<char>); 5] = [
 /// one more dash.
 fn header_rule(theme: &Theme, width: u16, rule: &Rule) -> (Line<'static>, Vec<(u16, u16, Hit)>) {
     let rule_style = theme.style(Role::Rule);
-    let Rule::Tabs { current, has_tone } = *rule else {
+    let Rule::Tabs {
+        current,
+        has_tone,
+        has_telemetry,
+    } = *rule
+    else {
         let plain = Span::styled("─".repeat(usize::from(width)), rule_style);
         return (Line::from(plain), Vec::new());
     };
@@ -177,7 +185,10 @@ fn header_rule(theme: &Theme, width: u16, rule: &Rule) -> (Line<'static>, Vec<(u
     let mut spans = vec![Span::styled("─", rule_style)];
     let mut marks = Vec::new();
     let mut at = 1usize;
-    for (n, (screen, name, letter)) in TABS.into_iter().enumerate() {
+    let tabs = TABS
+        .into_iter()
+        .filter(|(screen, ..)| has_telemetry || *screen != Screen::Telemetry);
+    for (n, (screen, name, letter)) in tabs.enumerate() {
         if n > 0 {
             spans.push(Span::styled("──", rule_style));
             at += 2;
@@ -288,6 +299,9 @@ pub(in crate::tui::screens) fn header_built(
     area: Rect,
 ) -> (Line<'static>, Vec<(usize, usize, Hit)>) {
     let width = usize::from(header_text(area).width);
+    if app.computer_alone() {
+        return computer_header(app, theme, area);
+    }
     let lead = match marked(area.width) {
         true => None,
         false => Some(Span::styled(
@@ -399,6 +413,106 @@ pub(in crate::tui::screens) fn header_built(
     (line, marks)
 }
 
+/// The header while the computer is shown with no device open: `This computer`, the device that
+/// is not open in a few words ([`computer_words`]), the computer EQ's name, the mouse indicator
+/// and the clock.
+///
+/// The last two are always whole. On a line too short for the rest the computer EQ's words are cut
+/// down to [`HOST_EQ_KEPT`] cells, then the device's name to [`NAME_KEPT`]; then the EQ's words
+/// go, and last the device with its state.
+fn computer_header(
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+) -> (Line<'static>, Vec<(usize, usize, Hit)>) {
+    let width = usize::from(header_text(area).width);
+    let lead = match marked(area.width) {
+        true => String::new(),
+        false => format!(" {WORD}  "),
+    };
+    let eq = host_eq_words(app, area).map_or_else(String::new, |words| format!(" · {words}"));
+    let mouse = mouse_span(app, theme);
+    let tail = mouse.width() + 1 + cells(&app.clock) + CLOCK_MARGIN;
+    let room = width.saturating_sub(cells(&lead) + tail + 1);
+    // The most of the device's words the line has room for, first beside the least of the EQ's.
+    let alone = computer_words(app, room);
+    let beside = computer_words(app, room.saturating_sub(cells(&eq).min(HOST_EQ_KEPT)));
+    let words = match beside == THIS_COMPUTER {
+        true => alone,
+        false => beside,
+    };
+    let left = room.saturating_sub(cells(&words));
+    let eq = match cells(&eq) <= left || left >= HOST_EQ_KEPT {
+        true => cut_cells(&eq, left),
+        false => String::new(),
+    };
+    let mut line = Line::from(vec![
+        Span::styled(lead, theme.style(Role::Header)),
+        Span::styled(words, theme.style(Role::Header)),
+        Span::raw(eq),
+    ]);
+    let gap = width.saturating_sub(line.width() + tail);
+    line.push_span(Span::raw(" ".repeat(gap)));
+    let marks = vec![(line.width(), mouse.width(), Hit::MouseMark)];
+    line.push_span(mouse);
+    line.push_span(Span::raw(" "));
+    line.push_span(Span::raw(app.clock.clone()));
+    line.push_span(Span::raw(" ".repeat(CLOCK_MARGIN)));
+    (line, marks)
+}
+
+/// What a header says of the computer shown alone, in `room` cells: `This computer`, then the
+/// device waited for or not opened and what became of it, its name cut to fit. A room that holds
+/// fewer than [`NAME_KEPT`] cells of the name leaves the device out.
+pub(in crate::tui::screens) fn computer_words(app: &App, room: usize) -> String {
+    let (name, state) = match &app.session.holding {
+        Some(Holding::Waiting { .. }) => (
+            Some(app.session.device_name.as_str()),
+            match app.waits_because() {
+                Some(_) => NOT_OPENED,
+                None => NOT_FOUND,
+            },
+        ),
+        Some(Holding::Nothing { why: Some(_) }) if app.computer_failure().is_none() => {
+            (not_opened(app), NOT_OPENED)
+        }
+        _ => return THIS_COMPUTER.to_string(),
+    };
+    // A failure with no device to name is still told.
+    let named = name.map(|name| (name, NAME_SEP)).unwrap_or_default();
+    let fixed = cells(THIS_COMPUTER) + cells(NAME_GAP) + cells(named.1) + cells(state);
+    let left = room.checked_sub(fixed);
+    match left.filter(|left| *left >= cells(named.0).min(NAME_KEPT)) {
+        Some(left) => {
+            let name = cut_cells(named.0, left);
+            format!("{THIS_COMPUTER}{NAME_GAP}{name}{}{state}", named.1)
+        }
+        None => THIS_COMPUTER.to_string(),
+    }
+}
+
+/// The device a failed open was for: the one asked for by name, else the default one or the only
+/// one there is; `None` where the open had none to pick.
+fn not_opened(app: &App) -> Option<&str> {
+    let only = match app.devices.rows.as_slice() {
+        [row] => Some(row.name.as_str()),
+        _ => None,
+    };
+    let asked = app.session.asked.as_deref();
+    asked.or(app.devices.default_device.as_deref()).or(only)
+}
+
+/// What the header calls the computer shown with no device.
+const THIS_COMPUTER: &str = "This computer";
+/// Between that and the device's name.
+const NAME_GAP: &str = " · ";
+/// Between the device's name and what became of it.
+const NAME_SEP: &str = ": ";
+/// What is said of a device the daemon is looking for.
+const NOT_FOUND: &str = "not found, still looking";
+/// What is said of a device that could not be opened; `d` shows why.
+const NOT_OPENED: &str = "not opened, d says why";
+
 /// The blanks between the connection word and the bars.
 const SIGNAL_GAP: &str = "  ";
 /// The four bars, shortest first.
@@ -460,14 +574,15 @@ const CLOCK_MARGIN: usize = 1;
 const READINGS_STALE: &str = "readings stale";
 /// [`READINGS_STALE`] where the header has no room for that either.
 const STALE: &str = "stale";
-/// The cells of the device's name the header keeps whole before the words on the readings give
-/// way.
+/// The cells of the device's name the header keeps before the words beside it give way.
 const NAME_KEPT: usize = 8;
 /// The words between the link's state and what it says of the readings.
 const OLD_GAP: &str = " · ";
 
 /// The most cells of the computer EQ's name the header keeps.
 const HOST_EQ_NAME_MAX: usize = 24;
+/// The fewest cells ` · Host EQ NAME` is cut to beside a device that is not open: six of the name.
+const HOST_EQ_KEPT: usize = 17;
 
 /// What the wide tier's headers say while the computer EQ is on — `Host EQ NAME`, the name cut
 /// to [`HOST_EQ_NAME_MAX`] cells — or `None` below the wide tier and while it is off.

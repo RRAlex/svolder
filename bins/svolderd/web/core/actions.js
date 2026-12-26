@@ -29,10 +29,11 @@ import { createWrites, mayWrite } from './write.js';
 /** The actions over `store`, writing with `post` (api.js's), saying things with `toast`, moving the
  * address with `history` and loading pages with `location`. `computer` (the core's, optional) keeps
  * the point in hand, which a removal of that point clears; `needs()` gives the feeds the page asks
- * the stream for (the shown device's strip is read with its model only when `strip` is one). */
+ * the stream for (the shown device's strip is read with its model only when `strip` is one); `held()`
+ * the number of the pointer's hold (volume-actions.js `createHold`). */
 export function createActions({
   store, post, toast, history, location, pending = null, ask = null, timing = {}, computer = null,
-  needs = () => [],
+  needs = () => [], held: holds = undefined,
 }) {
   const held = pending ?? createPending({ store, fetch: async () => ({ status: 0 }) });
   const writes = createWrites({ store, post, toast });
@@ -41,7 +42,9 @@ export function createActions({
   });
   /** Every call to a device, each acting on the device its last `options` name (`{ device }`). */
   const onDevice = {
-    ...createVolumeActions({ store, post, toast, writes }),
+    ...createVolumeActions({
+      store, post, toast, writes, held: holds,
+    }),
     ...createDeviceActions({ store, post, toast, writes }),
     ...createDeviceConfigActions({ store, post, writes }),
     ...createAutoEqActions({ store, post, writes }),
@@ -83,6 +86,7 @@ export function createActions({
     canWrite: (page = store.page()) => mayWrite(page),
 
     setVolume: (raw, options) => onDevice.setVolume(raw, aimed(options)),
+    holdVolume: (raw, options) => onDevice.holdVolume(raw, aimed(options)),
     stopClimb: (options) => onDevice.stopClimb(aimed(options)),
     setControl: (key, body, options) => onDevice.setControl(key, body, aimed(options)),
     setMode: (mode, options) => onDevice.setMode(mode, aimed(options)),

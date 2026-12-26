@@ -653,7 +653,7 @@ async fn a_resumed_wait_holds_the_daemon_the_failed_switch_used() {
     let landing = on_daemon.landing_after(None, failure).await;
     let mut watching = land(&on_daemon, landing).await;
     let since = match watching.app.session.holding {
-        Some(Holding::Waiting { since }) => since,
+        Some(Holding::Waiting { since, .. }) => since,
         _ => panic!("the device is waited for"),
     };
     // The opener finds no daemon of its own: only the named socket has one.
@@ -675,7 +675,7 @@ async fn a_resumed_wait_holds_the_daemon_the_failed_switch_used() {
     .await;
     assert_eq!(switched, Switched::Stayed);
     assert!(
-        matches!(watching.app.session.holding, Some(Holding::Waiting { since: again }) if again == since),
+        matches!(watching.app.session.holding, Some(Holding::Waiting { since: again, .. }) if again == since),
         "the wait carries on from when it began"
     );
     let held = watching.backend.as_ref().and_then(Backend::daemon_socket);

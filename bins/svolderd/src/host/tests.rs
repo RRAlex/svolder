@@ -931,6 +931,11 @@ async fn reconfiguring_keeps_the_listeners_channel() {
     settle().await;
     assert!(changes.has_changed().unwrap());
     assert!(changes.borrow_and_update().available);
+    // The track's cover is read on a thread of its own, however long that takes: the last change.
+    let covered = |view: &HostView| view.playing.as_ref().is_some_and(|now| now.cover.is_some());
+    let read = tokio::time::timeout(Duration::from_secs(60), changes.wait_for(covered)).await;
+    assert!(matches!(read, Ok(Ok(_))), "the cover is read");
+    drop(read);
 
     // Nothing changed: no restart, so no flicker.
     service.reconfigure(&HostConfig::default(), HostMode::Fake);

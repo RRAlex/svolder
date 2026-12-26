@@ -149,6 +149,23 @@ A package enables nothing: turn the daemon on with
 To build from source, run `make deps` then `make build` (Rust 1.93 or later);
 [CONTRIBUTING.md](CONTRIBUTING.md#build) lists the tools.
 
+## No Schiit device
+
+svolder is also of use on a computer with no Schiit device, and needs no Bluetooth for that. On its
+own it has the computer's volume and transport, what is playing with its cover, a check of whether
+the sound reaches the output untouched, a spectrum and VU meters, and a computer EQ with AutoEq
+corrections, loudness, crossfeed, virtual speakers and a tube stage, in the TUI and the web UI. It
+needs PipeWire and its tools (see [Getting started](docs/usage/getting-started.md#install)).
+
+    svolder                       # in the wizard, pick `Use svolder with this computer only`
+    svolder web on                # turn the web UI on, once
+    svolder web                   # the same in a browser
+    svolder status                # output, volume, path, what is on and what plays
+
+A device you add later (`svolder setup`) needs nothing undone. One that is configured and out of
+reach does not stand in the way either: the TUI begins on the computer and takes the device up when
+it is found.
+
 ## First steps
 
     svolder setup                 # scan, name the device, offer to install the daemon

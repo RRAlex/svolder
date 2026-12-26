@@ -21,7 +21,9 @@ use dbus::blocking::Connection;
 use dbus::blocking::stdintf::org_freedesktop_dbus::ObjectManager;
 
 use super::processes::{RunningDaemon, running_daemons};
-use super::{AdapterFacts, BluezFacts, EnvFacts, Probes, RfkillFacts, SystemdFacts, UnitFacts};
+use super::{
+    AdapterFacts, BluezFacts, EnvFacts, PipewireFacts, Probes, RfkillFacts, SystemdFacts, UnitFacts,
+};
 
 /// How long any one D-Bus call or subprocess gets before it is given up on.
 pub const TIMEOUT: Duration = Duration::from_secs(2);
@@ -56,6 +58,8 @@ pub struct LiveSnapshot {
     daemons: Vec<RunningDaemon>,
     /// The host's Bluetooth rfkill switches.
     rfkill: Vec<RfkillFacts>,
+    /// Whether PipeWire can be reached, where the configuration says this computer only.
+    pipewire: Option<PipewireFacts>,
 }
 
 impl Probes for LiveSnapshot {
@@ -89,6 +93,10 @@ impl Probes for LiveSnapshot {
 
     fn rfkill(&self) -> Vec<RfkillFacts> {
         self.rfkill.clone()
+    }
+
+    fn pipewire(&self) -> Option<PipewireFacts> {
+        self.pipewire.clone()
     }
 }
 
@@ -146,22 +154,69 @@ fn unread(why: String) -> LiveSnapshot {
         profiles_error: None,
         daemons: Vec::new(),
         rfkill: Vec::new(),
+        pipewire: None,
     }
 }
 
-/// Every probe, in one blocking pass.
+/// Every probe, in one blocking pass. PipeWire is asked only where the checks have a use for it,
+/// svolder used with this computer alone, and beside the others, so it takes none of their time.
 fn gather(socket: &Path, config: &Path) -> LiveSnapshot {
     let (profiles, profiles_error) = profile_names(config);
-    LiveSnapshot {
-        bluez: bluez_facts(),
-        systemd: systemd_facts(),
-        env: env_facts(socket),
-        config: config_text(config),
-        profiles,
-        profiles_error,
-        daemons: running_daemons(),
-        rfkill: rfkill_in(Path::new("/sys/class/rfkill")),
+    let computer_only = crate::Config::load_from(config).is_ok_and(|c| c.uses_computer_only());
+    std::thread::scope(|probes| {
+        let pipewire =
+            computer_only.then(|| probes.spawn(|| pipewire_facts(&|name| std::env::var_os(name))));
+        LiveSnapshot {
+            bluez: bluez_facts(),
+            systemd: systemd_facts(),
+            env: env_facts(socket),
+            config: config_text(config),
+            profiles,
+            profiles_error,
+            daemons: running_daemons(),
+            rfkill: rfkill_in(Path::new("/sys/class/rfkill")),
+            pipewire: pipewire.and_then(|asked| asked.join().ok().flatten()),
+        }
+    })
+}
+
+/// The tools of PipeWire svolder runs, each with the variable that names another program for it.
+const PIPEWIRE_TOOLS: [(&str, &str); 4] = [
+    ("wpctl", svolder_host::sink::WPCTL_ENV),
+    (PW_CLI, svolder_host::eq::session::PW_CLI_ENV),
+    ("pw-dump", svolder_host::route::PW_DUMP_ENV),
+    ("pw-record", svolder_host::capture::PW_RECORD_ENV),
+];
+
+/// The tool PipeWire is asked with whether it answers.
+const PW_CLI: &str = "pw-cli";
+
+/// Whether PipeWire and the tools svolder runs are there, with `env` for the environment's
+/// variables; `None` under the simulated host, which reaches none of them.
+fn pipewire_facts(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<PipewireFacts> {
+    let host = env(svolder_host::HOST_ENV);
+    if svolder_host::is_off(host.as_deref()) {
+        return Some(PipewireFacts::Off);
     }
+    if svolder_host::is_fake(host.as_deref()) {
+        return None;
+    }
+    let found = |name: &str, var: &str| svolder_host::eq::paths::program(env(var).as_deref(), name);
+    let missing: Vec<String> = PIPEWIRE_TOOLS
+        .iter()
+        .filter(|(name, var)| found(name, var).is_none())
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    if !missing.is_empty() {
+        return Some(PipewireFacts::Missing(missing));
+    }
+    let pw_cli = found(PW_CLI, svolder_host::eq::session::PW_CLI_ENV)?;
+    // The core object alone, a few lines: a graph's worth would fill the pipe.
+    let answers = output_within(Command::new(pw_cli).args(["info", "0"])).is_some();
+    Some(match answers {
+        true => PipewireFacts::Answers,
+        false => PipewireFacts::Silent,
+    })
 }
 
 /// The Bluetooth switches under an rfkill directory (`/sys/class/rfkill`, readable without root):
@@ -908,5 +963,45 @@ mod tests {
             assert!(row.reason.contains("timed out after 8 s"), "{row:?}");
         }
         assert_eq!(exit_code(&outcomes), 1, "{outcomes:?}");
+    }
+
+    /// PipeWire is read through the programs the environment names: one that is not there is
+    /// missing, by the tool's own name, and `pw-cli` tells whether PipeWire answers. Host audio
+    /// held off is told, and the simulated host is not looked at.
+    #[test]
+    fn pipewire_is_read_through_the_tools_the_environment_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("svolder-pipewire-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let tool = |name: &str, status: u8| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\nexit {status}\n")).expect("a tool");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            path.into_os_string()
+        };
+        let (works, fails) = (tool("works", 0), tool("fails", 1));
+        let facts = |host: Option<&str>, pw_cli: &std::ffi::OsString, rest: &std::ffi::OsString| {
+            pipewire_facts(&|name| match name {
+                svolder_host::HOST_ENV => host.map(Into::into),
+                svolder_host::eq::session::PW_CLI_ENV => Some(pw_cli.clone()),
+                _ => Some(rest.clone()),
+            })
+        };
+        assert_eq!(facts(None, &works, &works), Some(PipewireFacts::Answers));
+        assert_eq!(facts(None, &fails, &works), Some(PipewireFacts::Silent));
+        let gone = dir.join("gone").into_os_string();
+        assert_eq!(
+            facts(None, &gone, &works),
+            Some(PipewireFacts::Missing(vec!["pw-cli".into()]))
+        );
+        assert_eq!(
+            facts(None, &works, &gone),
+            Some(PipewireFacts::Missing(
+                ["wpctl", "pw-dump", "pw-record"].map(String::from).into()
+            ))
+        );
+        assert_eq!(facts(Some("off"), &gone, &gone), Some(PipewireFacts::Off));
+        assert_eq!(facts(Some("fake"), &gone, &gone), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

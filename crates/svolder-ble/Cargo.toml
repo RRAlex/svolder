@@ -21,6 +21,7 @@ svolder-proto.workspace = true
 svolder-profiles.workspace = true
 svolder-fake.workspace = true
 btleplug.workspace = true
+dbus.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

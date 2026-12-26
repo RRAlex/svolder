@@ -78,6 +78,9 @@ pub(crate) struct Snapshot<'a> {
     pub(crate) writable: &'a Result<(), String>,
     /// The computer's player and route as the daemon last said.
     pub(crate) host: &'a HostView,
+    /// Whether this device or a DAC the daemon lists is connected: the computer's own output is
+    /// judged only while none is.
+    pub(crate) dac_connected: bool,
 }
 
 impl Snapshot<'_> {
@@ -233,14 +236,18 @@ pub(crate) fn spans(text: &str) -> Vec<Span> {
         .collect()
 }
 
-/// The card for a daemon whose configuration names no device. The page takes the same words when
-/// its last device is removed while it is open (`NO_DEVICES` in `web/core/stream.js`); a test holds
-/// the two together.
-pub(crate) fn no_devices() -> Card {
+/// The card for a daemon whose configuration names no device, which says so where it says this
+/// computer only (`computer_only`). The page takes the first words when its last device is removed
+/// while it is open (`NO_DEVICES` in `web/core/stream.js`); a test holds the two together.
+pub(crate) fn no_devices(computer_only: bool) -> Card {
+    let detail = match computer_only {
+        true => "Using this computer only. `svolder setup` adds a device.",
+        false => "No devices yet. `svolder setup` adds one.",
+    };
     Card {
         kind: "dim",
         title: "No devices".to_string(),
-        detail: "No devices yet. `svolder setup` adds one.".to_string(),
+        detail: detail.to_string(),
         faults: Vec::new(),
         retry_in: None,
         try_now: false,
@@ -304,18 +311,20 @@ pub(crate) fn key(unit: &str) -> String {
 
 /// The link pill of the device `info` describes.
 pub(crate) fn link_of(info: &DeviceInfo) -> LinkView {
-    match (info.connected, info.retry_in_secs) {
+    // With no Bluetooth an attempt fails as it starts, so the pill does not blink with each.
+    let waits = info.retry_in_secs.is_some() || info.unreachable.is_some();
+    match (info.connected, waits) {
         (true, _) => LinkView {
             word: "connected",
             state: "on",
             old: info.stale,
         },
-        (false, Some(_)) => LinkView {
+        (false, true) => LinkView {
             word: "not connected",
             state: "off",
             old: true,
         },
-        (false, None) => LinkView {
+        (false, false) => LinkView {
             word: "connecting…",
             state: "wait",
             old: true,
@@ -444,10 +453,20 @@ impl Screen {
     }
 }
 
-/// The card the device's state earns, the most pressing first: never seen, a refused
-/// passphrase, a lost link, the active faults (all of them, one line each).
+/// The card the device's state earns, the most pressing first: no Bluetooth to reach it by, never
+/// seen, a refused passphrase, a lost link, the active faults (all of them, one line each).
 fn card(s: &Snapshot) -> Option<Card> {
     let name = &s.info.name;
+    if let Some(why) = s.info.unreachable.as_ref().filter(|_| !s.info.connected) {
+        return Some(Card {
+            kind: if s.unseen() { "dim" } else { "warn" },
+            title: format!("{name} is out of reach"),
+            detail: format!("{}.", svolder_ipc::no_bluetooth(why)),
+            faults: Vec::new(),
+            retry_in: None,
+            try_now: false,
+        });
+    }
     let Some(profile) = s.profile.filter(|_| !s.unseen()) else {
         // No link yet in this daemon's run (a restart included): looking for it, with the
         // wait's countdown and Try now when an attempt is scheduled.

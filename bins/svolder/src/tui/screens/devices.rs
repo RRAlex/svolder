@@ -18,7 +18,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::backend::DeviceRow;
-use crate::format::{link_down, link_flags};
+use crate::format::{down_for, link_flags};
 use crate::tui::app::{App, Holding, Screen};
 use crate::tui::boxes::editor::{DeviceEditor, EDITOR_ROWS, EditorRow};
 use crate::tui::keys::KeyContext;
@@ -75,6 +75,8 @@ const ACTIONS: [Action; 5] = [
 ];
 /// What the list says when the configuration names no device.
 const NONE_CONFIGURED: &str = "No devices configured - n adds one";
+/// What it says instead where the configuration says this computer only.
+const COMPUTER_ONLY: &str = "Using this computer only - n adds a device";
 /// What the row of an open device with no entry in the configuration says in place of a state.
 const NOT_CONFIGURED: &str = "not configured";
 /// The badge that marks the device the TUI is on.
@@ -112,6 +114,8 @@ pub(crate) fn frames_of(area: Rect, app: &App) -> Vec<(FrameId, Rect)> {
 enum Notice<'a> {
     /// The failure's words, then the step.
     Failed(&'a (String, String)),
+    /// Why this computer, which svolder is used with alone, cannot be used, then what to do.
+    Computer((String, String)),
     /// The failure's words, what each adapter hears, and the switch the hint offers.
     Adapter {
         /// The failure's own words, without the pointer a direct session's failure ends in.
@@ -121,11 +125,17 @@ enum Notice<'a> {
     },
 }
 
-/// The panel's notice: the adapter step while one is offered, else the failure a start ended in.
+/// The panel's notice: why this computer cannot be used where svolder is used with it alone
+/// ([`App::computer_failure`]); the adapter step while one is offered, else the failure a start
+/// ended in or why the device that is waited for is not open ([`App::waits_because`]).
 fn notice_of(app: &App) -> Option<Notice<'_>> {
+    if let Some(failure) = app.computer_failure() {
+        return Some(Notice::Computer(failure));
+    }
     let failed = match &app.session.holding {
-        Some(Holding::Nothing { why: Some(why) }) => Some(why),
-        _ => None,
+        Some(Holding::Nothing { why }) => why.as_ref(),
+        Some(Holding::Waiting { .. }) => app.waits_because(),
+        None => None,
     };
     // The step is for a session with no device open: with one open, the list's own `Enter` is
     // the way to another device and the frame stays away, as it always has.
@@ -156,10 +166,12 @@ const STEP_ROWS: usize = 3;
 /// each adapter hears.
 fn notice_words(notice: &Notice, room: usize) -> Vec<String> {
     match notice {
-        Notice::Failed((what, next)) => widgets::text::wrap(what, room)
-            .into_iter()
-            .chain(widgets::text::wrap(next, room))
-            .collect(),
+        Notice::Failed((what, next)) | Notice::Computer((what, next)) => {
+            widgets::text::wrap(what, room)
+                .into_iter()
+                .chain(widgets::text::wrap(next, room))
+                .collect()
+        }
         Notice::Adapter { failed, hint } => widgets::text::wrap(failed, room)
             .into_iter()
             .chain(widgets::text::wrap(&format!("{}.", hint.hears()), room))
@@ -177,7 +189,7 @@ fn split_notice(body: Rect, app: &App) -> (Option<Rect>, Rect) {
     let words = notice_words(&notice, notice_room(body.width)).len()
         + match notice {
             Notice::Adapter { .. } => STEP_ROWS,
-            Notice::Failed(_) => 0,
+            Notice::Failed(_) | Notice::Computer(_) => 0,
         };
     let height = u16::try_from(words + 2)
         .unwrap_or(u16::MAX)
@@ -227,10 +239,14 @@ fn draw_notice(
     notice: &Notice,
     (app, theme, tier): (&App, &Theme, Tier),
 ) {
+    let title = match notice {
+        Notice::Computer(_) => " This computer ",
+        Notice::Failed(_) | Notice::Adapter { .. } => " Not opened ",
+    };
     let block = tier
         .block()
         .border_style(contour(app, theme, false, border_style(app, theme)))
-        .title(Span::styled(" Not opened ", pane_title(theme, false)));
+        .title(Span::styled(title, pane_title(theme, false)));
     let inner = block.inner(panel);
     let room = notice_room(panel.width);
     let mut lines: Vec<Line<'static>> = notice_words(notice, room)
@@ -240,7 +256,7 @@ fn draw_notice(
     let rows = usize::from(inner.height);
     let step = match notice {
         Notice::Adapter { hint, .. } => Some(hint),
-        Notice::Failed(_) => None,
+        Notice::Failed(_) | Notice::Computer(_) => None,
     };
     // The answers keep their rows when the words above them have to give some up.
     let kept = step.map_or(0, |_| STEP_ROWS);
@@ -279,6 +295,7 @@ pub fn draw(
         &Rule::Tabs {
             current: Screen::Devices,
             has_tone: app.tone_spec().is_some(),
+            has_telemetry: app.device_known(),
         },
         hits,
     );
@@ -355,8 +372,12 @@ fn list_lines(
     let glyph = app.spinner();
     let signals = signal_column(app, width, (name_width, product_width), glyph);
     let mut lines: Vec<Line<'static>> = if app.devices.rows.is_empty() {
+        let none = match app.devices.computer_only {
+            true => COMPUTER_ONLY,
+            false => NONE_CONFIGURED,
+        };
         vec![row_style(
-            Line::from(format!("   {NONE_CONFIGURED}")),
+            Line::from(format!("   {none}")),
             false,
             false,
             theme,
@@ -685,15 +706,17 @@ fn signal_column(
 }
 
 /// A row's link state: its words and the role they take, with a link that is down saying when
-/// the daemon tries it again; `-` and no role where nothing holds a link.
+/// the daemon tries it again, or that Bluetooth cannot be reached; `-` and no role where nothing
+/// holds a link.
 fn state_of(row: &DeviceRow, glyph: char) -> (String, Option<Role>) {
     match row.connected {
         Some(true) => ("connected".to_string(), Some(Role::Connected)),
         Some(false) => {
-            let state = link_down("disconnected", row.retry_in_secs);
-            let state = match row.retry_in_secs {
-                Some(_) => spinner::before(glyph, &state),
-                None => state,
+            let unreachable = row.unreachable.as_deref();
+            let state = down_for("disconnected", unreachable, row.retry_in_secs);
+            let state = match (unreachable, row.retry_in_secs) {
+                (None, Some(_)) => spinner::before(glyph, &state),
+                _ => state,
             };
             (state, Some(Role::Disconnected))
         }

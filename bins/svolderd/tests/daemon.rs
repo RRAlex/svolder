@@ -14,9 +14,10 @@ use svolder_ipc::{Client, Event, Request, Response};
 
 use common::{
     CONFIG, POLL, POLLS, STEP_BUDGET, TEST_TIMEOUT, connect, daemon, spawn_daemon,
-    spawn_daemon_with_env, spawn_daemon_with_piped_stderr, wait_until_connected,
+    spawn_daemon_isolated, spawn_daemon_with_env, spawn_daemon_with_piped_stderr, temp_dir,
+    wait_until_connected,
 };
-use svolder_ipc::{CODE_NOT_FOUND, CODE_USAGE};
+use svolder_ipc::{CODE_LINK, CODE_NOT_FOUND, CODE_USAGE, Reason};
 
 #[tokio::test]
 async fn state_and_set_work_over_the_daemon() {
@@ -37,6 +38,7 @@ async fn state_and_set_work_over_the_daemon() {
                 value: "4".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -158,6 +160,7 @@ async fn set_up_on_a_control_that_cannot_be_stepped_is_a_usage_error() {
                 value: "up".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -172,6 +175,7 @@ async fn set_up_on_a_control_that_cannot_be_stepped_is_a_usage_error() {
                 value: "up".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -186,6 +190,7 @@ async fn set_up_on_a_control_that_cannot_be_stepped_is_a_usage_error() {
                 value: "down".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -428,6 +433,7 @@ async fn three_subscribers_each_hear_a_set_a_fourth_client_makes() {
                 value: "on".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -538,6 +544,7 @@ async fn subscribe_yields_a_status_after_a_set() {
                 value: "on".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -781,6 +788,7 @@ async fn a_link_the_device_drops_is_made_again() {
                 value: "4".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -828,6 +836,7 @@ async fn two_relative_steps_sent_without_waiting_move_two_steps() {
                     value: "up".into(),
                     step: 1,
                     no_wait: true,
+                    early: false,
                 })
                 .await
                 .expect("a set reply");
@@ -862,6 +871,7 @@ async fn readings_over_the_daemon_carry_the_volume_set() {
                 value: "90".into(),
                 step: 1,
                 no_wait: false,
+                early: false,
             })
             .await
             .unwrap();
@@ -961,6 +971,7 @@ async fn set(client: &mut Client, key: &str, value: &str) -> Response {
             value: value.into(),
             step: 1,
             no_wait: false,
+            early: false,
         })
         .await
         .expect("a set reply")
@@ -1075,6 +1086,7 @@ fn set_request(key: &str, value: &str) -> Request {
         value: value.into(),
         step: 1,
         no_wait: false,
+        early: false,
     }
 }
 
@@ -1185,6 +1197,261 @@ async fn a_loki_max_band_repeat_does_not_wedge_the_line() {
         let again = set(&mut client, "band1", "20").await;
         assert!(matches!(again, Response::Error { .. }), "{again:?}");
         assert_eq!(band1_raw(&mut client).await, Some(20));
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// The environment of a daemon that is to use real Bluetooth and finds the system bus at `bus`,
+/// which is never this computer's own: the fake computer audio, and no repository to reach.
+/// The log is at its loudest, where each look for Bluetooth that finds none is a line.
+fn on_a_bus(bus: &str) -> [(&str, &str); 6] {
+    [
+        ("RUST_LOG", "debug"),
+        ("SVOLDER_TRANSPORT", "ble"),
+        ("DBUS_SYSTEM_BUS_ADDRESS", bus),
+        ("SVOLDER_HOST", "fake"),
+        ("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/"),
+        ("SVOLDER_SPEAKERS_URL", "http://127.0.0.1:9/"),
+    ]
+}
+
+/// The lines of a daemon's log a reader is warned by that name Bluetooth in any of its words.
+fn bluetooth_warnings(said: &str) -> Vec<&str> {
+    said.lines()
+        .filter(|line| line.contains("warning: ") || line.contains("error: "))
+        .filter(|line| {
+            let line = line.to_ascii_lowercase();
+            ["bluetooth", "bluez", "adapter", "d-bus", "connect failed"]
+                .iter()
+                .any(|word| line.contains(word))
+        })
+        .collect()
+}
+
+/// How many looks for Bluetooth after the one at the start a daemon's log has come back from with
+/// none.
+fn looks(said: &str) -> usize {
+    said.lines()
+        .filter(|line| {
+            line.contains("Bluetooth cannot be reached") && line.contains("looking again")
+        })
+        .count()
+}
+
+/// A computer with no system bus, and so no Bluetooth: the daemon starts, serves the computer to
+/// whoever asks, goes on looking for Bluetooth, and has warned of it once. A device it is
+/// configured for is listed with the reason, which a request for it is refused with; having none
+/// configured is nothing to warn of.
+#[tokio::test]
+async fn a_daemon_without_a_system_bus_serves_the_computer() {
+    let serves = |config: &'static str, configured: usize| async move {
+        let started = tokio::time::Instant::now();
+        let (mut guard, socket) =
+            spawn_daemon_isolated(config, &on_a_bus("unix:path=/nonexistent-svolder-test/bus"));
+        let mut client = connect(&mut guard, &socket).await;
+        // The first reading of the computer may come after the socket.
+        loop {
+            let host = client.request(Request::Host).await.expect("a host reply");
+            let Response::Host(view) = host else {
+                panic!("got {host:?}");
+            };
+            if view.available {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let listed = client.request(Request::Devices).await.expect("a reply");
+        let Response::Devices { devices } = &listed else {
+            panic!("got {listed:?}");
+        };
+        assert_eq!(devices.len(), configured);
+        for device in devices {
+            let why = device.unreachable.as_deref().expect("a reason");
+            let refused = client
+                .request(Request::State { device: None })
+                .await
+                .expect("a state reply");
+            assert!(
+                matches!(&refused, Response::Error { code: CODE_LINK, message, reason: Some(Reason::NoBluetooth) }
+                    if message.contains(why)),
+                "got {refused:?}"
+            );
+        }
+
+        let sub = Client::connect(&socket).await.expect("a second connection");
+        let mut events = sub.subscribe_with_host(None).await.expect("a subscription");
+        tokio::time::timeout(STEP_BUDGET, async {
+            while !matches!(events.next().await.expect("stream open"), Event::Host(_)) {}
+        })
+        .await
+        .expect("the host's view on the stream");
+
+        tokio::time::sleep_until(started + Duration::from_secs(12)).await;
+        assert_eq!(guard.exited(), None, "it said: {:?}", guard.said());
+        let still = client.request(Request::Devices).await;
+        assert!(matches!(still, Ok(Response::Devices { .. })), "{still:?}");
+        let said = guard.said();
+        let warned = bluetooth_warnings(&said);
+        assert!(
+            matches!(warned.as_slice(), [one] if one.contains("warning: ") && one.contains("Bluetooth")),
+            "{warned:#?} in {said}"
+        );
+        assert!(looks(&said) >= 4, "{} looks in {said}", looks(&said));
+        let alone: Vec<_> = said
+            .lines()
+            .filter(|line| line.contains("no devices are configured"))
+            .collect();
+        assert_eq!(alone.len(), usize::from(configured == 0), "{alone:?}");
+        for line in alone {
+            assert!(
+                line.ends_with("; serving the computer only") && !line.contains("warning: "),
+                "{line}"
+            );
+        }
+    };
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        tokio::join!(serves("schema = 1\n", 0), serves(CONFIG, 1));
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// The names of the threads process `pid` has on the system bus for its Bluetooth.
+fn threads_on_the_bus(pid: u32) -> Vec<String> {
+    std::fs::read_dir(format!("/proc/{pid}/task"))
+        .expect("the daemon's threads")
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .map(|name| name.trim().to_string())
+        .filter(|name| ["svolder-bluez", "svolder-bus"].contains(&name.as_str()))
+        .collect()
+}
+
+/// A private system bus on which BlueZ is installed and never comes up, as on a computer whose
+/// Bluetooth service is off: the bus tries to start it for whoever asks something of it.
+struct BusWithBluezOff {
+    daemon: std::process::Child,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for BusWithBluezOff {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl BusWithBluezOff {
+    /// The bus, once it takes connections; `None` on a host without `dbus-daemon`, saying so.
+    async fn start() -> Option<BusWithBluezOff> {
+        let dir = temp_dir();
+        let at = dir.display();
+        let write = |name: &str, text: String| {
+            std::fs::write(dir.join(name), text).expect("write a file of the private bus");
+        };
+        write(
+            "bus.conf",
+            format!(
+                "<busconfig><type>session</type><listen>unix:path={at}/bus</listen>\
+                 <servicedir>{at}</servicedir><policy context=\"default\">\
+                 <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/>\
+                 <allow own=\"*\"/></policy></busconfig>"
+            ),
+        );
+        write(
+            "org.bluez.service",
+            format!("[D-BUS Service]\nName=org.bluez\nExec=/bin/sh {at}/bluez.sh\n"),
+        );
+        write("bluez.sh", format!("echo started >> {at}/starts\nexit 1\n"));
+        let spawned = Command::new("dbus-daemon")
+            .arg(format!("--config-file={at}/bus.conf"))
+            .arg("--nofork")
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        let daemon = match spawned {
+            Ok(daemon) => daemon,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipped: dbus-daemon is not installed, so there is no private bus");
+                let _ = std::fs::remove_dir_all(&dir);
+                return None;
+            }
+            Err(e) => panic!("dbus-daemon did not start: {e}"),
+        };
+        let bus = BusWithBluezOff { daemon, dir };
+        for _ in 0..POLLS {
+            if std::os::unix::net::UnixStream::connect(bus.dir.join("bus")).is_ok() {
+                return Some(bus);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        panic!("no private bus within {STEP_BUDGET:?}");
+    }
+
+    fn address(&self) -> String {
+        format!("unix:path={}/bus", self.dir.display())
+    }
+
+    /// How often the bus has tried to start BlueZ.
+    fn starts(&self) -> usize {
+        std::fs::read_to_string(self.dir.join("starts")).map_or(0, |text| text.lines().count())
+    }
+}
+
+/// Where the Bluetooth service is off, the bus is asked to start it by the look at the start and by
+/// the health check beside it, and by none of the looks that follow: each try is two lines in the
+/// system's journal, for as long as the daemon runs.
+#[tokio::test]
+async fn the_looks_for_bluetooth_do_not_start_a_service_that_is_off() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let Some(bus) = BusWithBluezOff::start().await else {
+            return;
+        };
+        let address = bus.address();
+        let (mut guard, socket) = spawn_daemon_isolated(CONFIG, &on_a_bus(&address));
+        let _client = connect(&mut guard, &socket).await;
+        for _ in 0..POLLS {
+            if looks(&guard.said()) >= 4 {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let said = guard.said();
+        assert!(looks(&said) >= 4, "{} looks in {said}", looks(&said));
+        assert!(bus.starts() <= 2, "{} starts in {said}", bus.starts());
+    })
+    .await
+    .expect("test timed out");
+}
+
+/// A system bus that takes the question and never answers it, as one does while it waits for a
+/// Bluetooth service that will not start: the daemon answers its clients all the same, and its looks
+/// for Bluetooth pile up no threads (nor the files each holds) while they wait for the bus.
+#[tokio::test]
+async fn a_bluetooth_that_never_answers_does_not_hold_the_start() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let dir = temp_dir();
+        let bus = dir.join("bus");
+        let silent = std::os::unix::net::UnixListener::bind(&bus).expect("bind the silent bus");
+        let address = format!("unix:path={}", bus.display());
+        let (mut guard, socket) = spawn_daemon_isolated(CONFIG, &on_a_bus(&address));
+        let mut client = connect(&mut guard, &socket).await;
+        let host = client.request(Request::Host).await.expect("a host reply");
+        assert!(matches!(&host, Response::Host(_)), "got {host:?}");
+        for _ in 0..2 * POLLS {
+            if looks(&guard.said()) >= 2 {
+                break;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        let said = guard.said();
+        assert!(looks(&said) >= 2, "{} looks in {said}", looks(&said));
+        // One of the look at the start, and one of every look since.
+        let waiting = threads_on_the_bus(guard.pid());
+        assert!(waiting.len() <= 2, "{waiting:?} in {said}");
+        drop(guard);
+        drop(silent);
+        let _ = std::fs::remove_dir_all(&dir);
     })
     .await
     .expect("test timed out");

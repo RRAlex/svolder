@@ -4,12 +4,12 @@
 //! The device list's own flows: walking someone through adding a device, editing, renaming and
 //! removing one, switching to another, keeping the app's copy of the configuration file in
 //! step with what is on disk — the preset list's writes go the same way — and keeping what a
-//! daemon says about each device current while the list shows.
+//! daemon says about each device current while the rows are in use.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyEventKind, MouseEventKind};
 use futures::Stream;
 use ratatui::Terminal;
 
@@ -17,15 +17,18 @@ use svolder_ipc::{
     Config, ConfiguredDevice, DeviceConfig, DeviceConfigOp, PassphraseKind, Response,
 };
 
-use crate::backend::{Backend, Failure};
+use crate::backend::{Backend, DeviceRow, Failure};
 use crate::recovery::Kind;
 
-use crate::tui::app::{App, Holding, Screen};
+use crate::tui::app::{App, CameUp, Holding, Screen, Side};
 use crate::tui::mouse::HitMap;
 use crate::tui::widgets::spinner;
 use crate::tui::wizard::{self, WizardEnd};
 
-use super::{Adding, Kept, Landing, Look, OnScreen, Open, Opener, Shown, Watching, refresh_note};
+use super::arrival::{keep_place, moved, spot_of};
+use super::{
+    Adding, Kept, Landing, Look, OnScreen, Open, Opener, Shown, Watching, refresh_note, waiting,
+};
 use crate::tui::waiting::{Interrupted, STOP_AFTER_ERRORS, gives_up};
 
 /// How often the device list asks a daemon again how each device is doing while it shows: a
@@ -514,8 +517,13 @@ pub(super) fn ask_again(watching: &mut Watching) {
     }
 }
 
-/// Show what is on disk again, noticing a file that cannot be read.
+/// Show what is on disk again after a write of this session's, noticing a file that cannot be
+/// read. An answer of the daemon's list still on its way may be from before the write, so it is
+/// not waited for: the next relist asks again.
 fn relist<O: Open>(opener: &Opener<O>, watching: &mut Watching) {
+    if let Some(ask) = watching.view_ask.take() {
+        ask.abort();
+    }
     if let Err(e) = relisted(&opener.path, &mut watching.app) {
         watching
             .app
@@ -525,7 +533,9 @@ fn relist<O: Open>(opener: &Opener<O>, watching: &mut Watching) {
 
 /// Take what the configuration file at `path` says about the devices and the presets into
 /// `app`: the records the editor edits, the device a command acts on when it names none, the
-/// list itself, and the presets the preset list offers after the built-ins.
+/// list itself, and the presets the preset list offers after the built-ins. A device the daemon
+/// holds and the file does not name keeps its row, after the file's own; one the file named until
+/// now does not.
 ///
 /// What the backend said about each device it still names is kept (its product, and whether the
 /// link is up), so editing one device does not blank the column beside every other one. The
@@ -533,6 +543,23 @@ fn relist<O: Open>(opener: &Opener<O>, watching: &mut Watching) {
 /// that screen's own, which a device list of any length says nothing about.
 pub(super) fn relisted(path: &Path, app: &mut App) -> Result<(), svolder_ipc::ConfigError> {
     let config = Config::load_from(path)?;
+    let named = |devices: &[svolder_ipc::DeviceConfig], row: &DeviceRow| {
+        devices
+            .iter()
+            .any(|device| device.name.eq_ignore_ascii_case(&row.name))
+    };
+    let let_go = |in_file: &[String], row: &DeviceRow| {
+        in_file
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(&row.name))
+    };
+    let only_held: Vec<_> = app
+        .devices
+        .rows
+        .iter()
+        .filter(|row| !named(&config.devices, row) && !let_go(&app.devices.in_file, row))
+        .cloned()
+        .collect();
     app.devices.rows = crate::backend::rows_from_config(&config)
         .into_iter()
         .map(
@@ -541,8 +568,10 @@ pub(super) fn relisted(path: &Path, app: &mut App) -> Result<(), svolder_ipc::Co
                 None => row,
             },
         )
+        .chain(only_held)
         .collect();
     app.take_config(&config);
+    app.devices.in_file = config.devices.iter().map(|had| had.name.clone()).collect();
     app.devices.configured = config.devices;
     app.devices.default_device = config.default_device;
     app.presets.saved = config.presets;
@@ -553,11 +582,14 @@ pub(super) fn relisted(path: &Path, app: &mut App) -> Result<(), svolder_ipc::Co
     Ok(())
 }
 
-/// Whether the device list is showing rows a daemon keeps current, and so is to be asked again
-/// every [`RELIST_PERIOD`]: a direct session's rows come from the configuration file, which
-/// says nothing about how a device is doing.
+/// Whether the rows a daemon keeps current are in use, and so are to be asked for again every
+/// [`RELIST_PERIOD`]: on the device list's own screen, and on every screen while the open
+/// device's link is down, as the Path row goes by whether another DAC is connected (a wait asks
+/// for itself, in [`wait_over`](super::wait_over)). A direct session's rows come from the
+/// configuration file, which says nothing about how a device is doing.
 pub(super) fn relisting(watching: &Watching) -> bool {
-    watching.app.screen == Screen::Devices
+    let app = &watching.app;
+    (app.screen == Screen::Devices || (!app.session.connected && !waiting(watching)))
         && watching
             .backend
             .as_ref()
@@ -615,9 +647,10 @@ fn take_view(watching: &mut Watching) {
 ///
 /// A row the daemon lists takes its product, its link and the wait before its next attempt from
 /// the answer; one it does not list — a device the file names that the daemon has not taken up
-/// yet — keeps what it had. The row of the device the TUI is on is also the Status pane's
-/// facts. An answer that fails, or does not come within [`RELIST_BOUND`],
-/// leaves the list as it was: the list is only looking, and the next ask is a period away.
+/// yet — keeps what it had, and a device only the daemon knows gets a row. The row of the device
+/// the TUI is on is also the Status pane's facts. An answer that fails, or does not come within
+/// [`RELIST_BOUND`], leaves the list as it was: the list is only looking, and the next ask is a
+/// period away.
 pub(super) async fn relist_held(watching: &mut Watching) {
     // The configured devices as the daemon holds them: asked in a task of its own, taken here
     // once it has answered, so this never waits on the version ask or the list.
@@ -628,12 +661,7 @@ pub(super) async fn relist_held(watching: &mut Watching) {
     let Ok(Ok(heard)) = tokio::time::timeout(RELIST_BOUND, backend.held_rows()).await else {
         return;
     };
-    for row in &mut watching.app.devices.rows {
-        if let Some(fresh) = heard.iter().find(|fresh| fresh.name == row.name) {
-            row.clone_from(fresh);
-        }
-    }
-    watching.app.devices.forget_cleared_dismissal();
+    take_rows(&mut watching.app, &heard);
     // The device the TUI is on is one of them: its Status pane takes the same answer, so it
     // and the list agree.
     if let Some(own) = heard
@@ -644,11 +672,30 @@ pub(super) async fn relist_held(watching: &mut Watching) {
     }
 }
 
+/// Take what the daemon said of its devices (`heard`) into the rows the list has; a row it does
+/// not list keeps what it had, and a device the list does not have (the configuration file here
+/// does not name it) follows the others.
+pub(super) fn take_rows(app: &mut App, heard: &[DeviceRow]) {
+    for fresh in heard {
+        let rows = &mut app.devices.rows;
+        match rows
+            .iter_mut()
+            .find(|row| row.name.eq_ignore_ascii_case(&fresh.name))
+        {
+            Some(row) => row.clone_from(fresh),
+            None => rows.push(fresh.clone()),
+        }
+    }
+    app.devices.forget_cleared_dismissal();
+}
+
 /// Watch the device the list has selected, or say why not.
 ///
 /// A name no configured device answers to is refused where it is asked for, with nothing
 /// closed and nothing opened. A switch that went through leaves the device screen showing:
-/// the list has done its job.
+/// the list has done its job. The device opened is shown on its own side, so its volume is what
+/// the keys move, where no device was open before or a start had picked the computer's side; a
+/// side the user went to over an open device stays.
 pub(super) async fn switch_device<O: Open>(
     opener: &Opener<O>,
     watching: &mut Watching,
@@ -660,11 +707,23 @@ pub(super) async fn switch_device<O: Open>(
         watching.app.warn(no_such_device(name));
         return Switched::Stayed;
     }
+    let none_open = watching.app.session.holding.is_some();
     let switched = switch(opener, watching, Some(name), look, screen).await;
     if switched == Switched::Opened {
-        watching.app.settle_on(Screen::Device);
+        show_opened(&mut watching.app, none_open);
     }
     switched
+}
+
+/// Show the device screen for a device the user had opened, on the device's side unless the user
+/// went to the computer's themselves. `asked` is for a device asked for with none open before: it
+/// is what they want to see, whichever side they were on. A device that is still waited for leaves
+/// the side alone.
+pub(super) fn show_opened(app: &mut App, asked: bool) {
+    if app.session.holding.is_none() && (asked || !app.side_picked) {
+        app.side = Side::Dac;
+    }
+    app.settle_on(Screen::Device);
 }
 
 /// Open `name` and watch that instead, and say how it came out.
@@ -701,8 +760,41 @@ pub(super) async fn switch_via<O: Open>(
     look: &Look,
     screen: &mut dyn Shown,
 ) -> Switched {
+    switch_landing(opener, watching, name, socket, false, look, screen).await
+}
+
+/// Start again, for a loop whose start found neither a device nor a computer to show: what
+/// [`switch`] does with no name, landing where a start would ([`Kept::starts_again`]).
+pub(super) async fn start_again<O: Open>(
+    opener: &Opener<O>,
+    watching: &mut Watching,
+    look: &Look,
+    screen: &mut dyn Shown,
+) -> Switched {
+    switch_landing(opener, watching, None, None, true, look, screen).await
+}
+
+/// What [`switch_via`] and [`start_again`] do; `starts_again` says by which rules an open that
+/// comes to no device lands. A device opened by no name while the computer's side is shown opens
+/// behind it, with the keys where they were ([`keep_place`]).
+async fn switch_landing<O: Open>(
+    opener: &Opener<O>,
+    watching: &mut Watching,
+    name: Option<&str>,
+    socket: Option<PathBuf>,
+    starts_again: bool,
+    look: &Look,
+    screen: &mut dyn Shown,
+) -> Switched {
     let previous = watching.device.clone();
     let target = name.map(str::to_string).or_else(|| previous.clone());
+    let behind = name.is_none() && watching.app.on_computer();
+    let stay = |from: &App, app: &mut App| {
+        if behind {
+            keep_place(from, app, spot_of(from));
+            moved(app, true);
+        }
+    };
     // What the loop shows now when no device is open on it, and the name its wait is under.
     let held = watching
         .app
@@ -728,8 +820,12 @@ pub(super) async fn switch_via<O: Open>(
     else {
         return Switched::GaveUp;
     };
-    let Err(mut why) = opened else {
-        return Switched::Opened;
+    let mut why = match opened {
+        Ok(old) => {
+            stay(&old, &mut watching.app);
+            return Switched::Opened;
+        }
+        Err(why) => why,
     };
     // A device the daemon has not found yet is waited for, on the device screen, not toasted.
     let waited_for = async |why: &Failure| {
@@ -760,7 +856,10 @@ pub(super) async fn switch_via<O: Open>(
         .await
         {
             None => return Switched::GaveUp,
-            Some(Ok(())) => return Switched::Opened,
+            Some(Ok(old)) => {
+                stay(&old, &mut watching.app);
+                return Switched::Opened;
+            }
             Some(Err(again)) => {
                 why = again;
                 waiting = waited_for(&why).await;
@@ -768,21 +867,21 @@ pub(super) async fn switch_via<O: Open>(
         }
     }
     if let Some(landing) = waiting {
-        land_over(opener, watching, landing, look).await;
+        land_over(opener, watching, landing, None, starts_again, look).await;
         return Switched::Opened;
     }
     // A loop that had no device open has none to go back to: it lands on the Devices screen, which
     // says why this one did not open.
     if held.is_some() {
-        let waited = held.as_ref().and_then(|(name, holding)| match holding {
-            Holding::Waiting { since } => Some((name.clone(), *since)),
-            Holding::Nothing { .. } => None,
-        });
         // A wait that was interrupted by a switch that failed resumes, saying why, on the
         // daemon this switch used. With none there to hold, nothing is left to wait on, and
         // the Devices screen says why this switch failed.
-        let waited = waited.filter(|_| target != previous);
-        resume_wait(opener, watching, waited, socket, why, look).await;
+        let waited = held.filter(|_| target != previous);
+        resume_wait(opener, watching, waited, socket, why, starts_again, look).await;
+        // The header names the device that was tried beside the computer.
+        if target.is_some() {
+            watching.app.session.asked = target;
+        }
         return Switched::Stayed;
     }
     if target == previous {
@@ -801,20 +900,23 @@ pub(super) async fn switch_via<O: Open>(
     .await
     {
         None => return Switched::GaveUp,
-        Some(Ok(())) => watching.app.notify_failure(&why),
+        Some(Ok(_)) => watching.app.notify_failure(&why),
         Some(Err(again)) => {
             // The device before it may itself be one the daemon has not found yet.
             let waiting = opener
                 .waiting_after(previous.as_deref(), &again, None, None)
                 .await;
             match waiting {
-                Some(landing) => land_over(opener, watching, landing, look).await,
+                Some(landing) => land_over(opener, watching, landing, None, false, look).await,
                 None => watching.lost(),
             }
         }
     }
     Switched::Stayed
 }
+
+/// What the wait of an open that names no device says, where none was open before it either.
+const LOOKING: &str = "looking for a device…";
 
 /// Close the device that is watched, under a wait named for the one to open. `None` when the
 /// close was given up on.
@@ -832,7 +934,10 @@ async fn close_current(
     let shown = target
         .cloned()
         .unwrap_or_else(|| watching.app.session.device_name.clone());
-    let mut wait = Wait::new(format!("opening {shown}…"));
+    let mut wait = Wait::new(match shown.is_empty() {
+        true => LOOKING.to_string(),
+        false => format!("opening {shown}…"),
+    });
     if let Some(backend) = watching.backend.take() {
         // A give-up here leaves the close running to its end and no open to come, so the
         // toast says what is still going on.
@@ -852,65 +957,105 @@ async fn close_current(
     Some(wait)
 }
 
-/// Resume the wait for `waited` (its device and since when), saying why the switch failed, on the
-/// daemon `socket` names; with none to resume, or none to hold, land on the Devices screen with
-/// `why`.
+/// Resume what `waited` holds, the wait for the device it names, saying why the switch failed, on
+/// the daemon `socket` names; with no wait to resume, or no daemon to hold, land with no device
+/// and `why`.
 async fn resume_wait<O: Open>(
     opener: &Opener<O>,
     watching: &mut Watching,
-    waited: Option<(String, std::time::SystemTime)>,
+    waited: Option<(String, Holding)>,
     socket: Option<PathBuf>,
     why: Failure,
+    starts_again: bool,
     look: &Look,
 ) {
     let held = match &waited {
-        Some((device, _)) => {
+        Some((device, Holding::Waiting { .. })) => {
             let mut globals = opener.globals.clone();
             globals.device = Some(device.clone());
             globals.verbose = false;
             opener
                 .open
-                .hold(socket, globals, Some(device.clone()), &opener.path)
+                .hold(socket.clone(), globals, Some(device.clone()), &opener.path)
                 .await
         }
-        None => None,
+        _ => None,
     };
     match (waited, held) {
-        (Some((device, since)), Some(held)) => {
+        (Some((device, Holding::Waiting { since, why: kept })), Some(held)) => {
             let landing = Landing::Waiting {
                 device,
                 since,
+                why: kept,
                 held: Some(Box::new(held)),
             };
-            land_over(opener, watching, landing, look).await;
+            land_over(opener, watching, landing, None, false, look).await;
             watching.app.notify_failure(&why);
         }
         _ => {
-            let landing = Landing::Devices { why: Some(why) };
-            land_over(opener, watching, landing, look).await;
+            let landing = Landing::Devices {
+                why: Some(why.clone()),
+            };
+            land_over(opener, watching, landing, socket, starts_again, look).await;
+            // The Devices screen says why; a screen that stayed for the computer cannot.
+            let failed = matches!(
+                watching.app.session.holding,
+                Some(Holding::Nothing { why: Some(_) })
+            );
+            if watching.app.screen != Screen::Devices && failed {
+                watching.app.notify_failure(&why);
+            }
         }
     }
 }
 
 /// Put what `landing` names in place of what is watched, as an open that did succeed would: the
-/// screen's own state, the look this session resolved and the host carry over.
+/// screen's own state, the look this session resolved and the host carry over, and the keys stay
+/// where they are while the computer's side goes on being shown ([`keep_place`]). Where a device was
+/// open behind it the computer has come up alone with nobody asking, so what is typed or clicked
+/// next is kept off it for a moment ([`keeps_off`](super::arrival::keeps_off)). `socket` is the
+/// daemon to hold where the landing holds none yet and one is known; `starts_again` has it land as a
+/// start does.
 async fn land_over<O: Open>(
     opener: &Opener<O>,
     watching: &mut Watching,
     landing: Landing,
+    socket: Option<PathBuf>,
+    starts_again: bool,
     look: &Look,
 ) {
-    let kept = Kept::of(&watching.app);
-    let fresh = opener.land_keeping(landing, Some(kept)).await;
-    take_over(watching, fresh, look);
+    let kept = Kept {
+        starts_again,
+        ..Kept::of(&watching.app)
+    };
+    let fresh = opener.land_from(landing, Some(kept), None, socket).await;
+    let old = take_over(watching, fresh, look);
+    let app = &mut watching.app;
+    // A wait whose computer has not been heard of yet shows it as soon as it is.
+    let waits = matches!(app.session.holding, Some(Holding::Waiting { .. }));
+    if old.side == Side::Computer && (waits || app.computer_alone()) {
+        keep_place(&old, app, spot_of(&old));
+        if old.session.holding.is_none() {
+            app.session.came_up = Some(CameUp::Undrawn);
+        }
+    }
 }
 
 /// Watch `fresh` in place of what is watched, which it replaces whole: it draws as this session
 /// does rather than as the configuration file did when the TUI started, so a setting changed
 /// since is kept, and it takes over what is the session's rather than the device's: the host it
-/// reaches, the terminal's pictures, the demo's join command and the reload a Settings write owes.
-fn take_over(watching: &mut Watching, mut fresh: Watching, look: &Look) {
+/// reaches, the terminal's pictures, the demo's join command, a split between the panes not saved
+/// yet and the reload a Settings write owes. Answers the app that was watched.
+pub(super) fn take_over(watching: &mut Watching, mut fresh: Watching, look: &Look) -> Box<App> {
+    // A key read during the open counts for the app it opened.
+    fresh.app.session.touched |= watching.app.session.touched;
+    fresh.app.session.behind = watching.app.session.behind;
+    fresh.app.session.came_up = watching.app.session.came_up;
     fresh.app.set_look(&look.tui, &look.effects);
+    if watching.app.pointer.split_due.is_some() {
+        fresh.app.tui.device_split = watching.app.tui.device_split;
+        fresh.app.pointer.split_due = watching.app.pointer.split_due;
+    }
     fresh.app.mascot.capable = look.mascot_capable();
     fresh.host = std::mem::take(&mut watching.host);
     fresh.jobs = std::mem::take(&mut watching.jobs);
@@ -923,12 +1068,21 @@ fn take_over(watching: &mut Watching, mut fresh: Watching, look: &Look) {
     // the device now watched, at the time it was due.
     fresh.reload_owed = watching.reload_owed.take();
     fresh.give_up_asked = watching.give_up_asked;
-    *watching = fresh;
+    std::mem::replace(watching, fresh).app
 }
 
 /// How long a write of the configuration file runs before the loop draws a wait for it: a write
 /// that takes no longer than this (the usual one) shows none.
 pub(super) const SAVING_GRACE: Duration = Duration::from_millis(250);
+
+/// Whether `event` is a key or a click: what makes a screen one the user has touched.
+pub(super) fn touches(event: &Event) -> bool {
+    match event {
+        Event::Key(key) => key.kind != KeyEventKind::Release,
+        Event::Mouse(mouse) => !matches!(mouse.kind, MouseEventKind::Moved | MouseEventKind::Up(_)),
+        _ => false,
+    }
+}
 
 /// A wait the loop draws while it lasts: `words` behind a spinner that turns at its own step,
 /// reading the screen's input for the keys that give up.
@@ -1019,8 +1173,13 @@ impl Wait {
                 }
                 done = &mut work => return Some(done),
                 event = screen.next_event(), if self.reading => match event {
-                    Some(Ok(Event::Key(key))) if gives_up(key) => {
+                    Some(Ok(event)) if touches(&event) => {
+                        watching.app.session.touched = true;
                         self.errors_in_a_row = 0;
+                        let Event::Key(key) = event else { continue };
+                        if !gives_up(key) {
+                            continue;
+                        }
                         self.gave_up = true;
                         if matches!(interrupted, Interrupted::Stop) {
                             return None;
@@ -1048,7 +1207,8 @@ impl Wait {
 /// Nothing is closed here: the caller has already released what it held. A device that would
 /// not open leaves everything as it was, so the caller still has an app to keep and a device
 /// to fall back to. The app that opened draws as this session does rather than as the
-/// configuration file did when the TUI started, so a setting changed since is kept.
+/// configuration file did when the TUI started, so a setting changed since is kept; the app it
+/// replaced is answered.
 async fn install<O: Open>(
     opener: &Opener<O>,
     watching: &mut Watching,
@@ -1057,7 +1217,7 @@ async fn install<O: Open>(
     look: &Look,
     screen: &mut dyn Shown,
     wait: &mut Wait,
-) -> Option<Result<(), Failure>> {
+) -> Option<Result<Box<App>, Failure>> {
     let kept = Kept::of(&watching.app);
     let opened = wait
         .on(
@@ -1068,13 +1228,7 @@ async fn install<O: Open>(
             Interrupted::Stop,
         )
         .await?;
-    Some(match opened {
-        Ok(fresh) => {
-            take_over(watching, fresh, look);
-            Ok(())
-        }
-        Err(failure) => Err(failure),
-    })
+    Some(opened.map(|fresh| take_over(watching, fresh, look)))
 }
 
 #[cfg(test)]

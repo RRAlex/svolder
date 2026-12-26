@@ -32,6 +32,7 @@ pub(crate) fn info(name: &str) -> DeviceInfo {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     }
 }
 
@@ -112,5 +113,6 @@ pub(crate) fn shot<'a>(
         presets: &[],
         writable: &WRITABLE,
         host: &NO_HOST,
+        dac_connected: info.connected,
     }
 }

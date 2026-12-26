@@ -18,6 +18,14 @@ pub struct DevicesScreen {
     /// after every write. This is what the editor edits; the rows above are what the list
     /// shows, link states and all.
     pub configured: Vec<DeviceConfig>,
+    /// The names the configuration file held when it was last read, which a daemon's list of the
+    /// devices does not change: what tells a row the file has let go of from one only the daemon
+    /// knows.
+    pub in_file: Vec<String>,
+    /// Whether the failure told while no device is open is only that there is none: none in the
+    /// configuration file, none the daemon holds and none asked for. It is no failure with a
+    /// computer that can be used ([`App::settle_no_device`](crate::tui::app::App::settle_no_device)).
+    pub none_to_open: bool,
     /// The device the configuration file names as the one a command acts on when it names
     /// none, if it names one.
     pub default_device: Option<String>,
@@ -31,6 +39,9 @@ pub struct DevicesScreen {
     /// The adapter hint a direct session's failed open carried: the daemon's rows say theirs
     /// themselves, and a direct session has no rows that do.
     pub landed_hint: Option<svolder_ipc::AdapterHint>,
+    /// Whether the configuration says this computer only ([`svolder_ipc::Config::uses_computer_only`]),
+    /// which the empty list says.
+    pub computer_only: bool,
     /// The device whose adapter step `Esc` put away. It stays away while the hint lasts and is
     /// forgotten once the hint is gone, so the step comes back with the next one.
     pub dismissed: Option<String>,

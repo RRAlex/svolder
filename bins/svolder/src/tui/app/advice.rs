@@ -58,8 +58,12 @@ fn mascot_quip_today(app: &App) -> bool {
     app.mascot_on() && !quiet
 }
 
-/// The line `a` shows on the `press`th idle press (counted from 1) as of `now`.
+/// The line `a` shows on the `press`th idle press (counted from 1) as of `now`: with no device
+/// open, where nothing is connected or clear, a tip alone.
 pub(super) fn idle_line(app: &App, now: Instant, press: usize) -> String {
+    if app.session.holding.is_some() {
+        return format!("tip: {}", tip(press.saturating_sub(1)));
+    }
     let from = app
         .notices
         .fault_cleared_at

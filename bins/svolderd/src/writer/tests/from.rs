@@ -8,7 +8,7 @@ use super::*;
 
 /// The volume's write to `raw`, worked out while it read `from`, by the TUI.
 fn step(writer: &Writer, raw: i64, from: i64) -> oneshot::Receiver<Outcome> {
-    writer.set_from(Origin::Socket, "volume".into(), raw, from)
+    writer.set_from(Origin::Socket, "volume".into(), raw, from, None)
 }
 
 /// The raw step a write was answered with.
@@ -209,7 +209,7 @@ async fn a_step_that_is_not_written_leaves_another_front_ends_climb_on() {
 #[tokio::test(start_paused = true)]
 async fn a_step_of_no_level_is_refused() {
     let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 103), ("input", 1)]);
-    let input = writer.set_from(Origin::Socket, "input".into(), 2, 1);
+    let input = writer.set_from(Origin::Socket, "input".into(), 2, 1, None);
     for (what, answer) in [("input", input), ("volume", step(&writer, 400, 103))] {
         let answer = answer.await;
         assert!(

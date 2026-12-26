@@ -213,6 +213,7 @@ impl Handler for FakeDaemon {
                     host: "192.168.1.10".into(),
                     port: 1883,
                     commands: false,
+                    commands_off: None,
                 }),
                 mcp: Some(McpStatus::Listening {
                     listen: "127.0.0.1:8737".parse().unwrap(),
@@ -258,6 +259,7 @@ impl Handler for FakeDaemon {
                         recalled: None,
                         key_readings: Vec::new(),
                         adapter_hint: None,
+                        unreachable: None,
                     },
                     DeviceInfo {
                         signal: None,
@@ -275,6 +277,7 @@ impl Handler for FakeDaemon {
                         recalled: None,
                         key_readings: Vec::new(),
                         adapter_hint: None,
+                        unreachable: None,
                     },
                 ],
             },

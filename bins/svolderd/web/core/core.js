@@ -47,6 +47,7 @@ import { createToneNote } from './tone-note.js';
 import { dismissToast, toast } from './toast.js';
 import { canvasLoop } from './lifecycle.js';
 import { watchVisible } from './visible.js';
+import { createHold } from './volume-actions.js';
 import * as clock from './clock.js';
 import * as freeze from './freeze.js';
 import * as plot from './plot.js';
@@ -86,6 +87,7 @@ export function createCore({
   const actions = createActions({
     store, post, toast, history: router, location: window.location, pending, ask, computer,
     needs: () => core.stream.needed(),
+    held: createHold(window),
   });
   const climb = createClimb({ toast, dismissToast, body: document.body });
   const toneNote = createToneNote({ toast, now: () => window.performance.now() });

@@ -127,6 +127,7 @@ fn the_status_rows_say_what_the_daemon_answers() {
         host: "broker.example.com".into(),
         port: 1883,
         commands: false,
+        commands_off: None,
     });
     select(&mut app, Setting::MqttStatus);
     assert_eq!(Setting::MqttStatus.value(&app), "connected");

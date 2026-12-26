@@ -46,7 +46,7 @@ use tokio::sync::watch;
 use super::live::{
     LiveNode, NodeKey, OutputSink, key_of, output_sink, preamp_params, props_of, set_param_line,
 };
-use super::paths::{is_executable, on_path};
+use super::paths::program;
 use crate::route::{PwDump, SinkLevel, computer_level};
 
 /// The environment variable naming the `pw-cli` to run; `pw-cli` on `PATH` when unset or empty.
@@ -472,18 +472,7 @@ impl PwCliSession {
         if off {
             return None;
         }
-        let program = match named.filter(|named| !named.is_empty()) {
-            Some(named) => {
-                let path = std::path::Path::new(named);
-                // A name with no directory is looked up on `PATH`, as a shell would.
-                match path.components().count() > 1 {
-                    true => is_executable(path).then(|| path.to_path_buf())?,
-                    false => on_path(&named.to_string_lossy())?,
-                }
-            }
-            None => on_path("pw-cli")?,
-        };
-        Some(Self::new(program, dump))
+        Some(Self::new(program(named, "pw-cli")?, dump))
     }
 
     /// The same session with at least `gap` between two starts of `pw-cli`.

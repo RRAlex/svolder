@@ -175,6 +175,7 @@ pub fn draw(
         &device::Rule::Tabs {
             current: Screen::Tone,
             has_tone: true,
+            has_telemetry: app.device_known(),
         },
         hits,
     );
@@ -281,7 +282,10 @@ pub fn draw(
         return header_rows;
     }
     if computer {
-        // The computer's view is not there: no strip and no panel, and no band table either.
+        // The computer's view is not there: no strip and no panel, and no band table either, but
+        // why it cannot be used where that is known.
+        let why = device::refusal_lines(app, theme, usize::from(bands.width));
+        frame.render_widget(Paragraph::new(why), bands);
         return header_rows;
     }
     header_rows.extend(draw_bands(frame, bands, app, eq, (theme, tier), hits));

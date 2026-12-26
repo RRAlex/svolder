@@ -146,6 +146,10 @@ pub enum ConfigError {
     /// An edit would pin a device to a profile that is not one for it, in the words that say so.
     #[error("{0}")]
     OtherProduct(String),
+    /// A pin refused because the daemon has not heard the device since it started, so nothing says
+    /// which profiles are for it; the words are the daemon's.
+    #[error("{0}")]
+    Unheard(String),
 }
 
 impl ConfigError {
@@ -163,6 +167,7 @@ impl ConfigError {
             ConfigError::ReadOnly(_) | ConfigError::Gone(_) => Reason::ReadOnly,
             ConfigError::Busy(_) => Reason::FileBusy,
             ConfigError::OtherProduct(_) => Reason::OtherProduct,
+            ConfigError::Unheard(_) => Reason::NotFoundYet,
             ConfigError::Parse(_) | ConfigError::Schema(_) | ConfigError::UnitTwice { .. } => {
                 Reason::Invalid
             }

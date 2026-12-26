@@ -161,6 +161,12 @@ pub(crate) struct StubDaemon {
     host_eq_refusal: Mutex<Option<String>>,
     /// How long a `host_eq` request takes to be answered, when a case sets it.
     host_eq_delay: Mutex<Option<Duration>>,
+    /// How long a `state` read of the found device takes to be answered, when a case sets it.
+    state_delay: Mutex<Option<Duration>>,
+    /// What a `state` read of the found device is refused with, when a case sets it.
+    state_refusal: Mutex<Option<Response>>,
+    /// The level the found device reads beside its mute, when a case sets it.
+    level: Mutex<Option<ValueObject>>,
     /// Whether a preset request that does not carry `confirm` is answered with the question a
     /// preset a device plays too asks.
     host_eq_asks: Mutex<bool>,
@@ -191,6 +197,10 @@ pub(crate) struct StubDaemon {
     step_refusal: Mutex<Option<Response>>,
     /// The value of each `set` request, in the order they arrived.
     sets: Mutex<Vec<String>>,
+    /// Whether each `set` asked for its answer at once, in the order they were made.
+    early_sets: Mutex<Vec<bool>>,
+    /// Whether a `set` that asks for its answer at once is told that it waits, once a case says so.
+    sets_wait: Mutex<bool>,
     /// Whether each subscription asked for the host's view, in the order they were made.
     host_asked: Mutex<Vec<bool>>,
     /// How many `host` requests it has answered.
@@ -211,11 +221,40 @@ pub(crate) struct StubDaemon {
     frames_asked: std::sync::atomic::AtomicUsize,
     /// The `wave` flag of each `host_frames` request, in order.
     frames_waves: Mutex<Vec<bool>>,
+    /// The name of each request it has been sent, streams included, in the order they arrived.
+    requests: Mutex<Vec<String>>,
+    /// Whether it holds [`CANONICAL`] alone.
+    alone: std::sync::atomic::AtomicBool,
+    /// Whether it refuses a state read that names no device, as a daemon with several devices and
+    /// no default does.
+    undecided: std::sync::atomic::AtomicBool,
+    /// Why it cannot reach Bluetooth, as a daemon that started without it: it lists every device
+    /// with the reason and refuses every state read with it.
+    no_bluetooth: Mutex<Option<String>>,
+}
+
+impl StubDaemon {
+    /// Whether the link to [`CANONICAL`] is up.
+    fn canonical_is_up(&self) -> bool {
+        !self.unfound.load(std::sync::atomic::Ordering::SeqCst)
+            && self.canonical_retry.lock().expect("the wait").is_none()
+            && self.no_bluetooth.lock().expect("the reason").is_none()
+    }
+
+    /// Whether one of its devices is called `name`, or is of that product.
+    fn answers_to(&self, name: &str) -> bool {
+        !self.empty.load(std::sync::atomic::Ordering::SeqCst)
+            && [CANONICAL, OTHER, PRODUCT].contains(&name)
+    }
 }
 
 #[async_trait::async_trait]
 impl Handler for StubDaemon {
     async fn handle(&self, request: Request) -> Response {
+        self.requests
+            .lock()
+            .expect("the record")
+            .push(request.cmd());
         if matches!(request, Request::State { .. } | Request::Host)
             && self
                 .snapshots_mute
@@ -232,14 +271,38 @@ impl Handler for StubDaemon {
             Request::State { .. } if self.empty.load(std::sync::atomic::Ordering::SeqCst) => {
                 Response::error(CODE_NOT_FOUND, svolder_ipc::NO_DEVICES_CONFIGURED)
             }
+            Request::State { device: None }
+                if self.undecided.load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                Response::error(
+                    CODE_NOT_FOUND,
+                    "several devices are configured; pick one with -d",
+                )
+            }
+            Request::State { .. } if self.no_bluetooth.lock().expect("the reason").is_some() => {
+                let why = self.no_bluetooth.lock().expect("the reason").clone();
+                Response::error(
+                    CODE_LINK,
+                    svolder_ipc::no_bluetooth(&why.unwrap_or_default()),
+                )
+                .with_reason(svolder_ipc::Reason::NoBluetooth)
+            }
             Request::State { .. } if self.unfound.load(std::sync::atomic::Ordering::SeqCst) => {
                 Response::error(CODE_LINK, svolder_ipc::not_found_yet(CANONICAL))
             }
             Request::State { device } => {
+                let delay = *self.state_delay.lock().expect("the delay");
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
                 self.asked_for.lock().expect("the record").push(device);
+                if let Some(refusal) = self.state_refusal.lock().expect("the refusal").clone() {
+                    return refusal;
+                }
+                let level = self.level.lock().expect("the level").clone();
                 Response::Values {
                     device: CANONICAL.into(),
-                    values: vec![mute("off")],
+                    values: std::iter::once(mute("off")).chain(level).collect(),
                 }
             }
             Request::Devices => {
@@ -249,8 +312,10 @@ impl Handler for StubDaemon {
                 let found = !self.unfound.load(std::sync::atomic::Ordering::SeqCst);
                 // While the first device is unfound the other has a product of its own, so a
                 // product name picks out the one that is waited for.
+                let unreachable = self.no_bluetooth.lock().expect("the reason").clone();
                 let other = DeviceInfo {
-                    connected: retry.is_none(),
+                    connected: retry.is_none() && unreachable.is_none(),
+                    unreachable: unreachable.clone(),
                     retry_in_secs: retry,
                     passphrase_note: None,
                     refused: false,
@@ -259,7 +324,8 @@ impl Handler for StubDaemon {
                 };
                 let waiting = *self.canonical_retry.lock().expect("the wait");
                 let canonical = DeviceInfo {
-                    connected: found && waiting.is_none(),
+                    connected: self.canonical_is_up(),
+                    unreachable,
                     retry_in_secs: waiting,
                     passphrase_note: *self.note.lock().expect("the note"),
                     refused: false,
@@ -267,7 +333,10 @@ impl Handler for StubDaemon {
                     ..device_info(CANONICAL, CANONICAL_UNIT)
                 };
                 Response::Devices {
-                    devices: vec![canonical, other],
+                    devices: match self.alone.load(std::sync::atomic::Ordering::SeqCst) {
+                        true => vec![canonical],
+                        false => vec![canonical, other],
+                    },
                 }
             }
             Request::SetFrom {
@@ -281,14 +350,23 @@ impl Handler for StubDaemon {
                     .or(kept.map(Response::Value))
                     .unwrap_or(Response::Ack)
             }
-            Request::Set { device, value, .. } => {
+            Request::Set {
+                device,
+                value,
+                early,
+                ..
+            } => {
                 self.asked_for.lock().expect("the record").push(device);
                 self.sets.lock().expect("the record").push(value.clone());
+                self.early_sets.lock().expect("the record").push(early);
                 let _ = self.events.send(Event::Status {
                     device: CANONICAL.into(),
                     reading: mute(&value),
                 });
-                Response::Ack
+                match early && *self.sets_wait.lock().expect("the wait") {
+                    true => Response::Waiting,
+                    false => Response::Ack,
+                }
             }
             Request::Recalled { name, .. } => {
                 *self.recalled.lock().expect("the memory") = Some(name);
@@ -466,7 +544,19 @@ impl Handler for StubDaemon {
                     }
                     _ => false,
                 };
+                let unknown = match &op {
+                    svolder_ipc::HostEqOp::Preset {
+                        device: Some(name), ..
+                    } => (!self.answers_to(name)).then(|| name.clone()),
+                    _ => None,
+                };
                 self.host_eq_ops.lock().expect("the record").push(op);
+                if let Some(name) = unknown {
+                    return Response::error(
+                        CODE_USAGE,
+                        format!("no configured device matches {name:?}"),
+                    );
+                }
                 let delay = *self.host_eq_delay.lock().expect("the delay");
                 if let Some(delay) = delay {
                     tokio::time::sleep(delay).await;
@@ -545,6 +635,7 @@ impl Handler for StubDaemon {
                             host: "stub".to_string(),
                             port: 1883,
                             commands: false,
+                            commands_off: None,
                         },
                         false => svolder_ipc::MqttStatus::Off,
                     });
@@ -588,6 +679,10 @@ impl Handler for StubDaemon {
     /// A host subscription also opens with the host view, when the daemon has one; the frames
     /// of the capture are given once a case turned them on.
     async fn stream(&self, request: Request) -> Result<BoxStream<'static, Event>, Box<Response>> {
+        self.requests
+            .lock()
+            .expect("the record")
+            .push(request.cmd());
         match request {
             Request::Subscribe { device, host } => Ok(self.device_stream(device, host)),
             Request::Walk {
@@ -790,7 +885,7 @@ impl StubDaemon {
         let mut hung_up = self.hangup.subscribe();
         let hello = Event::Connection {
             device: CANONICAL.into(),
-            connected: !self.unfound.load(std::sync::atomic::Ordering::SeqCst),
+            connected: self.canonical_is_up(),
         };
         let view = match host {
             true => self.host.lock().expect("the host view").clone(),
@@ -828,6 +923,7 @@ fn device_info(name: &str, unit: &str) -> DeviceInfo {
         recalled: None,
         key_readings: Vec::new(),
         adapter_hint: None,
+        unreachable: None,
     }
 }
 
@@ -957,6 +1053,16 @@ impl StubServer {
         self.handler.sets.lock().expect("the record").clone()
     }
 
+    /// Tell each `set` that asks for its answer at once that it waits, from now on.
+    pub(crate) fn makes_sets_wait(&self) {
+        *self.handler.sets_wait.lock().expect("the wait") = true;
+    }
+
+    /// Whether each `set` asked for its answer at once.
+    pub(crate) fn early_sets(&self) -> Vec<bool> {
+        self.handler.early_sets.lock().expect("the record").clone()
+    }
+
     /// Write no `set_from` step from now on, answering each with `reading`.
     pub(crate) fn keeps_the_level(&self, reading: ValueObject) {
         *self.handler.step_kept.lock().expect("the reading") = Some(reading);
@@ -1021,6 +1127,11 @@ impl StubServer {
     /// List [`CANONICAL`] as not connected, with `secs` to the daemon's next attempt at it.
     pub(crate) fn canonical_waits(&self, secs: u64) {
         *self.handler.canonical_retry.lock().expect("the wait") = Some(secs);
+    }
+
+    /// Say the daemon has [`CANONICAL`]'s link up again after [`StubServer::canonical_waits`].
+    pub(crate) fn canonical_comes_back(&self) {
+        *self.handler.canonical_retry.lock().expect("the wait") = None;
     }
 
     /// Answer an `identify` request with `reply` from now on, as a daemon that knows the request
@@ -1155,6 +1266,22 @@ impl StubServer {
             .host_eq_asks_always
             .lock()
             .expect("the question") = true;
+    }
+
+    /// Take `delay` to answer every `state` read of the found device from now on.
+    pub(crate) fn delays_state(&self, delay: Duration) {
+        *self.handler.state_delay.lock().expect("the delay") = Some(delay);
+    }
+
+    /// Refuse every `state` read of the found device from now on with `answer`, and answer it
+    /// again for `None`.
+    pub(crate) fn refuses_state(&self, answer: Option<Response>) {
+        *self.handler.state_refusal.lock().expect("the refusal") = answer;
+    }
+
+    /// Give the found device's level as `reading` in every `state` read from now on.
+    pub(crate) fn reads_level(&self, reading: ValueObject) {
+        *self.handler.level.lock().expect("the level") = Some(reading);
     }
 
     /// Take `delay` to answer every `host_eq` request from now on.
@@ -1375,6 +1502,32 @@ impl StubServer {
         });
     }
 
+    /// Hold [`CANONICAL`] alone from now on.
+    pub(crate) fn holds_one(&self) {
+        self.handler
+            .alone
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Refuse a state read that names no device from now on, as a daemon that holds several and
+    /// was told of no default does.
+    pub(crate) fn undecided(&self) {
+        self.handler
+            .undecided
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Answer as a daemon that cannot reach Bluetooth, for the reason `why`, and as one that has
+    /// it again for `None`.
+    pub(crate) fn without_bluetooth(&self, why: Option<&str>) {
+        *self.handler.no_bluetooth.lock().expect("the reason") = why.map(str::to_string);
+    }
+
+    /// The name of every request the daemon has been sent, streams included, in order.
+    pub(crate) fn requests(&self) -> Vec<String> {
+        self.handler.requests.lock().expect("the record").clone()
+    }
+
     /// Answer from now on as a daemon whose configuration names no device.
     pub(crate) fn empty(&self) {
         self.handler
@@ -1502,6 +1655,9 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         host_volume_ops: Mutex::default(),
         host_eq_refusal: Mutex::new(None),
         host_eq_delay: Mutex::new(None),
+        state_delay: Mutex::new(None),
+        state_refusal: Mutex::new(None),
+        level: Mutex::new(None),
         host_eq_asks: Mutex::new(false),
         host_eq_asks_always: Mutex::new(false),
         switches: Mutex::default(),
@@ -1515,6 +1671,8 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         step_kept: Mutex::default(),
         step_refusal: Mutex::default(),
         sets: Mutex::default(),
+        early_sets: Mutex::default(),
+        sets_wait: Mutex::default(),
         host_asked: Mutex::default(),
         host_snapshots: std::sync::atomic::AtomicUsize::new(0),
         frames: Mutex::new(None),
@@ -1528,6 +1686,10 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         frames_open: Arc::default(),
         frames_asked: std::sync::atomic::AtomicUsize::new(0),
         frames_waves: Mutex::new(Vec::new()),
+        requests: Mutex::default(),
+        alone: std::sync::atomic::AtomicBool::new(false),
+        undecided: std::sync::atomic::AtomicBool::new(false),
+        no_bluetooth: Mutex::new(None),
     });
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let path = socket.clone();

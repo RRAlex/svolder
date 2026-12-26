@@ -190,7 +190,7 @@ pub(super) fn controls_lines(
     if spectrum {
         host_labels.push(host::SPECTRUM);
     }
-    let columns = columns_of(&rows, &host_labels, room);
+    let columns = columns_of(&rows, &host_labels, computer_value(app, room), room);
     let mut pane = Controls {
         lines: Vec::new(),
         rows: Vec::new(),
@@ -227,7 +227,7 @@ pub(super) fn controls_lines(
         let height = u16::try_from(lines.len()).unwrap_or(1);
         // A Volume row that carries the switch has it on its first line, a row of its own.
         let switch = lines.len() == 2
-            && app.computer_offered()
+            && app.switch_shown()
             && app.volume().is_some_and(|volume| volume.id == control.id);
         for (n, line) in lines.into_iter().enumerate() {
             let focused = match switch {
@@ -588,6 +588,17 @@ fn host_group(
         let on_switch = *row == HostRow::Volume && app.switch_focused();
         let focused = app.host_row() == Some(*row) && !on_switch;
         let (line, dim) = match row {
+            // With no device anywhere there is no switch: the row is the computer's bar alone.
+            HostRow::Volume if !app.switch_shown() => {
+                pane.extras.push((
+                    top,
+                    CURSOR_OFFSET + u16::try_from(columns.field()).unwrap_or(0),
+                    u16::try_from(computer_bar(app, columns).0).unwrap_or(0),
+                    Hit::Level(app.rows().len()),
+                ));
+                let bar = computer_volume_line(app, theme, columns, (row.label(), focused));
+                (bar, false)
+            }
             HostRow::Volume => {
                 // The device has no volume of its own: the row is the switch, and on the computer's
                 // side the bar under it.
@@ -825,6 +836,20 @@ pub(super) fn path_row(
 
 /// What the computer's volume row says `muted` with, after its bar.
 const MUTED: &str = "muted";
+/// The fewest cells of the output's name the computer's volume row keeps after that word, in a pane
+/// with no device's row.
+const SINK_KEPT: usize = 6;
+
+/// The cells a pane `room` columns wide keeps after its bars for the words of the computer's
+/// Volume row, where no device's row asks for any: `muted` and the start of the output's name, or
+/// a quarter of a wide pane, whatever the row says now, so its bar never moves for them. None with
+/// a device open, whose own rows size the columns.
+fn computer_value(app: &App, room: usize) -> usize {
+    match app.computer_alone() {
+        true => (MUTED.len() + VALUE_GAP + SINK_KEPT).max(room / 4),
+        false => 0,
+    }
+}
 
 /// The Volume row on the computer's side: a level's bar from 0 to 100 % with the volume written
 /// inside it, `muted` while the sink is, and the sink's own name dim after them, cut to what the
@@ -1132,16 +1157,16 @@ fn pane_rows(app: &App) -> Vec<Row<'_>> {
     rows.extend(meters.into_iter().map(|control| Row {
         control,
         reading: app.readings.values.get(&control.id),
-        stale: !app.session.connected,
+        stale: app.stale(),
         focused: false,
     }));
     rows
 }
 
 /// The columns `rows` share with the rows labelled `more` under them: wide enough for the
-/// longest label the pane has and the widest value any of its bars can carry, with bars taking
-/// the rest of the row.
-fn columns_of(rows: &[Row<'_>], more: &[&str], room: usize) -> Columns {
+/// longest label the pane has and the widest value any of its bars can carry, `value` at the least,
+/// with bars taking the rest of the row.
+fn columns_of(rows: &[Row<'_>], more: &[&str], value: usize, room: usize) -> Columns {
     let longest = rows
         .iter()
         .map(|row| row.control.label.chars().count())
@@ -1151,8 +1176,7 @@ fn columns_of(rows: &[Row<'_>], more: &[&str], room: usize) -> Columns {
     let widest = rows
         .iter()
         .filter_map(|row| widgets::rows::widest_bar_value(row.control))
-        .max()
-        .unwrap_or(0);
+        .fold(value, usize::max);
     Columns::fit(room, longest, widest)
 }
 

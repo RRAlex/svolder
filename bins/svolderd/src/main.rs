@@ -165,6 +165,7 @@ struct Started {
     daemon: Arc<Daemon>,
     reloader: JoinHandle<()>,
     adapter_edits: JoinHandle<()>,
+    bluetooth: JoinHandle<()>,
     health: JoinHandle<()>,
 }
 
@@ -178,7 +179,10 @@ struct Claimed {
     transport: Arc<dyn Transport>,
     /// What `transport` wraps, which a reload that changes `adapter` points elsewhere.
     switch: Arc<svolder_ble::SwitchableTransport>,
-    /// The adapter the transport was opened on, as the command line or the file named it.
+    /// Why `transport` only stands in for Bluetooth, when it does.
+    missing: Option<String>,
+    /// The adapter the transport was opened on, or is looked for on, as the command line or the
+    /// file named it.
     adapter: Option<String>,
     listener: Listener,
     /// The path a handed-over listener is bound to, when it has one.
@@ -219,8 +223,9 @@ fn load(args: &Args) -> Result<Loaded, ExitCode> {
     Ok((config, registry, profiles_dir, stamp))
 }
 
-/// Decide the socket path, take the lock for it, open the transport, refuse if another daemon
-/// answers there, and bind (or adopt the handed-over listener).
+/// Decide the socket path, take the lock for it, open the transport (or the stand-in for it where
+/// there is no Bluetooth), refuse if another daemon answers there, and bind (or adopt the
+/// handed-over listener).
 async fn claim_socket(
     args: &Args,
     config: &Config,
@@ -252,8 +257,12 @@ async fn claim_socket(
     };
 
     let adapter = args.adapter.clone().or_else(|| config.adapter.clone());
-    let transport = match transport::make(&args.transport, adapter.as_deref(), registry).await {
-        Ok(transport) => Arc::new(svolder_ble::SwitchableTransport::new(transport)),
+    let made = transport::make_or_absent(&args.transport, adapter.as_deref(), registry).await;
+    let (transport, missing) = match made {
+        Ok(made) => (
+            Arc::new(svolder_ble::SwitchableTransport::new(made.transport)),
+            made.missing,
+        ),
         Err(message) => {
             log::error(&message);
             return Err(ExitCode::from(3));
@@ -289,6 +298,7 @@ async fn claim_socket(
         lock,
         transport: Arc::clone(&transport) as Arc<dyn Transport>,
         switch: transport,
+        missing,
         adapter,
         listener,
         adopted_at,
@@ -378,6 +388,12 @@ async fn start(
     .shared();
     // What a daemon killed mid-import left of a file the web sent.
     daemon.sweep_speakers_imports();
+    if let Some(why) = &claimed.missing {
+        match without_bluetooth(why, config.uses_computer_only()) {
+            (true, line) => log::warn(&line),
+            (false, line) => log::info(&line),
+        }
+    }
     // The speakers service asks the computer's controller for the chosen set and tells it when
     // the sets change.
     daemon.link_speakers_to_host();
@@ -391,11 +407,19 @@ async fn start(
         args.config.clone(),
         Arc::clone(&daemon),
     ));
+    let bluetooth = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.wait_for_bluetooth().await })
+    };
 
     // The health of the host is worth a line in the journal but nothing waits on it: it is
     // asked for beside the accept loop, so a bus or a `systemctl` that does not answer delays
     // no client.
-    let health = tokio::spawn(report_health(claimed.path.clone(), args.config.clone()));
+    let health = tokio::spawn(report_health(
+        claimed.path.clone(),
+        args.config.clone(),
+        claimed.missing.is_some(),
+    ));
 
     // Which socket won, said once. A handed-over listener bound to no path — an abstract one
     // — is still the handed-over listener, and is named as the socket it is rather than as
@@ -419,6 +443,7 @@ async fn start(
         daemon,
         reloader,
         adapter_edits,
+        bluetooth,
         health,
     }
 }
@@ -435,6 +460,7 @@ async fn serve_until_stopped(
         daemon,
         reloader,
         adapter_edits,
+        bluetooth,
         health,
     } = started;
     // A socket the service manager handed over is the service manager's path to keep; one this
@@ -455,6 +481,7 @@ async fn serve_until_stopped(
         Listener::Bound(bound) => serve_bound(bound, Arc::clone(&daemon), until_stopped).await,
     };
     health.abort();
+    bluetooth.abort();
     // The hangup reloader is left running into the stop: a reload it has under way is refused or
     // publishes nothing once the stop is marked, and the actors it started are the stop's to
     // close. Aborting it first would drop such an actor's handle before the stop could ask it.
@@ -490,14 +517,29 @@ async fn serve_until_stopped(
     }
 }
 
+/// What the journal says of a start that did not reach Bluetooth, for `why`, and whether that is a
+/// warning: with `computer_only` there is nothing to do about it.
+fn without_bluetooth(why: &str, computer_only: bool) -> (bool, String) {
+    let line = format!(
+        "{}; svolderd runs without it and keeps looking for it",
+        svolder_ipc::no_bluetooth(why)
+    );
+    match computer_only {
+        true => (false, line),
+        false => (true, format!("{line} (`svolder doctor` says what to do)")),
+    }
+}
+
 /// Log how the host looks: a Bluetooth service that does not answer, an adapter that is missing
 /// or off, or a config the daemon could not read explains the device failures around it in the
 /// journal.
 ///
 /// The outcomes are information and never a gate. This runs beside the accept loop rather than
 /// before it, so nothing a probe waits on holds up a client, and the daemon serves whatever the
-/// outcomes say — a host that is wrong now may be right by the time a device is reached for.
-async fn report_health(socket: PathBuf, config: PathBuf) {
+/// outcomes say — a host that is wrong now may be right by the time a device is reached for. A
+/// daemon that started `without_bluetooth` has warned of that already, so what the checks say of
+/// it is only noted.
+async fn report_health(socket: PathBuf, config: PathBuf, without_bluetooth: bool) {
     let snapshot = checks::live::live(&socket, &config).await;
     let socket = socket.as_path();
     let reported = [checks::BLUETOOTH_SERVICE, checks::ADAPTERS, checks::CONFIG];
@@ -507,6 +549,7 @@ async fn report_health(socket: PathBuf, config: PathBuf) {
     {
         let line = format!("check: {} — {}", outcome.check, outcome.reason);
         match outcome.state {
+            _ if without_bluetooth && outcome.check != checks::CONFIG => log::info(&line),
             checks::State::Fail => log::error(&line),
             checks::State::Warn => log::warn(&line),
             checks::State::Pass | checks::State::Note => log::info(&line),

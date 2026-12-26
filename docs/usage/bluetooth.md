@@ -122,7 +122,7 @@ adapter to be powered. A missing or unpowered adapter, or a permission failure f
 
 An adapter that exposes no `Modalias` property — some on-board and UART controllers — is rejected by
 the BlueZ backend and never offered as a choice, so naming it with `--adapter` (or having no other
-controller) exits 3.
+controller) exits 3. The daemon runs on [without Bluetooth](daemon.md#running-the-daemon) instead.
 
 Example:
 

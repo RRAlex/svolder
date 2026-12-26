@@ -25,7 +25,8 @@ mod about {
     pub(super) const ADAPTERS: &str =
         "List the Bluetooth adapters and how loudly each hears what you configured";
     pub(super) const TUI: &str = "Open the interactive terminal UI";
-    pub(super) const STATUS: &str = "Connect to a device and print every control's current value";
+    pub(super) const STATUS: &str =
+        "Print every control's current value, or the computer's sound with no device";
     pub(super) const GET: &str = "Read one control's current value";
     pub(super) const SET: &str = "Set one control's value, or recall or save a preset";
     pub(super) const WATCH: &str =
@@ -261,7 +262,7 @@ pub(crate) enum Command {
     },
     #[command(about = about::STATUS)]
     Status {
-        /// Print one JSON object per control instead of text
+        /// Print JSON instead of text: one object per control, or one for the computer
         #[arg(long)]
         json: bool,
     },

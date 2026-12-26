@@ -806,6 +806,52 @@ async fn a_lost_link_or_a_knob_while_the_last_step_is_on_its_way_ends_the_climb(
     }
 }
 
+/// A knob turned down while a climb's step is on its way ends the climb though the step lands a few
+/// milliseconds later and the volume reads what the climb wrote again: whatever the time since the
+/// climb last looked, nothing is written after that step.
+#[tokio::test(start_paused = true)]
+async fn a_knob_turned_down_just_before_the_climbs_step_lands_ends_the_climb() {
+    for late in 1..=19 {
+        let mut went_on = Vec::new();
+        for phase in 0..80 {
+            let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+            glide(&writer, Origin::Web, 120).await;
+            stand.gate.forget_permits(1000);
+            tokio::time::sleep(Duration::from_millis(200 + phase)).await;
+            turn(&stand, 60);
+            tokio::time::sleep(Duration::from_millis(late)).await;
+            stand.gate.add_permits(1000);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert!(!shows_a_climb(&writer));
+            if volume_steps(&stand) != [101] {
+                went_on.push(phase);
+            }
+        }
+        assert!(
+            went_on.is_empty(),
+            "{late} ms: {} of 80 went on, at {went_on:?} ms",
+            went_on.len()
+        );
+    }
+}
+
+/// A knob turned down and back between two steps of a climb, all within the time between two looks,
+/// ends the climb too.
+#[tokio::test(start_paused = true)]
+async fn a_knob_turned_down_and_back_between_two_steps_ends_the_climb() {
+    for phase in 0..80 {
+        let (writer, stand) = stand_in("gungnir2-v2", &[("volume", 100)]);
+        glide(&writer, Origin::Web, 120).await;
+        tokio::time::sleep(Duration::from_millis(200 + phase)).await;
+        let reached = volume(&stand).expect("a reading");
+        turn(&stand, 60);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        turn(&stand, reached);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(volume(&stand), Some(reached), "at {phase} ms");
+    }
+}
+
 /// A last step whose answer is lost, refused or another value ends the climb, though presses had moved
 /// its target on: nothing goes on from a step the device has not confirmed.
 #[tokio::test(start_paused = true)]

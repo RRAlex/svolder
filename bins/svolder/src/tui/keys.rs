@@ -75,8 +75,10 @@ pub enum When {
     HasToggle,
     /// Only on a device whose profile offers the identify cue.
     CanIdentify,
-    /// Only where the computer's controls are there to flip to.
-    HasComputer,
+    /// Only where the switch between a device and the computer has two sides.
+    HasSwitch,
+    /// Only where there is a device whose telemetry could be shown.
+    HasTelemetry,
     /// Only while the computer's side is shown.
     OnComputer,
     /// Only on a profile with a tone control, on the device's own side: the keys that are the
@@ -115,14 +117,14 @@ pub enum When {
 /// it, says them for itself — which is what lets one key table serve both.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct KeyContext {
-    /// Whether the device being shown has a tone control.
+    /// Whether what is shown has a tone control: the device, or the computer shown alone.
     pub has_eq: bool,
     /// Whether the tone-control screen has points to act on: the device's bands, or on the
     /// computer's side its points, whatever the device.
     pub has_tone: bool,
     /// Whether it has presets to list: a tone control's, its own, or the computer's.
     pub has_presets: bool,
-    /// Whether it has a mute the keys can turn.
+    /// Whether it has a mute the keys can turn: the device's, or the computer's shown alone.
     pub has_mute: bool,
     /// Whether it has a phase toggle the keys can flip.
     pub has_phase: bool,
@@ -132,6 +134,10 @@ pub struct KeyContext {
     pub has_balance: bool,
     /// Whether the computer's controls are there to flip to.
     pub has_computer: bool,
+    /// Whether the switch between a device and the computer has two sides to offer.
+    pub has_switch: bool,
+    /// Whether there is a device whose telemetry could be shown.
+    pub has_telemetry: bool,
     /// Whether the computer's side is shown.
     pub on_computer: bool,
     /// Whether the computer's side is shown with loudness to change.
@@ -180,14 +186,19 @@ impl KeyContext {
     /// the wizard's own state.
     pub fn of(app: &App) -> KeyContext {
         KeyContext {
-            has_eq: app.profile.eq.is_some(),
+            has_eq: app.shown_eq().is_some(),
             has_tone: app.tone_spec().is_some(),
             has_presets: app.tone_spec().is_some() || device_presets::offered(&app.profile),
-            has_mute: app.mutes(),
+            has_mute: match app.computer_alone() {
+                true => app.host.volume().is_some(),
+                false => app.mutes(),
+            },
             has_phase: app.flips("phase"),
             has_nos: app.flips("nos"),
             has_balance: app.balance().is_some(),
             has_computer: app.computer_offered(),
+            has_switch: app.switch_shown(),
+            has_telemetry: app.device_known(),
             on_computer: app.on_computer(),
             has_loudness: app.ld_shown(),
             has_crossfeed: app.crossfeed_shown(),
@@ -195,7 +206,10 @@ impl KeyContext {
             has_tube: app.tube_shown(),
             has_setup: app.setup_offered(),
             has_scenes: app.scenes_offered(),
-            no_volume: app.volume().is_none(),
+            no_volume: match app.computer_alone() {
+                true => app.host.volume().is_none(),
+                false => app.volume().is_none(),
+            },
             no_toggle: !app.has_toggle_or_host_rows(),
             no_identify: !app.identify_offered(),
             typing: false,
@@ -386,7 +400,7 @@ static HINTS: &[KeyHint] = &[
         label: "←→",
         does: "raw ±1",
         screens: &[Screen::Telemetry],
-        when: When::Always,
+        when: When::HasTelemetry,
         group: NAV,
         toggles: None,
         long: None,
@@ -961,7 +975,7 @@ static HINTS: &[KeyHint] = &[
             Screen::Devices,
             Screen::Visualizer,
         ],
-        when: When::Always,
+        when: When::HasTelemetry,
         group: SCREENS,
         toggles: None,
         long: Some("telemetry"),
@@ -1076,7 +1090,7 @@ static HINTS: &[KeyHint] = &[
         label: "←→ on Target",
         does: "device / computer",
         screens: &[Screen::Device, Screen::Tone],
-        when: When::HasComputer,
+        when: When::HasSwitch,
         group: GLOBAL,
         toggles: None,
         long: None,
@@ -1086,7 +1100,7 @@ static HINTS: &[KeyHint] = &[
         label: "␣/Enter on Target",
         does: "the other side",
         screens: &[Screen::Device, Screen::Tone],
-        when: When::HasComputer,
+        when: When::HasSwitch,
         group: GLOBAL,
         toggles: None,
         long: None,
@@ -1096,7 +1110,7 @@ static HINTS: &[KeyHint] = &[
         label: "C",
         does: "toggle computer",
         screens: &[Screen::Device, Screen::Tone],
-        when: When::HasComputer,
+        when: When::HasSwitch,
         group: GLOBAL,
         toggles: None,
         long: None,
@@ -1328,7 +1342,9 @@ pub fn hidden_in(hint: &KeyHint, context: KeyContext) -> bool {
     match hint.when {
         When::HasPhase | When::HasNos => !available_in(hint, context),
         // The computer's keys are not listed where its controls are not there at all.
-        When::HasComputer | When::OnComputer => !context.has_computer,
+        When::OnComputer => !context.has_computer,
+        // Nor are the keys for a device's side or telemetry where there is no device.
+        When::HasSwitch | When::HasTelemetry => !available_in(hint, context),
         // The device's own keys are not listed over the computer's side.
         When::DacEq => context.on_computer,
         // Crossfeed's keys are not listed where the computer serves none.
@@ -1367,7 +1383,8 @@ pub fn available_in(hint: &KeyHint, context: KeyContext) -> bool {
         When::HasVolume => !context.no_volume,
         When::HasToggle => !context.no_toggle,
         When::CanIdentify => !context.no_identify,
-        When::HasComputer => context.has_computer,
+        When::HasSwitch => context.has_switch,
+        When::HasTelemetry => context.has_telemetry,
         When::OnComputer => context.on_computer,
         When::DacEq => context.has_eq && !context.on_computer,
         When::HasLoudness => context.has_loudness,

@@ -38,7 +38,10 @@ Options:
 ```
 
 **Checks**, one snapshot of the host answering all of them so every line is about the same moment,
-in this order — `✓` pass, `!` warn, `✗` fail, `·` a fact worth recording either way:
+in this order — `✓` pass, `!` warn, `✗` fail, `·` a fact worth recording either way. With
+[`computer_only`](config.md#the-computer_only-key) set and no device configured, no device, no
+BlueZ, no adapter and an adapter that is off, blocked or not the configured one are facts (`·`)
+with no fix, and PipeWire is checked:
 
 | check | says |
 |---|---|
@@ -54,6 +57,7 @@ in this order — `✓` pass, `!` warn, `✗` fail, `·` a fact worth recording 
 | MCP server | (`[mcp]` on, or a daemon reporting one) the address the daemon listens on and how requests prove themselves (`listening on 127.0.0.1:8737 (token, read-only)`); fails when the daemon could not bind the address or read the token, when a token file group or others can read, or when a named `token_file` is missing; reads no token and creates none |
 | Web UI | (`[web]` on, or a daemon reporting one) the address the daemon listens on and how a browser proves itself (`listening on 127.0.0.1:8738 (token, writes)`); fails when the daemon could not bind the address or read the token, when `auth = "none"` is on an address that is not loopback, and when a token file group or others can read, or a named `token_file` is missing; warns when the section is on and the daemon says its web UI is off; notes a listen address off loopback, which serves plain HTTP on the network; reads no token and creates none |
 | PipeWire config | (a daemon answering with a route) the PipeWire config check's summary: `✓` when it lets the sound through untouched, a note otherwise, pointing to `svolder host check` for the lines |
+| PipeWire | (`computer_only` set and no device configured) whether this computer's sound can be used: `✗` naming the tools that are missing (`wpctl`, `pw-cli`, `pw-dump`, `pw-record`) and the packages they come in, or saying that PipeWire does not answer in this session; `!` while `SVOLDER_HOST=off` or `enabled = false` under `[host]` holds host audio off |
 | Container | (inside one) the D-Bus socket bind-mounted, an adapter visible, no systemd expected |
 | Extended advertising, bluetoothd plugins, WirePlumber (`--dev` only) | fewer than two adapters report extended advertising; bluetoothd running with the `midi` and LE Audio plugins excluded; WirePlumber's BLE MIDI monitor disabled |
 
@@ -112,8 +116,9 @@ Options:
   -h, --help                   Print help
 ```
 
-On a terminal, `svolder setup` and bare `svolder` with no device configured (see
-["Getting started"](getting-started.md#getting-started)) walk the same nine steps as screens of a
+On a terminal, `svolder setup`, and bare `svolder` with no device configured and no
+[`computer_only`](config.md#the-computer_only-key) (see
+["Getting started"](getting-started.md#getting-started)), walk the same nine steps as screens of a
 TUI wizard — see ["tui"](tui.md#tui)'s ["Setup wizard"](tui.md#setup-wizard) section below for the
 keys and the mockups. `svolder add` with no `<UDID>` on a terminal runs the same wizard starting
 from its Scan step, with `--name`, `--profile` and `--passphrase` (below) pre-filling its
@@ -127,11 +132,16 @@ to walk is told to `svolder daemon restart`. A `--passphrase` written after the 
 took `auto`) goes into the device's record as given and is never tried on the device, as with
 `svolder add UNIT`. The steps:
 
-1. **Health** — the `doctor` checks above and their summary, with `Continue` and
-   `Later: open svolder without a device`. Later (or `Esc` on this step) writes nothing and leaves
-   the wizard: the TUI opens on an empty Devices screen (`No devices configured - n adds one`),
-   where `n` walks again and `q` quits. The plain prompts list Later too, and end with exit code 0
-   and `Run svolder again to open the interface.`
+1. **Health** — the `doctor` checks above and their summary, with `Continue` and, while no device
+   is configured, `Use svolder with this computer only`, which writes
+   [`computer_only = true`](config.md#the-computer_only-key) and goes on to the Daemon step, since
+   the web page and the visualizer need the service; a write that fails is said, and the step
+   stays. `Esc` on this step writes nothing and leaves the wizard. Either way the TUI opens as
+   `svolder tui` does, starting the daemon where none runs: on the computer's side where there is a
+   computer to control, else on the Devices screen, whose empty list reads
+   `Using this computer only - n adds a device`, or after `Esc` `No devices configured - n adds one`;
+   `n` walks there and `q` quits. The plain prompts list the choice too, and end with exit code 0 and
+   `Run svolder again to open the interface.`
 2. **Fixes** — the unprivileged fixes as one confirmation, skipped where there are none; root fixes
    are printed under the Health step, never applied here.
 3. **Scan** — up to three five-second windows, stopping at the first that hears a device; a rescan
@@ -187,11 +197,14 @@ a daemon answering on the resolved socket and `--transport` at `auto` or `daemon
 from the daemon and shows each device's product, firmware, and whether it is connected — a device
 the daemon is waiting to try again for carries the wait, as in
 `gungnir  Gungnir 2  fw 3  disconnected, next attempt in 15 s`, and its JSON object the same wait as
-`retry_in_secs`; a device whose configured passphrase does not match the one it advertises carries
-the note as `passphrase_note` (see ["Configuration file"](daemon.md#configuration-file)). A link
-the device has refused the passphrase on, or readings kept from before it dropped, are said after
-the state as in the TUI and the web: `connected · passphrase refused`, `disconnected · readings
-stale`.
+`retry_in_secs`; while the daemon runs [without Bluetooth](daemon.md#running-the-daemon) the reason
+stands in place of the wait, as in
+`disconnected, Bluetooth cannot be reached: this computer has no Bluetooth adapter`, and is
+`unreachable` in the JSON object; a device whose configured passphrase does not match the one it
+advertises carries the note as `passphrase_note` (see
+["Configuration file"](daemon.md#configuration-file)). A link the device has refused the passphrase
+on, or readings kept from before it dropped, are said after the state as in the TUI and the web:
+`connected · passphrase refused`, `disconnected · readings stale`.
 
 Each row ends with the device's signal strength: `signal -62 dBm advert, 3 min ago`, or
 `signal —` when the daemon has never heard the device advertise with one. The strength is the one
@@ -236,6 +249,9 @@ With no config file, or one with no `[[device]]` block:
 $ svolder devices
 svolder: no devices configured; add one with `svolder add <udid> --name NAME`
 ```
+
+With [`computer_only`](config.md#the-computer_only-key) set the line is
+``svolder: using this computer only; `svolder setup` adds a device``.
 
 ## add
 
@@ -732,14 +748,30 @@ Connect to a device, refresh it, and print the same readings `inspect` prints; b
 and refresh before printing. What `status` adds is the fault check: it exits 5 when any fault
 control reads true.
 
+With no device configured, no `-d`, and no device held by the daemon, `status` reports the
+computer instead and exits 0: the output and its volume, the path verdict (the one `host check`
+gives a sink that is not a DAC), which of EQ, crossfeed, loudness, speakers and tube are on, and
+what plays: the track, or `a program that gives no title` for a sound with no MPRIS player behind
+it. With no daemon answering it reads the output and the path itself, starts nothing, and
+says that the rest is not known; where the graph cannot be read either, it fails as `host check`
+does. `--transport ble` and `fake` still open a device, and `--transport daemon` and `--no-start`
+still fail with no daemon. `--json` prints one object, with `path` as in `host check --json` and
+`null` for what is not known. A null `playing` means no named track: silence, a sound with no title,
+or not known:
+
 ```
-Connect to a device and print every control's current value
+{"sink":…,"volume":{"pct":54,"muted":false},"path":{…},"on":{"eq":true,"crossfeed":false,
+ "loudness":false,"speakers":false,"tube":false},"playing":{"title":…,"artist":…}}
+```
+
+```
+Print every control's current value, or the computer's sound with no device
 
 Usage: svolder status [OPTIONS]
 
 Options:
   -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
-      --json                   Print one JSON object per control instead of text
+      --json                   Print JSON instead of text: one object per control, or one for the computer
       --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
       --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
       --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
@@ -2364,7 +2396,7 @@ svolder: recording every frame for 2 s; press the device's buttons now (Ctrl-C e
 capture.txt
 $ head -4 capture.txt
 svolder capture
-svolder 0.46.2
+svolder 0.47.0
 taken 2026-10-23 07:33:02 UTC, frame window 2 s
 unit ids, passphrase bytes, the home directory and Bluetooth addresses are scrubbed (--keep-ids keeps them)
 $ grep -A5 '== adverts' capture.txt

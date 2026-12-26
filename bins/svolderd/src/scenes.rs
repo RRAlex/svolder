@@ -84,6 +84,9 @@ pub(crate) struct Scenes {
     turn: Arc<tokio::sync::Mutex<()>>,
     /// The recalls that had their turn, which a save waits for.
     recalls: watch::Sender<Recalls>,
+    /// Held by a save from the end of its turn until its scene is written, so that of two saves over
+    /// one scene the later one stands, whatever each waits for.
+    saving: tokio::sync::Mutex<()>,
     /// Woken when the config or the device set changed.
     poke: Arc<Notify>,
     /// Whether the task that follows the daemon runs.
@@ -104,6 +107,7 @@ impl Scenes {
             memory: Mutex::new(memory::Memory::default()),
             turn: Arc::default(),
             recalls: watch::Sender::default(),
+            saving: tokio::sync::Mutex::new(()),
             keep: tokio::sync::Mutex::new(()),
             poke: Arc::new(Notify::new()),
             following: AtomicBool::new(false),

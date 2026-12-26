@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use svolder_host::RouteFacts;
+use svolder_ipc::host::HostView;
 use svolder_ipc::{Client, DeviceInfo, Reply, Request, RequestLine, Response, ValueObject};
 
 use common::{TempDir, TempPath, WATCH_DEADLINE, Watcher};
@@ -59,7 +61,7 @@ fn auto_falls_back_to_a_direct_ble_session_when_no_daemon() {
         .env("XDG_CONFIG_HOME", &home.0)
         .env("XDG_STATE_HOME", &home.0)
         .env_remove("SVOLDER_TRANSPORT")
-        .args(["-v", "status"])
+        .args(["-v", "inspect"])
         .output()
         .expect("the binary runs");
     let err = String::from_utf8_lossy(&out.stderr);
@@ -152,10 +154,9 @@ fn in_container() -> bool {
 /// Here the session the verb falls back to cannot open either — the adapter named does not
 /// exist, which is how this case reaches no radio — so the only thing printed is that failure,
 /// and not a word from inside the chain. The daemon it tried to start is the built `svolderd`,
-/// told to use the same adapter, so it ends at adapter lookup (a read-only D-Bus enumeration)
-/// and leaves its last words in the log. `SVOLDER_SYSTEMCTL` names a program that is not there,
-/// which is this machine standing in for one with no systemd without either being asked
-/// anything.
+/// told to listen in a folder that is a file, so it ends where it binds its socket and leaves its
+/// last words in the log. `SVOLDER_SYSTEMCTL` names a program that is not there, which is this
+/// machine standing in for one with no systemd without either being asked anything.
 #[test]
 fn the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up() {
     if in_container() {
@@ -164,6 +165,8 @@ fn the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up() {
     }
     let home = config_home("schema = 1\n");
     let log = home.0.join("svolder").join("svolderd.log");
+    let no_folder = home.0.join("a-file");
+    std::fs::write(&no_folder, "").expect("write the file in the folder's place");
     let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
         .env("SVOLDER_HOST", "off")
         .env("SVOLDER_ADAPTER", "hci-none")
@@ -171,11 +174,11 @@ fn the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up() {
         .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
         .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
         .env("SVOLDER_UNITDIR", home.0.join("units"))
-        .env("SVOLDER_SOCKET", home.0.join("no-daemon.sock"))
+        .env("SVOLDER_SOCKET", no_folder.join("no-daemon.sock"))
         .env("XDG_CONFIG_HOME", &home.0)
         .env("XDG_STATE_HOME", &home.0)
         .env_remove("SVOLDER_TRANSPORT")
-        .args(["status"])
+        .args(["inspect"])
         .output()
         .expect("the binary runs");
     let err = String::from_utf8_lossy(&out.stderr);
@@ -196,7 +199,7 @@ fn the_chain_prints_nothing_of_its_own_when_a_daemon_will_not_come_up() {
     // The daemon really was started, and what it said on its way out is in the log the line
     // this run would have printed — had it had a session to fall back into — names.
     assert!(
-        std::fs::read_to_string(&log).is_ok_and(|said| said.contains("hci-none")),
+        std::fs::read_to_string(&log).is_ok_and(|said| said.contains("a-file/no-daemon.sock: ")),
         "the daemon this run started left nothing in {}",
         log.display()
     );
@@ -995,6 +998,25 @@ async fn doctor_names_the_daemon_it_found_under_v() {
     .expect("test timed out");
 }
 
+/// `status` names the daemon under `-v` when it reports the computer, once, as it does for a
+/// device.
+#[tokio::test]
+async fn status_of_the_computer_names_the_daemon_under_v() {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        let dir = TempDir::short("stub");
+        let socket = dir.join("s.sock");
+        let stub = stub_daemon_listing(socket.clone(), false).await;
+        let (code, out, err) = run_svolder(&socket, &["status"]).await;
+        stub.abort();
+        assert_eq!(code, Some(0), "out={out} err={err}");
+        assert!(out.starts_with("Output: "), "{out}");
+        assert_over_the_daemon(&socket, &err);
+        assert_eq!(err.matches("daemon at").count(), 1, "out={out} err={err}");
+    })
+    .await
+    .expect("test timed out");
+}
+
 /// `devices` says under `-v` where its listing came from: the daemon, or the file.
 #[tokio::test]
 async fn devices_names_its_source_under_v() {
@@ -1282,6 +1304,42 @@ async fn devices_refuses_an_unknown_transport() {
     })
     .await
     .expect("test timed out");
+}
+
+/// `devices` with this computer only and no daemon says so, and how to add a device, in place of
+/// the hint a configuration that names nothing gets.
+#[test]
+fn devices_says_this_computer_only_where_it_was_chosen() {
+    for (config, wanted) in [
+        (
+            "computer_only = true\n",
+            "svolder: using this computer only; `svolder setup` adds a device\n",
+        ),
+        (
+            "computer_only = false\n",
+            "svolder: no devices configured; add one with `svolder add <udid> --name NAME`\n",
+        ),
+    ] {
+        let home = config_home(config);
+        let out = Command::new(env!("CARGO_BIN_EXE_svolder"))
+            .env("SVOLDER_HOST", "off")
+            .env("SVOLDER_ADAPTER", "hci-none")
+            .env("SVOLDER_AUTOEQ_URL", "http://127.0.0.1:9/")
+            .env("SVOLDER_SYSTEMCTL", home.0.join("no-systemctl"))
+            .env("SVOLDER_WIREPLUMBER", home.0.join("no-wireplumber"))
+            .env("XDG_CONFIG_HOME", &home.0)
+            .env("XDG_STATE_HOME", &home.0)
+            .env("XDG_DATA_HOME", &home.0)
+            .env("XDG_RUNTIME_DIR", &home.0)
+            .env_remove("SVOLDER_SOCKET")
+            .env_remove("SVOLDER_TRANSPORT")
+            .arg("devices")
+            .output()
+            .expect("run svolder");
+        assert_eq!(out.status.code(), Some(0), "{config}");
+        assert!(out.stdout.is_empty(), "{config}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), wanted, "{config}");
+    }
 }
 
 /// `devices` over a daemon with no devices configured prints the same hint the no-daemon path
@@ -1662,6 +1720,7 @@ fn stub_response(request: &Request, stub: &Stub) -> Response {
                 recalled: None,
                 key_readings: Vec::new(),
                 adapter_hint: stub.hint.clone(),
+                unreachable: None,
             }],
         },
         // Answers with the window it was asked for as the one device's unit, so a case can read
@@ -1676,6 +1735,12 @@ fn stub_response(request: &Request, stub: &Stub) -> Response {
                 rssi: None,
             }],
         },
+        // A computer whose route was read and named no sink.
+        Request::Host => Response::Host(HostView {
+            available: true,
+            route: Some(RouteFacts::default()),
+            ..HostView::default()
+        }),
         // The link is down, as the `devices` answer says.
         Request::Identify { .. } => Response::error(CODE_LINK, svolder_ipc::NOT_CONNECTED),
         other => Response::error(

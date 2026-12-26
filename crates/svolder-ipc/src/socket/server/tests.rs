@@ -389,6 +389,7 @@ impl Handler for Big {
                         recalled: None,
                         key_readings: Vec::new(),
                         adapter_hint: None,
+                        unreachable: None,
                     })
                     .collect(),
             },

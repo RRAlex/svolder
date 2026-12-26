@@ -30,8 +30,9 @@ const GENRE_SEP: &str = " · ";
 pub const VOLUME_STEP: u8 = 1;
 /// The loudest the keys take the sink: 100 %, never a boost.
 pub const VOLUME_MAX: u8 = 100;
-/// What the switch's place says while the joined daemon has no host side.
-const DAEMON_HOST_OFF: &str = "computer controls unavailable: host audio is off";
+/// What the switch's place says while the joined daemon has no host side, or `SVOLDER_HOST=off`
+/// holds it off for this process.
+pub(in crate::tui) const HOST_OFF: &str = "computer controls unavailable: host audio is off";
 /// What the Host group's heading says.
 pub const HEADING: &str = "Host";
 /// What the Transport row is called.
@@ -107,6 +108,12 @@ impl Computer {
             .as_deref()
             .and_then(|eq| eq.unavailable.as_deref())
             .or(self.why.as_deref())
+    }
+
+    /// Whether there is something to control: a volume, or an EQ that can be used.
+    pub fn usable(&self) -> bool {
+        let eq = self.eq.as_deref();
+        self.volume.is_some() || eq.is_some_and(|eq| eq.unavailable.is_none())
     }
 
     /// Whether the computer's controls are there to flip to, or say why they are not.
@@ -395,7 +402,7 @@ impl Host {
             }
             self.cover.hash = None;
             *self.computer = Computer {
-                why: Some(DAEMON_HOST_OFF.to_string()),
+                why: Some(HOST_OFF.to_string()),
                 ..Computer::default()
             };
             return;

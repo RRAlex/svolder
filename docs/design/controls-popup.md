@@ -57,8 +57,9 @@ naming the device the popup is about (`make theme-css-check`, rule 6, holds the 
 - A stepper pressed again before the model has answered the last press goes on from the step asked,
   not from the stale reading; the step is held to the control's range and the volume's cap. The
   volume is asked as the themes ask it (`core/volume-ask.js`): a lowering starts from the lower of
-  the step asked and the reading, another hand's reading wins, and an ask that was dropped, refused
-  or has stood for `ASK_MS` counts for nothing. Each press posts the step it was counted from
+  the step asked and the reading, or from the step asked while the reading is still one of the page's
+  own steps before it and no climb can be on; another hand's reading wins, and an ask that was dropped,
+  refused or has stood for `ASK_MS` counts for nothing. Each press posts the step it was counted from
   (`from`, [volume-change.md](volume-change.md)), and one that replaces a press still waiting
   carries that one's steps (`core/volume-actions.js`), so `raw - from` is the presses the daemon has
   not had: after a lowering the page has not read, or has read late, it goes that far from there and

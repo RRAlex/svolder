@@ -615,6 +615,82 @@ async fn a_recall_does_not_wait_for_a_save_that_waits() {
     rig.daemon.shutdown().await;
 }
 
+/// A rig with one device and imported presets that fit it, whose fits, called `fits`, take their
+/// time and are not made yet; the scene `Movie` puts the device's input on the other value.
+async fn unfitted_desk(fits: &[(&str, f64)]) -> Rig {
+    let rig = Rig::new(vec![stand("bifrost3", "Desk DAC", BIFROST, &[])], true, "").await;
+    for (name, gain) in fits {
+        let slow = crate::recall::fits::tests::imported(name, *gain);
+        Config::add_preset(&rig.config, &slow).expect("a preset is saved");
+    }
+    let desk = &rig.stands[0];
+    let input = [("input", desk.other("input"))];
+    rig.add(&[scene("Movie", None, vec![part(desk, None, &input)])])
+        .await;
+    rig
+}
+
+/// A recall does not wait for the fits of the presets a save before it names a device's tone by,
+/// and the save still holds what was there as it was asked, and nothing of the recall.
+#[tokio::test]
+async fn a_recall_does_not_wait_for_the_fits_of_a_save() {
+    let fits = [
+        ("slow-fit-save-1", 9.1),
+        ("slow-fit-save-2", 9.2),
+        ("slow-fit-save-3", 9.3),
+    ];
+    let rig = unfitted_desk(&fits).await;
+    let desk = &rig.stands[0];
+    let eq = desk.profile.eq.clone().expect("a tone control");
+    let last = crate::recall::fits::tests::imported(fits[2].0, fits[2].1);
+    let saved = asked(&rig, Origin::Web, save_op("Copy")).await;
+    let done = outcomes(rig.recall("Movie").await);
+    let fitted = crate::recall::fits::tests::is_warm(&eq, &last);
+    assert!(!fitted, "the recall waited for the save's fits");
+    assert_eq!(done[0].1, PartStatus::Done, "{done:?}");
+    assert_eq!(desk.raw("input"), Some(desk.other("input")));
+    outcomes(saved.await.expect("the save ended"));
+    assert_eq!(saved_input(&rig, "Copy"), Some(desk.first("input")));
+    let config = rig.daemon.config_snapshot();
+    let tone = config.scene("Copy").expect("the scene").devices[0]
+        .tone
+        .clone();
+    assert_eq!(tone.expect("a tone").name, "Flat");
+    rig.daemon.shutdown().await;
+}
+
+/// Of two saves over one scene the later one stands, though the first still waits for its fits as
+/// the second, which needs none, is asked.
+#[tokio::test]
+async fn a_later_save_over_a_scene_stands() {
+    let rig = unfitted_desk(&[("slow-fit-save-over", 9.4)]).await;
+    let desk = &rig.stands[0];
+    let over = || SceneOp::Save {
+        name: "Movie".into(),
+        force: true,
+    };
+    let older = asked(&rig, Origin::Web, over()).await;
+    // the older save has read the settings by the time the daemon answers a later request
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    Config::remove_preset(&rig.config, "slow-fit-save-over").expect("the preset goes");
+    rig.daemon.reload_all().await.expect("the reload");
+    let third = desk
+        .profile
+        .control_by_key("input")
+        .expect("an input")
+        .values[2]
+        .0;
+    let turned = svolder_profiles::intent(&desk.profile, "input", &third.to_string());
+    let turned = turned.expect("a reading");
+    let turned = Message::status(turned.id, turned.value);
+    desk.feed.send_modify(|feed| heard(feed, &turned));
+    assert!(!older.is_finished(), "the older save still waits");
+    outcomes(rig.ask(over()).await);
+    outcomes(older.await.expect("the older save ended"));
+    assert_eq!(saved_input(&rig, "Movie"), Some(i64::from(third)));
+    rig.daemon.shutdown().await;
+}
+
 /// A device that does not answer does not hold a save for good.
 #[tokio::test(start_paused = true)]
 async fn a_save_gives_up_on_a_recall_that_does_not_end() {

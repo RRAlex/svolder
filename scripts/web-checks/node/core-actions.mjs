@@ -29,7 +29,7 @@ const SIGNED = { signed_in: true, guest: false, writes: true, read_only: null };
 
 // Everything the actions touch, faked. `reply(path, body)` answers a post: a status and JSON.
 function rig({
-  viewer = SIGNED, page, reply = () => ({ status: 200 }), model, needs = [],
+  viewer = SIGNED, page, reply = () => ({ status: 200 }), model, needs = [], held,
 } = {}) {
   const posts = [];
   const gets = [];
@@ -51,6 +51,7 @@ function rig({
     history: { pushState: (...args) => pushed.push(args) },
     location: { assign: (to) => assigned.push(to) },
     needs: () => needs,
+    held,
   });
   return { store, actions, posts, gets, toasts, pushed, assigned };
 }
@@ -95,6 +96,27 @@ await ok('each_action_posts_todays_request', async () => {
     assert.equal(answer.ok, true, path);
     assert.equal(JSON.stringify(posts[0][1]), JSON.stringify(body), `${path}: the body's order`);
   }
+});
+
+await ok('a_drags_steps_wait_until_the_daemon_knows_where_it_took_hold', async () => {
+  const gates = [];
+  const { actions, posts } = rig({
+    held: () => 7, reply: () => new Promise((resolve) => { gates.push(resolve); }),
+  });
+  const hold = actions.holdVolume(30);
+  const step = actions.setVolume(28);
+  await flush();
+  const path = 'api/v1/devices/Gungnir%202/volume';
+  assert.deepEqual(posts, [[path, { raw: 30, drag: 7, hold: true }]]);
+  gates[0]({ status: 204 });
+  await hold;
+  await flush();
+  assert.deepEqual(posts.at(-1), [path, { raw: 28, drag: 7 }]);
+  gates[1]({ status: 204 });
+  await step;
+  const still = rig();
+  await still.actions.holdVolume(30);
+  assert.deepEqual(still.posts, [], 'no pointer is down');
 });
 
 await ok('a_guest_action_sends_nothing_and_offers_sign_in', async () => {

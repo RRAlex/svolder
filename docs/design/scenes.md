@@ -117,6 +117,12 @@ in the line for that wait, because no recall, which may turn something off or do
 device that a save waits for: a recall that comes during the wait goes ahead, and the save is refused
 in words, since the settings it was asked for are gone.
 
+In its turn a save only reads: every device's readings at one moment, and its place in the line for
+the computer's part. The turn ends there. The fits that a device's tone is named by (a second or so
+for each imported preset not fitted yet) are made after it from those readings, so a recall does not
+wait for them and is not in the scene. Saves are written in the order of their turns (`saving`), so of
+two over one scene the later one stands.
+
 ## Recall
 
 Every side changes at once, each by its own existing safe order; a scene adds no ordering rule.
