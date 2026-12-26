@@ -22,7 +22,7 @@ set -u
 
 # The same `-P` properties as `pw_record_args` in crates/svolder-host/src/capture.rs; a test
 # there reads this file, so the two cannot drift apart.
-CAPTURE_PROPS='{ stream.capture.sink = true node.passive = true node.rate = 0 }'
+CAPTURE_PROPS='{ stream.capture.sink = true node.passive = true node.rate = 0 state.restore-props = false }'
 PLAY_RATE=44100
 SETTLE=7
 

@@ -439,11 +439,31 @@ that branch rather than listed here.
   bits below the top 24, a float stream's bits beyond the sink, or anything past the sink's
   converter (ALSA `hw`, the USB driver, the DAC). The words say so
   (`crates/svolder-ipc/src/host/path.rs`, `setup.rs`).
-- [limit] **A paused MPRIS player whose stream is corked still takes the route.** The route
-  matches the player to its stream by process id, and that match wins whether the stream runs or
-  not, so a sound from a player with no MPRIS name (mpv without its plugin) reads as `1 other sound
-  mixing`; when the paused player has no stream at all, that sound is `player assumed` under the
-  paused player's track (`find_player` in `crates/svolder-host/src/route.rs`).
+- [limit] **A paused MPRIS player whose stream is corked still takes the route when nothing listens
+  for another program.** The route matches the player to its stream by process id, and that match
+  wins whether the stream runs or not, so a sound from a player with no MPRIS name (mpv without its
+  plugin) reads as `1 other sound mixing`; when the paused player has no stream at all, that sound is
+  `player assumed` under the paused player's track (`find_player` in
+  `crates/svolder-host/src/route.rs`). With a page or a joined TUI open the program that sounds has
+  the route and the title; MQTT alone, a one-shot `host` request and a TUI with no daemon do not
+  listen ([stream-titles.md](design/stream-titles.md)).
+- [limit] **Another tab of the paused player's own browser is not shown.** Its stream belongs to the
+  same process as the paused one, so it is taken as that player's (`of_player` in
+  `crates/svolder-host/src/route/streams.rs`).
+- [trade-off] **A browser that is no playing media player is shown by its name, without a title.**
+  Firefox gives the sound of a page that makes it itself (Web Audio: a game, a web app) the page's
+  title, in a private window too, and nothing in PipeWire tells the two windows apart. So no
+  browser's stream gives a title (`BROWSERS` and `title_of` in
+  `crates/svolder-host/src/route/streams.rs`); its ordinary videos and songs have theirs over MPRIS.
+  A browser is known by its name or by Firefox's audio library: one that is neither would be shown
+  with the title its stream carries.
+- [limit] **What mpv leaves of a web address can be a piece of its key.** mpv names its stream after
+  the text behind the last `/` of the address, its escapes undone. A query or a password in it is
+  recognized and not shown (`is_address` in `crates/svolder-host/src/route/streams.rs`); the end of
+  a key that itself holds a `/` looks like any other name.
+- [trade-off] **A desktop may show its microphone sign while the daemon listens for the program that
+  sounds.** The recorders read the programs' streams, never a microphone, but some desktops count any
+  recorder (`pw_meter_args` in `crates/svolder-host/src/sounding/meters.rs`).
 - [limit] **A stream rate missing from `clock.allowed-rates`, into a sink fixed at the stream's
   rate, may hide a resample.** The path line does not name it; the config check's `rates` line fails
   it (`crates/svolder-ipc/src/host/path.rs`, `computer_hop`).

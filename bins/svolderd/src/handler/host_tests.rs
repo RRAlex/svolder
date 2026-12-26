@@ -10,6 +10,7 @@ use svolder_profiles::tone::preset;
 
 use super::tests::{amp_entry, daemon, daemon_over};
 use super::*;
+use crate::fleet::Fleet;
 
 /// Let every task that can run, run, and give the blocking pool (where covers are read) real
 /// time to answer; the paused clock does not move meanwhile.
@@ -484,7 +485,7 @@ async fn every_subscription_gets_host_events_whatever_its_device() {
     settle().await;
 
     for selector in [None, Some("amp".to_string())] {
-        let mut events = daemon.subscribe_with_host(selector.clone()).await;
+        let mut events = daemon.subscribe_with_host(selector.clone(), false).await;
         let first = tokio::time::timeout(Duration::from_secs(1), events.next())
             .await
             .expect("an event came")
@@ -518,7 +519,9 @@ async fn every_subscription_gets_host_events_whatever_its_device() {
         );
     }
 
-    let mut events = daemon.subscribe_with_host(Some("nobody".to_string())).await;
+    let mut events = daemon
+        .subscribe_with_host(Some("nobody".to_string()), false)
+        .await;
     assert!(matches!(events.next().await, Some(Event::Error { .. })));
     assert!(
         events.next().await.is_none(),
@@ -537,7 +540,7 @@ async fn only_a_subscription_holds_the_route_reads() {
     settle().await;
     assert_eq!(daemon.host().view().route, None);
 
-    let mut events = daemon.subscribe_with_host(None).await;
+    let mut events = daemon.subscribe_with_host(None, false).await;
     // The route arrives on the stream as a later view.
     let mut view = next_host(&mut events).await;
     while view.route.is_none() {
@@ -599,7 +602,7 @@ async fn reload_turns_the_host_off_and_on() {
     write(true);
     daemon.reload_all().await.expect("the first reload");
     settle().await;
-    let mut events = daemon.subscribe_with_host(None).await;
+    let mut events = daemon.subscribe_with_host(None, false).await;
     assert!(next_host_where(&mut events, has_cover).await.available);
 
     write(false);
@@ -813,5 +816,70 @@ async fn a_computer_eq_change_is_made_whole_though_its_requester_goes_away() {
         chain.calls().last(),
         Some(&svolder_host::fake::ChainCall::Remove),
         "and off takes it away"
+    );
+}
+
+/// A web page that shows the path has the daemon listen for the program that sounds, for as long
+/// as its stream lives; one that does not show it has nobody listen.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_shows_the_path_is_told_who_sounds() {
+    let daemon = daemon().shared();
+    daemon
+        .host()
+        .run_with(crate::host::Parts::fake(crate::host::FakeKnobs {
+            sounding: Some("Fire x High Life - mpv".to_string()),
+            ..crate::host::FakeKnobs::default()
+        }));
+    let fleet = DaemonFleet::new(Arc::downgrade(&daemon), Origin::Web, Mode::Latest);
+    let title = || fleet.host_view().playing.map(|playing| playing.title);
+    let _plain = fleet.host_watch(false).expect("a page");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_ne!(title().as_deref(), Some("Fire x High Life"));
+    let page = fleet.host_watch(true).expect("a page");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(title().as_deref(), Some("Fire x High Life"));
+    drop(page);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_ne!(title().as_deref(), Some("Fire x High Life"));
+}
+
+/// While a program that is no media player is shown, a press is refused in words and does not
+/// reach the paused player behind it, which would start over the music.
+#[tokio::test(start_paused = true)]
+async fn a_press_never_reaches_a_player_that_is_not_shown() {
+    let daemon = daemon();
+    daemon
+        .host()
+        .run_with(crate::host::Parts::fake(crate::host::FakeKnobs {
+            sounding: Some("Fire x High Life - mpv".to_string()),
+            ..crate::host::FakeKnobs::default()
+        }));
+    // A subscription that asks for no titles has nobody listen; one that does is told who sounds.
+    let _plain = daemon.subscribe_with_host(None, false).await;
+    let mut changes = daemon.host().changes();
+    let mut shown = async || {
+        let named = |view: &HostView| view.playing.as_ref().is_some_and(|p| p.from_stream);
+        let wait = tokio::time::timeout(Duration::from_secs(5), changes.wait_for(named));
+        wait.await.is_ok_and(|shown| shown.is_ok())
+    };
+    assert!(!shown().await, "nobody asked for it");
+    let titles = daemon.stream(Request::Subscribe {
+        device: None,
+        host: true,
+        titles: true,
+    });
+    let _titles = titles.await.expect("a subscription");
+    assert!(shown().await, "in time");
+    let view = view_of(daemon.handle(Request::Host).await);
+    assert_eq!(view.playing.expect("mpv").title, "Fire x High Life");
+    let Response::Error { message, .. } = daemon.handle(press("play")).await else {
+        panic!("the press was taken");
+    };
+    assert_eq!(message, "what plays has no buttons: it is no media player");
+    assert!(!daemon.host().press(svolder_host::Button::Play).await);
+    let now = view_of(daemon.handle(Request::Host).await);
+    assert!(
+        now.playing.is_some_and(|p| p.from_stream),
+        "nothing changed"
     );
 }

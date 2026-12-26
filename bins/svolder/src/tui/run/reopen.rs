@@ -46,7 +46,7 @@ impl<O: Open> Opener<O> {
     /// Open `backend`'s update feed, with the daemon's host view on it when `host`.
     async fn open_feed(&self, backend: &mut Backend, host: bool) -> Result<(), BleError> {
         match host {
-            true => backend.open_host_feed().await,
+            true => backend.open_host_feed(true).await,
             false => backend.open_feed().await,
         }
     }

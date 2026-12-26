@@ -255,7 +255,8 @@ when one device is configured. Results are structured JSON.
   "levels": {eq_db, space_db, total_db, climb_to_db, passthrough, untouched, words, tube_db} | null,
   "path": {…} | null, "config": {…} | null}`.
   Each is read on its own: `volume` and `player` are null while there is nothing to read (the
-  player's `status` is `playing`, `paused` or `stopped`; its track is never given, see
+  player's `status` is `playing`, `paused` or `stopped`, and `playing` too while a page or a TUI is
+  open and shows another program that sounds in its place; its track is never given, see
   "What is never exposed" above), and `eq`
   is null with `unavailable` saying why when the computer EQ cannot be used. An EQ whose state the
   daemon could not verify carries `"unverified": true`: `on` is then only what the saved state

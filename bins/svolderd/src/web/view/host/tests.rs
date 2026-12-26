@@ -25,6 +25,7 @@ fn track_view() -> PlayingView {
             read_at_ms: 1_700_000_000_000,
         }),
         cover: Some("0123456789abcdef".into()),
+        from_stream: false,
     }
 }
 
@@ -154,6 +155,32 @@ fn the_track_carries_its_words_and_its_progress() {
             rate_milli: 1000,
             read_at_ms: 1_700_000_000_000,
         })
+    );
+}
+
+/// A program that is no media player has its title and its name, and no buttons for one who may
+/// write; the player back in its place has them again.
+#[test]
+fn a_program_that_is_no_player_has_no_buttons() {
+    let mpv = PlayingView {
+        title: "Fire x High Life".into(),
+        player: "mpv".into(),
+        status: "playing".into(),
+        from_stream: true,
+        ..PlayingView::default()
+    };
+    let card = card_on(&host(Some(mpv), None), None, OPEN).expect("a card");
+    let player = card_on(&host(Some(track_view()), None), None, OPEN).expect("a card");
+    assert_eq!((card.buttons, player.buttons), (false, true));
+    assert_ne!(card.key(), player.key());
+    let track = card.track.expect("a track");
+    assert_eq!(
+        (track.headline.as_str(), track.source.as_str(), track.status),
+        ("Fire x High Life", "mpv", "playing")
+    );
+    assert_eq!(
+        (track.cover, track.length_us, track.progress),
+        (None, None, None)
     );
 }
 

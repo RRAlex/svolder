@@ -543,6 +543,11 @@ async fn a_device_the_daemon_has_not_found_is_streamed_as_away() {
         () = daemon.wait_subscribed() => {}
     }
     assert_eq!(daemon.subscribed(), [Some("fake".to_string())]);
+    assert_eq!(
+        (daemon.host_asked(), daemon.titles_asked()),
+        (vec![true], vec![false]),
+        "it names no track, so nobody listens for one"
+    );
     daemon.stop().await;
     code_is(run.await, 3);
 }

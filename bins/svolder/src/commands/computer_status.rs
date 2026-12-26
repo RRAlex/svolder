@@ -10,10 +10,12 @@
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
+use futures::StreamExt;
 use svolder_host::{Asound, PlayerMatch, PwDump, RouteFacts};
 use svolder_ipc::host::{HostView, PathLine, computer_line, plays_without_player, setup_check};
-use svolder_ipc::{Client, Config, DeviceInfo, Request, Response};
+use svolder_ipc::{Client, Config, DeviceInfo, Event, Request, Response};
 
 use super::host_check::{own_route, path_json, unreadable};
 use crate::backend::{ASK_WAIT, Globals, asks_a_daemon, daemon_note, launch, print_warnings};
@@ -21,6 +23,12 @@ use crate::recovery::Failure;
 
 #[cfg(test)]
 mod tests;
+
+/// How long the daemon is given to hear which program sounds, where a stream runs that no
+/// playing track names: it listens only while someone watches, and needs a second of sound.
+const LISTEN: Duration = Duration::from_millis(2500);
+/// How much of that is left for the route of the program it named, read after the name.
+const ITS_ROUTE: Duration = Duration::from_millis(500);
 
 /// Whether `status` reports the computer: no `-d`, no device in the file, and the daemon that
 /// answers, if any, lists none. `listed` is `None` with no daemon answering, which is an answer
@@ -58,7 +66,8 @@ pub(crate) async fn instead(g: &Globals<'_>, json: bool) -> Option<ExitCode> {
 /// Print the computer's state, as text or as one JSON object.
 pub(crate) async fn run(g: &Globals<'_>, json: bool) -> ExitCode {
     let config = Config::load().unwrap_or_default();
-    match answer(g, &config, json, PwDump::from_env(), &Asound::from_env()).await {
+    let (dump, asound) = (PwDump::from_env(), Asound::from_env());
+    match answer(g, &config, json, dump, &asound, LISTEN).await {
         Ok(lines) => {
             lines.iter().for_each(|line| println!("{line}"));
             ExitCode::SUCCESS
@@ -95,17 +104,48 @@ async fn view_on(socket: &Path) -> Option<HostView> {
     .flatten()
 }
 
+/// The view in which the daemon on `socket` names what sounds, watched for `within` at most, with
+/// that program's own route in place of `route` when it comes soon after; `None` when it names
+/// nothing, as a daemon from before it does not.
+async fn heard_on(socket: &Path, route: &RouteFacts, within: Duration) -> Option<HostView> {
+    let mut until = tokio::time::Instant::now() + within;
+    let mut named = None;
+    let watch = async {
+        let client = Client::connect(socket).await.ok()?;
+        client.subscribe_with_titles(None).await.ok()
+    };
+    let mut events = tokio::time::timeout_at(until, watch).await.ok()??;
+    while let Ok(Some(event)) = tokio::time::timeout_at(until, events.next()).await {
+        let Event::Host(view) = event else { continue };
+        let playing = view.playing.as_ref();
+        if playing.is_none_or(|now| now.status != "playing") {
+            continue;
+        }
+        let read = view.route.as_ref().is_some_and(|read| read != route);
+        if named.is_none() {
+            until = until.min(tokio::time::Instant::now() + ITS_ROUTE);
+        }
+        named = Some(view);
+        if read {
+            break;
+        }
+    }
+    named
+}
+
 /// What the report prints: the daemon's view where one answers, and `dump` with the card's files
 /// in `asound` for a route the view lacks. `-v` names on stderr which of the two was asked.
+/// A stream with no title is listened to for `listen` at most (see [`heard_on`]).
 async fn answer(
     g: &Globals<'_>,
     config: &Config,
     json: bool,
     dump: Option<PwDump>,
     asound: &Asound,
+    listen: Duration,
 ) -> Result<Vec<String>, Failure> {
     let socket = launch::probe(g, config).await;
-    let view = match &socket {
+    let mut view = match &socket {
         Some(socket) => {
             daemon_note(g, socket);
             view_on(socket).await
@@ -118,12 +158,24 @@ async fn answer(
         }
     };
     let off = dump.is_none();
-    let route = match view.as_ref().and_then(|view| view.route.clone()) {
+    let mut route = match view.as_ref().and_then(|view| view.route.clone()) {
         Some(route) => route,
         None => own_route(dump, asound, None)
             .await
             .ok_or_else(|| unreadable(off))?,
     };
+    let unnamed = view.as_ref().is_some_and(|view| {
+        view.available && matches!(Playing::of(&route, view), Playing::Unnamed)
+    });
+    if let (Some(socket), true) = (&socket, unnamed)
+        && let Some(heard) = heard_on(socket, &route, listen).await
+    {
+        route = heard.route.unwrap_or(route);
+        view = view.map(|view| HostView {
+            playing: heard.playing,
+            ..view
+        });
+    }
     let report = Report::of(&route, view.as_ref(), socket.is_some());
     Ok(match json {
         true => vec![report.json().to_string()],
@@ -144,7 +196,7 @@ const STAGES: [(&str, &str); 5] = [
 enum Playing {
     /// The followed player's track, while it plays.
     Track { title: String, artist: String },
-    /// A stream plays into the output and no playing track names it.
+    /// A stream runs into the output and no playing track names it: it may be silent.
     Unnamed,
     /// No stream plays into the output.
     Nothing,
@@ -165,7 +217,7 @@ impl Playing {
     }
 }
 
-/// Whether a stream plays into the output while no track does. A stream found by the player's own
+/// Whether a stream runs into the output while no track plays. A stream found by the player's own
 /// pid or name is that of a player that does not play; any other the route took is a running one.
 fn plays_unnamed(route: &RouteFacts) -> bool {
     match route.player_match {
@@ -272,16 +324,16 @@ impl Report {
                     false => format!("Playing: {title} — {}", printable(artist)),
                 }
             }
-            Playing::Unnamed => {
-                "Playing: a program that gives no title (no MPRIS player)".to_string()
-            }
+            Playing::Unnamed => "Playing: no title known (a program keeps the output open, \
+                                 maybe in silence)"
+                .to_string(),
             Playing::Nothing => "Nothing is playing".to_string(),
             Playing::NotKnown => "Playing: not known".to_string(),
         });
         out
     }
 
-    /// `playing` is the track; null for silence, for a sound with no track and for not known.
+    /// `playing` is the track; null for silence, for a stream with no track and for not known.
     fn json(&self) -> serde_json::Value {
         let on = self.on.as_ref().ok().map(|on| {
             STAGES

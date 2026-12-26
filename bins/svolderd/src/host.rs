@@ -31,7 +31,7 @@
 //! is open when the config changes hears the change.
 
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,8 +43,11 @@ use ring::digest;
 use svolder_host::cover::{self, Cover, CoverPlaces};
 use svolder_host::eq::{EqControl, EqView, Keep, SpeakersStore};
 use svolder_host::fake::FakePlayers;
-use svolder_host::fake::{FakeChain, FakeParams, FakeSink};
-use svolder_host::route::{ChainStages, PlayerMatch, PwDump, SinkFacts, StreamFacts, route};
+use svolder_host::fake::{FakeChain, FakeMeters, FakeParams, FakeSink};
+use svolder_host::route::{
+    self, ChainStages, Look, PlayerMatch, PwDump, SinkFacts, StreamFacts, StreamSeen,
+};
+use svolder_host::sounding::{PwMeters, StandIn, StreamMeters};
 use svolder_host::{
     AlsaFacts, Asound, Button, ClockFacts, Dither, Frame, FrameCapture, HwParams, HwState, Layout,
     Mpris, NoBus, NowPlaying, Players, Progress, PwFrames, Rates, RouteFacts, SetupFacts, Sink,
@@ -64,9 +67,12 @@ use tokio_stream::wrappers::WatchStream;
 use crate::locks::locked;
 use crate::whole::carry_out;
 
+use stand_in::{Listening, Moved};
+
 mod capture;
 mod computer;
 pub(crate) mod fake_speakers;
+mod stand_in;
 mod synthetic;
 
 #[cfg(test)]
@@ -159,6 +165,22 @@ pub(crate) trait Routes: Send + Sync {
     /// The route to the default sink for the player being followed, or `None` when it cannot
     /// be read.
     async fn read(&self, player: Option<NowPlaying>) -> Option<RouteFacts>;
+
+    /// [`Routes::read`] with every output stream of the graph beside the route; with `stream`,
+    /// the route of the stream with that serial while it is there. A reader that knows no
+    /// streams gives none.
+    async fn look(&self, player: Option<NowPlaying>, stream: Option<u64>) -> Option<Look> {
+        let _ = stream;
+        self.read(player).await.map(|facts| Look {
+            facts,
+            streams: Vec::new(),
+        })
+    }
+
+    /// What listens to the streams [`Routes::look`] gives; `None` when nothing can.
+    fn meters(&self) -> Option<Box<dyn StreamMeters>> {
+        None
+    }
 
     /// Whether the stages of the chain in a route it reads are the daemon's to tell, from the
     /// computer's EQ view each time a view is made (see [`staged`]); `false` for a reader that
@@ -298,6 +320,10 @@ pub(crate) struct FakeKnobs {
     pub(crate) capture_off: bool,
     /// The fake track's title in place of the fixed one, for a card whose title is cut.
     pub(crate) title: Option<String>,
+    /// The fake player is paused from the start, a silent browser tab runs, and a program that is
+    /// no media player sounds: its stream's name as PipeWire has it, which ends in ` - ` and the
+    /// program's name, mpv where it does not.
+    pub(crate) sounding: Option<String>,
     /// How the fake computer EQ behaves.
     pub(crate) eq: FakeEq,
     /// The fake computer's volume at the start, in percent.
@@ -330,6 +356,7 @@ impl Default for FakeKnobs {
             setup_fail: false,
             capture_off: false,
             title: None,
+            sounding: None,
             eq: FakeEq::Live,
             computer_volume: 42,
         }
@@ -351,9 +378,11 @@ impl FakeKnobs {
     /// `SVOLDER_FAKE_CONFIG=fail` for a PipeWire config that fails the rates, forced rate and
     /// filter lines,
     /// `SVOLDER_FAKE_CAPTURE=off` for a host with no capture, `SVOLDER_FAKE_TITLE` for the
-    /// fake track's title (unset when empty), `SVOLDER_FAKE_HOST_EQ` as `release` for an EQ whose
-    /// live changes never read back or `off` for a computer with no `pw-cli`, and the display name of the profile
-    /// `SVOLDER_FAKE_PROFILE` names for the fake device.
+    /// fake track's title (unset when empty), `SVOLDER_FAKE_SOUNDING` for the name of the stream
+    /// that sounds while the fake player is paused (unset when empty), `SVOLDER_FAKE_HOST_EQ` as
+    /// `release` for an EQ whose live changes never read back or `off` for a computer with no
+    /// `pw-cli`, and the display name of the profile `SVOLDER_FAKE_PROFILE` names for the fake
+    /// device.
     pub(crate) fn from_knobs(knob: impl Fn(&str) -> Option<String>) -> Self {
         let millis = |name: &str| {
             knob(name)
@@ -382,6 +411,7 @@ impl FakeKnobs {
             title: knob("SVOLDER_FAKE_TITLE")
                 .map(|title| title.trim().to_string())
                 .filter(|title| !title.is_empty()),
+            sounding: knob("SVOLDER_FAKE_SOUNDING").filter(|name| !name.trim().is_empty()),
             computer_volume: knob("SVOLDER_FAKE_COMPUTER_VOLUME")
                 .and_then(|pct| pct.trim().parse::<u8>().ok())
                 .map_or(42, |pct| pct.min(100)),
@@ -426,6 +456,12 @@ impl Parts {
     /// store, with two synthetic sets put in it (see `fake_speakers`).
     pub(crate) fn fake_with(knobs: FakeKnobs, speakers: Option<Arc<SpeakersStore>>) -> Parts {
         let players = fake_players(knobs.title.as_deref());
+        if let (Some(_), Some(now)) = (&knobs.sounding, players.now_playing()) {
+            players.set(Some(NowPlaying {
+                status: Status::Paused,
+                ..now
+            }));
+        }
         let mut helpers = Vec::new();
         let drop_cover = {
             let players = players.clone();
@@ -505,6 +541,7 @@ impl Parts {
                 no_mpris: knobs.route_no_mpris,
                 setup_fail: knobs.setup_fail,
                 computer: Some(Arc::clone(&computer)),
+                sounding: knobs.sounding,
             })),
             covers: Arc::new(|url| {
                 let bytes = match url {
@@ -629,14 +666,22 @@ struct PwRoutes {
 #[async_trait]
 impl Routes for PwRoutes {
     async fn read(&self, player: Option<NowPlaying>) -> Option<RouteFacts> {
+        self.look(player, None).await.map(|look| look.facts)
+    }
+
+    async fn look(&self, player: Option<NowPlaying>, stream: Option<u64>) -> Option<Look> {
         let dump = self.dump.read().await?;
         let pid = player.as_ref().and_then(|player| player.pid);
         let identity = player
             .as_ref()
             .map_or("", |player| player.identity.as_str());
-        let mut facts = route(&dump, pid, identity)?;
-        fill_alsa(&mut facts, &self.asound);
-        Some(facts)
+        let mut look = route::look(&dump, pid, identity, stream)?;
+        fill_alsa(&mut look.facts, &self.asound);
+        Some(look)
+    }
+
+    fn meters(&self) -> Option<Box<dyn StreamMeters>> {
+        PwMeters::from_env().map(|meters| Box::new(meters) as Box<dyn StreamMeters>)
     }
 }
 
@@ -656,7 +701,13 @@ struct FakeRoute {
     setup_fail: bool,
     /// The fake computer, whose EQ the route follows.
     computer: Option<Arc<Computer>>,
+    /// What the stream of the program that sounds is named (see [`FakeKnobs::sounding`]).
+    sounding: Option<String>,
 }
+
+/// The serial of the fake silent tab's stream, and of the fake program's that sounds.
+const FAKE_SILENT: u64 = 1;
+const FAKE_SOUNDING: u64 = 2;
 
 impl FakeRoute {
     /// The stages of the fake computer's chain that change the sound: the EQ with a curve that is
@@ -741,6 +792,28 @@ impl Routes for FakeRoute {
         false
     }
 
+    async fn look(&self, player: Option<NowPlaying>, _stream: Option<u64>) -> Option<Look> {
+        let streams = self.sounding.as_ref().map(|name| {
+            let program = name
+                .rsplit_once(" - ")
+                .map_or("mpv", |(_, program)| program);
+            vec![
+                StreamSeen::playing(FAKE_SILENT, None, "Fake Browser", "A Silent Tab"),
+                StreamSeen::playing(FAKE_SOUNDING, None, program, name),
+            ]
+        });
+        Some(Look {
+            facts: self.read(player).await?,
+            streams: streams.unwrap_or_default(),
+        })
+    }
+
+    fn meters(&self) -> Option<Box<dyn StreamMeters>> {
+        let meters = FakeMeters::new();
+        meters.sound(&[FAKE_SOUNDING]);
+        Some(Box::new(meters))
+    }
+
     async fn read(&self, player: Option<NowPlaying>) -> Option<RouteFacts> {
         let product = format!("Schiit {}", self.display);
         // The fake computer's own volume and mute are the sink's, as the real route reads them.
@@ -811,6 +884,10 @@ struct Shared {
     /// Where the route comes from, while a run has one: a one-shot `host` request reads it when
     /// no watcher keeps a route.
     routes: Mutex<Option<Arc<dyn Routes>>>,
+    /// Who stands in for the followed player now, whose route a read is made for.
+    stand_in: Mutex<Option<StandIn>>,
+    /// How many of the fast watchers show what plays (see [`HostService::listening`]).
+    listeners: AtomicUsize,
     /// The last one-shot route read and when it ended: a request that arrived before that moment
     /// shares it instead of running a read of its own (see [`HostService::route_shared`]).
     shot: tokio::sync::Mutex<Option<(tokio::time::Instant, Option<RouteFacts>)>>,
@@ -1028,13 +1105,20 @@ impl EqSwitch for SharedSwitch {
 /// hold ([`HostService::watching`]) is a page or a TUI looking and reads every 2 s, with the
 /// computer's volume; a slow one ([`SlowHolds::hold`]) reads the route alone every
 /// 30 s. Dropping it lets go.
+/// Of the fast ones, those of a front end that shows what plays also have the daemon listen for
+/// the program that sounds ([`HostService::listening`]).
 pub(crate) struct Watcher {
     shared: Arc<Shared>,
     slow: bool,
+    listens: bool,
 }
 
 impl Drop for Watcher {
     fn drop(&mut self) {
+        // Before the count below, whose change wakes the task that looks at this one.
+        if self.listens {
+            self.shared.listeners.fetch_sub(1, Ordering::SeqCst);
+        }
         let count = if self.slow {
             &self.shared.slow
         } else {
@@ -1058,6 +1142,7 @@ impl SlowHolds {
         Watcher {
             shared: Arc::clone(&self.shared),
             slow: true,
+            listens: false,
         }
     }
 }
@@ -1131,6 +1216,8 @@ impl HostService {
                 slow: watch::channel(0).0,
                 route_wake: tokio::sync::Notify::new(),
                 routes: Mutex::new(None),
+                stand_in: Mutex::new(None),
+                listeners: AtomicUsize::new(0),
                 shot: tokio::sync::Mutex::new(None),
                 holds: watch::channel(0).0,
                 frames: broadcast::channel(FRAMES_BACKLOG).0,
@@ -1363,7 +1450,8 @@ impl HostService {
         let routes = locked(&self.shared.routes).clone()?;
         let players = locked(&self.shared.players).clone();
         let player = players.and_then(|players| players.now_playing());
-        routes.read(player).await
+        let (player, stream) = source_of(&self.shared, player);
+        routes.look(player, stream).await.map(|look| look.facts)
     }
 
     /// The computer's controls, or the sentence that says why there are none.
@@ -1485,9 +1573,8 @@ impl HostService {
     }
 
     /// The view now and each change after it, as socket events, for as long as the stream
-    /// lives: it holds a [`Watcher`] all that time, so the route is read for it.
-    pub(crate) fn events(&self) -> BoxStream<'static, Event> {
-        let watcher = self.watching();
+    /// lives: it keeps `watcher` all that time, so the route is read for it.
+    pub(crate) fn events(&self, watcher: Watcher) -> BoxStream<'static, Event> {
         WatchStream::new(self.shared.view.subscribe())
             .map(move |view| {
                 let _held = &watcher;
@@ -1496,8 +1583,12 @@ impl HostService {
             .boxed()
     }
 
-    /// Press `button` on the followed player. Whether a player took it.
+    /// Press `button` on the followed player. Whether a player took it: none does while another
+    /// program stands in for it, so no press starts what is not shown.
     pub(crate) async fn press(&self, button: Button) -> bool {
+        if locked(&self.shared.stand_in).is_some() {
+            return false;
+        }
         let players = locked(&self.shared.players).clone();
         match players {
             Some(players) => players.press(button).await,
@@ -1568,7 +1659,18 @@ impl HostService {
         Watcher {
             shared: Arc::clone(&self.shared),
             slow: false,
+            listens: false,
         }
+    }
+
+    /// [`HostService::watching`] for a front end that shows what plays: for as long as the
+    /// returned value lives the daemon also listens for the program that sounds while the
+    /// followed player does not (see [`stand_in`]).
+    pub(crate) fn listening(&self) -> Watcher {
+        self.shared.listeners.fetch_add(1, Ordering::SeqCst);
+        let mut watcher = self.watching();
+        watcher.listens = true;
+        watcher
     }
 
     /// Hold the route reads for as long as the returned value lives, every 30 s while no fast
@@ -1600,6 +1702,7 @@ fn halt(running: &mut Running, shared: &Shared) {
     *gate += 1;
     *locked(&shared.players) = None;
     *locked(&shared.routes) = None;
+    *locked(&shared.stand_in) = None;
     // The computer's controls end with this run: its crossfeed and tube are turned off first, by
     // a task of its own where no one waits for it (a reload, a drop); the daemon's stop waits for
     // it.
@@ -1687,6 +1790,8 @@ fn spawn_follow(shared: &Arc<Shared>, generation: u64, follows: Follows) -> Join
 struct State {
     /// What the followed player plays.
     now: Option<NowPlaying>,
+    /// The program shown in its place while it does not play.
+    stand_in: Option<StandIn>,
     /// The route as the last read gave it.
     route: Option<RouteFacts>,
     /// The cover address being followed and what came of it.
@@ -1786,9 +1891,10 @@ impl State {
 
     /// The player is gone, so the route has no stream of its own to show: the stream and the
     /// match go at once rather than at the next read (a stream taken with no MPRIS player was
-    /// never the player's, and stays).
+    /// never the player's, and stays; so does that of a program standing in).
     fn lose_player_in_route(&mut self) {
         if self.now.is_none()
+            && self.stand_in.is_none()
             && let Some(route) = self.route.as_mut()
             && route.player_match != PlayerMatch::NoMpris
         {
@@ -1802,7 +1908,10 @@ impl State {
         let cover = self.art.as_ref().and_then(|art| art.hash.clone());
         HostView {
             available: true,
-            playing: self.now.as_ref().map(|now| playing_of(now, cover)),
+            playing: match &self.stand_in {
+                Some(by) => Some(stand_in::playing_of(by)),
+                None => self.now.as_ref().map(|now| playing_of(now, cover)),
+            },
             route: self.route.clone(),
             now_ms: unix_ms(),
             volume: None,
@@ -1837,6 +1946,16 @@ fn playing_of(now: &NowPlaying, cover: Option<String>) -> PlayingView {
         length_us: now.length_us,
         progress: now.progress,
         cover,
+        from_stream: false,
+    }
+}
+
+/// Whose route a read is made for: the program standing in for `player`, and its stream's
+/// serial, or `player`.
+fn source_of(shared: &Shared, player: Option<NowPlaying>) -> (Option<NowPlaying>, Option<u64>) {
+    match locked(&shared.stand_in).as_ref() {
+        Some(by) => (Some(stand_in::as_player(by)), Some(by.serial)),
+        None => (player, None),
     }
 }
 
@@ -1901,7 +2020,7 @@ fn wake_route_if_unfiltered(
 }
 
 /// A route read under way, ended with it.
-struct Reading(JoinHandle<Option<RouteFacts>>);
+struct Reading(JoinHandle<Option<Look>>);
 
 impl Drop for Reading {
     fn drop(&mut self) {
@@ -1911,7 +2030,7 @@ impl Drop for Reading {
 
 /// The route a read under way gives, once it is done; a read that failed or was ended gives
 /// none. Waits for ever when there is no read.
-async fn finished_route(reading: &mut Option<Reading>) -> Option<RouteFacts> {
+async fn finished_route(reading: &mut Option<Reading>) -> Option<Look> {
     match reading {
         Some(Reading(read)) => read.await.ok().flatten(),
         None => std::future::pending().await,
@@ -1999,7 +2118,29 @@ async fn serve(
 
     let mut last_read: Option<Instant> = None;
     let mut reading: Option<Reading> = None;
+    let mut listening = Listening::new(routes.as_ref().and_then(|routes| routes.meters()));
+    // Whether what an arm below changed has yet to be published: that is done at the top of the
+    // loop, once who stands in for the player is settled, so a player that plays again is never
+    // published with a program still in its place.
+    let mut untold = false;
     loop {
+        let wanted = shared.listeners.load(Ordering::SeqCst) > 0;
+        let moved = listening.refresh(wanted, state.now.as_ref());
+        if moved != Moved::Nothing {
+            state.stand_in = listening.stand_in().cloned();
+            shared.current(generation, || {
+                locked(&shared.stand_in).clone_from(&state.stand_in);
+            });
+        }
+        if moved == Moved::Who {
+            // The route is another program's: read it again at once.
+            reading = None;
+            last_read = None;
+        }
+        if untold || moved != Moved::Nothing {
+            emit(&state);
+            untold = false;
+        }
         // The period follows who is held now: a fast hold joining makes the next read due at
         // once when the last one is older than its period, one leaving stretches it again.
         let fast = *watchers.borrow() > 0;
@@ -2024,7 +2165,7 @@ async fn serve(
                     reading = None;
                     state.lose_player_in_route();
                 }
-                emit(&state);
+                untold = true;
             }
             changed = watchers.changed() => {
                 if changed.is_err() {
@@ -2033,9 +2174,7 @@ async fn serve(
                 watchers.borrow_and_update();
                 if *watchers.borrow() == 0 && *slow.borrow() == 0 {
                     reading = None;
-                    if state.route.take().is_some() {
-                        emit(&state);
-                    }
+                    untold |= state.route.take().is_some();
                 }
             }
             changed = slow.changed() => {
@@ -2045,9 +2184,7 @@ async fn serve(
                 slow.borrow_and_update();
                 if *watchers.borrow() == 0 && *slow.borrow() == 0 {
                     reading = None;
-                    if state.route.take().is_some() {
-                        emit(&state);
-                    }
+                    untold |= state.route.take().is_some();
                 }
             }
             () = tokio::time::sleep_until(route_due.unwrap_or_else(Instant::now)),
@@ -2055,9 +2192,9 @@ async fn serve(
             {
                 last_read = Some(Instant::now());
                 if let Some(routes) = routes.clone() {
-                    let player = state.now.clone();
+                    let (player, stream) = source_of(shared, state.now.clone());
                     reading = Some(Reading(tokio::spawn(async move {
-                        routes.read(player).await
+                        routes.look(player, stream).await
                     })));
                 }
             }
@@ -2068,11 +2205,16 @@ async fn serve(
                     last_read = None;
                 }
             }
-            route = finished_route(&mut reading), if reading.is_some() => {
+            look = finished_route(&mut reading), if reading.is_some() => {
                 reading = None;
-                state.route = route;
-                emit(&state);
+                // A graph that could not be read says nothing of the streams: the last ones stay.
+                state.route = look.map(|look| {
+                    listening.saw(look.streams);
+                    look.facts
+                });
+                untold = true;
             }
+            () = listening.heard() => {}
             () = tokio::time::sleep_until(cover_due.unwrap_or_else(Instant::now)),
                 if cover_due.is_some() =>
             {
@@ -2085,7 +2227,7 @@ async fn serve(
                         publish(shared, state.view());
                     });
                 } else {
-                    emit(&state);
+                    untold = true;
                 }
             }
         }
@@ -2095,6 +2237,7 @@ async fn serve(
     shared.current(generation, || {
         *locked(&shared.players) = None;
         *locked(&shared.routes) = None;
+        *locked(&shared.stand_in) = None;
         *locked(&shared.cover) = None;
         publish(shared, HostView::default());
     });

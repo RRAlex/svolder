@@ -17,6 +17,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use svolder_host::route::APPLICATION;
 use svolder_ipc::TuiConfig;
 use svolder_proto::FunctionId;
 
@@ -60,7 +61,7 @@ pub(in crate::tui) fn rate_of(readings: &BTreeMap<FunctionId, Reading>) -> Optio
 /// The arguments `pw-play` is run with to play `file`, at `rate` hertz when one is known.
 pub(super) fn arguments(rate: Option<u32>, file: &Path) -> Vec<OsString> {
     let mut properties =
-        String::from("{ media.name = \"svolder intro\" application.name = \"svolder\"");
+        format!("{{ media.name = \"svolder intro\" application.name = \"{APPLICATION}\"");
     if let Some(rate) = rate {
         properties.push_str(&format!(" node.rate = 1/{rate}"));
     }

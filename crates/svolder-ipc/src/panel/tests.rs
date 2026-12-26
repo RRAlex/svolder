@@ -664,6 +664,23 @@ fn several_scenes_keep_the_files_order_and_mark_the_one_on() {
     assert_eq!(case.view().scenes.on, None);
 }
 
+/// The indicator's line says nothing of what plays: no title, no artist and no program.
+#[test]
+fn what_plays_is_named_nowhere() {
+    let mut case = untouched();
+    case.host.as_mut().expect("a host").playing = Some(crate::host::PlayingView {
+        title: "Mysecret Page".into(),
+        artist: "Mysecret Artist".into(),
+        album: "Mysecret Album".into(),
+        player: "Mysecret Player".into(),
+        status: "playing".into(),
+        ..crate::host::PlayingView::default()
+    });
+    let line = serde_json::to_string(&case.view()).expect("it serialises");
+    assert!(!line.contains("Mysecret"), "{line}");
+    assert_eq!(case.view(), untouched().view());
+}
+
 #[test]
 fn no_device_is_a_view_with_no_device() {
     let view = PanelView::build(&PanelInput {

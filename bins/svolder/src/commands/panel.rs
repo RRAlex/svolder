@@ -447,7 +447,8 @@ async fn watch(
         signal: info.signal,
     });
     let mut model = Model::new(link, profile, readings, presets);
-    if let Err(e) = backend.open_host_feed().await {
+    // The indicator names no track, and it is there from login to logout: nobody listens for it.
+    if let Err(e) = backend.open_host_feed(false).await {
         backend.close().await;
         return Err(Failure::from_ble(&e));
     }

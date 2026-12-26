@@ -468,7 +468,8 @@ fn a_subscribe_asks_for_the_host_only_when_it_says_so() {
         old.request,
         Request::Subscribe {
             device: None,
-            host: false
+            host: false,
+            titles: false,
         }
     );
     let asking: RequestLine = serde_json::from_str(
@@ -479,7 +480,8 @@ fn a_subscribe_asks_for_the_host_only_when_it_says_so() {
         asking.request,
         Request::Subscribe {
             device: Some("amp".into()),
-            host: true
+            host: true,
+            titles: false,
         }
     );
     let plain = to_line(&RequestLine {
@@ -487,10 +489,39 @@ fn a_subscribe_asks_for_the_host_only_when_it_says_so() {
         request: Request::Subscribe {
             device: None,
             host: false,
+            titles: false,
         },
     })
     .unwrap();
     assert!(!plain.contains("host"), "{plain}");
+}
+
+/// Titles are asked for beside the host, and a subscription that asks for none is the line a daemon
+/// from before the field knew.
+#[test]
+fn a_subscribe_asks_for_titles_only_when_it_says_so() {
+    let line = |titles| {
+        to_line(&RequestLine {
+            id: 1,
+            request: Request::Subscribe {
+                device: None,
+                host: true,
+                titles,
+            },
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        line(false).trim(),
+        r#"{"id":1,"request":{"cmd":"subscribe","device":null,"host":true}}"#
+    );
+    let asking = line(true);
+    assert!(asking.contains(r#""titles":true"#), "{asking}");
+    let back: RequestLine = serde_json::from_str(&asking).unwrap();
+    assert!(matches!(
+        back.request,
+        Request::Subscribe { titles: true, .. }
+    ));
 }
 
 /// A tone-control line written before `no_wait` existed still parses, with the field
@@ -1046,10 +1077,12 @@ fn sample_requests() -> Vec<Request> {
         Request::Subscribe {
             device: device(),
             host: false,
+            titles: false,
         },
         Request::Subscribe {
             device: None,
             host: true,
+            titles: false,
         },
         Request::Reload,
         Request::Version,
@@ -1548,6 +1581,7 @@ fn sample_host_view() -> crate::host::HostView {
                 read_at_ms: 5,
             }),
             cover: Some("0123456789abcdef".into()),
+            from_stream: false,
         }),
         route: Some(svolder_host::RouteFacts::default()),
         now_ms: 1_700_000_000_000,

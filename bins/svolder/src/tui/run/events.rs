@@ -50,7 +50,7 @@ pub(super) async fn wait_over(watching: &mut Watching) -> bool {
     if !watching.feed_open
         && watching.reconnect.is_none()
         && match watching.app.asks_host() {
-            true => backend.open_host_feed().await,
+            true => backend.open_host_feed(true).await,
             false => backend.open_feed().await,
         }
         .is_ok()

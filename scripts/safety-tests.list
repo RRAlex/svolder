@@ -6,10 +6,11 @@
 # refusals (function 250 never sent raw, never a control, never exposed) with the layers below the
 # profile loader that refuse it on their own, the capture's argv, the capture file's scrub (the
 # passphrase and the unit ids it must never hold), the remote views (the passphrase never reaches
-# a remote view), the log (nor there), the device presets' questions (a built-in setting's rise and a slot's
-# recall over MCP, and a save), the profile a device's volume is judged by (the web page's pin,
-# the advertisement of the device that was reached), or the computer's tube stage turned off or down
-# (at once, and never undone by a change that was judged before it).
+# a remote view), the log (nor there), the titles of other programs (no page of a browser, no key of
+# an address), the device presets' questions (a built-in setting's rise and a slot's recall over
+# MCP, and a save), the profile a device's volume is judged by (the web page's pin, the advertisement
+# of the device that was reached), or the computer's tube stage turned off or down (at once, and
+# never undone by a change that was judged before it).
 # `make safety-tests` fails if a listed file no longer defines the function, so none of these
 # tests can be removed or renamed without someone noticing. To rename one, change its line in the
 # same commit; to remove one, say why in the commit message.
@@ -18,6 +19,14 @@ crates/svolder-ble/tests/session.rs|set_of_a_restricted_id_never_reaches_the_dev
 bins/svolderd/tests/daemon.rs|restricted_raw_is_refused_by_the_daemon
 crates/svolder-host/src/capture.rs|pw_record_captures_the_sinks_monitor_and_nothing_else
 crates/svolder-host/src/capture.rs|the_capture_sink_property_and_the_target_go_together
+crates/svolder-host/src/route/streams/tests.rs|a_route_names_no_page
+bins/svolderd/tests/browser_title.rs|the_title_of_a_browsers_page_never_leaves_the_daemon
+crates/svolder-host/src/sounding/meters/tests.rs|a_meter_never_falls_back_to_the_microphone
+crates/svolder-host/src/sounding/meters/tests.rs|a_meter_takes_nothing_from_an_earlier_one
+crates/svolder-host/src/sounding/meters/tests.rs|a_meter_leaves_the_graph_alone
+crates/svolder-host/src/route/streams/tests.rs|a_browser_gives_no_title
+crates/svolder-host/src/route/streams/tests.rs|an_address_with_a_key_in_it_is_no_title
+bins/svolderd/src/handler/host_tests.rs|a_press_never_reaches_a_player_that_is_not_shown
 crates/svolder-profiles/src/safety/tests.rs|a_raise_above_three_quarters_glides
 crates/svolder-profiles/src/safety/tests.rs|the_cap_applies_before_the_glide
 crates/svolder-profiles/src/safety/tests.rs|a_climb_writes_three_quarters_at_once_then_a_tenth_of_the_range_a_second

@@ -30,6 +30,7 @@ fn a_view_round_trips() {
                 read_at_ms: 99,
             }),
             cover: Some("0123456789abcdef".into()),
+            from_stream: false,
         }),
         route: Some(clean()),
         now_ms: 1_700_000_000_000,
@@ -131,6 +132,38 @@ fn a_genre_is_a_list_that_is_absent_when_empty() {
     assert!(wire.contains(r#""genre":["Jazz","Bebop"]"#), "{wire}");
     let back: PlayingView = serde_json::from_str(&wire).unwrap();
     assert_eq!(back, new);
+}
+
+/// A media player's track says nothing of streams on the wire, so an older client reads it as
+/// before; a daemon from before the field gives a player's track; and an older client that drops
+/// the field still reads a playing title with no cover and no position.
+#[test]
+fn a_program_that_is_no_player_is_marked_only_when_it_is_one() {
+    let old: PlayingView = serde_json::from_str(r#"{"title":"Song","status":"playing"}"#).unwrap();
+    assert!(!old.from_stream);
+    let line = serde_json::to_string(&old).unwrap();
+    assert!(!line.contains("from_stream"), "{line}");
+    let new = PlayingView {
+        title: "Song".into(),
+        player: "mpv".into(),
+        status: "playing".into(),
+        from_stream: true,
+        ..PlayingView::default()
+    };
+    let mut wire = serde_json::to_value(&new).unwrap();
+    assert_eq!(wire["from_stream"], true);
+    let back: PlayingView = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(back, new);
+    wire.as_object_mut().unwrap().remove("from_stream");
+    let older: PlayingView = serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        (older.title.as_str(), older.status.as_str()),
+        ("Song", "playing")
+    );
+    assert_eq!(
+        (older.cover, older.length_us, older.progress),
+        (None, None, None)
+    );
 }
 
 /// The sample window goes into the view only when the request asked for it.

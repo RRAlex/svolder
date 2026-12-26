@@ -601,7 +601,7 @@ impl Fleet for DaemonFleet {
         let daemon = self.daemon().ok()?;
         let host = daemon.host();
         // Held before the receiver is made, so the first read starts as the page's stream does.
-        let held = route.then(|| host.watching());
+        let held = route.then(|| host.listening());
         Some(HostWatch {
             changes: host.changes(),
             _held: held,

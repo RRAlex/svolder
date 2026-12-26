@@ -345,6 +345,7 @@ fn daemon_command(dir: &Path, stderr: Option<Stdio>) -> Command {
         .env_remove("SVOLDER_FAKE_CAPTURE")
         .env_remove("SVOLDER_FAKE_HOST_EQ")
         .env_remove("SVOLDER_FAKE_TITLE")
+        .env_remove("SVOLDER_FAKE_SOUNDING")
         .env_remove("LISTEN_FDS")
         .env_remove("LISTEN_PID")
         .stdout(Stdio::null())

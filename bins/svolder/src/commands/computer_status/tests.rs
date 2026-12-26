@@ -16,8 +16,10 @@ use crate::test_support::{install_script, temp_dir};
 const ONE_STREAM: &str = "one-stream.json";
 /// [`ONE_STREAM`] with a second stream playing.
 const TWO_STREAMS: &str = "two-streams.json";
-/// What the text says of a sound that no playing track names.
-const UNNAMED: &str = "Playing: a program that gives no title (no MPRIS player)";
+/// How long the cases in which nothing is named listen for a name.
+const SHORTLY: Duration = Duration::from_millis(100);
+/// What the text says of a stream that no playing track names, which may be silent.
+const UNNAMED: &str = "Playing: no title known (a program keeps the output open, maybe in silence)";
 
 fn fixture(name: &str) -> String {
     let path = format!(
@@ -67,6 +69,7 @@ async fn through_daemon_beside(view: HostView, json: bool, dump: &str) -> Vec<St
         json,
         Some(PwDump::new(program)),
         &Asound::new(home.join("no-asound")),
+        SHORTLY,
     )
     .await
     .expect("read")
@@ -151,10 +154,10 @@ async fn with_nothing_on_and_nothing_playing_it_says_so() {
     }
 }
 
-/// A stream that plays while no track does is told as a sound with no title: the path line above
-/// it judges that very stream. `--json` has no track to name.
+/// A stream that runs while no track plays has no title to tell, and is not said to sound: the
+/// daemon that was asked heard nobody. `--json` has no track to name.
 #[tokio::test]
-async fn a_sound_with_no_track_is_not_called_silence() {
+async fn a_stream_with_no_track_is_called_neither_sound_nor_silence() {
     let lone = route_in(ONE_STREAM, "");
     assert_eq!(lone.player_match, PlayerMatch::NoMpris);
     let several = route_in(TWO_STREAMS, "");
@@ -191,6 +194,100 @@ async fn a_sound_with_no_track_is_not_called_silence() {
         assert_eq!(said.last().map(String::as_str), Some(UNNAMED), "{what}");
         let object = object_of(&through_daemon(view, true).await);
         assert!(object["playing"].is_null(), "{what}: {object}");
+    }
+}
+
+/// A stream that plays beside a paused tab is listened to through the daemon, which names it: the
+/// text and `--json` give its title, with its own path and no artist.
+#[tokio::test]
+async fn a_program_the_daemon_hears_is_named() {
+    let mut paused = view(EqView::default(), track("paused"));
+    paused.route = Some(route_in(ONE_STREAM, "Firefox"));
+    let named = |route| HostView {
+        playing: Some(PlayingView {
+            title: "Fire x High Life".to_string(),
+            player: "mpv".to_string(),
+            status: "playing".to_string(),
+            from_stream: true,
+            ..PlayingView::default()
+        }),
+        route: Some(route),
+        ..paused.clone()
+    };
+    let old_route = named(route_in(ONE_STREAM, "Firefox"));
+    let own_route = named(route_of());
+    for json in [false, true] {
+        let daemon = stub_daemon().await;
+        daemon.hosts(paused.clone());
+        let socket = daemon.socket.display().to_string();
+        let g = globals("auto", Some(&socket));
+        let (config, asound) = (Config::default(), Asound::new("no-asound"));
+        let asked = answer(&g, &config, json, None, &asound, Duration::from_secs(20));
+        let says = async {
+            while daemon.host_asked().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            daemon.publish(Event::Host(paused.clone()));
+            daemon.publish(Event::Host(old_route.clone()));
+            daemon.publish(Event::Host(own_route.clone()));
+        };
+        let (said, ()) = tokio::join!(asked, says);
+        let said = said.expect("read");
+        assert_eq!(daemon.titles_asked(), [true]);
+        if json {
+            let object = object_of(&said);
+            assert_eq!(
+                object["playing"],
+                serde_json::json!({"title": "Fire x High Life", "artist": ""})
+            );
+            assert_eq!(object["path"], path_json(&computer_line(&route_of()), None));
+        } else {
+            assert_eq!(
+                said.last().map(String::as_str),
+                Some("Playing: Fire x High Life")
+            );
+        }
+    }
+}
+
+/// A browser that sounds is told by its name, as the daemon gives it, in the title's place.
+#[tokio::test]
+async fn a_browser_the_daemon_hears_is_told_by_its_name() {
+    let browser = view(
+        EqView::default(),
+        Some(PlayingView {
+            title: "Firefox".to_string(),
+            status: "playing".to_string(),
+            from_stream: true,
+            ..PlayingView::default()
+        }),
+    );
+    let said = through_daemon(browser.clone(), false).await;
+    assert_eq!(said.last().map(String::as_str), Some("Playing: Firefox"));
+    let object = object_of(&through_daemon(browser, true).await);
+    assert_eq!(
+        object["playing"],
+        serde_json::json!({"title": "Firefox", "artist": ""})
+    );
+}
+
+/// A playing track, and silence, are told at once: nobody listens for a name.
+#[tokio::test]
+async fn nothing_is_listened_to_where_nothing_is_missing() {
+    let mut silent = view(EqView::default(), None);
+    let mut idle = route_in(ONE_STREAM, "Firefox");
+    idle.others_mixing = 0;
+    silent.route = Some(idle);
+    for view in [view(EqView::default(), track("playing")), silent] {
+        let daemon = stub_daemon().await;
+        daemon.hosts(view);
+        let socket = daemon.socket.display().to_string();
+        let g = globals("auto", Some(&socket));
+        let (config, asound) = (Config::default(), Asound::new("no-asound"));
+        answer(&g, &config, false, None, &asound, SHORTLY)
+            .await
+            .expect("read");
+        assert_eq!(daemon.host_asked(), Vec::<bool>::new());
     }
 }
 
@@ -334,7 +431,7 @@ async fn with_no_daemon_it_reads_the_graph_and_says_what_it_cannot_know() {
     let config = Config::default();
     let dump = || Some(PwDump::new(program.clone()));
 
-    let said = answer(&g, &config, false, dump(), &asound)
+    let said = answer(&g, &config, false, dump(), &asound, SHORTLY)
         .await
         .expect("read");
     assert!(said[0].starts_with("Output: "), "{said:?}");
@@ -344,7 +441,7 @@ async fn with_no_daemon_it_reads_the_graph_and_says_what_it_cannot_know() {
         Some("svolderd is not running: what is on and what plays are not known")
     );
 
-    let said = answer(&g, &config, true, dump(), &asound)
+    let said = answer(&g, &config, true, dump(), &asound, SHORTLY)
         .await
         .expect("read");
     let object = object_of(&said);
@@ -365,6 +462,7 @@ async fn with_no_daemon_and_no_graph_it_fails_as_host_check_does() {
         false,
         None,
         &Asound::new(home.join("no-asound")),
+        SHORTLY,
     )
     .await
     .expect_err("no graph to read");

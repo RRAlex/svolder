@@ -671,13 +671,14 @@ impl RemoteBackend {
     /// caller makes this call once, before it starts reading, and never from inside a
     /// `select!` where a dropped future would leave the subscription half-made.
     pub(super) async fn open_feed(&mut self) -> Result<(), BleError> {
-        self.subscribe(false).await
+        self.subscribe(false, false).await
     }
 
     /// [`RemoteBackend::open_feed`] with the subscription also asking for the daemon's host
-    /// view, which the daemon then keeps reading the computer's audio graph for.
-    pub(super) async fn open_host_feed(&mut self) -> Result<(), BleError> {
-        self.subscribe(true).await
+    /// view, which the daemon then keeps reading the computer's audio graph for; with `titles`
+    /// it also listens for the program that sounds while the followed player does not.
+    pub(super) async fn open_host_feed(&mut self, titles: bool) -> Result<(), BleError> {
+        self.subscribe(true, titles).await
     }
 
     /// Whether the open subscription asks for the daemon's host view.
@@ -691,11 +692,12 @@ impl RemoteBackend {
     /// again.
     pub(super) async fn resubscribe(&mut self, host: bool) -> Result<(), BleError> {
         self.events = None;
-        self.subscribe(host).await
+        self.subscribe(host, host).await
     }
 
-    /// Subscribe unless a subscription is open already, asking for the host's view when `host`.
-    async fn subscribe(&mut self, host: bool) -> Result<(), BleError> {
+    /// Subscribe unless a subscription is open already, asking for the host's view when `host`
+    /// and for what plays in it when `titles`.
+    async fn subscribe(&mut self, host: bool, titles: bool) -> Result<(), BleError> {
         if self.events.is_some() {
             return Ok(());
         }
@@ -703,9 +705,10 @@ impl RemoteBackend {
             .await
             .map_err(daemon_link_error)?;
         let device = self.device.clone();
-        let events = match host {
-            true => client.subscribe_with_host(device).await,
-            false => client.subscribe(device).await,
+        let events = match (host, titles) {
+            (true, true) => client.subscribe_with_titles(device).await,
+            (true, false) => client.subscribe_with_host(device).await,
+            (false, _) => client.subscribe(device).await,
         }
         .map_err(daemon_link_error)?;
         self.events = Some(events);

@@ -52,10 +52,12 @@ fn only_the_stream_requests_are_streams() {
         Request::Subscribe {
             device: None,
             host: false,
+            titles: false,
         },
         Request::Subscribe {
             device: Some("amp".into()),
             host: true,
+            titles: false,
         },
         Request::HostFrames { wave: false },
         Request::Walk { op: WalkOp::Follow },
@@ -97,7 +99,8 @@ fn only_the_new_streams_acknowledge_their_opening() {
     assert!(
         !Request::Subscribe {
             device: None,
-            host: false
+            host: false,
+            titles: false,
         }
         .stream_acks()
     );
@@ -265,6 +268,7 @@ fn the_ack_and_wait_rules_hold_for_every_stream() {
     let sub = Request::Subscribe {
         device: None,
         host: true,
+        titles: false,
     };
     assert!(!sub.stream_acks() && !sub.stream_waits());
     assert!(

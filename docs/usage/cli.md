@@ -748,16 +748,18 @@ Connect to a device, refresh it, and print the same readings `inspect` prints; b
 and refresh before printing. What `status` adds is the fault check: it exits 5 when any fault
 control reads true.
 
-With no device configured, no `-d`, and no device held by the daemon, `status` reports the
-computer instead and exits 0: the output and its volume, the path verdict (the one `host check`
-gives a sink that is not a DAC), which of EQ, crossfeed, loudness, speakers and tube are on, and
-what plays: the track, or `a program that gives no title` for a sound with no MPRIS player behind
-it. With no daemon answering it reads the output and the path itself, starts nothing, and
-says that the rest is not known; where the graph cannot be read either, it fails as `host check`
-does. `--transport ble` and `fake` still open a device, and `--transport daemon` and `--no-start`
-still fail with no daemon. `--json` prints one object, with `path` as in `host check --json` and
-`null` for what is not known. A null `playing` means no named track: silence, a sound with no title,
-or not known:
+With no device configured, no `-d`, and no device held by the daemon, `status` reports the computer
+instead and exits 0: the output and its volume, the path verdict (the one `host check` gives a sink
+that is not a DAC), which of EQ, crossfeed, loudness, speakers and tube are on, and what plays: the
+track, or, for a sound with no playing MPRIS player behind it, the title of the one program that
+sounds (its name when it gives none, or when it is a browser). The daemon listens for that program
+for up to 2.5 seconds; when it hears none (a browser tab can keep the output open in silence), or
+two, the line says `no title known`. With no daemon answering
+it reads the output and the path itself, starts nothing, and says that the rest is not known; where
+the graph cannot be read either, it fails as `host check` does. `--transport ble` and `fake` still
+open a device, and `--transport daemon` and `--no-start` still fail with no daemon. `--json` prints
+one object, with `path` as in `host check --json` and `null` for what is not known. A null `playing`
+means no named track: silence, a sound with no title, or not known:
 
 ```
 {"sink":…,"volume":{"pct":54,"muted":false},"path":{…},"on":{"eq":true,"crossfeed":false,
@@ -2396,7 +2398,7 @@ svolder: recording every frame for 2 s; press the device's buttons now (Ctrl-C e
 capture.txt
 $ head -4 capture.txt
 svolder capture
-svolder 0.47.0
+svolder 0.48.0
 taken 2026-10-23 07:33:02 UTC, frame window 2 s
 unit ids, passphrase bytes, the home directory and Bluetooth addresses are scrubbed (--keep-ids keeps them)
 $ grep -A5 '== adverts' capture.txt

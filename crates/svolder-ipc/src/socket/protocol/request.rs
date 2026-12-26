@@ -226,6 +226,12 @@ pub enum Request {
         /// sends the events
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         host: bool,
+        /// whether the client shows what plays, with `host`: the daemon then listens, for as long
+        /// as the stream lives, for the program that sounds while the followed player does not,
+        /// and names it in the host's view; without it, or on a daemon from before it, the view
+        /// names media players alone
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        titles: bool,
     },
     /// Re-read the configuration file and the profiles, reconciling the running devices with
     /// what the file now says

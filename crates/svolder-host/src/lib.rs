@@ -18,6 +18,7 @@
 //! - [`analysis`]: the frames: 240 bands per channel, levels, beats and tempo.
 //! - [`cover`]: the followed player's cover, read from a local file or Spotify's own cache.
 //! - [`mod@route`]: the default sink, the player's stream and what sits between, from `pw-dump`.
+//! - [`sounding`]: which program really sounds, from the level of each stream, through `pw-record`.
 //! - [`fft`]: the transform and the scales the captured blocks are drawn on.
 //! - [`eq`]: the computer EQ: its PipeWire config, unit, autostart entry and state file, as text,
 //!   and the manager that applies it and keeps the chain running.
@@ -42,6 +43,7 @@ pub mod players;
 pub mod route;
 pub mod scratch;
 pub mod sink;
+pub mod sounding;
 pub mod vu;
 
 pub use analysis::{Analyser, Frame, WAVE_HALF, WAVE_LEN};

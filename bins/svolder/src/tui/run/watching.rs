@@ -255,6 +255,7 @@ impl Watching {
                 eq: self.computer.view().map(Box::new),
                 volume: None,
                 why: self.computer.why.clone(),
+                no_buttons: false,
             };
         } else if held.daemon.is_none() && held.computer.why.is_none() {
             // What shows is the view of the controller let go of; the daemon has not said its own.

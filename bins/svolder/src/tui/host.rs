@@ -41,6 +41,8 @@ pub const TRANSPORT: &str = "Transport";
 pub const PATH: &str = "Path";
 /// What a toast says to a press on the transport with no player to take it.
 pub const NO_PLAYER: &str = "no player";
+/// What it says while what plays is a program that is no media player.
+pub const NO_BUTTONS: &str = "what plays has no buttons";
 /// How the Transport row draws each of [`Button::ALL`], in its order: previous, play, pause,
 /// next, in the plain geometric glyphs.
 pub const GLYPHS: [&str; 4] = ["◀◀", "▶", "▮▮", "▶▶"];
@@ -99,6 +101,9 @@ pub struct Computer {
     /// Why the controls cannot be used, where the loop knows without the controller saying so:
     /// the whole sentence, `computer controls unavailable: …`.
     pub why: Option<String>,
+    /// Whether what the daemon says plays is a program that is no media player, which no
+    /// button of the Transport row reaches.
+    pub no_buttons: bool,
 }
 
 impl Computer {
@@ -324,10 +329,18 @@ impl Host {
         };
     }
 
+    /// Whether a button of the Transport row reaches what plays.
+    pub fn takes_presses(&self) -> bool {
+        self.playing.is_some() && !(self.computer.no_buttons && self.daemon_owns())
+    }
+
     /// The button that matches what the followed player is doing, which the Transport row
     /// draws in the accent: play while it plays, pause while it is paused, and none while it
-    /// is stopped or there is no player.
+    /// is stopped or there is nothing to press.
     pub fn lit(&self) -> Option<Button> {
+        if !self.takes_presses() {
+            return None;
+        }
         match self.playing.as_ref()?.status {
             Status::Playing => Some(Button::Play),
             Status::Paused => Some(Button::Pause),
@@ -417,6 +430,7 @@ impl Host {
             eq: view.eq.map(Box::new),
             volume: view.volume,
             why: None,
+            no_buttons: view.playing.as_ref().is_some_and(|now| now.from_stream),
         };
         if self.clock.is_none_or(|(ms, _)| ms != view.now_ms) {
             self.clock = Some((view.now_ms, now));

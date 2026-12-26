@@ -1358,8 +1358,13 @@ impl Daemon {
         if !view.available {
             return refuse("host audio is not available");
         }
-        if view.playing.is_none() {
-            return refuse("no player to press it on");
+        match view.playing {
+            None => return refuse("no player to press it on"),
+            // The player that is not shown would take the press, over the program that sounds.
+            Some(playing) if playing.from_stream => {
+                return refuse("what plays has no buttons: it is no media player");
+            }
+            Some(_) => {}
         }
         match self.host.press(button).await {
             true => Response::Ack,
@@ -1408,13 +1413,17 @@ impl Handler for Daemon {
     }
 
     async fn subscribe(&self, device: Option<String>) -> BoxStream<'static, Event> {
-        self.events_of_devices(device, false, true)
+        self.events_of_devices(device, None, true)
     }
 
     async fn stream(&self, request: Request) -> Result<BoxStream<'static, Event>, Box<Response>> {
         match request {
-            Request::Subscribe { device, host } => Ok(match host {
-                true => self.subscribe_with_host(device).await,
+            Request::Subscribe {
+                device,
+                host,
+                titles,
+            } => Ok(match host {
+                true => self.subscribe_with_host(device, titles).await,
                 false => self.subscribe(device).await,
             }),
             Request::HostFrames { wave } => self
@@ -1433,12 +1442,18 @@ impl Handler for Daemon {
 }
 
 impl Daemon {
-    /// The stream of a subscription that asked for the host's view too (`host: true`).
+    /// The stream of a subscription that asked for the host's view too (`host: true`), and with
+    /// `titles` for the program that sounds while the followed player does not.
     pub(crate) async fn subscribe_with_host(
         &self,
         device: Option<String>,
+        titles: bool,
     ) -> BoxStream<'static, Event> {
-        self.events_of_devices(device, true, true)
+        let hold = match titles {
+            true => self.host.listening(),
+            false => self.host.watching(),
+        };
+        self.events_of_devices(device, Some(hold), true)
     }
 
     /// The stream of a `HostFrames` request: the daemon's capture state and its analysed
@@ -1468,22 +1483,22 @@ impl Daemon {
     /// the web UI's device streams) and a plain `Subscribe` read, none of which hold the route
     /// reads open.
     pub(crate) fn device_events(&self, device: Option<String>) -> BoxStream<'static, Event> {
-        self.events_of_devices(device, false, false)
+        self.events_of_devices(device, None, false)
     }
 
-    /// The snapshot and the live events of the devices `device` selects, as the reloads leave
-    /// them for as long as the stream is open (see [`events`]). With `with_host` (a
-    /// `Subscribe` that asked for it) the host's view follows the snapshot, once and then on
-    /// each change, whatever the device filter: the view belongs to the daemon and not to a
-    /// device. The stream then holds a watcher, so the route is read for as long as the
-    /// connection is open. With `with_scenes` (every `Subscribe`) the scenes' view follows the
-    /// snapshot, once and then each time it differs, whatever the device filter: the view belongs
-    /// to the daemon and not to a device. A selector that
-    /// names no device is the one error and the end of the stream, with no host and no scenes.
+    /// The snapshot and the live events of the devices `device` selects, as the reloads leave them
+    /// for as long as the stream is open (see [`events`]). With `host` (a `Subscribe` that asked
+    /// for it) the host's view follows the snapshot, once and then on each change, whatever the
+    /// device filter: the view belongs to the daemon and not to a device. The stream then keeps
+    /// that hold, so the route is read for as long as the connection is open. With `with_scenes`
+    /// (every `Subscribe`) the scenes' view follows the snapshot, once and then each time it
+    /// differs, whatever the device filter: the view belongs to the daemon and not to a device. A
+    /// selector that names no device is the one error and the end of the stream, with no host and
+    /// no scenes.
     fn events_of_devices(
         &self,
         device: Option<String>,
-        with_host: bool,
+        host: Option<crate::host::Watcher>,
         with_scenes: bool,
     ) -> BoxStream<'static, Event> {
         let mut following = match events::Following::begin(self, device) {
@@ -1506,11 +1521,11 @@ impl Daemon {
             .boxed(),
             false => live,
         };
-        match with_host {
-            true => snapshot
-                .chain(stream::select(live, self.host.events()))
+        match host {
+            Some(hold) => snapshot
+                .chain(stream::select(live, self.host.events(hold)))
                 .boxed(),
-            false => snapshot.chain(live).boxed(),
+            None => snapshot.chain(live).boxed(),
         }
     }
 }

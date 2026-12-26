@@ -27,7 +27,8 @@ pub(crate) struct Playing {
     pub(crate) track: Option<Track>,
     /// The path the sound takes to this device; `None` when there is nothing to say of it.
     pub(crate) path: Option<Path>,
-    /// Whether the transport buttons are drawn: not for a guest, and not with writes off.
+    /// Whether the transport buttons are drawn: not for a guest, not with writes off, and not
+    /// for a program that is no media player.
     pub(crate) buttons: bool,
     /// Whether the visualizer names the sink it listens to: the computer's sink is not this
     /// page's DAC (another sink, none read yet, or an amp, which plays nothing over the
@@ -254,7 +255,9 @@ pub(crate) fn playing_of(
         now_ms: host.now_ms,
         track,
         path,
-        buttons: access.writes && !access.guest,
+        buttons: access.writes
+            && !access.guest
+            && !host.playing.as_ref().is_some_and(|now| now.from_stream),
         sink_label: names_sink(host, device.as_ref()),
     })
 }

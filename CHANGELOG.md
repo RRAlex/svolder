@@ -8,6 +8,25 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.48.0
+
+svolder now shows what you really hear, also when it comes from a program that is no media player.
+
+- **The title of what really plays.** When the media player svolder follows is paused, stopped or
+  missing and one other program is really playing, the web page, the terminal and `svolder status`
+  show that program's title and follow it from track to track, with no cover, position or buttons.
+  The media player is back at once when it plays again. With two programs playing, nothing is
+  guessed.
+- **A browser is shown by its name**, never by the title of the page, which could come from a
+  private window. Videos and songs a browser hands to the media controls keep their title as before.
+- **It listens only while you look.** While a page or a terminal screen is open, or `svolder status`
+  waits for its answer, svolder measures how loud each playing program is, to tell music from a
+  silent browser tab. It keeps none of the sound and changes nothing in it.
+- **`svolder status` says what it does not know.** For a program with no title it now says
+  `no title known (a program keeps the output open, maybe in silence)`, and it may take up to 2.5
+  seconds longer to find a title.
+- **Fixed:** the visualizer stayed still for good once its recorder had been muted in a mixer.
+
 ## 0.47.0
 
 svolder is now of use with no Schiit device connected, or none at all, and on a computer without

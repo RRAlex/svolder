@@ -172,7 +172,7 @@ impl Client {
         self,
         device: Option<String>,
     ) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
-        self.subscribe_as(device, false).await
+        self.subscribe_as(device, false, false).await
     }
 
     /// [`Client::subscribe`] for a stream that also carries the host's view (`Event::Host`,
@@ -183,15 +183,31 @@ impl Client {
         self,
         device: Option<String>,
     ) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
-        self.subscribe_as(device, true).await
+        self.subscribe_as(device, true, false).await
+    }
+
+    /// [`Client::subscribe_with_host`] for a front end that shows what plays: while the followed
+    /// player does not play, the daemon listens for the program that does, for as long as such a
+    /// stream is open, and names it in the view.
+    pub async fn subscribe_with_titles(
+        self,
+        device: Option<String>,
+    ) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
+        self.subscribe_as(device, true, true).await
     }
 
     async fn subscribe_as(
         self,
         device: Option<String>,
         host: bool,
+        titles: bool,
     ) -> Result<futures::stream::BoxStream<'static, Event>, IpcError> {
-        self.stream(Request::Subscribe { device, host }).await
+        self.stream(Request::Subscribe {
+            device,
+            host,
+            titles,
+        })
+        .await
     }
 
     /// Turn the connection into the event stream `request` asks for (consumes the client):
@@ -427,6 +443,7 @@ mod tests {
                 .request(Request::Subscribe {
                     device: None,
                     host: false,
+                    titles: false,
                 })
                 .await
                 .unwrap_err();

@@ -76,3 +76,7 @@ broker-tests = ["dep:rumqttd"]
 [[test]]
 name = "mqtt"
 required-features = ["broker-tests"]
+
+[[test]]
+name = "browser_title"
+required-features = ["broker-tests"]

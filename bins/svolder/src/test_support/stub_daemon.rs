@@ -203,6 +203,8 @@ pub(crate) struct StubDaemon {
     sets_wait: Mutex<bool>,
     /// Whether each subscription asked for the host's view, in the order they were made.
     host_asked: Mutex<Vec<bool>>,
+    /// Whether each asked for the title of a program that is no media player, in the same order.
+    titles_asked: Mutex<Vec<bool>>,
     /// How many `host` requests it has answered.
     host_snapshots: std::sync::atomic::AtomicUsize,
     /// What the frames of the capture are sent through, once a case turns them on: `None`
@@ -684,7 +686,14 @@ impl Handler for StubDaemon {
             .expect("the record")
             .push(request.cmd());
         match request {
-            Request::Subscribe { device, host } => Ok(self.device_stream(device, host)),
+            Request::Subscribe {
+                device,
+                host,
+                titles,
+            } => {
+                self.titles_asked.lock().expect("the record").push(titles);
+                Ok(self.device_stream(device, host))
+            }
             Request::Walk {
                 op: svolder_ipc::WalkOp::Follow,
             } => Ok(self.walk.follow()),
@@ -1365,6 +1374,16 @@ impl StubServer {
         self.handler.host_asked.lock().expect("the record").clone()
     }
 
+    /// Whether each subscription made so far asked for the title of a program that is no media
+    /// player.
+    pub(crate) fn titles_asked(&self) -> Vec<bool> {
+        self.handler
+            .titles_asked
+            .lock()
+            .expect("the record")
+            .clone()
+    }
+
     /// The span each `history` request asked for, in seconds.
     pub(crate) fn history_spans(&self) -> Vec<u64> {
         self.handler
@@ -1674,6 +1693,7 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         early_sets: Mutex::default(),
         sets_wait: Mutex::default(),
         host_asked: Mutex::default(),
+        titles_asked: Mutex::default(),
         host_snapshots: std::sync::atomic::AtomicUsize::new(0),
         frames: Mutex::new(None),
         frames_capture: Mutex::new(svolder_ipc::host::CaptureView {

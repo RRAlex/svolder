@@ -748,6 +748,11 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
   gone away or one that took the connection has not answered yet (not while host audio is off: the
   look that came due is made the moment it is on again), until it answers, whatever the looks in
   between find; svolder never starts one.
+  While the followed player is paused or stopped, or with no player, and one other program really
+  sounds, a TUI joined to a daemon shows that program: the title of its sound, else its name, with no
+  cover and no time, and the Transport row dim (a press says `what plays has no buttons`). The player
+  that plays again is back at once, and with two programs sounding nothing changes
+  ([how it is told](../design/stream-titles.md)).
   On a TUI joined to a daemon (the usual case: `svolder tui` finds the running daemon), the daemon
   reads the players, not the TUI: it follows the player once for every front end, so this row, the
   transport and the web page's Now playing card always agree. A daemon whose host side is off,
@@ -958,13 +963,14 @@ mockup above shows all but the spectrum, which the 80×24 layout leaves out.
   `r`, and after it writes the configuration.
 
 The spectrum and the host level come from `pw-record --raw --format f32 --rate 48000 --channels 2 -P
-'{ stream.capture.sink = true node.passive = true node.rate = 0 }' --target <sink> -`, where
-`<sink>` is the default sink's own node, its `node.name` as `wpctl inspect` gives it: the stream
-property has PipeWire link the capture to that sink's monitor, so it only ever records what the sink
-plays and never a microphone, and without a sink named it does not start at all; the stream is
-passive, so it does not keep the sink awake, and it asks for no rate of its own, so it does not pin
-the graph's. The samples stay in memory only as long as it takes to turn each block of 1024 frames
-into its sixteen bands and two levels; nothing is written, kept or sent.
+'{ stream.capture.sink = true node.passive = true node.rate = 0 state.restore-props = false }'
+--target <sink> -`, where `<sink>` is the default sink's own node, its `node.name` as `wpctl
+inspect` gives it: the stream property has PipeWire link the capture to that sink's monitor, so it
+only ever records what the sink plays and never a microphone, and without a sink named it does not
+start at all; the stream is passive, so it does not keep the sink awake, it asks for no rate of its
+own, so it does not pin the graph's, and it takes no volume or mute a mixer once gave a recorder, so
+it reads the sound as it is. The samples stay in memory only as long as it takes to turn each block
+of 1024 frames into its sixteen bands and two levels; nothing is written, kept or sent.
 
 Joined to a daemon whose host side is available (`svolderd` with `[host]` on and its capture
 possible), the TUI does not record the host itself: it asks the daemon for its analysed frames over
@@ -2399,7 +2405,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.47.0 │
+│                          v0.48.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2419,7 +2425,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.47.0 │
+│                          v0.48.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │

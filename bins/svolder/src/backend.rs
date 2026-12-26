@@ -1033,12 +1033,13 @@ impl Backend {
 
     /// [`Backend::open_feed`] for a front end that shows the host's player and the path of the
     /// sound: the daemon's feed also carries its host view ([`Update::Host`]), and the daemon
-    /// reads the computer's audio graph for as long as the feed is open. A direct session has
-    /// no daemon to say it.
-    pub async fn open_host_feed(&mut self) -> Result<(), BleError> {
+    /// reads the computer's audio graph for as long as the feed is open. With `titles`, for one
+    /// that names what plays, it also listens for the program that sounds while the followed
+    /// player does not. A direct session has no daemon to say it.
+    pub async fn open_host_feed(&mut self, titles: bool) -> Result<(), BleError> {
         match self {
             Backend::Direct(_) => Ok(()),
-            Backend::Remote(remote) => remote.open_host_feed().await,
+            Backend::Remote(remote) => remote.open_host_feed(titles).await,
         }
     }
 

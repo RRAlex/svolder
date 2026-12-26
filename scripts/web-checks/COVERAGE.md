@@ -570,6 +570,10 @@ alone.
   (72 px on a phone), with no buttons and no stale title or art. Proved by `playing.py` "the card's
   box and the cover's box are exactly where they were", "the space is given back to the
   background" and "with the player gone the card is one quiet line ...".
+- A program that sounds while the player is paused stands in its place, in every theme, by its title
+  and its name, with no cover and no buttons. Proved by `playing.py` "the program that sounds is
+  shown in the paused player's place" and "with no cover and no buttons" (`SVOLDER_FAKE_SOUNDING`);
+  when it does and when it does not by the daemon's `host/stand_in/tests.rs`.
 - A changed path stays inside Now playing's half of the band: the label is first, every chip
   sits inside its box at 820, 1100 and 1280 px, and the band is the same height as for an untouched
   path.

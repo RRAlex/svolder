@@ -641,7 +641,7 @@ fn host_group(
                     pane.extras
                         .push((top, CURSOR_OFFSET + x, width, Hit::Transport(button)));
                 }
-                (line, app.host.playing.is_none())
+                (line, !app.host.takes_presses())
             }
         };
         // On the device's side the Volume row is the switch line itself: it wears the cursor.

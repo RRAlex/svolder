@@ -145,17 +145,17 @@ it for what that machine cannot show; the folder's README says which is which.
 ## The capture
 
 `PwRecord` (`crates/svolder-host/src/capture.rs`) records the default sink's monitor and hands it on
-as `Block`s: sixteen bands and two levels. `pw_record_args` is the whole of what `pw-record` is run
-with, the stream properties `stream.capture.sink = true`, `node.passive = true` and `node.rate = 0`
-and `--target` naming the sink, so PipeWire links it to that sink's monitor without keeping it awake
-or pinning its rate, and without a sink name nothing starts. It can never open a microphone, and a
-test pins the exact argument list. Samples stay in memory only while a block of 1024 frames at 48
-kHz becomes a `Block`; nothing is written, kept or sent. `fft.rs` is a hand-rolled radix-2 transform
-and the `BANDS` (16) log-spaced bands from `LOW_HZ` (40) to `HIGH_HZ` (16 000), with the RMS level,
-both on one dB scale that puts `FLOOR_DB` (-60) at 0.0 and full scale at 1.0. The TUI starts the
-capture only while host audio shows and either the Spectrum row is drawn or something wants a level
-that no meter of the device supplies (`App::capture_target`, `bins/svolder/src/tui/app/meters.rs`),
-and only for a sink that named its own node.
+as `Block`s: sixteen bands and two levels. `pw_record_args` is all `pw-record` is run with: the
+stream properties `stream.capture.sink = true`, `node.passive = true`, `node.rate = 0` and
+`state.restore-props = false` (one muted in a mixer would come back muted) and `--target` naming the
+sink, so PipeWire links it to that monitor without keeping the sink awake or pinning its rate;
+without a sink name nothing starts. It can never open a microphone; a test pins the argument list.
+Samples stay in memory only while a block of 1024 frames at 48 kHz becomes a `Block`; nothing is
+written, kept or sent. `fft.rs` is a radix-2 transform and the `BANDS` (16) log-spaced bands from
+`LOW_HZ` (40) to `HIGH_HZ` (16 000), with the RMS level, both on one dB scale that puts `FLOOR_DB`
+(-60) at 0.0 and full scale at 1.0. The TUI captures only while host audio shows and the Spectrum
+row is drawn or something wants a level no meter of the device supplies (`App::capture_target`,
+`bins/svolder/src/tui/app/meters.rs`), and only for a sink that named its own node.
 
 `PwFrames` records the same way and hands on `Frame`s instead
 (`crates/svolder-host/src/analysis.rs`), through the `FrameCapture` trait that mirrors `Capture`;
@@ -198,7 +198,7 @@ page, a joined TUI and a script all read the same thing. While `[host] enabled` 
 `SVOLDER_HOST` is not `off`), one task follows the players through `Players` and publishes a
 `HostView` (`crates/svolder-ipc/src/host/views.rs`) on a watch channel: `available`, the followed
 player's `PlayingView` (title, artist, album, genres (a list, absent when empty), player, status,
-length, progress, cover hash) and the route. The view is sent on change only. A bus that cannot be reached, or one that goes away, is
+length, progress, cover hash; while it does not play, maybe [another program's](stream-titles.md)) and the route. The view is sent on change only. A bus that cannot be reached, or one that goes away, is
 `available = false`; one that went away or has not answered is looked for every 10 s.
 
 - **The cover** is read once per new `art_url`, on the blocking pool so a slow disk never holds up
@@ -211,7 +211,7 @@ length, progress, cover hash) and the route. The view is sent on change only. A 
 - **The route** is read out of `pw-dump` while a `Watcher` is held, and once for a one-shot `host`
   request ([reads](host-config-check.md#reads)). A fast watcher is held by each `Subscribe`
   connection that asked for the host (`host: true`) for its life and by the event stream of each
-  web page of a DAC (an amp's page shows no path, so its stream holds none); a page hidden for 2 s
+  web page whose theme shows the host, on a DAC, an amp or no device; a page hidden for 2 s
   lets its stream go, so a background tab holds no route reads. The first watcher gets a read at
   once, then one every 2 s, never two closer: a player change does not force a read inside the 2 s
   (a player that quits is dropped at once), and a sink switch shows on the next read. The MQTT
@@ -228,10 +228,10 @@ length, progress, cover hash) and the route. The view is sent on change only. A 
   as the cover, through the same cover path. Knobs: `SVOLDER_FAKE_COVER_GONE_AFTER_MS` and
   `SVOLDER_FAKE_PLAYER_GONE_AFTER_MS` drop its art or its player after a delay, `..._GONE_FILE`
   (what the checks use) when the named file appears, `..._COVER_NEXT_FILE` moves it to a second
-  track with a second cover then; `SVOLDER_FAKE_ROUTE=changed` makes the route
-  alter the signal in every way (a quieter player and sink, a resample, the host EQ, two other
-  sounds, a 16-bit sink under a 32-bit stream, dither), for a long changed path line;
-  `SVOLDER_FAKE_TITLE` names the track, for a title too long for a phone's folded line.
+  track with a second cover then; `SVOLDER_FAKE_ROUTE=changed` makes the route alter the signal in
+  every way (a quieter player and sink, a resample, the host EQ, two other sounds, a 16-bit sink
+  under a 32-bit stream, dither), for a long changed path line; `SVOLDER_FAKE_TITLE` names the
+  track, `SVOLDER_FAKE_SOUNDING` a stream that sounds while it is paused.
 - **The capture** is held, not followed: one capture runs in the daemon while a page's frames
   stream or a joined TUI's frames connection lives, and nothing runs without one
   ([host-capture.md](host-capture.md)).

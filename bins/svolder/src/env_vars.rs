@@ -394,6 +394,16 @@ const ENV_VARS: &[EnvVar] = &[
                which is off; an empty value counts as unset.",
     },
     EnvVar {
+        name: "SVOLDER_FAKE_SOUNDING",
+        read_by: "svolderd",
+        dev_only: true,
+        what: "With `SVOLDER_HOST=fake`, pauses the fake player and has a fake program sound beside \
+               a silent browser tab, so a check can see a program that stands in for a paused \
+               player. The value is the name of its stream and ends in the program's own: \
+               `Fire x High Life - mpv`, or `A page - Firefox` for a browser, which is shown by \
+               its name alone. Unset by default.",
+    },
+    EnvVar {
         name: "SVOLDER_WEB_ASSETS",
         read_by: "svolderd",
         dev_only: true,

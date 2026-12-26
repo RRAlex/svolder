@@ -13,7 +13,8 @@ fold arrow small in the bottom-right corner with the bar stopping short of it, t
 under the buttons, and a cut title looping slowly (30 px a second, a copy of the text a 40 px gap
 behind it so the lap wraps with no jump, 2 s of rest at the start of each lap) for as long as the
 line is folded and the page shows, whatever the system's motion setting, under a fade. Numbers
-from the page, no pictures. Usage: python3 playing.py chromium|firefox"""
+from the page, no pictures; in every theme a program that sounds while the player is paused shows by
+its title and name with no cover, no time and no buttons. Usage: python3 playing.py chromium|firefox"""
 import json
 import os
 import sys
@@ -818,6 +819,45 @@ for which, env in (('no-mpris', {'SVOLDER_FAKE_ROUTE': 'no-mpris'}),
                 b.close()
     finally:
         d.stop()
+
+# ------------------------------------------------------------------ a program in the player's place
+# The fake player is paused and a fake mpv, no media player, sounds (`SVOLDER_FAKE_SOUNDING`): about
+# a second after the page opens every theme shows its title, and nothing to press.
+IN_PLACE = """(() => { const text = document.body.innerText.toLowerCase();
+  return { drawn: text.includes('fire x high life'), old: text.includes('test pressing'),
+    covers: document.querySelectorAll('img[src*="host/cover"]').length,
+    presses: [...document.querySelectorAll('[data-press]')].map((e) => e.dataset.press) }; })()"""
+mix = common.Daemon(host='fake', env={'SVOLDER_FAKE_SOUNDING': 'Fire x High Life - mpv'})
+try:
+    for theme in THEMES:
+        b = modal.browser_for(browser, (1280, 900), theme)
+        try:
+            b.goto(f'{mix.url}?theme={theme}&effects=off', settle=1.0)
+            for size in ((1280, 900), (390, 800)):
+                b.resize(*size)
+                b.sleep(0.6)
+                if theme == 'voidgarden' and size[0] < 600:
+                    b.ev("document.querySelector('#vg-more')?.click()")
+                for _ in range(40):
+                    says = b.ev(IN_PLACE)
+                    if says['drawn']:
+                        break
+                    b.sleep(0.25)
+                where = f'{theme} {size[0]}x{size[1]}'
+                if SHOTS:
+                    os.makedirs(SHOTS, exist_ok=True)
+                    with open(f'{SHOTS}/{theme}-mix-{size[0]}-{browser}.png', 'wb') as f:
+                        f.write(b.shot())
+                check(f"{where}: the program that sounds is shown in the paused player's place",
+                      says['drawn'] and not says['old'], says)
+                check(f'{where}: with no cover and no buttons',
+                      says['covers'] == 0 and says['presses'] == [], says)
+            check(f'{theme}: no page error with a program in the player\'s place', errors(b) == [],
+                  errors(b))
+        finally:
+            b.close()
+finally:
+    mix.stop()
 
 # ------------------------------------------------------------------ a changed path, in the band
 # The band is 240 px tall beside the visualizer; with it off Now playing has the whole band, 184 px

@@ -28,12 +28,14 @@ use crate::sink::output_within;
 
 mod asound;
 mod setup;
+mod streams;
 
 pub use asound::{ASOUND_DIR_ENV, Asound, fill_alsa, hw_state, kernel_offer};
 pub use setup::{
     AlsaFacts, ClockFacts, Dither, HwParams, HwState, KernelOffer, Layout, Rates, SetupFacts,
     SinkOffer,
 };
+pub use streams::{APPLICATION, Look, Sound, StreamSeen, TITLE_MAX, of_player, title_of};
 
 /// The environment variable naming the `pw-dump` to run, for [`PwDump::from_env`]; unset or
 /// empty, it is `pw-dump` on `PATH`.
@@ -101,7 +103,8 @@ impl PwDump {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlayerMatch {
-    /// A stream whose client has the player's process id.
+    /// A stream whose client has the player's process id, or the one stream asked for by its
+    /// serial ([`look`]).
     Pid,
     /// No pid matched, and a stream's application name matches the player's identity.
     Name,
@@ -286,8 +289,20 @@ pub struct StreamFacts {
 /// connection's process id and its MPRIS identity, either of which may be unknown (`None` and
 /// empty). `None` when `dump` is not a JSON array.
 pub fn route(dump: &str, player_pid: Option<u32>, player_identity: &str) -> Option<RouteFacts> {
+    look(dump, player_pid, player_identity, None).map(|look| look.facts)
+}
+
+/// [`route`] with every output stream of the graph beside it. With `stream`, the serial of a
+/// stream that plays into the default sink, the route is that stream's, matched as the player's
+/// own; when no such stream is there it is the player's.
+pub fn look(
+    dump: &str,
+    player_pid: Option<u32>,
+    player_identity: &str,
+    stream: Option<u64>,
+) -> Option<Look> {
     let objects: Vec<Value> = serde_json::from_str(dump).ok()?;
-    Some(Graph::new(&objects).facts(player_pid, player_identity))
+    Some(Graph::new(&objects).look(player_pid, player_identity, stream))
 }
 
 /// The media class of a sink, and the prefix of a stream's that plays audio out.
@@ -486,7 +501,7 @@ impl<'a> Graph<'a> {
         level_of(ends.sink?, filter)
     }
 
-    fn facts(&self, player_pid: Option<u32>, identity: &str) -> RouteFacts {
+    fn look(&self, player_pid: Option<u32>, identity: &str, asked: Option<u64>) -> Look {
         let Ends {
             sink,
             filter_in,
@@ -522,7 +537,15 @@ impl<'a> Graph<'a> {
             })
             .collect();
 
-        let (player_match, chosen) = self.find_player(&streams, player_pid, identity);
+        let asked = asked.and_then(|serial| {
+            streams.iter().find(|stream| {
+                stream.reaches() && prop_u64(stream.node, "object.serial") == Some(serial)
+            })
+        });
+        let (player_match, chosen) = match asked {
+            Some(stream) => (PlayerMatch::Pid, Some(stream)),
+            None => self.find_player(&streams, player_pid, identity),
+        };
         let player = chosen.map(|stream| stream_facts(stream.node));
         let others_mixing = streams
             .iter()
@@ -539,7 +562,7 @@ impl<'a> Graph<'a> {
         if let (true, Some(facts), Some(filter)) = (host_eq, sink_facts.as_mut(), filter_in) {
             apply_filter(facts, sink, filter);
         }
-        RouteFacts {
+        let facts = RouteFacts {
             sink: sink_facts,
             player,
             player_match,
@@ -551,6 +574,13 @@ impl<'a> Graph<'a> {
                 chosen.map(|stream| stream.node),
                 self.clock.clone(),
             )),
+        };
+        Look {
+            facts,
+            streams: streams
+                .iter()
+                .filter_map(|stream| self.seen(stream))
+                .collect(),
         }
     }
 
@@ -585,13 +615,7 @@ impl<'a> Graph<'a> {
         }
         let by_name = streams
             .iter()
-            .filter(|stream| {
-                !identity.is_empty()
-                    && self
-                        .names_of(stream.node)
-                        .iter()
-                        .any(|name| names_match(identity, name))
-            })
+            .filter(|stream| streams::goes_by(&self.names_of(stream.node), identity))
             .collect();
         if let Some(found) = settle(by_name, PlayerMatch::Name) {
             return found;

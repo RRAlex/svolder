@@ -263,15 +263,26 @@ gap), resting two seconds at its start each time; opening the card stops it. It 
 that is playing, as the TUI does, and the page counts the time itself, so the bar moves with no
 traffic; a seek or a new track is picked up when the player says so.
 
+While that player is paused or stopped, or with none at all, and one other program really sounds
+(mpv without its MPRIS plugin beside a paused video, say), the page shows that program instead: the
+title it gives its sound, else its name, with no cover, no time and no buttons. The player that
+plays again is back at once. With two programs sounding nothing is guessed and the page stays as it
+is; a short chime beside music does not count. The program is listened to only while a
+page or a TUI is open; it is shown after about a second of sound and leaves eight seconds after its
+last, or sooner when it has quit and another program sounds. The title is the program's own text,
+and everyone who may open the page sees it, a guest too. A browser is shown by its name alone
+(`Firefox`), because its sound can carry the title of a page in a private window ([how it is
+told](../design/stream-titles.md)).
+
 The cover is the picture the player itself publishes (a file it wrote, or Spotify's own cache);
 svolder never asks the network for one. A track with no cover leaves its place empty, and the card
-does not move: it has the same size with art, without it, and with no player at all, where the
-card is one quiet line, `No player`, with no buttons. A sound that plays with no MPRIS player
-behind it (mpv without its MPRIS plugin) has no track either: the card says `No MPRIS player` and
-draws the Path row from the stream on (`player (no MPRIS)` with a dim `?`), at its natural
-height and never folded; with several streams and no player nothing is judged and the row says
-`no MPRIS player`. The buttons go to the player that is playing; a guest, and a page with `[web]
-writes` off, see the card without them.
+does not move: it has the same size with art, without it, and with no player at all, where the card
+is one quiet line, `No player`, with no buttons. A sound that plays with no MPRIS player behind it
+and that is not named as above (in its first second, say) has no track either: the card says `No
+MPRIS player` and draws the Path row from the stream on (`player (no MPRIS)` with a dim `?`), at its
+natural height and never folded; with several streams and no player nothing is judged and the row
+says `no MPRIS player`. The buttons go to the player that is playing; a guest, and a page with
+`[web] writes` off, see the card without them.
 
 The **signal path** is one row from the player to the DAC, the same row the terminal draws. In
 Ember it starts with the word **Path**, which is green when the sound is untouched end to end

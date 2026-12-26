@@ -409,11 +409,14 @@ impl App {
         match row {
             HostRow::Volume if self.on_computer() => self.computer_mute(),
             HostRow::Volume => self.flip_side(),
-            HostRow::Transport if self.host.playing.is_some() => {
+            HostRow::Transport if self.host.takes_presses() => {
                 vec![Intent::HostPress(self.host.button())]
             }
             HostRow::Transport => {
-                self.notify(host::NO_PLAYER);
+                self.notify(match self.host.playing.is_some() {
+                    true => host::NO_BUTTONS,
+                    false => host::NO_PLAYER,
+                });
                 Vec::new()
             }
         }

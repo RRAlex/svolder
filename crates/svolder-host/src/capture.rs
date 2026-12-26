@@ -10,8 +10,9 @@
 //! sink's monitor, and without a sink name nothing starts ([`pw_record_args`] is the whole of
 //! what it is run with). The stream is also passive (`node.passive = true`) and asks for no rate
 //! of its own (`node.rate = 0`), so the tap does not keep the sink awake or pin the graph's
-//! rate. Its samples stay in memory only as long as it takes to turn a block of them into a
-//! [`Block`] or a [`Frame`]; nothing is written, kept or sent.
+//! rate, and it takes no remembered volume or mute (`state.restore-props = false`). Its samples
+//! stay in memory only as long as it takes to turn a block of them into a [`Block`] or a
+//! [`Frame`]; nothing is written, kept or sent.
 
 use std::ffi::OsString;
 use std::io::Read;
@@ -105,9 +106,11 @@ fn amplitudes(pairs: impl Iterator<Item = [f32; 2]>) -> Levels {
 /// Everything `pw-record` is run with to capture `sink`'s monitor: raw interleaved stereo
 /// `f32` at [`RATE`] to standard output, from the node `sink` names with the stream marked as
 /// a capture of a sink, as passive, so the tap never keeps the sink awake or the graph busy (a
-/// suspended sink gives it no samples, which the readers show as silence), and with no rate of
+/// suspended sink gives it no samples, which the readers show as silence), with no rate of
 /// its own (`node.rate = 0`), so the graph's rate follows the player and only our stream is
-/// resampled to [`RATE`]. `scripts/rate-check.sh` repeats the properties and measures them.
+/// resampled to [`RATE`], and with no volume or mute remembered from an earlier recorder
+/// (`state.restore-props = false`), so one that was muted once in a mixer does not make every
+/// later capture read silence. `scripts/rate-check.sh` repeats the properties and measures them.
 pub fn pw_record_args(sink: &str) -> Vec<String> {
     [
         "--raw",
@@ -118,7 +121,8 @@ pub fn pw_record_args(sink: &str) -> Vec<String> {
         "--channels",
         "2",
         "-P",
-        "{ stream.capture.sink = true node.passive = true node.rate = 0 }",
+        "{ stream.capture.sink = true node.passive = true node.rate = 0 \
+         state.restore-props = false }",
         "--target",
         sink,
         "-",
@@ -255,7 +259,7 @@ impl FrameCapture for PwFrames {
 }
 
 /// The `pw-record` [`PW_RECORD_ENV`] names, else `pw-record`; `None` when host audio is off.
-fn program_from_env() -> Option<OsString> {
+pub(crate) fn program_from_env() -> Option<OsString> {
     if crate::host_unreached() {
         return None;
     }
@@ -437,7 +441,8 @@ mod tests {
                 "--channels",
                 "2",
                 "-P",
-                "{ stream.capture.sink = true node.passive = true node.rate = 0 }",
+                "{ stream.capture.sink = true node.passive = true node.rate = 0 \
+                 state.restore-props = false }",
                 "--target",
                 "alsa_output.usb-Schiit_Audio_Modi_-00.analog-stereo",
                 "-",
@@ -455,6 +460,16 @@ mod tests {
         // The rate stays the analyser's own; only our stream is resampled.
         let rate = args.iter().position(|a| a == "--rate").expect("--rate");
         assert_eq!(args[rate + 1], RATE.to_string());
+    }
+
+    #[test]
+    fn the_capture_takes_no_volume_or_mute_from_an_earlier_one() {
+        let args = pw_record_args("hdmi-out");
+        let at = args.iter().position(|a| a == "-P").expect("-P");
+        assert!(
+            args[at + 1].contains("state.restore-props = false"),
+            "{args:?}"
+        );
     }
 
     #[test]
@@ -495,7 +510,8 @@ mod tests {
         };
         assert_eq!(
             after("-P"),
-            "{ stream.capture.sink = true node.passive = true node.rate = 0 }"
+            "{ stream.capture.sink = true node.passive = true node.rate = 0 \
+             state.restore-props = false }"
         );
         assert_eq!(after("--target"), "hdmi-out");
         // The node is named, never left to PipeWire's default, which for a capture is a source.

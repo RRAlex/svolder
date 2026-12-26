@@ -251,6 +251,7 @@ async fn a_joined_tui_shows_the_daemons_track() {
         [true],
         "the feed did not ask for the host"
     );
+    assert_eq!(daemon.titles_asked(), [true]);
     let host = &end.watching.app.host;
     assert!(host.daemon_owns());
     assert_eq!(host.lit(), Some(Button::Pause));
@@ -286,6 +287,45 @@ async fn a_joined_tui_presses_through_the_daemon() {
 
     assert_eq!(daemon.host_presses(), ["pause"]);
     assert_eq!(looked.load(Ordering::SeqCst), 0, "a local watcher was made");
+    end.watching.close().await;
+}
+
+/// A program that is no media player is shown by its title and name, with dim buttons that send
+/// nothing; the player back in its place is pressed again.
+#[tokio::test]
+async fn a_program_with_no_player_is_shown_and_not_pressed() {
+    let daemon = stub_daemon().await;
+    let mix = HostView {
+        playing: Some(PlayingView {
+            title: "Fire x High Life".into(),
+            player: "mpv".into(),
+            status: "playing".into(),
+            from_stream: true,
+            ..PlayingView::default()
+        }),
+        ..view("", "playing")
+    };
+    daemon.hosts(mix);
+    let watching = joined(&daemon, TuiConfig::default(), counting(&Arc::default())).await;
+    let own = watching.app.rows().len();
+
+    let (mut end, _) = drive(watching, TALL, |frames, keys| async move {
+        shows(&frames, "Now playing: Fire x High Life   mpv").await;
+        for pressed in press_transport(own, Button::Pause) {
+            keys.send(pressed).expect("the loop reads keys");
+        }
+        shows(&frames, crate::tui::host::NO_BUTTONS).await;
+    })
+    .await;
+
+    assert_eq!(daemon.host_presses(), Vec::<String>::new());
+    let host = &mut end.watching.app.host;
+    assert_eq!((host.takes_presses(), host.lit()), (false, None));
+    host.fold_daemon(view("So What", "paused"), Instant::now());
+    assert_eq!(
+        (host.takes_presses(), host.lit()),
+        (true, Some(Button::Pause))
+    );
     end.watching.close().await;
 }
 

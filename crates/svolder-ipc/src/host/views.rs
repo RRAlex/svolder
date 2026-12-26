@@ -77,6 +77,12 @@ pub struct PlayingView {
     /// by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+    /// Whether this is no media player but a program that sounds while the followed player does
+    /// not: the title is its PipeWire stream's own, `player` is the program's name (empty when it
+    /// already stands as the title), and there is no cover, no position and no button to press.
+    /// Absent from the wire while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_stream: bool,
 }
 
 /// One analysed frame of what the computer plays, as a joined TUI is sent it

@@ -78,6 +78,7 @@ async fn an_over_long_line_from_a_subscriber_holds_no_event_back() {
             request: Request::Subscribe {
                 device: None,
                 host: false,
+                titles: false,
             },
         })
         .unwrap();
@@ -419,7 +420,8 @@ async fn the_default_stream_serves_subscribe_and_refuses_the_rest() {
         assert!(
             fake.stream(Request::Subscribe {
                 device: None,
-                host: true
+                host: true,
+                titles: false,
             })
             .await
             .is_ok()

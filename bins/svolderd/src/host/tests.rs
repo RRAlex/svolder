@@ -702,6 +702,7 @@ async fn the_no_mpris_fake_route_keeps_the_stream_after_the_player_goes() {
         no_mpris,
         setup_fail: false,
         computer: None,
+        sounding: None,
     };
     let gone = route(false, true).read(None).await.expect("a route");
     assert_eq!(gone.player_match, PlayerMatch::NoMpris);
@@ -756,6 +757,7 @@ async fn the_changed_fake_route_changes_everything() {
         no_mpris: false,
         setup_fail: false,
         computer: None,
+        sounding: None,
     };
     let facts = route.read(Some(track("x", None))).await.expect("a route");
     let dac = svolder_ipc::host::DacFacts {
@@ -1783,6 +1785,7 @@ async fn the_fake_routes_setup_lines() {
         no_mpris: false,
         setup_fail,
         computer: None,
+        sounding: None,
     };
     let check = |facts: &RouteFacts| setup_check(facts);
     let facts = route(false, false)

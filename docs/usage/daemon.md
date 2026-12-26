@@ -866,8 +866,11 @@ host's own player and volume with a watcher of its own, as it does with no daemo
 
 The daemon captures what the computer plays only while a page's visualizer or a joined TUI asks
 for it, and stops 2 s after the last one stops asking; with nobody looking it reads and analyses
-nothing. It only ever listens to the output (the default sink's monitor) and never changes the
-sink's volume or mute. Without `pw-record` the visualizer reports that it cannot capture.
+nothing. While the followed player is not playing and a page or a TUI is open, it also reads the
+level, and nothing else, of each program's sound, to tell which one plays. It only ever listens (to
+the default sink's monitor and to the programs' own streams, never to a microphone) and never
+changes a volume or a mute. Without `pw-record` the visualizer reports that it cannot capture, and
+no program is shown in the player's place.
 
 #### The MCP server in the container
 
@@ -1148,6 +1151,12 @@ its sound takes to the default sink:
 `available` is `false` (and nothing else but `now_ms` follows) when the host side is off: `[host]
 enabled = false`, `SVOLDER_HOST=off` in the daemon's environment, or no session bus. `playing` is
 absent while there is no player; its `genre` (a list) is absent when the player gave none.
+`"from_stream":true` in it says that no media player is behind it: the followed player does not play,
+and `title` is what the one program that sounds calls its sound (`player` is the program's name,
+empty when the title is that name already). It then has no cover, no length and no progress, and
+`host_press` is refused. The key is absent otherwise. The daemon listens for such a program only
+while a web page or a `subscribe` with `titles` is open, so a plain `host` request alone never names
+one ([how it is told](../design/stream-titles.md)).
 `route.player_match` says how the stream was found: `pid`, `name`, `assumed`, `elsewhere`, `not_found`, `no_player` or `no_mpris` (no MPRIS player is followed and one
 running stream into the sink is taken). `route.stages` (`eq`, `crossfeed`, `speakers`) says which
 stages of the computer's filter chain play when `host_eq` is true and the daemon's EQ view can vouch
@@ -1169,7 +1178,10 @@ takes `muted`. A `subscribe` that carries `"host":true`
 reads) also gets the view as a `{"event":"host",…}` event, whatever device it names (a selector that
 names no device gets its error and the stream ends), once after the connection snapshot and then
 each time the player or the route changes; a daemon from before the field ignores it and sends none,
-and a client from before the event decodes it as one it does not know and skips it.
+and a client from before the event decodes it as one it does not know and skips it. With
+`"titles":true` beside it the daemon also listens, for as long as the stream is open, for the
+program that sounds while the followed player does not (`from_stream` above); the TUI asks for it,
+the GNOME indicator, which names no track, does not, and an older daemon ignores it.
 
 `scene` is one request for the four things done to a scene, with the op inside it:
 `{"cmd":"scene","op":{"op":"save","name":"Desk","force":false}}`,
@@ -1349,7 +1361,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.47.0 on /run/user/1000/svolder.sock
+daemon: 0.48.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day
