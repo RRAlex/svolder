@@ -5,7 +5,8 @@ one engine at one tier (as voidgarden_atmosphere.py); every cell is the software
 640 x 400 readback (mean luminance and channels, 0 to 255) and mean absolute differences of two of them.
   each_atmosphere_differs_from_rest  neonrain and blacklight, forced with the layer's `force` (the word `atmo:<name>`'s own path), on
                                      the ground and on the grid: neonrain's sky band is darker than rest's (over the ground the
-                                     whole picture too), blacklight's violet (blue over red over green)
+                                     whole picture too), blacklight wears several colours of the palette: no family of hues (60
+                                     degrees) holds nearly all of its colour, and another palette gives other hues
   the_wet_sheen_runs_low             a beat event changes neonrain's picture (world effects on) in the lower third more than in the top
                                      third (screen y is down)
   blacklight_pulses_on_the_beat      a beat event lights the blacklight picture; the same frames at Motion Still (light 0), with the
@@ -36,14 +37,18 @@ NEON_WET_FLOOR = 1.0
 NEON_DARK = {'ground': 0.6, 'grid': 1.05}
 # the sky band (the top quarter) against rest's: the night (the grid's top quarter holds its lattice walls: measured 0.875)
 NEON_SKY = {'ground': 0.75, 'grid': 0.95}
-# blacklight's blue over its red: violet, not red (the grid's magenta edges and glow measure 1.11)
-BLACK_VIOLET = 1.05
+# the most of blacklight's colour one family of hues (60 degrees) may hold, and how far its colours move with another palette
+# (the share of its colour that changes hue family)
+BLACK_ONE_HUE = 0.9
+BLACK_MOVES = 0.25
 BLACK_LAND_FLOOR = 8
 BLACK_LAND_CORR = 0.4
 BLACK_LAND_DIFF = 8
-BLACK_EDGE_RATIO = 3.5  # the plain picture has bright pixels of its own: the near trees' lit sides
-BLACK_EDGE_ADD = 0.003
-BLACK_RIVER_FLOOR = 0.04
+# the glow, counted in any hue (the palette gives it): the share of strongly coloured bright pixels that do not glow in the picture at
+# rest. A ratio to rest's own such pixels says nothing: a palette of cyan and orange fills 0.04 to 0.09 of the plain picture with them.
+# Measured 0.053 over the ground and 0.059 over the river; a pass whose edges mix with what lies under them gives 0.034 and 0.043
+BLACK_EDGE_FLOOR = 0.043
+BLACK_RIVER_FLOOR = 0.05
 HALO_FLOOR = 2
 
 
@@ -57,10 +62,6 @@ def wet_ok(lift):
 
 def land_ok(luma, correlation, diff):
     return luma >= BLACK_LAND_FLOOR and correlation >= BLACK_LAND_CORR and diff >= BLACK_LAND_DIFF
-
-
-def fluor_ok(word, rest):
-    return word >= max(BLACK_EDGE_RATIO * rest, rest + BLACK_EDGE_ADD)
 
 
 def edges_ok(word, own_off):
@@ -125,6 +126,11 @@ CASES = """(async (withShots, mode, kind) => {
   // the mean absolute difference over the rows from `y0` to `y1` (shares of the height, 0 at the top)
   const diffRows = (a, b, y0, y1) => { let s = 0, n = 0; for (let y = Math.floor(H * y0); y < Math.floor(H * y1); y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); n += 3; } return s / n; };
   const stats = (d) => { let l = 0, r = 0, g = 0, b = 0, sky = 0; for (let i = 0; i < W * H * 4; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; const v = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]; l += v; if (i < W * H) sky += v; } const n = W * H; return { luma: l / n, r: r / n, g: g / n, b: b / n, sky: sky / (W * H / 4) }; };
+  // the colour of a picture by hue: 36 bins of 10 degrees weighed by chroma, their sum 1; `lead` the most a run of six holds
+  const huesOf = (d) => { const bins = new Array(36).fill(0); let t = 0; for (let i = 0; i < W * H * 4; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; const hi = Math.max(r, g, b), c = hi - Math.min(r, g, b); if (c < 16) continue; const h = hi === r ? ((g - b) / c + 6) % 6 : hi === g ? (b - r) / c + 2 : (r - g) / c + 4; bins[Math.floor(h * 6) % 36] += c; t += c; } return bins.map((x) => x / Math.max(t, 1)); };
+  const leadOf = (bins) => Math.max(...bins.map((_, i) => { let n = 0; for (let k = 0; k < 6; k++) n += bins[(i + k) % 36]; return n; }));
+  // the share of the colour that lies in other families: half the difference of the two pictures' shares over six families
+  const moved = (p, q) => { let n = 0; for (let f = 0; f < 6; f++) { let a = 0, b = 0; for (let k = 0; k < 6; k++) { a += p[f * 6 + k]; b += q[f * 6 + k]; } n += Math.abs(a - b); } return n / 2; };
   // one picture of the world `world` of `seed`: the atmosphere forced (a name or 'none'), the layers built (as a still when asked), a few
   // frames (the last with `events` when given), then drawn twice and read
   const shot = async (word, { world = 'ground', seed = 7, still = false, f = frame, steps = 3, events = null } = {}) => {
@@ -173,6 +179,9 @@ CASES = """(async (withShots, mode, kind) => {
   for (const world of ['ground', 'grid']) {
     const s = out.stats[world] = { rest: stats(rest[world][1]) };
     for (const name of ['neonrain', 'blacklight']) { s[name] = stats(night[name][world][1]); s['d' + name] = diff(rest[world][1], night[name][world][1]); }
+    const own = huesOf(night.blacklight[world][1]);
+    const other = await shot('blacklight', { world, f: (o = {}) => frame({ palette: ['#ffd23f', '#4d7dff', '#ff4fa8', '#1a1508', '#4d7dff'], ...o }) });
+    s.hues = { lead: leadOf(own), other: leadOf(huesOf(other[1])), moved: moved(own, huesOf(other[1])) };
     if (withShots) { s.png = { rest: rest[world][0].toDataURL('image/png') }; for (const name of ['neonrain', 'blacklight']) s.png[name] = night[name][world][0].toDataURL('image/png'); }
   }
   // the pass exists only while the kind shows (the chain's world hook follows)
@@ -229,8 +238,10 @@ CASES = """(async (withShots, mode, kind) => {
   // number is taken for the word, for rest and for the word with the world effects off, in the same call, on two worlds
   const luma = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
   const lumaRows = (d, y0, y1) => { let l = 0, t = 0; for (let y = Math.floor(H * y0); y < Math.floor(H * y1); y++) for (let x = 0; x < W; x++) { l += luma(d, (y * W + x) * 4); t++; } return l / t; };
-  const fluor = (r, g, b) => (r > 150 && b > 150 && g < 140) || (g > 170 && r > 90 && b < 130) || (b > 170 && g > 150 && r < 140);
-  const share = (d, y0) => { let n = 0, t = 0; for (let y = Math.floor(H * y0); y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; t++; if (fluor(d[i], d[i + 1], d[i + 2])) n++; } return n / t; };
+  // a strongly coloured bright pixel of any hue: the glow takes the palette's colours
+  const fluor = (r, g, b) => Math.max(r, g, b) > 165 && Math.max(r, g, b) - Math.min(r, g, b) > 80;
+  // the share of them below `y0` that do not glow at the same place in the picture at rest
+  const share = (d, r, y0) => { let n = 0, t = 0; for (let y = Math.floor(H * y0); y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; t++; if (fluor(d[i], d[i + 1], d[i + 2]) && !fluor(r[i], r[i + 1], r[i + 2])) n++; } return n / t; };
   // the columns of the lower half with a run of at least 14 px that the hook lit: dark without it (luma under 30), 40 or more brighter
   // with it in some channel (the grade can only scale a dark pixel by a third, so a run like that is a light smeared down)
   // `cols` (optional) gathers the columns over several pictures: a column counts once, whichever picture lit it
@@ -278,7 +289,7 @@ CASES = """(async (withShots, mode, kind) => {
     const blOff = await shot('blacklight', { world, f: offB });
     out.look.black[world] = {
       land: lumaRows(bl[1], 0.5, 1), restLand: lumaRows(rest[world][1], 0.5, 1), corr: corr(bl[1], rest[world][1]),
-      landDiff: diffRows(bl[1], rest[world][1], 0.5, 1), share: share(bl[1], 0.5), restShare: share(rest[world][1], 0.5), offShare: share(blOff[1], 0.5),
+      landDiff: diffRows(bl[1], rest[world][1], 0.5, 1), share: share(bl[1], rest[world][1], 0.5), offShare: share(blOff[1], rest[world][1], 0.5),
     };
   }
   {
@@ -306,7 +317,7 @@ CASES = """(async (withShots, mode, kind) => {
     const blR = await shot('blacklight', { world: 'ground', seed: riverSeed, f: riverF });
     const blROff = await shot('blacklight', { world: 'ground', seed: riverSeed, f: (o = {}) => riverF({ budget: { grit: true, bloom2: true, q: 1, wfx: false }, ...o }) });
     const pulseR = await shot('blacklight', { world: 'ground', seed: riverSeed, f: riverF, events: [{ type: 'beat', beat: 1, bpm: 120 }] });
-    out.look.black.river = { share: share(blR[1], 0.4), offShare: share(blROff[1], 0.4), restShare: share(restR[1], 0.4), beat: share(pulseR[1], 0.4), land: lumaRows(blR[1], 0.5, 1), restLand: lumaRows(restR[1], 0.5, 1), corr: corr(blR[1], restR[1]), landDiff: diffRows(blR[1], restR[1], 0.5, 1) };
+    out.look.black.river = { share: share(blR[1], restR[1], 0.4), offShare: share(blROff[1], restR[1], 0.4), beat: share(pulseR[1], restR[1], 0.4), land: lumaRows(blR[1], 0.5, 1), restLand: lumaRows(restR[1], 0.5, 1), corr: corr(blR[1], restR[1]), landDiff: diffRows(blR[1], restR[1], 0.5, 1) };
     if (withShots) out.look.black.png = blR[0].toDataURL('image/png');
     // the halo: the same frame with the halo's mesh hidden; the luma in a box about the projected centre piece
     layers.ctx.slabAsk = undefined;
@@ -382,8 +393,11 @@ def cases(b, cell):
         check(f'[{cell}] each_atmosphere_differs_from_rest: neonrain over the {kind} differs ({s["dneonrain"]:.1f}) and {darker} '
               f'({nr["luma"]:.1f} against {r["luma"]:.1f}; the sky band {nr["sky"]:.1f} against {r["sky"]:.1f})',
               s['dneonrain'] > 8 and nr['luma'] < r['luma'] * NEON_DARK[kind] and nr['sky'] < r['sky'] * NEON_SKY[kind], s)
-        check(f'[{cell}] each_atmosphere_differs_from_rest: blacklight over the {kind} differs ({s["dblacklight"]:.1f}) and is violet '
-              f'(rgb {bl["r"]:.1f} {bl["g"]:.1f} {bl["b"]:.1f})', s['dblacklight'] > 8 and bl['b'] > bl['r'] * BLACK_VIOLET and bl['r'] > bl['g'], s)
+        check(f'[{cell}] each_atmosphere_differs_from_rest: blacklight over the {kind} differs ({s["dblacklight"]:.1f}; '
+              f'rgb {bl["r"]:.1f} {bl["g"]:.1f} {bl["b"]:.1f}) and is never one hue all over ({s["hues"]["lead"]:.2f} of its colour in one family of hues, '
+              f'{s["hues"]["other"]:.2f} with another palette)', s['dblacklight'] > 8 and max(s['hues']['lead'], s['hues']['other']) < BLACK_ONE_HUE, s)
+        check(f'[{cell}] each_atmosphere_differs_from_rest: blacklight over the {kind} takes its colours from the palette '
+              f'(another one moves {s["hues"]["moved"]:.2f} of its colour to other hues)', s['hues']['moved'] > BLACK_MOVES, s)
         if SHOTS and 'png' in s:
             for name, png in s['png'].items():
                 save(f'atmosphere-night-{engine}-{cell}-{name}-{kind}', png)
@@ -398,16 +412,16 @@ def cases(b, cell):
     for world, bb in lk['black'].items():
         if world in ('river', 'png'):
             continue
-        print(f'info [{cell}] blacklight over the {world}: land luma {bb["land"]:.1f} (rest {bb["restLand"]:.1f}), correlation with rest {bb["corr"]:.2f}, diff {bb["landDiff"]:.1f}; fluorescent share {bb["share"]:.4f} (rest {bb["restShare"]:.4f}, its own effects off {bb["offShare"]:.4f})')
+        print(f'info [{cell}] blacklight over the {world}: land luma {bb["land"]:.1f} (rest {bb["restLand"]:.1f}), correlation with rest {bb["corr"]:.2f}, diff {bb["landDiff"]:.1f}; {bb["share"]:.4f} of it glows and does not at rest (its own effects off {bb["offShare"]:.4f})')
         check(f'[{cell}] blacklight_keeps_the_land: over the {world} the lower half is {bb["land"]:.1f} luma and follows the land (correlation {bb["corr"]:.2f}) yet differs from rest ({bb["landDiff"]:.1f})',
               land_ok(bb['land'], bb['corr'], bb['landDiff']), bb)
-        check(f'[{cell}] blacklight_draws_its_edges: over the {world} fluorescent pixels are {bb["share"]:.4f} of the lower half against rest {bb["restShare"]:.4f} and {bb["offShare"]:.4f} with its own effects off',
-              fluor_ok(bb['share'], bb['restShare']) and (world != 'ground' or edges_ok(bb['share'], bb['offShare'])), bb)
+        check(f'[{cell}] blacklight_draws_its_edges: over the {world} {bb["share"]:.4f} of the lower half glows and does not at rest, {bb["offShare"]:.4f} with its own effects off',
+              bb['share'] >= BLACK_EDGE_FLOOR and (world != 'ground' or edges_ok(bb['share'], bb['offShare'])), bb)
     rv = lk['black']['river']
     print(f'info [{cell}] river frame: [seed, [z, riverX, bed]] {lk["riverInfo"]}')
-    print(f'info [{cell}] blacklight over the river: fluorescent share {rv["share"]:.4f} (rest {rv["restShare"]:.4f}, effects off {rv["offShare"]:.4f}), on a beat {rv["beat"]:.4f}; land luma {rv["land"]:.1f} (rest {rv["restLand"]:.1f}), correlation {rv["corr"]:.2f}')
-    check(f'[{cell}] blacklight_draws_the_river: with the camera over the channel fluorescent pixels are {rv["share"]:.4f} of the lower picture against rest {rv["restShare"]:.4f}, {rv["beat"]:.4f} on a beat',
-          rv['share'] >= BLACK_RIVER_FLOOR and fluor_ok(rv['share'], rv['restShare']) and edges_ok(rv['share'], rv['offShare']) and rv['beat'] > rv['share'], rv)
+    print(f'info [{cell}] blacklight over the river: {rv["share"]:.4f} of the lower picture glows and does not at rest (effects off {rv["offShare"]:.4f}), on a beat {rv["beat"]:.4f}; land luma {rv["land"]:.1f} (rest {rv["restLand"]:.1f}), correlation {rv["corr"]:.2f}')
+    check(f'[{cell}] blacklight_draws_the_river: with the camera over the channel {rv["share"]:.4f} of the lower picture glows and does not at rest, {rv["beat"]:.4f} on a beat (a beat bleaches nothing)',
+          rv['share'] >= BLACK_RIVER_FLOOR and edges_ok(rv['share'], rv['offShare']) and rv['beat'] > rv['share'], rv)
     check(f'[{cell}] blacklight_keeps_the_land: over the river the lower half follows the land (correlation {rv["corr"]:.2f})',
           land_ok(rv['land'], rv['corr'], rv['landDiff']), rv)
     check(f'[{cell}] blacklight_glows_the_centre_piece: the halo lifts the luma about the piece from {hh["off"]:.1f} to {hh["on"]:.1f}',

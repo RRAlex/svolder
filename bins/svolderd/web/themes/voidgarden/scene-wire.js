@@ -985,7 +985,7 @@ export function wireScene(vg, {
     run.paintedSeed = state.seed;
     if (!reseeded) noteDrawMs(Math.max(took, run.gpuMs ?? 0)); // 0.46.0 4.1 hook (the sponge's fall-back reads the budget's own draw ms)
     const changed = reseeded ? false : budget.sample({
-      ms: took, gpuMs: run.gpuMs, seconds, full: run.asked === 0, drew: drewOf(state.vj, layers, run.drew),
+      ms: took, gpuMs: run.gpuMs, gpuAt: run.gpuReadAt, seconds, full: run.asked === 0, drew: drewOf(state.vj, layers, run.drew),
     });
     if (budget.step !== run.keptStep || budget.target !== run.keptFps) {
       if (run.keptStep >= 0 && budget.step !== run.keptStep) { run.gpuEpoch++; run.gpuAt = run.draws; }

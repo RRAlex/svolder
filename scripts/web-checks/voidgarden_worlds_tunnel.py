@@ -191,7 +191,7 @@ def the_tunnel_draws_and_the_hooks_are_stable(b, d, cell):
 
 
 def the_tunnel_is_dark_with_its_own_lights(b, d, cell):
-    # the atmosphere pinned off: the blacklight (0.44.0 2.3), one of the two the tunnel takes, lights the tube violet on
+    # the atmosphere pinned off: the blacklight (0.44.0 2.3), one of the two the tunnel takes, lights the tube on
     # about two visits in three and is the blacklight's look, not the tube's own dark
     check(f'[{cell}] world:tunnel,fill:off,atmo:none: the scene is on the {cell} tier and drew',
           start(b, d, 'world:tunnel,fill:off,atmo:none', cell))

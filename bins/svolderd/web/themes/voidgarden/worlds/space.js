@@ -189,6 +189,8 @@ export const createSpace = () => {
       };
       /** A nebula dome: `layer` the sample's scale, `par` how far the camera moves the sample, `octaves`, `strength`. */
       const nebula = ({ scale, par, octaves, strength, shift, additive }) => {
+        // the shader is built at the compile, which may come after the next visit's build: it reads the look of its own
+        const own = look;
         const material = new T.MeshBasicNodeMaterial();
         material.side = T.BackSide;
         material.depthTest = true;
@@ -202,24 +204,24 @@ export const createSpace = () => {
         material.colorNode = Fn(() => {
           const d = normalize(positionLocal).toVar();
           const drift = vec3(0, 0, u.time.mul(0.004));
-          const q = d.mul(scale * look.scale).add(vec3(...look.off).mul(shift)).add(cameraPosition.mul(par)).add(drift);
+          const q = d.mul(scale * own.scale).add(vec3(...own.off).mul(shift)).add(cameraPosition.mul(par)).add(drift);
           const n = fbm(q, octaves).toVar();
-          const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(look.off[1], look.off[2], look.off[0]).mul(shift)))).toVar();
+          const patch = sst(0.3, 0.7, lib.vn(d.mul(1.3).add(vec3(own.off[1], own.off[2], own.off[0]).mul(shift)))).toVar();
           const dens = sst(0.46, 0.9, n).mul(patch.mul(0.7).add(0.3)).toVar();
-          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(look.off[2], look.off[0], 3).mul(shift)))).toVar();
+          const hue = sst(0.3, 0.7, lib.vn(d.mul(2.1).add(vec3(own.off[2], own.off[0], 3).mul(shift)))).toVar();
           const band = exp(dot(d, uAxis).pow(2).negate().div(0.02)).toVar();
-          const bandN = lib.vn(d.mul(5).add(vec3(...look.off).mul(shift))).toVar();
+          const bandN = lib.vn(d.mul(5).add(vec3(...own.off).mul(shift))).toVar();
           const music = u.loud.mul(0.4).add(u.bass.mul(0.6)).add(1);
           // the moods the weights ask for (each is evaluated only where its weight is above zero)
           const uvw = {
-            d, n, dens, patch, hue, band, bandN, hueBias: look.hue * 0.2,
+            d, n, dens, patch, hue, band, bandN, hueBias: own.hue * 0.2,
           };
           const mood = vec3(0).toVar();
           surfaceFns.forEach((surface, m) => {
             const wm = wU[wAt[m]];
             S.If(wm.greaterThan(0.001), () => { mood.addAssign(surface(ctx, uvw).mul(wm)); });
           });
-          let col = mood.mul(look.glow * strength).mul(music);
+          let col = mood.mul(own.glow * strength).mul(music);
           if (!additive) col = col.add(env.zenC.mul(0.16)).add(vec3(0.004, 0.005, 0.011));
           return vec4(lib.frost(col, u.frost).mul(u.fade), 1);
         })();

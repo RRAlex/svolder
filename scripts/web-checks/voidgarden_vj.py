@@ -32,7 +32,7 @@ import sys
 
 import common
 import voidgarden_base as vb
-from voidgarden_base import DRIVER, check, load, poll
+from voidgarden_base import DRIVER, check, load, longer, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 RECORD = '--record' in sys.argv
@@ -122,7 +122,7 @@ def stages_compile_and_neutral_equals_base(b, d, cell):
           poll(lambda: b.page(f'{DRIVER}.perf().draws') > 2, 30.0), b.page(f'{DRIVER}.perf()'))
     state = b.page(VJ)
     check(f'[{cell}] and its VJ is off (`vj:off` leaves no state to read: nothing ran, so no drain)', state is None, state)
-    got = b.page(GRAB)
+    got = longer(b, GRAB)
     if RECORD:
         print(json.dumps({'engine': vb.engine, 'cell': cell, 'means': got}))
         return

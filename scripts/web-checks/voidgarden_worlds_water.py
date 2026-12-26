@@ -3,8 +3,9 @@
 """The underwater and mirror worlds in a browser (0.43.0 task 2.6). A cell is one engine at one tier (`webgl2`: the
 stock browser; `webgpu`: the engine's WebGPU switches); every cell is the software renderer.
   the_underwater_world_is_the_sea   `world:underwater`: the driver says the world and that it hides the sky, the river
-                               and the flora; the picture is water-coloured (green and blue over red) and is not the
-                               ground's; no console error
+                               and the flora; the teal sea with no look over it (any other visit wears its own
+                               colours) is water-coloured (green and blue over red) and is not the ground's; no
+                               console error
   the_post_is_off_on_its_rung       with the budget's `wfx` rung given up (`hold` at its step) the world's post hook is the
                                identity and the picture is the plain composite (the same picture as the chain draws
                                with the hook set to the identity by hand); with the rung it is a hook of its own and
@@ -34,7 +35,7 @@ import sys
 
 import common
 import voidgarden_base as vb
-from voidgarden_base import DRIVER, check, load, poll
+from voidgarden_base import DRIVER, check, load, longer, poll
 
 CELLS = ([a for a in sys.argv[2:] if not a.startswith('--')] or ['webgl2,webgpu'])[0].split(',')
 ONLY = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--only=')), None)
@@ -103,17 +104,6 @@ REC = """(() => { window.__cam = []; const d = __core.theme.driver;
   return 1; })()"""
 
 
-def longer(b, promise):
-    """The value of `promise` (a script), started in one call and asked for in others: one call may take 60 s, and dozens of frames drawn
-    in software take longer."""
-    b.page(f'(() => {{ window.__late = null; const end = (v) => {{ window.__late = v; }};'
-           f' {promise}.then((value) => end({{ value }}), (e) => end({{ error: String(e?.stack ?? e) }})); return 1; }})()')
-    late = poll(lambda: b.page('window.__late'), 900.0, 1.0)
-    if not late or 'error' in late:
-        raise RuntimeError(late['error'] if late else 'no answer in 900 s')
-    return late['value']
-
-
 def start(b, d, words, cell, step=None):
     load(b, d, f'?theme=voidgarden&vg-debug={words}')
     if step is not None:
@@ -126,7 +116,7 @@ def start(b, d, words, cell, step=None):
 
 def the_underwater_world_is_the_sea(b, d, cell):
     os.makedirs(OUT, exist_ok=True)
-    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater', cell))
+    check(f'[{cell}] world:underwater: the scene is on the {cell} tier and drew', start(b, d, 'world:underwater,underwater:teal,atmo:none', cell))
     world = b.page(f'{DRIVER}.perf().world')
     check(f'[{cell}] world:underwater shows the underwater world hiding the sky, the river and the flora',
           bool(world) and world['kind'] == 'underwater' and sorted(world['off']) == ['flora', 'river', 'sky'], world)

@@ -11,8 +11,11 @@ import { readFileSync } from 'node:fs';
 import { ATMOS, FITS } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere-kinds.js';
 import { KINDS, atmosphereLayer } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmosphere.js';
 import { createNeonRain, sharesOf, NIGHT } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/neonrain.js';
-import { composeHook } from '../../../bins/svolderd/web/themes/voidgarden/tsl/atmosphere.js';
-import { createBlacklight, haloSizeOf, VIOLET } from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
+import { composeHook, noirTint, noirTone } from '../../../bins/svolderd/web/themes/voidgarden/tsl/atmosphere.js';
+import {
+  APART, GLOW, ROLES, createBlacklight, haloSizeOf, inksOf,
+} from '../../../bins/svolderd/web/themes/voidgarden/layers/atmo/blacklight.js';
+import { HEX, hexesOf, hueGap, oklchOf } from '../../../bins/svolderd/web/themes/voidgarden/palette.js';
 
 const WEB = new URL('../../../bins/svolderd/web/themes/voidgarden/', import.meta.url);
 const T = await import(new URL('vendor/three.webgpu.js', WEB).href);
@@ -88,7 +91,6 @@ ok('the_neon_shares_are_seeded_and_sum_to_one_and_the_night_is_dark', () => {
     const [r, g, b] = NIGHT[key];
     assert.ok(Math.max(r, g, b) <= 0.85, `${key} is a night colour`);
   }
-  assert.ok(VIOLET.mul[2] > VIOLET.mul[0] && VIOLET.mul[0] > VIOLET.mul[1], 'violet: blue over red over green');
 });
 
 const OTHER = { neonrain: 'blacklight', blacklight: 'neonrain' };
@@ -202,6 +204,51 @@ ok('blacklight_halo_is_shown_while_it_is_made_ahead_so_it_compiles_and_hidden_on
   clear();
 });
 
+ok('noir_keeps_the_shading_of_what_is_bright_and_its_hard_shadows', () => {
+  const num = (v) => ({ v, add: (b) => num(v + b), sub: (b) => num(v - b), mul: (b) => num(v * b) });
+  const by = { min: (a, b) => num(Math.min(a.v, b.v)), clamp: (a, from, to) => num(Math.min(to, Math.max(from, a.v))) };
+  const tone = (x) => noirTone(by, num(x)).v;
+  assert.equal(tone(1), 1, 'white is white');
+  assert.ok(tone(1) - tone(0.75) > 0.15, `a ribbon's edge under its core: ${tone(0.75).toFixed(3)} against 1`);
+  assert.ok(tone(0.9) < 0.95, `nothing under white burns out (${tone(0.9).toFixed(3)})`);
+  assert.equal(tone(0.14), 0, 'the shadows are crushed');
+  assert.ok(tone(0.45) - tone(0.25) > 0.3, 'and hard');
+  for (let x = 0.15; x < 1; x += 0.01) assert.ok(tone(x + 0.01) > tone(x), `rises all the way (${x.toFixed(2)})`);
+});
+
+ok('noir_keeps_one_colour_the_accent_and_fades_it_without_an_edge', () => {
+  const vec = (v) => {
+    const by = (f) => (b) => vec(v.map((x, i) => f(x, Array.isArray(b?.v) ? b.v[b.v.length > 1 ? i : 0] : b)));
+    return { v, add: by((x, y) => x + y), sub: by((x, y) => x - y), mul: by((x, y) => x * y), div: by((x, y) => x / y) };
+  };
+  const sum = (a, b) => a.v.reduce((n, x, i) => n + x * b.v[i], 0);
+  const by = {
+    dot: (a, b) => vec([sum(a, b)]),
+    length: (a) => vec([Math.sqrt(sum(a, a))]),
+    max: (a, b) => vec(a.v.map((x) => Math.max(x, b))),
+    smoothstep: (from, to, a) => vec(a.v.map((x) => { const t = Math.min(1, Math.max(0, (x - from) / (to - from))); return t * t * (3 - 2 * t); })),
+  };
+  const chroma = (c) => { const luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return vec(c.map((x) => x - luma)); };
+  const tint = (seen, accent) => noirTint(by, chroma(seen), chroma(accent)).v;
+  const size = (v) => Math.hypot(...v);
+  const orange = [0.78, 0.46, 0.2];
+  const violet = [0.62, 0.36, 0.86];
+  const own = tint(orange, orange);
+  assert.ok(size(own) > size(chroma(orange).v), 'the accent itself keeps its whole colour');
+  let was = own;
+  let most = 0;
+  for (let i = 1; i <= 100; i++) {
+    const now = tint(orange.map((x, k) => x + (violet[k] - x) * (i / 100)), orange);
+    most = Math.max(most, size(now.map((x, k) => x - was[k])) / size(own));
+    const away = size(now.map((x, k) => x - own[k] * (size(now) / size(own))));
+    assert.ok(away < 1e-6, `what is kept has the accent's own hue, at ${i} of 100 towards violet`);
+    was = now;
+  }
+  assert.ok(most < 0.034, `from orange to violet the colour fades without an edge: ${(most * 100).toFixed(1)} % of it at most in one step of a hundred`);
+  assert.ok(size(was) < 1e-6, 'violet is grey beside an orange accent');
+  assert.ok(size(tint(violet, [0.5, 0.5, 0.5])) < 1e-6, 'a grey accent keeps no colour');
+});
+
 ok('the_palette_push_of_the_blacklight_ends_with_it_the_next_frame_the_rig_writes_the_palette_again', () => {
   clear();
   const frame = framed({ palette: ['#7fe0ff', '#ff7a4d'] });
@@ -282,6 +329,20 @@ ok('the_hook_is_made_only_with_the_effects_and_only_for_a_build_not_a_roll_in', 
     assert.equal(rolled.atmo.post, rolled.atmo.identity, `a rolled ${name} has the body only`);
     m3.dispose(rolled);
   }
+});
+
+ok('two_lamps_light_the_worlds_one_surface_fills_and_only_those', () => {
+  const lit = [];
+  for (const kind of Object.keys(FITS).filter((k) => FITS[k].includes('blacklight'))) {
+    const on = stage(null, { wfx: true, rolled: false });
+    on.world = { kind };
+    const m = createBlacklight();
+    m.build(on, 4);
+    m.update(on, FRAME(), 1);
+    if (on.atmo.hooked('blacklight').parts.lamps.value === 1) lit.push(kind);
+    m.dispose(on);
+  }
+  assert.deepEqual(lit.sort(), ['space', 'tunnel', 'underwater']);
 });
 
 ok('blacklight_pulses_on_beat_events_only_never_in_silence_or_at_still', () => {
@@ -394,7 +455,87 @@ ok('the_halo_takes_a_big_pieces_size_eased_down_to_5_as_the_atmosphere_rolls_in_
   assert.equal(haloSizeOf(12, 0), 12, 'another reader of the size sees the old meaning at the roll-in\'s start');
 });
 
-ok('the_body_writes_the_sky_violet_and_the_river_colours_fluorescent_and_a_night_dark_with_the_effects_off', () => {
+/** Covers by their colour clusters: one colour of every hue, two and three colours, pale ones, and none. */
+const cluster = (L, C, h, w = 1) => ({ L, C, h, w });
+const COVERS = [
+  ...Array.from({ length: 24 }, (_, i) => [cluster(0.6, 0.17, i * 15)]),
+  [cluster(0.5, 0.19, 25, 0.6), cluster(0.45, 0.2, 265, 0.4)], [cluster(0.6, 0.12, 195, 0.6), cluster(0.7, 0.17, 55, 0.4)],
+  [cluster(0.65, 0.27, 340, 0.5), cluster(0.85, 0.15, 195, 0.5)], [cluster(0.75, 0.14, 85, 0.7), cluster(0.4, 0.07, 60, 0.3)],
+  [cluster(0.5, 0.13, 145, 0.7), cluster(0.7, 0.13, 110, 0.3)], [cluster(0.8, 0.09, 10, 0.5), cluster(0.8, 0.08, 250, 0.5)], null, null,
+];
+
+ok('a_blacklight_visit_wears_three_colours_of_the_palette_far_apart_and_never_a_hue_of_its_own', () => {
+  const leads = new Array(8).fill(0);
+  const orders = new Set();
+  let sets = 0;
+  let mixed = 0;
+  COVERS.forEach((cover, i) => {
+    const hexes = hexesOf(cover, `track ${i}`);
+    const own = hexes.map((hex) => oklchOf(hex)[2]);
+    for (let seed = 0; seed < 40; seed++) {
+      const at = `cover ${i} visit ${seed}`;
+      const four = inksOf(hexes, seed);
+      assert.deepEqual(four, inksOf(hexes, seed), `${at}: the same again`);
+      const [main, second, accent, dark] = four;
+      // every hue is the palette's; on the wide areas a gold (42 to 118) leans out into the reds or the greens
+      const hasGold = own.some((h) => h > 41 && h < 119);
+      for (const h of [main[2], second[2]]) assert.ok(Math.min(...own.map((o) => hueGap(o, h))) < 3 || (hasGold && ((h > 28 && h < 43) || (h > 117 && h < 132))), `${at}: ${h} is not of ${own}`);
+      assert.ok(Math.min(...own.map((o) => hueGap(o, accent[2]))) < 3, `${at}: the small lights' ${accent[2]} is not of ${own}`);
+      // the two on the wide areas never read as one, and never as one violet between them
+      assert.ok(hueGap(main[2], second[2]) >= APART - 1, `${at}: the wide colours stand ${hueGap(main[2], second[2])} degrees apart`);
+      for (const [a, b] of [[main[2], second[2]], [second[2], main[2]]]) assert.ok(!(a > 266 && a < 344 && b > 216 && b < 359), `${at}: ${a} and ${b} mix into violet`);
+      const mixes = [main[2], second[2]].some((h) => h > 266 && h < 344 && accent[2] > 216 && accent[2] < 359);
+      mixed += mixes ? 1 : 0;
+      // the room's dark is neither brown nor violet, and never the hue of a wide colour again
+      assert.ok(!(dark[2] > 16 && dark[2] < 117) && !(dark[2] > 266 && dark[2] < 344) && Math.min(hueGap(dark[2], main[2]), hueGap(dark[2], second[2])) > 35, `${at}: the dark is ${dark[2]} under ${main[2]} and ${second[2]}`);
+      assert.ok(Math.abs(main[0] - second[0]) > 0.02 && dark[0] <= 0.21 && Math.min(main[0], second[0], accent[0]) > 0.55, `${at}: light over dark: ${four}`);
+      assert.ok(main[1] > 0.12 && second[1] > 0.12, `${at}: at full strength`);
+      leads[Math.floor(main[2] / 45)]++;
+      orders.add(`${i}:${Math.round(main[2] / 10)}:${Math.round(second[2] / 10)}`);
+      sets++;
+    }
+  });
+  // eighths of the wheel; the golds lean into the reds and the greens, so the first two eighths count as the reds' own two
+  leads[0] = leads[1] = (leads[0] + leads[1]) / 2;
+  assert.ok(Math.max(...leads) / sets < 0.2, `no hue leads over many covers: ${leads}`);
+  assert.ok(mixed / sets < 0.05, `the small lights mix into violet beside a violet in ${mixed} of ${sets} visits`);
+  assert.ok(orders.size / COVERS.length > 2.5, `one cover's visits differ: ${orders.size / COVERS.length} pairs of wide colours each`);
+  assert.deepEqual([...ROLES], ['main', 'second', 'accent', 'dark']);
+});
+
+ok('the_blacklights_lights_take_the_palettes_colours_follow_a_new_track_and_turn_with_the_palette_cue', () => {
+  const hue = (c) => oklchOf(`#${c.getHexString()}`)[2];
+  const paint = () => { for (const key of Object.keys(GLOW)) base.env[key].value.setRGB(0.6, 0.55, 0.5); };
+  const first = hexesOf(COVERS[2], 'one');
+  const next = hexesOf(COVERS[14], 'two');
+  const [ctx, other] = [stage(null, { wfx: false }), stage(null, { wfx: false })];
+  const bl = createBlacklight();
+  bl.build(ctx, 4);
+  const lit = (hexes, colRate = 1) => { paint(); bl.update(ctx, FRAME({ palette: hexes, u: { light: 1, colRate } }), 1); return [hue(base.env.lightC.value), hue(base.env.light2C.value)]; };
+  const want = (hexes) => inksOf(hexes, 4).map((t) => t[2]);
+  // a light keeps a little of what it was: its hue is the ink's within a few degrees
+  const near = (got, hexes, what) => got.forEach((h, i) => assert.ok(hueGap(h, want(hexes)[i]) < 14, `${what}: ${got} for ${want(hexes)}`));
+  near(lit(first, 0.02), first, 'the first frame has them whole');
+  assert.ok(hueGap(lit(next, 0.02)[0], want(first)[0]) < 20, 'a new track\'s colours are eased in');
+  for (let i = 0; i < 400; i++) lit(next, 0.05);
+  near(lit(next, 0.05), next, 'the new track');
+  base.u.palShift = 0.5;
+  assert.ok(hueGap(lit(next)[0], want(next)[0]) > 90, 'the palette cue turns them');
+  base.u.palShift = 0;
+  // with no palette in the frame, the palette the scene has now
+  const alone = createBlacklight();
+  alone.build(other, 4);
+  layers.update(framed({ palette: first, u: { light: 1, colRate: 1 } }));
+  paint();
+  alone.update(other, FRAME(), 1);
+  assert.ok(first.slice(0, 3).some((hex) => hueGap(oklchOf(hex)[2], hue(base.env.lightC.value)) < 14), 'the scene\'s own');
+  assert.equal(HEX.lit, 0);
+  bl.dispose(ctx);
+  alone.dispose(other);
+  clear();
+});
+
+ok('the_body_writes_a_dark_glowing_room_and_a_night_dark_with_the_effects_off', () => {
   const lum = (c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
   const ctx = stage(null, { wfx: false });
   const paint = () => {
@@ -410,14 +551,30 @@ ok('the_body_writes_the_sky_violet_and_the_river_colours_fluorescent_and_a_night
   };
   paint();
   const bl = createBlacklight();
+  // one big thing has a lit face, the sky or the land by visit: with the land's the sun stays
+  const faces = new Set();
+  for (let seed = 1; seed < 9; seed++) {
+    const other = createBlacklight();
+    other.build(ctx, seed);
+    paint();
+    other.update(ctx, FRAME(), 1);
+    const sky = base.env.sunI.value < 0.5;
+    faces.add(sky);
+    assert.ok((sky ? lum(base.env.horC.value) : lum(base.env.ambC.value)) > 0.3, `visit ${seed}: a lit ${sky ? 'sky' : 'land'}`);
+    other.dispose(ctx);
+  }
+  assert.equal(faces.size, 2, 'both over the visits');
+  paint();
   bl.build(ctx, 1);
   bl.update(ctx, FRAME(), 1);
-  const c = base.env.zenC.value;
-  assert.ok(c.b > c.r * 1.5 && c.r > c.g, 'violet');
+  assert.ok(lum(base.env.zenC.value) < 0.45, 'the far sky goes dark');
   const a = base.u.colA.value;
   const b = base.u.colB.value;
-  assert.ok(a.b > 0.7 && b.r > 0.7 && b.g < 0.4, 'the palette\'s pair is cyan and magenta');
-  assert.ok(base.env.stars.value >= 0.5 && base.env.sunI.value < 0.5);
+  // the pair of colours the river, the walls and the sparks read is the visit's two, far apart, at full strength
+  const hueOf = (c) => oklchOf(`#${c.getHexString()}`)[2];
+  const pure = (c) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b);
+  assert.ok(pure(a) > 0.6 && pure(b) > 0.6 && hueGap(hueOf(a), hueOf(b)) > 80, `the pair glows in the visit's two colours: ${hueOf(a)} and ${hueOf(b)}`);
+  assert.ok(base.env.stars.value >= 0.5 && base.env.sunI.value < 1.2);
   paint();
   bl.update(ctx, FRAME(), 0);
   assert.ok(Math.abs(base.env.zenC.value.r - 0.6) < 1e-9, 'k 0 changes nothing');

@@ -1004,7 +1004,8 @@ that branch rather than listed here.
   only. It chases 60 with its quietest steps while the rate is low, gives 60 up when two steps have
   not raised it and then finds its 30 by the rate, so a slow machine settles a few seconds later than
   in Chromium; it tries 60 again after a minute and after two more, and after two failed tries in a
-  row not until the page is loaded again (`budget.js`, `gpu.js`).
+  row not until the page is loaded again (`budget.js`, `gpu.js`). On a busy computer the whole picture
+  can still get coarser there: nothing says that the GPU has time to spare.
 - [observed] **WebGPU is the less measured tier.** Every real-GPU measurement was made on WebGL2,
   because the test machine's browser offers no WebGPU adapter. On Firefox the same GPU's WebGPU draws
   the top step at about half the rate of its WebGL2 (the time goes outside the render and compute

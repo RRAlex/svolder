@@ -1262,9 +1262,9 @@ dark only, and it needs WebGPU or WebGL2). Its controls stay out of the scene's 
 - **Atmospheres.** About two visits in three carry one, and one can roll in at a section change: a *storm* (low
   clouds, rain, lightning on loud hits), *snow* in thick pale fog, *ash* with drifting embers, a *neon rain* night
   (dark violet sky, wet ground, coloured lights smeared down the screen), *noir* (black and white keeping the
-  palette's accent colour, with grain), *blacklight* (deep violet with glowing edges) and a *sandstorm* (warm
-  orange, dust blown sideways, heat shimmer, short sight). Each world takes the ones that fit it, and the ground
-  with none is about an eighth of the time. Calm slows the weather and Still holds it in the air.
+  palette's accent colour, with grain), *blacklight* (a dark room where things glow in the palette's colours, with
+  bright edges) and a *sandstorm* (warm orange, dust blown sideways, heat shimmer, short sight). Each world takes the
+  ones that fit it, and the ground with none is about an eighth of the time. Calm slows the weather and Still holds it in the air.
 - **The centre.** About half the sections keep the sphere's forms; the others show one of three pieces: the live waveform as a ribbon in the air with its history trailing away, a glass
   monolith with the spectrum rising inside it (sometimes a row of three to fly through) and, on worlds with land, the
   land itself rising and falling in rings by frequency band. The swap happens behind a flash on a downbeat.

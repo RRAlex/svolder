@@ -103,6 +103,17 @@ def poll(read, secs=10.0, every=0.1):
     return got
 
 
+def longer(b, promise):
+    """The value of `promise` (a script), started in one call and asked for in others: one call may take 60 s, and dozens of frames drawn
+    in software take longer."""
+    b.page(f'(() => {{ window.__late = null; const end = (v) => {{ window.__late = v; }};'
+           f' {promise}.then((value) => end({{ value }}), (e) => end({{ error: String(e?.stack ?? e) }})); return 1; }})()')
+    late = poll(lambda: b.page('window.__late'), 900.0, 1.0)
+    if not late or 'error' in late:
+        raise RuntimeError(late['error'] if late else 'no answer in 900 s')
+    return late['value']
+
+
 def make(cell='none', size=(1280, 800), still=False, storage=True, reduced=False, touch=False, dpr=1):
     """A browser of the cell with the page hook (and, as asked, the Still pref, no storage, a screen of density `dpr`)."""
     if engine == 'chromium':

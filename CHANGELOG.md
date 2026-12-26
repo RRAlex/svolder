@@ -8,6 +8,37 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.46.2
+
+The first packaged release since 0.45.4. It holds 0.46.0 and 0.46.1 too, which came out as source
+only. In short, what those two brought (the full lists are in their own sections of
+`CHANGELOG.md`):
+
+- **Void Garden, redrawn.** The camera flies with the music, a scene lasts 12 to 24 bars and changes
+  where the music does, and the colours come from the album cover. There is haze and light in the
+  air, the sea and the tunnels are rebuilt, the land has spires and crystals, the spectrum is bars
+  of light, and the lenses change shape on the beat.
+- **Volume steps count from where the volume is**, or from where it is already going, also after a
+  lost connection and when someone else changes it at the same moment.
+- **The Home Assistant volume dial** no longer turns when you scroll the page. If you use the cards,
+  update the resource in Home Assistant too.
+- **Many fixes** on the web page, in the terminal, in the computer's sound and in the daemon, and
+  stricter checks on what comes from outside.
+- **Smaller.** `svolderd` is about 30 % smaller and `svolder` about 18 %.
+
+New in 0.46.2:
+
+- **Fixed: a coarse picture in Void Garden while the computer is busy.** With the processor full of
+  other work, the whole scene could fall to a third of its resolution although the graphics card had
+  time to spare. Now only the background gets coarser and simpler, and the heaviest moments rest; the
+  rest stays sharp. (In a browser that does not tell the card's time, such as Firefox, the whole
+  picture can still get coarser.)
+- **Fixed: flat patches in Void Garden's black and white look.** Bright things burnt out to one flat
+  grey, and the one colour that stays broke into patches with hard edges. Both keep their shading
+  now.
+- **Blacklight in the scene's colours.** It painted everything violet. Now the room goes dark and
+  things glow in several colours of the track's own palette, different from visit to visit.
+
 ## 0.46.1
 
 Three faults in the new Void Garden, two of them seen on a phone.

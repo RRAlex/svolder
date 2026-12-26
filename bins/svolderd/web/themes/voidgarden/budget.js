@@ -27,7 +27,8 @@
 // trial at the end of the backdrop's steps (or where it stands, when the GPU's own time says that is
 // cheap at 60 too), whenever its wait is over (a few minutes, seeded jitter, for as long as the page
 // holds 30), the draws hold 30 and the picture has been calm for a spell, and a failed trial goes
-// back to 30 at once. A GPU that is clearly idle climbs back on a shorter calm spell. The
+// back to 30 at once. A GPU that is clearly idle climbs back on a shorter calm spell. At 30,
+// while the GPU's own time says that it is not what is slow, the steps end with the backdrop's. The
 // draws-a-second floors follow the display's own rate (what the offered frames measure): a 50 Hz
 // screen paces the 30 cap as 25 and is not slow for it. A saved tier is keyed by the tier, the GPU
 // and the size class (a step number means one thing on one ladder), and a resize maps the levels by
@@ -424,6 +425,17 @@ export function createBudget({
   let costAt = [];
   let ladder = ladderOf(base, coarse);
   let lv = null;
+  /** The GPU's own time as last read, and when: a page of a few draws a second has seconds without a reading. */
+  let gpuLast = null;
+  let gpuLastAt = -Infinity;
+  /** One GPU reading alone over the limit decides nothing, the next one does: a reading is `sure` when the one before it, or
+   * another in the window, was over the limit too. The last reading and when it came, and the last draws with one over the
+   * limit and with a sure one. */
+  let reading = null;
+  let readingAt = null;
+  let sure = false;
+  let overAt = -Infinity;
+  let sureAt = -Infinity;
 
   const total = () => ladder.length;
   /** Whether the next step down takes the effects or the hero (the steps that wait for a lasting
@@ -574,8 +586,9 @@ export function createBudget({
   /** The target is not held at `cost` (`byRate`: the draws a second say so, not the times): one step
    * down (two when far over), or, at the end of the quiet steps while chasing 60, the target 30. A
    * live VJ's rung given up on the rate alone is not shut for `retryStepS`: it gives no rate while
-   * its feature rests, and its way back is a trial of the draws in which the feature drew. */
-  function lower(seconds, cost, byRate = false) {
+   * its feature rests, and its way back is a trial of the draws in which the feature drew.
+   * `toQuiet`: two at once do not pass the quiet steps. */
+  function lower(seconds, cost, byRate = false, toQuiet = false) {
     costs[n] = cost;
     costAt[n] = seconds;
     if (trial && (trial.rung || seconds <= trial.until)) {
@@ -591,7 +604,7 @@ export function createBudget({
     trial = null;
     if (!byRate || groupOfStep(ladder[n]) !== 'vj') failedAt[n] = seconds;
     if (target === 60 && n >= quiet()) return giveUp60(seconds);
-    const far = cost > BUDGET.farOver * limit() && n + 1 < (target === 60 ? quiet() : total());
+    const far = cost > BUDGET.farOver * limit() && n + 1 < (target === 60 || toQuiet ? quiet() : total());
     return move(seconds, n + (far ? 2 : 1));
   }
 
@@ -601,12 +614,12 @@ export function createBudget({
     for (let i = Math.max(0, from); i < n; i++) failedAt[i] = undefined;
   }
 
-  /** One step up, on trial; whether the render scale changed. */
-  function raise(seconds) {
+  /** One step up, on trial; whether the render scale changed. `pace` is the draws a second it must keep (null: any). */
+  function raise(seconds, pace = null) {
     const back = ladder[n - 1];
     trial = {
       from: n, fps: target, until: seconds + BUDGET.trialS, rung: groupOfStep(back) === 'vj' ? back : null,
-      drawn: 0, at: seconds,
+      drawn: 0, at: seconds, pace,
     };
     return move(seconds, n - 1);
   }
@@ -747,12 +760,12 @@ export function createBudget({
       return api.scale !== was;
     },
 
-    /** The draws are `ms` of CPU (`gpuMs` of GPU time, or null where none is read) at `seconds` on
+    /** The draws are `ms` of CPU (`gpuMs` of GPU time, read at `gpuAt`, or null where none is read) at `seconds` on
      * the clock handed in; `full` is whether the scene asks for every frame. Returns true when the
      * render scale changed (the caller sizes its targets again). A forced draw time stands in for
      * both. */
     sample({
-      ms, gpuMs = null, seconds, full = false, drew = null,
+      ms, gpuMs = null, seconds, gpuAt = seconds, full = false, drew = null,
     }) {
       if (mode !== 'auto') {
         const was = api.scale;
@@ -779,6 +792,15 @@ export function createBudget({
       else popWindow();
       const windowS = probing ? BUDGET.windowS / 2 : BUDGET.windowS;
       while (winLen && winAt[winHead] < seconds - windowS) popWindow();
+      if (gpu !== null && gpuAt !== readingAt) {
+        sure = reading > limit() || overAt >= winAt[winHead];
+        reading = gpu;
+        readingAt = gpuAt;
+      }
+      if (gpu > limit()) {
+        overAt = seconds;
+        if (sure) sureAt = seconds;
+      }
       if (probing) {
         if (probeEnd === null) probeEnd = seconds + BUDGET.probeS;
         if (seconds > probeEnd) probing = false;
@@ -792,7 +814,18 @@ export function createBudget({
       evalAt = seconds;
       const cpuMid = middleOf(winCpu, winHead, winLen);
       const gpuMid = middleOf(winGpu, winHead, winLen);
+      if (forced === null && gpuMid > limit() && sureAt < winAt[winHead]) return false;
       const cost = Math.max(cpuMid ?? 0, gpuMid ?? 0);
+      if (gpuMid !== null) {
+        gpuLast = gpuMid;
+        gpuLastAt = seconds;
+      }
+      const gpuNow = target === 30 && seconds - gpuLastAt <= BUDGET.costKeepS ? gpuLast : null;
+      // at 30, a GPU whose own time holds: a slower draw is the processor's, and it takes the quiet steps (they halve
+      // its time a draw), not the later ones, which save it little; nor does the rate, where the GPU's time leaves
+      // room for the compositor's (the browser's other processes wait for the same processor)
+      const gpuHolds = gpuNow !== null && gpuNow <= limit();
+      const stay = gpuHolds && n >= quiet() && (cpuMid > limit() || gpuNow < BUDGET.calm * limit());
       // the rate alone: a read of the draws a second, while the scene asks for every frame and
       // a draw time is not forced (it is the real clock's, not the forced one's); the floor is
       // what the display can give
@@ -804,7 +837,7 @@ export function createBudget({
       const readable = seconds - freshAt >= 1 - EPS;
       const slowRead = rateRead && readable && stampLen < minFps;
       // a rest of the rule is for the chase of 30; a trial of 60 is judged by the rate whatever the rest
-      const slowRate = slowRead && (target === 60 || seconds >= rateOffUntil);
+      const slowRate = slowRead && !stay && (target === 60 || seconds >= rateOffUntil);
       if (slowRate) lowSince ??= seconds;
       else lowSince = null;
       // the rate held: at or over its floor (or not read) since `rateOkSince`; the first second
@@ -833,7 +866,7 @@ export function createBudget({
           }
           // a VJ rung gives no rate while V rests: it is not one of the chase's steps
           if (groupOfStep(ladder[n]) !== 'vj') chase30.steps++;
-          return lower(seconds, cost, true);
+          return lower(seconds, cost, true, gpuHolds);
         }
         // the draws do not come at 60, whatever the times say: the quiet steps are spent until they
         // do. When `chaseSteps` of them have not raised the rate the screen cannot show 60, and the
@@ -847,7 +880,7 @@ export function createBudget({
         return lower(seconds, cost, true);
       }
       if (seconds - freshAt < windowS - EPS) return false;
-      if (cost > limit()) {
+      if (cost > limit() && !stay) {
         // a second over is a hitch where the step would give up 60 or take the look: that waits
         // for it to last, unless it is far over
         const wait = holdFor();
@@ -855,12 +888,16 @@ export function createBudget({
           overSince ??= seconds;
           if (seconds - overSince < wait - EPS) return false;
         }
-        return lower(seconds, cost);
+        return lower(seconds, cost, false, gpuHolds);
       }
       overSince = null;
       costs[n] = cost;
       costAt[n] = seconds;
       if (trial && trialHeld(seconds)) {
+        if (stampLen < trial.pace - BUDGET.chaseGain) {
+          trial.until = seconds;
+          return lower(seconds, cost);
+        }
         trial = null;
         blockFor = BUDGET.heldS;
       }
@@ -873,8 +910,8 @@ export function createBudget({
       // 30 is not for good: once its wait is over and the picture has been calm for a spell, 60 is
       // tried at the end of the quiet steps, on trial (a failed one goes back to 30 at once); not
       // while the draws do not even hold 30 (the page is starved, not the GPU: the trial would fail
-      // for nothing)
-      if (target === 30 && !coarse && !trial && seconds >= giveUp60Until
+      // for nothing), nor while the draw is over 30's limit
+      if (target === 30 && cost <= limit() && !coarse && !trial && seconds >= giveUp60Until
           && seconds - freshAt >= BUDGET.upAfterS - EPS && rateHeld) {
         const bottom = quiet();
         const read = costs[bottom];
@@ -890,7 +927,11 @@ export function createBudget({
           return move(seconds, cheap ? Math.min(n, bottom) : bottom, 60);
         }
       }
-      if (cost >= BUDGET.calm * limit()) {
+      // a step past the quiet ones comes back on the GPU's time alone while the draw's own is not calm; it must keep
+      // the draws a second
+      const onGpu = gpuHolds && n > quiet() && cpuMid >= BUDGET.calm * limit();
+      const read = onGpu ? gpuNow : cost;
+      if (read >= BUDGET.calm * limit()) {
         calmSince = null;
         return false;
       }
@@ -900,15 +941,15 @@ export function createBudget({
       // a GPU that is clearly idle (its own time, read and not forced, far under the limit, the draws
       // at their floor since the step) climbs on a shorter calm spell; each step is still on trial, so
       // one too many comes straight back. A phone keeps the long spell (its heat builds slowly)
-      const idle = !coarse && forced === null && gpuMid !== null && cost <= BUDGET.idle * limit()
-        && rateOkSince !== null;
+      const idle = !coarse && forced === null && gpuMid !== null && read <= BUDGET.idle * limit()
+        && (rateOkSince !== null || onGpu);
       // (a VJ rung on trial that has not drawn enough yet keeps the way up shut)
       if (seconds - calmSince < (idle ? BUDGET.upIdleS : BUDGET.upAfterS) - EPS || seconds < blockedUntil - EPS || n <= floorStep()
-          || failed || trial?.rung) {
+          || failed || trial?.rung || trial?.pace) {
         if (n <= floorStep()) calmSince = null;
         return false;
       }
-      return raise(seconds);
+      return raise(seconds, onGpu ? stampLen : null);
     },
 
     /** The scene stopped drawing (the page is hidden): what was read is no evidence of what
@@ -923,6 +964,7 @@ export function createBudget({
      * up is open to try again. */
     forceDrawMs(ms) {
       forced = Number.isFinite(ms) ? ms : null;
+      gpuLastAt = -Infinity;
       reset(null);
       giveUp60Until = -Infinity;
       rateOffUntil = -Infinity;

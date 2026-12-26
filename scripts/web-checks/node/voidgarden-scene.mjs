@@ -423,6 +423,29 @@ await ok('the_gpu_timers_reading_is_the_budgets_and_a_scale_change_refits_the_la
   assert.equal(wired.driver.perf().gpuMs, 40, 'no new reading leaves the last');
 });
 
+await ok('one_gpu_reading_that_stands_for_many_draws_is_one_reading_for_the_budget', async () => {
+  const clk = { now: 0 };
+  const f = fakes({ clock: clk });
+  let reading = 4;
+  f.gpu.timer = { begin() {}, end() {}, read: () => reading };
+  const r = rig(() => PAGES.base);
+  const wired = r.wire({ ...f.seams, clock: () => clk.now });
+  await tick();
+  r.seen.loop.resize(1920, 1080, 1);
+  let seconds = 0;
+  const frames = (count) => {
+    for (let i = 0; i < count; i++) { seconds += 1 / 60; clk.now += 1000 / 60; r.draw(1 / 60, seconds); r.seen.loop.pace(); }
+  };
+  frames(180);
+  const { step } = wired.driver.perf();
+  const once = (ms) => { reading = ms; frames(1); reading = null; frames(80); };
+  once(40);
+  assert.equal(wired.driver.perf().gpuMs, 40, 'it stands for the draws after it');
+  assert.equal(wired.driver.perf().step, step, 'one of 40 ms: no step');
+  once(40);
+  assert.ok(wired.driver.perf().step > step, 'a second one of the same 40 ms: the GPU is slow');
+});
+
 await ok('a_webgpu_timestamp_reading_is_one_frames_time_not_a_share_of_the_draws_since_the_last', async () => {
   // three's timestamp pool answers the total of the last frame it timed (vendor three.webgpu.js,
   // WebGPUTimestampQueryPool): 20 ms is one frame's 20 ms, however many draws came since the last read

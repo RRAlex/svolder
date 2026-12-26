@@ -28,9 +28,9 @@ fn ground() -> Palette {
 }
 
 #[test]
-fn it_lasts_ten_seconds_at_thirty_frames_a_second() {
+fn it_lasts_twelve_seconds_at_thirty_frames_a_second() {
     let n = built().frames.len();
-    assert!((285..=315).contains(&n), "{n} frames");
+    assert!((345..=375).contains(&n), "{n} frames");
 }
 
 #[test]
@@ -131,12 +131,34 @@ fn the_key_takes_it_to_the_tone_screen_and_the_rise_marks_the_preset_changed() {
 }
 
 #[test]
+fn it_ends_on_the_visualizers_studio_with_every_number_filled_in() {
+    let a = built();
+    assert!(!says(a.visualizer_frame - 1).contains("Readout"));
+    // One second after the key the arrival is over and there is a second left to look.
+    let shown = says(a.visualizer_frame + 30);
+    for part in [
+        "Studio", "Scope", "Spectrum", "Readout", "Peak", "LUFS", "BPM",
+    ] {
+        assert!(shown.contains(part), "no {part}:\n{shown}");
+    }
+    assert!(shown.contains("120.0"), "the tempo:\n{shown}");
+    assert!(!shown.contains("--"), "a number is still missing:\n{shown}");
+    assert!(a.fade_start - a.visualizer_frame >= 58, "two seconds of it");
+    assert_ne!(
+        says(a.visualizer_frame + 40),
+        says(a.visualizer_frame + 46),
+        "the waves move"
+    );
+}
+
+#[test]
 fn the_timeline_is_in_order_and_the_fade_starts_on_an_unfaded_frame() {
     let a = built();
     assert!(a.loop_start < a.volume_frame);
     assert!(a.volume_frame < a.key_frame);
     assert!(a.key_frame < a.gain_frame);
-    assert!(a.gain_frame < a.fade_start);
+    assert!(a.gain_frame < a.visualizer_frame);
+    assert!(a.visualizer_frame < a.fade_start);
     assert!(a.fade_start < a.frames.len());
     // The frame before the fade is the TUI's own: it carries colours the fade would have
     // rewritten as plain RGB, such as the terminal's default.

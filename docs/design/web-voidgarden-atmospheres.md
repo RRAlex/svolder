@@ -109,7 +109,9 @@ Black and white that keeps only the palette's accent colour, hard shadows and gr
 the sky's and the land's light each frame (the lights are written grey, the palette's second colour grey, the accent
 `u.colA` left alone) so a phone with the effects shed still reads black and white. With `wfx`, a post hook of its own
 (one more pass in the chain's world-hook seam, existing only while noir shows) takes the colour out of everything that
-is left, keeps the pixels near the accent's hue, crushes the shadows and adds grain.
+is left, crushes the shadows and adds grain. The lights are spread up to white (`noirTone`), so what is bright keeps its
+shading, and of each colour only the part that points the accent's way stays (`noirTint`): it fades as the hue turns
+away, with no edge on a surface of several colours.
 
 ## Snow, ash and sandstorm (`layers/atmo/snow.js`, `ash.js`, `sandstorm.js`, `drift.js`, `tsl/atmo/fall.js`)
 
@@ -166,13 +168,39 @@ and the lamps.
 
 ## Blacklight (`layers/atmo/blacklight.js`, `tsl/atmo/blacklight.js`)
 
-Deep violet with fluorescent edges, river and centre piece. The body writes the light violet each frame, pushes the
-palette's two colours (what the river and the sparks read) toward cyan and magenta, and puts a halo (one camera-facing
-quad, a core and a ring) on the centre piece wherever the `ctx.hero` record puts it, whatever kind shows (the layer
-reads `at` and its size, and edits no centre file). With `wfx` a post hook takes the picture to violet, draws its edges in
-fluorescent light (a 3x3 Sobel of the square root of the picture's luminance read from `tex`, and a wider ring for the
-glow; with a world hook on, the derivatives `dFdx`, `dFdy` of the colour shown) and keeps the saturated bright parts
-glowing. Colours, halo and edges pulse on the beat events only (none in silence or at Motion Still).
+A dark room where each thing glows in a colour of the scene's own palette, with bright edges, river and centre piece. It
+brings no colour of its own.
+
+**A visit's colours** (`inksOf(hexes, key)`): four roles, drawn by the visit's seed from the palette's hues (the lead, its
+neighbour, the accent, the far side of the wheel).
+
+- `main` and `second` take the wide areas. They stand at least 90 degrees apart, and never both on the violet side of the
+  wheel, where two colours mix into one violet.
+- `accent`, a third hue, takes the small and the brightest lights.
+- `dark` is the room under both wide colours. It is neither brown nor violet, and stands away from both.
+- A gold goes brown where it is dim, so on a wide area it leans into the reds or the greens.
+- The roles ease to a new track's palette at its own rate and turn with the palette cue.
+
+**The body** writes the sky's and the land's lights to those colours each frame (`GLOW`). By visit one big thing has a lit
+face, the sky or the land (`FACES`). It drives the palette's two colours, which the river, the walls and the sparks read, to
+`main` and `second`. It puts a halo (one camera-facing quad, a core and a ring) on the centre piece wherever the `ctx.hero`
+record puts it, whatever kind shows (the layer reads `at` and its size, and edits no centre file).
+
+**The post hook** (with `wfx`) takes the picture down into the dark and keeps the coloured lit parts glowing.
+
+- What is grey takes the colour of its place, `main` near and `second` far.
+- One light can lie over the sky and the land alike, so up in the picture what wears `main` takes `second`, and lower
+  down the other way round.
+- In space, the tunnel and the sea one surface with a colour of its own fills the picture, so two lamps light it from two
+  sides, `main` and `second`, dark where they meet.
+- Each edge is drawn in the colour of the thing it outlines: a 3x3 Sobel of the square root of the picture's luminance
+  read from `tex`, and a wider ring for the glow; with a world hook on, the derivatives `dFdx`, `dFdy` of the colour shown.
+  The picture under an edge goes dark, so the two colours do not mix to grey.
+- A bright near thing that changes its colour, the river's lines above all, keeps its brightness in the new one.
+- What gets brighter than the screen can show is scaled down to it, not cut off channel by channel, so a beat widens the glow
+  and does not bleach it.
+
+Colours, halo and edges pulse on the beat events only (none in silence or at Motion Still).
 
 ## Checks
 
@@ -183,9 +211,10 @@ atmosphere hooks, and the share of the time over simulated hours of the real con
 the grading, one instanced draw per particle kind, the counts by tier, and, over a real atmosphere record, that the
 prepare is made, a still never adopts it, the take does, and a dropped one frees only its own objects.
 `voidgarden-atmosphere-night.mjs` (neon rain and blacklight on the real layer: made ahead and adopted, a dropped prepare
-freeing only its own objects, a still never adopting, the beat pulse, the halo from the hero record) and
-`voidgarden_atmosphere_night.py` (both engines, both tiers: each differs from rest by its numbers, the sheen low on the
-screen, the pulse, a still, the effects shed, the phone, made ahead per kind).
+freeing only its own objects, a still never adopting, the beat pulse, the halo from the hero record, a blacklight visit's
+colours over 32 covers) and `voidgarden_atmosphere_night.py` (both engines, both tiers: each differs from rest by its
+numbers, the blacklight never one hue all over and other hues with another palette, its edges and its river glowing where the
+picture at rest does not, more so on a beat, the sheen low on the screen, the pulse, a still, the effects shed, the phone, made ahead per kind).
 `scripts/web-checks/voidgarden_atmosphere.py` (both engines, both tiers): each of storm and noir differs from rest on the ground and
 the grid, each of snow, ash and sandstorm differs from rest on the ground and a second world (snow white, ash grey with embers, sandstorm orange with a short sight, as absolute numbers over a night palette), noir's saturation, still determinism, lightning against Motion, the effects shed, made ahead, the pass
 existing only while shown; for the sandstorm's shimmer, the hook's band (it changes the lower band with `u.time` and nothing above or below it, y down), nothing with `wfx` off, a displacement that grows with the strength, and a take made ahead that builds none of the atmosphere's nodes nor the land's and the river's nor any other layer's, the flora included (each build

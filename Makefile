@@ -764,7 +764,7 @@ voidgarden-readme-shots: deps-build ## Void Garden's README candidates (stills)
 
 .PHONY: voidgarden-readme-pics
 #: The README's two Void Garden pictures alone (make web-shots makes them last): `make voidgarden-readme-pics
-#: VOIDGARDEN_README_SHOTS='ground-three data-cubes'`.
+#: VOIDGARDEN_README_SHOTS='ground-three space-rings'`.
 voidgarden-readme-pics: ## The README's Void Garden pictures
 	@bash scripts/voidgarden-readme-pics.sh
 

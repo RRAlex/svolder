@@ -338,6 +338,42 @@ ok('a_world_builds_its_bodies_in_the_scene_and_frees_them_leaving_nothing', () =
   }
 });
 
+/** Run the body of the material's colour (its own `Fn`) as the compile does, now: whether it has one. */
+function buildColour(material) {
+  const body = material.colorNode.shaderNode?.jsFunc;
+  if (!body) return false;
+  S.setCurrentStack(S.stack());
+  try { body({}); } finally { S.setCurrentStack(null); }
+  return true;
+}
+
+ok('a_shader_built_after_its_visit_is_left_still_has_what_it_reads', () => {
+  for (const kind of ['sky', 'space']) {
+    const { ctx } = context();
+    // the numbers the shader is given (a visit's own look is among them); the body of an `If` is built later still: here at once
+    let given = [];
+    const vec3 = (...a) => { if (a.every((x) => typeof x === 'number')) given.push(a); return S.vec3(...a); };
+    ctx.S = { ...S, vec3, If: (_, then) => then() };
+    const rt = createWorldRuntime(ctx);
+    rt.select(kind);
+    rt.build(7);
+    const drawn = [];
+    ctx.scene.traverse((o) => { if (o.material?.colorNode) drawn.push(o.material); });
+    given = [];
+    assert.ok(drawn.filter(buildColour).length >= 1, `${kind}: a colour was built`);
+    const now = given;
+    rt.select('ground');
+    given = [];
+    assert.ok(drawn.filter(buildColour).length >= 1, `${kind}: and again with the world let go`);
+    assert.deepEqual(given, now, `${kind}: the same numbers`);
+    rt.select(kind);
+    rt.build(8);
+    given = [];
+    drawn.filter(buildColour);
+    assert.deepEqual(given, now, `${kind}: and with the next visit's on show`);
+  }
+});
+
 ok('the_extras_exist_only_with_wfx_read_once_and_are_freed', () => {
   for (const kind of ['sky', 'space']) {
     const counts = {};

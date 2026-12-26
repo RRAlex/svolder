@@ -7,7 +7,8 @@ after the Battle of Svolder, won by Sweyn Forkbeard, son of Harald Bluetooth.
 <img src="docs/images/svolder.avif" width="100%" alt="svolder starting in a terminal: sparks build
 the svolder wordmark and fly into the header of a Gungnir 2's screen, where So What by Miles Davis
 plays and the VU meters swing; the volume steps up, then the tone-control screen shows the
-Sennheiser HD 800 S correction as one band rises">
+Sennheiser HD 800 S correction as one band rises, and the Visualizer follows the music with its
+scope, its spectrum and a readout of levels, loudness and tempo">
 
 We come in peace: svolder is a fan's homage to Schiit's engineering, and Schiit Audio has not made,
 endorsed or reviewed it (see [LEGAL.md](LEGAL.md)). If you find it useful, the best way to say
@@ -81,15 +82,15 @@ the strip with − Mute +, the input, the track, the transport and Device">
 Void Garden is the web UI's visualizer theme (`?theme=voidgarden`, dark only, needs WebGL2 or
 WebGPU): a scene that moves with the music that is playing, in eight worlds, with the controls kept
 to two corners that fade away. These two stills are single frames with the controls hidden: the
-ground world and the data world.
+ground world and the space world.
 
 <img src="docs/images/voidgarden-ground-three.webp" width="49%" alt="Void Garden, the ground world on a
-desktop with the controls hidden: a violet dusk sky with stars and a pink sun over a dark ridge of
-spires and cones, a wide blue ring of light in the middle of the scene and a glowing ribbon running
-down from it to the lower right"> <img src="docs/images/voidgarden-data-cubes.webp" width="49%"
-alt="Void Garden, the data world on a desktop with the controls hidden: tall translucent amber and
-green columns filled with falling letters and digits rising from a black floor, thin white streaks
-of light falling past them and a thin orange line running up the middle">
+desktop with the controls hidden: a big turquoise sun on a dark green sky over a red-brown valley,
+pointed hills with glowing edges on both sides, small round trees, and a curved pane of light
+standing in the valley"> <img src="docs/images/voidgarden-space-rings.webp" width="49%"
+alt="Void Garden, the space world on a desktop with the controls hidden: the wide pale rings of a
+planet sweeping across a rose nebula and black space, small rocks drifting above them, and a glowing
+pink orb with thin circles around it trailing a bolt of light">
 
 ### Terminal
 

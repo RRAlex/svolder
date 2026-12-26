@@ -7,7 +7,8 @@
 // the aim at 60 with the backdrop's steps only and the fall to 30 that goes back to the least step
 // holding it, the way up
 // (a calm spell, a step on trial, the way shut after a failed one), the same steps at 30, 60 and
-// 144 draws a second, the GPU time and the draws-a-second rules, a phone's start, the kept tier,
+// 144 draws a second, the GPU time and the draws-a-second rules, a slow processor beside an idle GPU
+// (the picture keeps its size) and the same descents where the GPU is slow, a phone's start, the kept tier,
 // the held step, and the pure functions of the module's file. No clock, no random, no DOM: the
 // budget is handed the draw time and the seconds. Run: node voidgarden-budget.mjs
 import assert from 'node:assert/strict';
@@ -307,7 +308,7 @@ ok('the_look_goes_only_when_a_slow_rate_lasts_not_for_a_hitch', () => {
     while (t < 20) {
       const rate = dips.some(([a, z]) => t >= a && t < z) ? 22 : 30;
       t += 1 / rate;
-      b.sample({ ms: 2, gpuMs: 10, seconds: t, full: true });
+      b.sample({ ms: 2, gpuMs: 20, seconds: t, full: true });
       most = Math.max(most, b.step);
     }
     return most;
@@ -1028,6 +1029,224 @@ ok('a_slow_hover_at_the_60_floor_does_not_walk_down_from_60_every_two_minutes', 
   console.log(`  slow hover at 60, 1 h: ${walks.length} walks at ${walks.map((x) => x.toFixed(0)).join(' ')} s`);
   for (let i = 1; i < walks.length; i++) assert.ok(walks[i] - walks[i - 1] >= 150, `walks at ${walks[i - 1].toFixed(0)} and ${walks[i].toFixed(0)} s are ${(walks[i] - walks[i - 1]).toFixed(0)} s apart`);
   assert.ok(walks.length <= 4, `${walks.length} walks from 60 in an hour`);
+});
+
+// ---- a slow processor: the draws take what the processor needs, and the GPU is idle
+
+/** The first of the whole frame's steps on the 1080p ladder. */
+const FIRST_FRAME = ladderOf(1).findIndex((s) => s.what === 'scale');
+
+/** Plays `secs` seconds (from `from`) of draws of `cpu(t, step)` ms of the processor's and `gpu(t, step)` ms of the GPU's
+ * (`timer` false: no GPU time is read; `every`: it is read every so many draws and known for 2 s; `waits`: the draw
+ * itself waits for the GPU), paced by the longest of the two and `late(t)` ms on a 60 Hz display. Returns the changes, the deepest step and the seconds under the whole frame's size. */
+function busy(b, {
+  secs, from = 0, cpu, gpu = () => 4, timer = true, every = 1, waits = false, late = () => 0,
+}) {
+  const changes = [];
+  let deepest = b.step;
+  let small = 0;
+  let draws = 0;
+  let readAt = -Infinity;
+  let read = null;
+  for (let t = from; t < from + secs;) {
+    const g = gpu(t, b.step);
+    const ms = waits ? Math.max(cpu(t, b.step), g) : cpu(t, b.step);
+    const frame = Math.max(b.capped ? 2 : 1, Math.ceil(Math.max(ms, g, late(t)) / (1000 / 60) - 1e-9)) / 60;
+    t += frame;
+    if (++draws % every === 0) { readAt = t; read = g; }
+    const was = `${b.step}/${b.target}`;
+    b.sample({ ms, gpuMs: timer && t - readAt <= 2 ? read : null, gpuAt: readAt, seconds: t, full: true });
+    if (`${b.step}/${b.target}` !== was) changes.push({ at: t, step: b.step, target: b.target });
+    deepest = Math.max(deepest, b.step);
+    if (b.scale < 1) small += frame;
+  }
+  return { changes, deepest, small };
+}
+/** The steps of a slow GPU (`where_the_gpu_is_slow_...`), as the GPU's and the rate's verdicts give them. */
+const SLOW_GPU = {
+  'timer 1.6': "1.1:2 2.1:4 3.1:6 4.1:8 5.1:10 6.1:12 7.1:14 8.1:16 9.1:18 10.1:19 11.1:20 12.1:21 13.1:22 14.1:23 15.1:24 16.1:25 23.1:25' 79.4:25 80.4:25'",
+  'timer 4': "1.3:2 2.3:4 3.3:6 4.4:8 5.5:10 6.6:12 7.6:14 8.6:16 9.6:18 10.7:20 11.7:22 12.7:24 13.7:25 14.7:25' 15.8:26' 16.8:27' 17.8:28' 18.8:29' 23.8:30' 28.8:31' 33.8:32' 38.8:33' 43.8:34' 48.8:29' 53.8:30' 58.8:31' 63.8:32' 68.8:33' 73.8:34' 78.8:35' 83.8:36' 88.8:37'",
+  'timer, the draw waits, 4': "1.3:2 2.3:4 3.3:6 4.4:8 5.5:10 6.6:12 7.6:14 8.6:16 9.6:18 10.7:20 11.7:22 12.7:24 13.7:25 14.7:25' 15.8:26' 16.8:27' 17.8:28' 18.8:29' 23.8:30' 28.8:31' 33.8:32' 38.8:33' 43.8:34' 48.8:29' 53.8:30' 58.8:31' 63.8:32' 68.8:33' 73.8:34' 78.8:35' 83.8:36' 88.8:37'",
+  'no timer, the draw waits, 1.6': "1.1:2 2.1:4 3.1:6 4.1:8 5.1:10 6.1:12 7.1:14 8.1:16 9.1:18 10.1:19 11.1:20 12.1:21 13.1:22 14.1:23 15.1:24 16.1:25 23.1:25' 79.4:25 80.4:25'",
+  'no timer, the draw waits, 4': "1.3:2 2.3:4 3.3:6 4.4:8 5.5:10 6.6:12 7.6:14 8.6:16 9.6:18 10.7:20 11.7:22 12.7:24 13.7:25 14.7:25' 15.8:26' 16.8:27' 17.8:28' 18.8:29' 23.8:30' 28.8:31' 33.8:32' 38.8:33' 43.8:34' 48.8:29' 53.8:30' 58.8:31' 63.8:32' 68.8:33' 73.8:34' 78.8:35' 83.8:36' 88.8:37'",
+  'no timer, the rate alone, 2.6': "2.3:1 4.4:2 6.6:3 8.7:4 10.7:5 12.7:6 14.7:7 16.8:8 18.8:9 20.8:10 22.8:11 24.8:12 26.8:13 28.8:14 30.8:15 32.8:16 34.8:17 36.9:18 38.9:19 40.9:20 42.9:21 44.9:22 46.9:23 48.9:24 50.9:25 58.0:0' 60.2:1' 62.3:2' 64.5:3' 66.6:4' 68.6:5' 70.6:6' 72.6:7' 74.7:8' 76.7:9' 78.7:10' 80.7:11' 82.7:12' 84.7:13' 86.7:14' 88.7:15' 90.7:16' 92.7:17' 94.8:18' 96.8:19' 98.8:20' 100.8:21' 102.8:22' 104.8:23' 106.8:24' 108.8:25'",
+  'a phone, timer 2.6': "1.1:11' 2.1:12' 3.1:13' 4.1:14' 5.1:15' 6.1:16' 7.1:17' 8.1:18' 9.1:19' 10.1:20' 11.1:21' 12.1:22' 13.1:23' 14.1:24' 15.1:25' 16.1:26' 17.1:27' 18.1:28' 23.1:29'",
+  'a phone, no timer, the draw waits, 4': "1.1:11' 2.1:13' 3.1:15' 4.1:17' 5.1:19' 6.1:20' 7.1:21' 8.1:22' 9.2:23' 10.2:24' 11.2:25' 12.2:26' 13.2:27' 14.2:28' 19.2:29' 24.2:30' 29.2:31'",
+  'a phone, no timer, the rate alone, 2.6': "2.1:10' 4.1:11' 6.1:12' 8.1:13' 10.1:14' 12.1:15' 14.1:16' 16.1:17' 18.1:18' 20.1:19' 22.7:20'",
+};
+/** 40 to 60 ms a draw. */
+const LOADED = (t) => 50 + 10 * Math.sin(t * 7);
+/** The changes of `r` as `second:step`, a `'` where the target is 30. */
+const told = (r) => r.changes.map((c) => `${c.at.toFixed(1)}:${c.step}${c.target === 30 ? "'" : ''}`).join(' ');
+
+/** What the steps past the backdrop's leave as it is at the end of the backdrop's: the particles, the bloom, the
+ * effects, the edge smoothing, the hero and the whole frame. */
+const whole = (b) => [b.q, b.post, b.bloom2, b.grit, b.hero, b.scale];
+const WHOLE = [1, 1, true, true, 1, 1];
+
+ok('a_slow_processor_beside_an_idle_gpu_stops_at_the_end_of_the_backdrops_steps', () => {
+  const b = desktop();
+  const r = busy(b, { secs: 600, cpu: LOADED });
+  assert.equal(r.deepest, Q, `no step past the backdrop's (deepest ${r.deepest} of ${b.steps})`);
+  assert.deepEqual([b.step, b.target, ...whole(b)], [Q, 30, ...WHOLE], 'the particles, the effects, the hero and the whole frame as they were, at 30');
+  assert.ok(r.changes.at(-1).at < 40, `settled after ${r.changes.at(-1).at.toFixed(0)} s, then still`);
+  // the draw gets quicker with the backdrop's steps, still over the limit at their end
+  const real = desktop();
+  const q = busy(real, { secs: 600, cpu: (t, step) => LOADED(t) * 1.6 * (1 - 0.4 * Math.min(1, step / Q)) });
+  assert.deepEqual([real.step, real.target, q.deepest], [Q, 30, Q], told(q));
+  // over 60's limit and not 30's: 30 near the top, and 60 is still tried now and then
+  const mild = desktop();
+  const m = busy(mild, { secs: 1200, cpu: (t) => 20 + 2 * Math.sin(t * 7) });
+  assert.ok(m.deepest <= Q, `deepest ${m.deepest}`);
+  assert.ok(m.changes.some((c) => c.target === 60 && c.at > 60), '60 is still tried now and then');
+  assert.equal(mild.target, 30);
+  // a phone, on its own ladder: at 30 from the start
+  const phone = createBudget({ coarse: true });
+  phone.size(390, 844, 3);
+  const p = busy(phone, { secs: 300, cpu: LOADED });
+  const last = ladderOf(1, true).findLastIndex((s) => ['back', 'rings'].includes(s.what)) + 1;
+  assert.deepEqual([phone.step, p.deepest, ...whole(phone)], [last, last, ...WHOLE], 'the end of its backdrop steps');
+});
+
+ok('late_frames_beside_a_draw_that_dips_under_the_limit_stop_at_the_end_of_the_backdrops_steps_too', () => {
+  // the draw's own time swings about 30's limit and the frames come late all along: the browser's other processes
+  // wait for the same processor, and the GPU needs 12 ms
+  const b = desktop();
+  const r = busy(b, { secs: 600, cpu: (t) => (t % 9 < 4 ? 45 : 20), late: () => 50, gpu: () => 12 });
+  assert.equal(r.deepest, Q, told(r));
+  assert.deepEqual([b.target, ...whole(b)], [30, ...WHOLE]);
+  // a GPU near its limit with the compositor's share on top is slow, though its own time holds: as many steps as it needs
+  const near = desktop({ start: keptTier(Q, 30) });
+  const g = busy(near, { secs: 60, cpu: () => 5, late: () => 40, gpu: () => 22 });
+  assert.ok(g.deepest > Q, `the draws a second are the verdict (deepest ${g.deepest})`);
+});
+
+ok('steps_past_the_backdrops_come_back_while_the_processor_is_slow_and_the_backdrops_do_not', () => {
+  const b = desktop({ start: keptTier(ladderOf(1).length, 30) });
+  assert.equal(b.scale, BUDGET.scaleLast);
+  const r = busy(b, { secs: 600, cpu: LOADED });
+  assert.deepEqual([b.step, ...whole(b)], [Q, ...WHOLE], told(r));
+  assert.ok(r.changes.every((c, i) => i === 0 || c.step < r.changes[i - 1].step), 'every change a step up');
+  assert.ok(r.changes.at(-1).at < 150, `the whole frame and the effects back after ${r.changes.at(-1).at.toFixed(0)} s, then still`);
+  // a GPU that is slow at the top as well: the steps it needs stay
+  const both = desktop();
+  busy(both, { secs: 300, cpu: LOADED, gpu: (t, step) => HD[step] * 1.6 });
+  assert.equal(both.scale, 1);
+  assert.ok(HD[both.step] * 1.6 <= BUDGET.limit30Ms, `the GPU's own time holds 30 (${both.step})`);
+});
+
+ok('a_step_up_on_the_gpus_time_that_costs_the_draws_their_pace_is_undone_and_waits_longer_each_time', () => {
+  // the whole frame's first step costs the processor half its pace: 50 ms a draw with it, 100 without
+  const dear = (t, step) => LOADED(t) * (step > FIRST_FRAME ? 1 : 2);
+  const b = desktop({ start: keptTier(ladderOf(1).length, 30) });
+  const r = busy(b, { secs: 1800, cpu: dear });
+  assert.equal(b.step, FIRST_FRAME + 1, told(r));
+  const tries = r.changes.filter((c) => c.step === FIRST_FRAME).map((c) => c.at);
+  const rests = tries.slice(1).map((x, i) => x - tries[i]);
+  assert.ok(tries.length >= 3 && tries.length <= 8, `${tries.length} tries in half an hour`);
+  assert.ok(rests[0] > BUDGET.heldS && rests.every((x, i) => i === 0 || x >= rests[i - 1] - 1), `rests of ${rests.map((x) => x.toFixed(0)).join(', ')} s`);
+  // the same with the load on and off: it settles
+  for (const [on, off] of [[20, 20], [6, 6], [40, 15]]) {
+    const c = desktop({ start: keptTier(ladderOf(1).length, 30) });
+    const x = busy(c, { secs: 2400, cpu: (t, step) => (t % (on + off) < on ? dear(t, step) : 4) });
+    const late = x.changes.filter((k) => k.at > 1800);
+    assert.ok(late.length <= 40, `${on} s on, ${off} s off: ${late.length} changes in the last ten minutes`);
+    assert.ok(!late.some((k) => k.step > Q), `${on} s on, ${off} s off: only the quiet steps move at the end`);
+  }
+});
+
+ok('a_load_that_comes_and_goes_settles_and_a_short_one_does_not_give_60_up', () => {
+  for (const [on, off] of [[20, 20], [6, 6], [5, 15], [90, 90]]) {
+    const b = desktop();
+    const r = busy(b, { secs: 1200, cpu: (t) => (t % (on + off) < on ? LOADED(t) : 4) });
+    assert.ok(r.deepest <= Q, `${on} s on, ${off} s off: the backdrop's steps at most (deepest ${r.deepest})`);
+    const late = r.changes.filter((c) => c.at > 600).length;
+    assert.ok(late <= (on === 90 ? 90 : 40), `${on} s on, ${off} s off: ${late} changes in the last ten minutes`);
+  }
+  const b = desktop();
+  const r = busy(b, { secs: 60, cpu: (t) => (t > 20 && t < 25 ? 50 : 4) });
+  assert.equal(b.target, 60, 'five slow seconds: 60 stays');
+  assert.ok(r.deepest < Q, `deepest ${r.deepest}`);
+});
+
+ok('a_page_too_slow_for_a_gpu_time_every_second_still_knows_the_gpu_is_idle', () => {
+  // two draws a second, the GPU's time read every eighth: seconds pass without one
+  const b = desktop();
+  const r = busy(b, { secs: 300, cpu: (t) => (t < 20 ? LOADED(t) : 500 + 60 * Math.sin(t)), every: 8 });
+  assert.ok(r.deepest <= Q, `no step past the backdrop's (deepest ${r.deepest})`);
+  assert.deepEqual([b.step, b.target], [Q, 30]);
+});
+
+/** Six seconds of a page on a computer full of other work, as read on a Radeon under WebGL2: the seconds since the draw before,
+ * the draw's ms and the GPU's. The draw that came after 1.2 s has a reading of 35.6 ms, and the one there 1.7 s before 40.6. */
+const STRAY = [
+  [0.4, 208, 12.4], [0.1, 104, 15], [0.5, 205, 11.7], [0.3, 113, 14.4], [0.2, 174, 14.9], [0.4, 115, 40.6], [0.1, 33, 13.7], [0.4, 90, 14],
+  [1.2, 260, 35.6], [0.1, 67, 15.6], [0.4, 345, 11.3], [0.1, 41, 13.5], [0.3, 114, 13.3], [0.1, 61, 12.3], [0.1, 65, 13], [0.2, 146, 14.4],
+];
+
+ok('one_gpu_reading_alone_over_the_limit_does_not_make_the_gpu_slow', () => {
+  const b = desktop({ start: keptTier(Q, 30) });
+  const was = [];
+  let t = 0;
+  const draw = ([dt, ms, gpuMs]) => {
+    t += dt;
+    b.sample({ ms, gpuMs, gpuAt: t, seconds: t, full: true });
+    if (b.step !== (was.at(-1)?.[1] ?? Q)) was.push([Math.round(t), b.step]);
+  };
+  // an hour with those seconds in every 105 s
+  while (t < 3600) {
+    for (let i = 0; i < 700; i++) draw([0.143, 60 + 25 * Math.sin(i), 13 + 1.5 * Math.sin(i * 1.7)]);
+    STRAY.forEach(draw);
+  }
+  assert.deepEqual([b.step, b.target, ...whole(b)], [Q, 30, ...WHOLE], `the steps: ${was.slice(0, 12).join(' ')}`);
+  assert.deepEqual(was, []);
+  // a reading that stands for many draws is still one; the next one says it too: the GPU is slow
+  const c = desktop({ start: keptTier(Q, 30) });
+  const at = (from, to, gpuMs, gpuAt) => { for (let i = from * 30; i < to * 30; i++) c.sample({ ms: 5, gpuMs, gpuAt, seconds: i / 30, full: true }); };
+  at(0, 2, 13, 0);
+  at(2, 4, 40, 2);
+  assert.equal(c.step, Q, 'one reading of 40 ms for two seconds');
+  at(4, 4.1, 40, 4);
+  assert.ok(c.step > Q, 'and a second one after it');
+});
+
+ok('later_steps_that_a_chase_of_30_took_come_back_once_the_draw_itself_is_what_is_slow', () => {
+  // the frames come late beside a quick draw and a GPU not far from its limit (a chase of 30 begins), then the GPU
+  // is idle and the draw is what is slow: no step more, and those taken come back when their wait is over
+  const b = keptAt30(Q);
+  const r = busy(b, { secs: 600, cpu: (t) => (t < 7 ? 8 : 45), late: (t) => (t < 7 ? 60 : 0), gpu: (t) => (t < 7 ? 22 : 4) });
+  assert.ok(r.deepest > Q, `the chase took steps past the backdrop's (deepest ${r.deepest})`);
+  assert.ok(r.changes.every((c) => c.at < 7 || c.step < r.deepest), `none after it: ${told(r)}`);
+  const back = r.changes.find((c) => c.step === Q);
+  assert.ok(b.step === Q && back.at < BUDGET.retryStepS + 60, told(r));
+});
+
+ok('spells_of_late_frames_beside_an_idle_gpu_never_reach_the_whole_frame', () => {
+  // the draw itself is quick (8 ms) and the GPU idle, the frames come late for 8 s of 28: each spell is over before
+  // the chase of 30 has judged its steps, so the chase goes on in the next one
+  const b = keptAt30(0);
+  const { deepest, changes } = playRate(b, { rateAt: (t, x) => (t % 28 < 8 ? 20 : x.capped ? 30 : 60), seconds: 3600, ms: 8, gpuMs: 4 });
+  assert.ok(deepest <= Q, `the backdrop's steps at most (deepest ${deepest}, the whole frame's first is ${FIRST_FRAME + 1})`);
+  assert.ok(changes.length > 0);
+});
+
+ok('where_the_gpu_is_slow_the_steps_and_their_moments_are_these', () => {
+  const cost = (k) => (t, step) => HD[step] * k * (1 + 0.05 * Math.sin(t * 5));
+  const phoneCost = (k) => (t, step) => HD[Math.min(step + 6, HD.length - 1)] * k * (1 + 0.05 * Math.sin(t * 5));
+  const phone = () => { const b = createBudget({ coarse: true }); b.size(390, 844, 3); return b; };
+  const cases = {
+    'timer 1.6': [desktop(), { gpu: cost(1.6) }],
+    'timer 4': [desktop(), { gpu: cost(4) }],
+    'timer, the draw waits, 4': [desktop(), { gpu: cost(4), waits: true }],
+    'no timer, the draw waits, 1.6': [desktop(), { gpu: cost(1.6), waits: true, timer: false }],
+    'no timer, the draw waits, 4': [desktop(), { gpu: cost(4), waits: true, timer: false }],
+    'no timer, the rate alone, 2.6': [desktop(), { gpu: cost(2.6), timer: false }],
+    'a phone, timer 2.6': [phone(), { gpu: phoneCost(2.6) }],
+    'a phone, no timer, the draw waits, 4': [phone(), { gpu: phoneCost(4), waits: true, timer: false }],
+    'a phone, no timer, the rate alone, 2.6': [phone(), { gpu: phoneCost(2.6), timer: false }],
+  };
+  const got = Object.fromEntries(Object.entries(cases).map(([name, [b, o]]) => [name, told(busy(b, { secs: 110, cpu: () => 5, ...o }))]));
+  assert.deepEqual(got, SLOW_GPU);
 });
 
 ok('the lenses at once: a backdrop at half size or lower never carries three, at every step of every ladder', () => {

@@ -23,7 +23,7 @@ grep -q ' libwebp ' <<<"$encoders" \
 mkdir -p "$out" "$images"
 
 # Lossy WebP at the highest quality that keeps each picture under 250000 bytes.
-picks=${VOIDGARDEN_README_SHOTS:-ground-three data-cubes}
+picks=${VOIDGARDEN_README_SHOTS:-ground-three space-rings}
 read -r -a pick_names <<<"$picks"
 [ ${#pick_names[@]} -eq 2 ] || { echo "voidgarden-readme-pics: VOIDGARDEN_README_SHOTS needs two names" >&2; exit 1; }
 vg_out=$out/voidgarden-readme

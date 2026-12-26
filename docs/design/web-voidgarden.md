@@ -278,7 +278,7 @@ round, long before the effects or the hero; the backdrop is never drawn under 0.
 `createQueryTimer(gl)` (the renderer's own tracking is off there and only one query may be open; Chromium
 gives it, Firefox does not) and the WebGPU tier through the timestamps, which sum the compute passes too
 and are divided by the renders since the last read (one frame's time, not an eighth). Without a timer the
-draws a second are the evidence. The limits follow the display's own refresh rate, read from the offered
+draws a second are the evidence. One reading alone over the limit decides nothing, the next one does. The limits follow the display's own refresh rate, read from the offered
 frames (24, 25, 48, 50 where steady, else 60 or more), at 0.92 of it, so a 50 Hz screen is not walked down
 for pacing the 30 cap at 25. A step down is quick (a second a step, two when far over); a step up waits for
 a calm spell (12 s; 2 s on a desktop while the GPU's own time is under `idle` (0.4) of the limit and the draws
@@ -297,7 +297,7 @@ by up to a quarter (`retry60Jitter`, seeded), so a load that ends gives 60 back 
 a reload, and a slow GPU that fails every trial spends about a second at 60 every 3 to 5 minutes (60 held for
 30 s starts the wait at 60 s again); at the end of the backdrop's steps, or at the step it stands on
 where the GPU's own time there is under 0.6 of 60's limit; it goes back to 30 at once when the GPU cannot hold it, and is not tried while the
-bottom step read over twice the 60 limit lately.
+bottom step read over twice the 60 limit lately. At 30, beside a GPU that is not what is slow, the steps end with the backdrop's.
 
 **Kept.** The budget keeps where it settled per browser as `{ v: 4, key, step, fps }` (`key` is the
 tier, the GPU and a class of the screen's size), so another GPU or a window of another size starts at the

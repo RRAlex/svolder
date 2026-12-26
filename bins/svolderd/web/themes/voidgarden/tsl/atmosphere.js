@@ -181,12 +181,24 @@ export function flashQuad(ctx) {
   return { mesh, level };
 }
 
-/** The black and white of noir, keeping the colours that point the way of the palette's accent. */
+/** Noir's tone of the brightness `x`: a steep curve in the shadows, and the lights spread up to white, so that what is bright keeps its shading. */
+export const noirTone = (S, x) => S.clamp(S.min(x.sub(0.4).mul(1.55).add(0.4), x.sub(1).mul(0.89).add(1)), 0, 1);
+
+/** The colour noir leaves on its grey: the part of a pixel's colour (`chroma`, the colour less its brightness) that points
+ * the way of the accent's. It fades as the hue turns away, so a surface with several colours shows no edge where one ends. */
+export const noirTint = (S, chroma, accent) => {
+  const size = S.length(accent);
+  const way = accent.div(S.max(size, 1e-4));
+  const along = S.dot(chroma, way);
+  const share = along.div(S.max(S.length(chroma), 1e-4));
+  return way.mul(S.max(along, 0).mul(S.smoothstep(0.2, 0.9, share)).mul(S.smoothstep(0.02, 0.08, size)).mul(1.2));
+};
+
+/** The black and white of noir, with the palette's accent as its one colour. */
 export function noirHook(ctx, { amount, grain }) {
   const { S, u } = ctx;
   const {
-    vec2, vec3, vec4, float, dot, normalize, length, mix, smoothstep, clamp, pow, max, screenCoordinate,
-    floor, fract,
+    vec2, vec3, vec4, float, dot, mix, clamp, pow, max, screenCoordinate, floor, fract,
   } = S;
   const weights = vec3(...LUMA);
   const hash = (p) => fract(S.sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453));
@@ -196,13 +208,10 @@ export function noirHook(ctx, { amount, grain }) {
     const accent = pow(max(u.colA, vec3(0)), vec3(1 / 2.2));
     const aChroma = accent.sub(dot(accent, weights));
     const pChroma = seen.sub(luma);
-    const same = dot(normalize(aChroma.add(1e-4)), normalize(pChroma.add(1e-4)));
-    const keep = smoothstep(0.55, 0.92, same).mul(smoothstep(0.03, 0.14, length(pChroma)));
-    // hard shadows: a steep curve about the middle, blacks pushed down
-    const hard = clamp(luma.sub(0.4).mul(1.55).add(0.4), 0, 1);
+    const hard = noirTone(S, luma);
     const speck = hash(screenCoordinate.xy.add(floor(u.time.mul(24)).mul(vec2(17, 5)))).sub(0.5);
     const grey = clamp(hard.add(speck.mul(0.1).mul(grain).mul(float(1).sub(hard.sub(0.5).abs().mul(1.4)))), 0, 1);
-    const noir = mix(vec3(grey), seen, keep.mul(0.95));
+    const noir = clamp(vec3(grey).add(noirTint(S, pChroma, aChroma)), 0, 1);
     const shown = mix(seen, noir, amount);
     return vec4(mix(shown, seen, clamp(full, 0, 1)), 1);
   };

@@ -19,7 +19,9 @@
 //   fromCover(pixels) / seeded(title, artist)   the cover's colours or null / the track's seeded colours
 //   spanOf(hexes)                      `[lit, accent]`: the two colours of widest hue a panel spreads three traces over
 //   PALETTES                           sixteen seeded sets, the scene's first before any track
-//   oklchHex(L, C, h)                  a gamut-fitted `#rrggbb`
+//   oklchHex(L, C, h)                  a gamut-fitted `#rrggbb`; oklchLinear(L, C, h, out) the same as linear sRGB
+//   oklchOf(hex)                       the `[L, C, h]` of `#rrggbb`; hueGap(a, b) degrees between two hues, 0 to 180
+//   clean(L, C, h)                     `[L, C, h]` with no khaki: a dim yellow leaves for the reds or the greens
 //   PAL_WORDS, forcedPalette(kind)     the debug word `pal:<kind>`: the colours of a made-up cover (dark, mono, colour, none)
 
 import { hashStr, mulberry } from './rng.js';
@@ -128,6 +130,38 @@ function fitted(L, C, h) {
   const l = clamp(finite(L, 0.5), 0, 1);
   const hue = wrap(finite(h, 0));
   return [l, fitChroma(l, clamp(finite(C, 0), 0, 0.4), hue), hue];
+}
+
+/** Linear sRGB (0-1) of an OKLCH colour, its chroma fitted into the sRGB gamut, written into `out`. */
+export function oklchLinear(L, C, h, out = [0, 0, 0]) {
+  const [l, c, hue] = fitted(L, C, h);
+  labToLinear(l, c * Math.cos(hue / DEG), c * Math.sin(hue / DEG), lin);
+  for (let i = 0; i < 3; i++) out[i] = clamp(lin[i], 0, 1);
+  return out;
+}
+
+/** The OKLCH `[L, C, h]` of `#rrggbb`. */
+export function oklchOf(hex) {
+  const v = [1, 3, 5].map((i) => LIN[parseInt(hex.slice(i, i + 2), 16)]);
+  linearToLab(v[0], v[1], v[2], lab);
+  return [lab[0], Math.hypot(lab[1], lab[2]), wrap(Math.atan2(lab[2], lab[1]) * DEG)];
+}
+
+/** The degrees between two hues, 0 to 180. */
+export const hueGap = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
+
+/** Yellow to olive hues are khaki when dim: they keep this lightness. */
+const MUD = Object.freeze({ from: 70, to: 130, L: 0.83 });
+/** Under this lightness no yellow is clean: these hues are folded out of the span. */
+const DIM = Object.freeze({ L: 0.6, from: 45, half: 88, to: 130 });
+
+/** `[L, C, h]` without mud: a light yellow keeps the lightness it is clean at, a dim one leaves the hues that go khaki, the
+ * warm half into the reds and the other into the greens. */
+export function clean(L, C, h) {
+  if (C < 0.045) return [L, C, h];
+  if (L < DIM.L && h > DIM.from && h < DIM.to) return [L, C, h < DIM.half ? DIM.from - (h - DIM.from) / 2 : DIM.to + (DIM.to - h) / 2];
+  if (L < MUD.L && h > MUD.from && h < MUD.to) return [MUD.L, C, h];
+  return [L, C, h];
 }
 
 /** `#rrggbb` of an OKLCH colour, its chroma fitted into the sRGB gamut. */

@@ -254,8 +254,11 @@ const KEY_AFTER: Duration = Duration::from_millis(3000);
 /// How long after the loop's first frame one band rises.
 const GAIN_AFTER: Duration = Duration::from_millis(4000);
 
-/// How long after the loop's first frame the Tone screen holds before the fade starts.
-const TONE_UNTIL: Duration = Duration::from_millis(5800);
+/// How long after the loop's first frame the key to the Visualizer screen is pressed.
+const VISUALIZER_AFTER: Duration = Duration::from_millis(5800);
+
+/// How long after the loop's first frame the Visualizer screen holds before the fade starts.
+const VISUALIZER_UNTIL: Duration = Duration::from_millis(7800);
 
 /// How long the fade to the ground colour lasts.
 const FADE: Duration = Duration::from_millis(600);
@@ -263,9 +266,9 @@ const FADE: Duration = Duration::from_millis(600);
 /// How long the intro plays: the loop's clock and the signal's start after it.
 const INTRO: Duration = Duration::from_millis(3600);
 
-/// How many turns the animation's loop runs: the Tone screen's hold and the fade.
+/// How many turns the animation's loop runs: up to the end of the Visualizer screen, and the fade.
 fn animation_turns() -> u32 {
-    (TONE_UNTIL + FADE).div_duration_f64(FRAME).ceil() as u32
+    (VISUALIZER_UNTIL + FADE).div_duration_f64(FRAME).ceil() as u32
 }
 
 /// The instant of the signal a still reads on settle turn `n`, `LEAD` before the still's own.
@@ -295,6 +298,8 @@ pub(in crate::tui::screenshots) struct Animation {
     pub key_frame: usize,
     /// The first frame that shows the raised band.
     pub gain_frame: usize,
+    /// The frame drawn right after the key to the Visualizer screen.
+    pub visualizer_frame: usize,
     /// The first frame of the fade to the ground colour.
     pub fade_start: usize,
     /// How many frames painted a toast.
@@ -309,24 +314,34 @@ pub(in crate::tui::screenshots) fn animation(correction: &Correction) -> Animati
         let (mut frames, exit) = record::intro(&world.look, SEED).await;
         let loop_start = frames.len();
         let mut app = gungnir(&world, base, START_VOLUME_DB).await;
+        app.tui.visualizer_mode = VisualizerMode::Studio;
         let signal_at = ANIMATION_SIGNAL_AT + INTRO;
         feed_host_history(&mut app, signal_at, base);
         let World { mut look, .. } = world;
         look.effects.hand_over(exit);
 
         let loop_turns = animation_turns();
-        let fade_turns = (0..loop_turns).filter(|&n| FRAME * n >= TONE_UNTIL).count();
+        let fade_turns = (0..loop_turns)
+            .filter(|&n| FRAME * n >= VISUALIZER_UNTIL)
+            .count();
         let mut terminal = Terminal::new(TestBackend::new(SIZE.0, SIZE.1)).expect("a terminal");
         let mut volume_frame = None;
         let mut key_frame = None;
         let mut gain_frame = None;
+        let mut visualizer_frame = None;
         let mut fade_start = None;
         let mut toasts = 0;
         for n in 0..loop_turns {
             let since_start = FRAME * n;
             let now = base + since_start;
             app.tick(now);
-            app.heard_block(&block(signal_at + since_start), now);
+            // The Visualizer's frames come from the Tone screen on, which shows no levels: when the
+            // Visualizer opens, its readout has the seconds it averages over.
+            if since_start >= KEY_AFTER {
+                app.heard_vis_frame(&vis_frame(signal_at + since_start, n), true, now);
+            } else {
+                app.heard_block(&block(signal_at + since_start), now);
+            }
             if volume_frame.is_none() && since_start >= VOLUME_AFTER {
                 set_volume(&mut app, STILL_VOLUME_DB, now);
                 volume_frame = Some(loop_start + n as usize);
@@ -341,10 +356,16 @@ pub(in crate::tui::screenshots) fn animation(correction: &Correction) -> Animati
                 rise(&mut app, 3.0, now);
                 gain_frame = Some(loop_start + n as usize);
             }
+            if visualizer_frame.is_none() && since_start >= VISUALIZER_AFTER {
+                look.effects.on_key(now);
+                let intents = app.key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+                assert!(intents.is_empty(), "the key asks the device for nothing");
+                visualizer_frame = Some(loop_start + n as usize);
+            }
             let since = if n == 0 { Duration::ZERO } else { FRAME };
             let (buffer, areas) = drawn_turn(&mut terminal, &mut app, &mut look, now, since);
             toasts += usize::from(areas.toast.is_some());
-            if since_start < TONE_UNTIL {
+            if since_start < VISUALIZER_UNTIL {
                 frames.push(buffer);
                 continue;
             }
@@ -360,6 +381,7 @@ pub(in crate::tui::screenshots) fn animation(correction: &Correction) -> Animati
             volume_frame: volume_frame.expect("the volume stepped"),
             key_frame: key_frame.expect("the key was pressed"),
             gain_frame: gain_frame.expect("a band rose"),
+            visualizer_frame: visualizer_frame.expect("the Visualizer opened"),
             fade_start: fade_start.expect("the fade started"),
             toasts,
         }

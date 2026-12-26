@@ -652,3 +652,268 @@
 │      │                                                            ░        ▗▗░░   │ │ dB                             │
 │      │                                                            ▝          ▝▝   │ │                                │
 │    5  14801 Hz   -1.22 dB    0.50      101 / 92 / 0                                                                  │
+─ Controls ── EQ ── Telemetry ── Devices ──┤ Visualizer ├─────────────────────────────────────────── ? help ─ esc back ─
+┌ Visualizer · Studio · Scope ──────────────────────────────────────────────────── L over R ─ 21 ms ─ trig ↑ ─ ←→ mode ┐
+│L                                                                                                                     │
+│R                                                                                                                     │
+│  ▲0                         5                          10                         15                         20 ms   │
+┌ Spectrum ──────────────────────────────────────────────────────────────────────── dBFS ┐┌ Readout ───────────── host ┐
+│  0                                                                                     ││ Peak  L  -0.6  R  -0.6 dB  │
+│                                                                                        ││ RMS   L -11.0  R -12.5 dB  │
+│                                                                                        ││ Crest 10.4 dB  TP≈  -0.6   │
+│                                                                                        ││                            │
+│                                                                                        ││ LUFS≈ M -13.7  S     —     │
+│-24                                                                                     ││ Corr -1─────────┃──+1  0.71│
+│                                                                                        ││ Width 15 %   Bal L +1.5    │
+│                                                                                        ││ Cent  0.2 kHz  Flat 0.14   │
+│                                                                                        ││ 120.0 BPM  ●○○○  bar 2     │
+│-48                                                                                     ││                            │
+│-72                                                                                     ││                            │
+│    20         50     100      200        500      1k      2k         5k      10k    20k││                            │
+└────────────────────────────────────────────────────────────────────────────────────────┘└────────────────────────────┘
+┌ Now playing ──────────────────────────────────────────────────────────────────────────────────────────────────── mpv ┐
+│ So What — Miles Davis                                                                                                │
+│                                                                                        ││ RMS   L -11.0  R -12.9 dB  │
+│                                                                                        ││ Crest 10.5 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -13.8  S     —     │
+│                                                                                        ││ Width 15 %   Bal L +1.8    │
+│                                                                                        ││ RMS   L -11.1  R -13.2 dB  │
+│                                                                                        ││ LUFS≈ M -13.9  S     —     │
+│                                                                                        ││ Width 15 %   Bal L +2.1    │
+│                                                                                        ││ RMS   L -11.3  R -13.5 dB  │
+│                                                                                        ││ Crest 10.7 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.0  S     —     │
+│                                                                                        ││ Width 15 %   Bal L +2.2    │
+│                                                                                        ││ RMS   L -11.5  R -13.7 dB  │
+│                                                                                        ││ Crest 11.0 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.2  S -18.3     │
+│                                                                                        ││ 120.0 BPM  ○●○○  bar 2     │
+│                                                                                        ││ RMS   L -11.8  R -13.8 dB  │
+│                                                                                        ││ Crest 11.2 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.4  S -18.3     │
+│                                                                                        ││ Width 15 %   Bal L +2.0    │
+│                                                                                        ││ RMS   L -12.1  R -13.8 dB  │
+│                                                                                        ││ Crest 11.6 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.6  S -18.2     │
+│                                                                                        ││ Width 15 %   Bal L +1.7    │
+│                                                                                        ││ RMS   L -12.5  R -13.7 dB  │
+│                                                                                        ││ Crest 11.9 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.7  S -18.1     │
+│                                                                                        ││ Width 15 %   Bal L +1.2    │
+│                                                                                        ││ RMS   L -12.9  R -13.5 dB  │
+│                                                                                        ││ Crest 12.3 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -14.9  S -18.0     │
+│                                                                                        ││ Width 15 %   Bal L +0.6    │
+│                                                                                        ││ RMS   L -13.2  R -13.1 dB  │
+│                                                                                        ││ Crest 12.6 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -15.0  S -18.0     │
+│                                                                                        ││ Width 15 %   Bal R +0.1    │
+│                                                                                        ││ RMS   L -13.5  R -12.8 dB  │
+│                                                                                        ││ Crest 12.2 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -15.0  S -17.9     │
+│                                                                                        ││ Width 15 %   Bal R +0.7    │
+│                                                                                        ││ RMS   L -13.7  R -12.4 dB  │
+│                                                                                        ││ Crest 11.8 dB  TP≈  -0.6   │
+│                                                                                        ││ LUFS≈ M -15.0  S -17.8     │
+│                                                                                        ││ Width 15 %   Bal R +1.3    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -0.3 dB  │
+│                                                                                        ││ RMS   L -13.8  R -12.0 dB  │
+│                                                                                        ││ Crest 11.7 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.9  S -17.6     │
+│                                                                                        ││ Width 15 %   Bal R +1.8    │
+│                                                                                        ││ RMS   L -13.8  R -11.6 dB  │
+│                                                                                        ││ Crest 11.3 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.8  S -17.5     │
+│                                                                                        ││ Width 15 %   Bal R +2.2    │
+│                                                                                        ││ RMS   L -13.7  R -11.2 dB  │
+│                                                                                        ││ Crest 11.0 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.6  S -17.4     │
+│                                                                                        ││ Width 15 %   Bal R +2.4    │
+│                                                                                        ││ RMS   L -13.5  R -10.9 dB  │
+│                                                                                        ││ Crest 10.6 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.4  S -17.3     │
+│                                                                                        ││ Width 15 %   Bal R +2.5    │
+│                                                                                        ││ RMS   L -13.1  R -10.7 dB  │
+│                                                                                        ││ Crest 10.4 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.1  S -17.2     │
+│                                                                                        ││ Cent  0.2 kHz  Flat 0.13   │
+│                                                                                        ││ RMS   L -12.8  R -10.5 dB  │
+│                                                                                        ││ Crest 10.2 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -13.9  S -17.0     │
+│                                                                                        ││ Width 15 %   Bal R +2.3    │
+│                                                                                        ││ RMS   L -12.4  R -10.4 dB  │
+│                                                                                        ││ Crest 10.1 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -13.7  S -16.9     │
+│                                                                                        ││ Width 15 %   Bal R +2.0    │
+│  0                                                                                     ││ Peak  L  -0.3  R  -0.3 dB  │
+│                                                                                        ││ RMS   L -12.0  R -10.4 dB  │
+│                                                                                        ││ LUFS≈ M -13.5  S -16.8     │
+│                                                                                        ││ Width 15 %   Bal R +1.6    │
+│                                                                                        ││ 120.0 BPM  ○○●○  bar 2     │
+│                                                                                        ││ RMS   L -11.6  R -10.5 dB  │
+│                                                                                        ││ LUFS≈ M -13.3  S -16.7     │
+│                                                                                        ││ Width 15 %   Bal R +1.1    │
+│                                                                                        ││ RMS   L -11.2  R -10.6 dB  │
+│                                                                                        ││ LUFS≈ M -13.2  S -16.6     │
+│                                                                                        ││ Width 15 %   Bal R +0.6    │
+│                                                                                        ││ RMS   L -10.9  R -10.9 dB  │
+│                                                                                        ││ LUFS≈ M -13.1  S -16.5     │
+│                                                                                        ││ Width 15 %   Bal C         │
+│                                                                                        ││ RMS   L -10.6  R -11.2 dB  │
+│                                                                                        ││ LUFS≈ M -13.1  S -16.4     │
+│                                                                                        ││ RMS   L -10.5  R -11.6 dB  │
+│                                                                                        ││ LUFS≈ M -13.1  S -16.3     │
+│                                                                                        ││ Width 15 %   Bal L +1.1    │
+│                                                                                        ││ RMS   L -10.4  R -12.0 dB  │
+│                                                                                        ││ Width 15 %   Bal L +1.6    │
+│                                                                                        ││ RMS   L -10.4  R -12.4 dB  │
+│                                                                                        ││ LUFS≈ M -13.2  S -16.2     │
+│                                                                                        ││ RMS   L -10.4  R -12.9 dB  │
+│                                                                                        ││ LUFS≈ M -13.3  S -16.1     │
+│                                                                                        ││ Width 15 %   Bal L +2.4    │
+│                                                                                        ││ RMS   L -10.6  R -13.3 dB  │
+│                                                                                        ││ Crest 10.3 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -13.5  S -16.1     │
+│                                                                                        ││ Width 15 %   Bal L +2.7    │
+│                                                                                        ││ RMS   L -10.9  R -13.7 dB  │
+│                                                                                        ││ LUFS≈ M -13.7  S -16.1     │
+│                                                                                        ││ Width 15 %   Bal L +2.8    │
+│                                                                                        ││ RMS   L -11.2  R -13.9 dB  │
+│                                                                                        ││ Crest 10.9 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.0  S -16.0     │
+│                                                                                        ││ RMS   L -11.6  R -14.1 dB  │
+│                                                                                        ││ LUFS≈ M -14.2  S -16.0     │
+│                                                                                        ││ Width 15 %   Bal L +2.5    │
+│                                                                                        ││ RMS   L -12.0  R -14.2 dB  │
+│                                                                                        ││ LUFS≈ M -14.5  S -15.9     │
+│                                                                                        ││ RMS   L -12.4  R -14.2 dB  │
+│                                                                                        ││ Crest 12.1 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.7  S -15.9     │
+│                                                                                        ││ RMS   L -12.9  R -14.1 dB  │
+│                                                                                        ││ Crest 12.6 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.0  S -15.9     │
+│                                                                                        ││ 120.0 BPM  ○○○●  bar 2     │
+│                                                                                        ││ RMS   L -13.3  R -13.8 dB  │
+│                                                                                        ││ Crest 13.0 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.2  S -15.8     │
+│                                                                                        ││ Width 15 %   Bal L +0.5    │
+│                                                                                        ││ RMS   L -13.7  R -13.6 dB  │
+│                                                                                        ││ Crest 13.3 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.3  S -15.8     │
+│                                                                                        ││ RMS   L -13.9  R -13.3 dB  │
+│                                                                                        ││ LUFS≈ M -15.4  S -15.7     │
+│                                                                                        ││ RMS   L -14.1  R -13.0 dB  │
+│                                                                                        ││ Crest 12.7 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.5  S -15.7     │
+│                                                                                        ││ RMS   L -14.2  R -12.8 dB  │
+│                                                                                        ││ Crest 12.5 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.5  S -15.6     │
+│                                                                                        ││ Width 15 %   Bal R +1.4    │
+│                                                                                        ││ RMS   L -14.2  R -12.5 dB  │
+│                                                                                        ││ Crest 12.2 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.4  S -15.6     │
+│                                                                                        ││ Width 15 %   Bal R +1.7    │
+│                                                                                        ││ RMS   L -14.1  R -12.3 dB  │
+│                                                                                        ││ Crest 12.0 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.3  S -15.5     │
+│                                                                                        ││ Width 14 %   Bal R +1.7    │
+│                                                                                        ││ LUFS≈ M -15.1  S -15.5     │
+│                                                                                        ││ Width 14 %   Bal R +1.9    │
+│                                                                                        ││ RMS   L -13.6  R -11.7 dB  │
+│                                                                                        ││ Crest 11.4 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.9  S -15.4     │
+│                                                                                        ││ RMS   L -13.3  R -11.5 dB  │
+│                                                                                        ││ Crest 11.2 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.7  S -15.3     │
+│                                                                                        ││ Width 14 %   Bal R +1.8    │
+│                                                                                        ││ RMS   L -13.0  R -11.4 dB  │
+│                                                                                        ││ LUFS≈ M -14.5  S -15.3     │
+│                                                                                        ││ RMS   L -12.8  R -11.4 dB  │
+│                                                                                        ││ LUFS≈ M -14.4  S -15.2     │
+│  0                                                                                     ││ Peak  L  -0.3  R  -0.6 dB  │
+│                                                                                        ││ RMS   L -12.5  R -11.5 dB  │
+│                                                                                        ││ LUFS≈ M -14.3  S -15.2     │
+│                                                                                        ││ Width 15 %   Bal R +1.0    │
+│                                                                                        ││ RMS   L -12.3  R -11.6 dB  │
+│                                                                                        ││ Crest 11.1 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.2  S -15.1     │
+│                                                                                        ││ RMS   L -12.0  R -11.8 dB  │
+│                                                                                        ││ LUFS≈ M -14.1  S -15.1     │
+│                                                                                        ││ 120.0 BPM  ●○○○  bar 3     │
+│                                                                                        ││ RMS   L -11.7  R -12.0 dB  │
+│                                                                                        ││ LUFS≈ M -14.0  S -15.0     │
+│                                                                                        ││ Width 15 %   Bal L +0.3    │
+│                                                                                        ││ RMS   L -11.5  R -12.5 dB  │
+│                                                                                        ││ Width 15 %   Bal L +0.9    │
+│                                                                                        ││ RMS   L -11.4  R -12.9 dB  │
+│                                                                                        ││ LUFS≈ M -14.1  S -14.9     │
+│                                                                                        ││ RMS   L -11.4  R -13.4 dB  │
+│                                                                                        ││ RMS   L -11.5  R -13.9 dB  │
+│                                                                                        ││ LUFS≈ M -14.3  S -14.9     │
+│                                                                                        ││ RMS   L -11.6  R -14.3 dB  │
+│                                                                                        ││ LUFS≈ M -14.5  S -14.9     │
+│                                                                                        ││ Width 15 %   Bal L +2.6    │
+│                                                                                        ││ RMS   L -11.8  R -14.6 dB  │
+│                                                                                        ││ LUFS≈ M -14.7  S -14.9     │
+│                                                                                        ││ RMS   L -12.0  R -14.8 dB  │
+│                                                                                        ││ Crest 11.5 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -14.9  S -14.8     │
+│                                                                                        ││ RMS   L -12.5  R -14.9 dB  │
+│                                                                                        ││ Crest 11.9 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.2  S -14.8     │
+│                                                                                        ││ RMS   L -12.9  R -15.0 dB  │
+│                                                                                        ││ Crest 12.4 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.4  S -14.8     │
+│                                                                                        ││ RMS   L -13.4  R -14.9 dB  │
+│                                                                                        ││ Crest 12.9 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -15.5  S -14.8     │
+│                                                                                        ││ Width 15 %   Bal L +1.4    │
+│                                                                                        ││ RMS   L -13.9  R -14.7 dB  │
+│                                                                                        ││ LUFS≈ M -15.8  S -14.8     │
+│                                                                                        ││ RMS   L -14.3  R -14.5 dB  │
+│                                                                                        ││ Crest 13.7 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -16.0  S -14.8     │
+│                                                                                        ││ RMS   L -14.6  R -14.3 dB  │
+│                                                                                        ││ LUFS≈ M -16.1  S -14.8     │
+│                                                                                        ││ Width 15 %   Bal R +0.3    │
+│                                                                                        ││ RMS   L -14.8  R -14.1 dB  │
+│                                                                                        ││ Crest 13.5 dB  TP≈  -0.3   │
+│                                                                                        ││ LUFS≈ M -16.2  S -14.7     │
+│                                                                                        ││ 120.0 BPM  ○●○○  bar 3     │
+│                                                                                        ││ RMS   L -14.9  R -13.9 dB  │
+│                                                                                        ││ LUFS≈ M -16.3  S -14.7     │
+│                                                                                        ││ RMS   L -15.0  R -13.7 dB  │
+│                                                                                        ││ Crest 13.1 dB  TP≈  -0.3   │
+│                                                                                        ││ RMS   L -14.9  R -13.5 dB  │
+│                                                                                        ││ RMS   L -14.7  R -13.4 dB  │
+│                                                                                        ││ LUFS≈ M -16.2  S -14.6     │
+│                                                                                        ││ RMS   L -14.5  R -13.4 dB  │
+│                                                                                        ││ LUFS≈ M -16.1  S -14.6     │
+│                                                                                        ││ RMS   L -14.3  R -13.4 dB  │
+│                                                                                        ││ LUFS≈ M -16.0  S -14.6     │
+│                                                                                        ││ Width 15 %   Bal R +0.9    │
+│                                                                                        ││ RMS   L -14.1  R -13.6 dB  │
+│                                                                                        ││ Width 15 %   Bal R +0.5    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -0.8 dB  │
+│                                                                                        ││ RMS   L -13.9  R -13.9 dB  │
+│                                                                                        ││ Width 15 %   Bal L +0.1    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -1.1 dB  │
+│                                                                                        ││ RMS   L -13.7  R -14.4 dB  │
+│-24                                                                                     ││ Corr -1─────────┃──+1  0.70│
+│                                                                                        ││ Width 15 %   Bal L +0.7    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -1.7 dB  │
+│                                                                                        ││ RMS   L -13.5  R -14.9 dB  │
+│  0                                                                                     ││ Peak  L  -0.6  R  -2.0 dB  │
+│                                                                                        ││ RMS   L -13.4  R -15.5 dB  │
+│                                                                                        ││ Width 16 %   Bal L +2.1    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -2.5 dB  │
+│                                                                                        ││ RMS   L -13.4  R -16.2 dB  │
+│                                                                                        ││ LUFS≈ M -16.4  S -14.6     │
+│                                                                                        ││ Width 16 %   Bal L +2.8    │
+│  0                                                                                     ││ Peak  L  -0.6  R  -3.1 dB  │
+│                                                                                        ││ RMS   L -13.4  R -17.0 dB  │
+│                                                                                        ││ LUFS≈ M -16.5  S -14.7     │
+│                                                                                        ││ Width 16 %   Bal L +3.5    │
+│                                                                                        ││ RMS   L -13.6  R -17.8 dB  │
+│                                                                                        ││ LUFS≈ M -16.8  S -14.7     │
+│                                                                                        ││ Width 17 %   Bal L +4.3    │
