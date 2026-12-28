@@ -275,10 +275,10 @@ everyone, and the key `?`, which the frame's listener answers by `core.router.op
   no widget holding the focus a line says so.
 - **Everywhere** is the last of those groups alone: the theme's `'page'` zone and the frame's
   list.
-- **About** is the version (`viewer.version`, which a guest's model does not carry: the page
-  says why), the address the page was served from (the daemon's own web server, so no route is
-  asked) and links to the project: the workspace's `repository` and two places under it that
-  the README links. Each opens in a new tab with `rel="noopener"`.
+- **About** is the version (`viewer.version`; a guest's model has none, and the page says why),
+  the address the page was served from, over https the file a phone can be told to trust with what
+  to compare first (`data-to-trust` on the page's body), and links to the project that the README
+  has too: the workspace's `repository` and two places under it, each in a tab of its own.
 
 Help holds no key list: its model is the tables' own entries, each row carries its entry's id
 and zone (`data-key`, `data-zone`), and two checks hold it there (`node/core-help.mjs` on the

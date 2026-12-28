@@ -43,6 +43,15 @@
     <button type="submit" class="pill">Pair</button>
   </form>
   <p id="said" class="said" role="status"></p>
+  {%- if to_trust %}
+  <p class="rule"><span>to end the browser's warning</span></p>
+  <div class="stack">
+    <p class="hint">First compare the certificate this browser shows with what <code>svolder web
+      certificate</code> prints on the computer svolder runs on: one fingerprint must match exactly.
+      Then install this file on your phone as a CA certificate. It holds no key.</p>
+    <a class="pill" href="svolder.crt" download="svolder.crt">svolder.crt</a>
+  </div>
+  {%- endif %}
 </main>
 </body>
 </html>

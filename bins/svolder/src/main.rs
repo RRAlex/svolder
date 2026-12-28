@@ -282,7 +282,7 @@ async fn run(cli: Cli, demo_socket: Option<PathBuf>) -> Result<ExitCode, Failure
         Command::Scene { json, command } => scene::run(&g, json, command).await,
         Command::Mqtt { command } => mqtt::run(&g, command).await,
         Command::Mcp { command } => token::mcp(&g, command).await,
-        Command::Web { qr, command } => web::run(&g, qr, command).await,
+        Command::Web { qr, http, command } => web::run(&g, qr, http, command).await,
         Command::Config { command } => config::run(command),
     }
 }

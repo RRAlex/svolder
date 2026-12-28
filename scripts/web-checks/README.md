@@ -53,7 +53,7 @@ line per check with its time and last output line, then a total.
   rung for a task or a lane end (the ladder is below).
 - `make web-checks-quick`: the node harnesses, the checks that leave the smoke alone (effects menu
   and layout, the Tone message, the ring click, the curve's drag, Now playing, the visualizer,
-  devices, a Loki Max's presets, the Firefox preload) and `smoke_quick.py` per browser; after a
+  devices, a Loki Max's presets, the page over https, the Firefox preload) and `smoke_quick.py` per browser; after a
   change to the page, the styles or the templates that does not touch the smoke.
 
 ### The gate ladder

@@ -39,6 +39,7 @@ export function wire({ core, frame }) {
       names: core.frame.zoneNames(),
       version: core.model.page().viewer?.version ?? null,
       daemon: doc.defaultView?.location.host ?? '',
+      trust: doc.body.dataset.toTrust ?? null,
     };
   }
 

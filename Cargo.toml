@@ -8,7 +8,7 @@ members = ["crates/*", "bins/*"]
 exclude = ["crates/svolder-tube-ladspa"]
 
 [workspace.package]
-version = "0.49.0"
+version = "0.50.0"
 edition = "2024"
 rust-version = "1.93"
 license = "GPL-3.0-or-later"
@@ -71,7 +71,18 @@ ab_glyph = "0.2"
 # The screen parser of the TUI's pty harness (bins/svolder/tests/tui_pty), a dev-dependency of
 # bins/svolder only: it turns the bytes the real binary writes into cells.
 vt100 = "0.18.1"
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+# TLS for the downloads and for the web UI's https. From 0.23.49 a server picks the strongest key
+# exchange a client offers, a post-quantum one first, whatever the client's own order.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12", "logging"] }
+# rustls over a tokio stream, for the web UI's https; the line above says what it is built with.
+tokio-rustls = { version = "0.26.6", default-features = false }
+# The web UI's own certificate: rcgen makes it, with the aws-lc-rs that rustls runs on and not its
+# default ring; x509-parser reads the names and the last day of one the person brings. pem writes the
+# file a phone is told to trust, and zeroize wipes the key that signed: rcgen uses both itself.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem", "zeroize"] }
+x509-parser = "0.18.1"
+pem = "4"
+zeroize = "1"
 percent-encoding = "2"
 # The MQTT client svolderd's Home Assistant bridge speaks through (3.1.1), without TLS: plain
 # TCP with a username and password. `rumqttd` is the in-process broker the bridge's tests run
@@ -101,10 +112,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 base64 = "0.23"
 # The Model Context Protocol server svolderd hosts on `/mcp`: rmcp's streamable-HTTP service
-# (stateless, JSON responses), served over plain HTTP/1 by hyper on the daemon's own runtime.
-# TLS and an HTTP client live in svolder-autoeq's `net` feature only, which svolderd enables
-# for the AutoEq service: the daemon's own server speaks plain HTTP and a reverse proxy
-# terminates TLS.
+# (stateless, JSON responses), served over HTTP/1 by hyper on the daemon's own runtime, as the web
+# UI is. Their loop speaks TLS on a listener that has a certificate to show, which the web UI's
+# https is; MCP's speaks plain HTTP and a reverse proxy terminates TLS. The HTTP client lives in
+# svolder-autoeq's `net` feature only, which svolderd enables for the AutoEq service.
 rmcp = { version = "3.5", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
@@ -119,7 +130,7 @@ axum = { version = "0.8.9", default-features = false, features = [
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # HMAC-SHA256 for the web UI's sign-in cookie and SHA-256 for its assets' ETags; ring stays
-# for those (the downloads' TLS runs on aws-lc-rs).
+# for those (TLS runs on aws-lc-rs).
 ring = "0.17"
 
 # The AutoEq fitter solves hundreds of least-squares problems in its tests; unoptimised, that

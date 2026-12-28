@@ -81,6 +81,8 @@ pub unsafe fn pin_scratch_homes() {
         "SVOLDER_WEB_LISTEN",
         "SVOLDER_MCP_LISTEN",
         "SVOLDER_WEB_URL",
+        "SVOLDER_WEB_HTTPS",
+        "SVOLDER_WEB_HTTPS_LISTEN",
         "SVOLDER_MQTT_ENABLED",
         "SVOLDER_MQTT_HOST",
         "SVOLDER_MQTT_PORT",

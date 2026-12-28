@@ -12,12 +12,12 @@
 //!
 //! - `codes`: the error codes, the fixed messages and the feature names.
 //! - `request`: the requests a front end sends.
-//! - `status`: the readings, recall and link-change answers, token info, and the MQTT, MCP and web
-//!   statuses.
+//! - `status`: the readings, recall and link-change answers, token info, and the MQTT, MCP, web and
+//!   https statuses.
 //! - `timeouts`: the deadlines and bounds both sides wait by.
-//! - `autoeq`, `device_config`, `host_cover`, `host_eq`, `jobs`, `mqtt_set`, `preset_write`,
-//!   `scenes`, `server_switch`, `speakers`, `walk`: the request families with their own ops and
-//!   answers.
+//! - `autoeq`, `device_config`, `host_cover`, `host_eq`, `https`, `jobs`, `mqtt_set`,
+//!   `preset_write`, `scenes`, `server_switch`, `speakers`, `walk`: the request families with
+//!   their own ops and answers.
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,7 @@ mod codes;
 mod device_config;
 mod host_cover;
 mod host_eq;
+mod https;
 mod jobs;
 mod mqtt_set;
 mod preset_write;
@@ -50,7 +51,7 @@ pub(crate) use codes::FEATURE_REASONS;
 pub use codes::{
     CODE_COMPUTER_UNAVAILABLE, CODE_LINK, CODE_NOT_FOUND, CODE_TIMEOUT, CODE_UNKNOWN_REQUEST,
     CODE_USAGE, FEATURE_ADAPTER_HINT, FEATURE_ADAPTER_SWITCH, FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD,
-    FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_MQTT_SET,
+    FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_HTTPS, FEATURE_MQTT_SET,
     FEATURE_PRESET_WRITE, FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SET_FROM,
     FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, NO_DEVICES_CONFIGURED,
     NOT_CONNECTED, NOT_FOUND_YET, WEB_OFF, no_bluetooth, not_found_yet,
@@ -58,6 +59,7 @@ pub use codes::{
 pub use device_config::{ConfiguredDevice, DeviceConfigOp, PassphraseKind, ProfileChoice};
 pub use host_cover::{COVER_CHUNK_BYTES, CoverReader, cover_chunk};
 pub use host_eq::{HostEqOp, TubeChange};
+pub use https::HttpsOp;
 pub use jobs::{JOB_RESULT_MAX_BYTES, JobEvent, JobId, JobState};
 pub use mqtt_set::MqttOp;
 pub use preset_write::PresetOp;
@@ -70,8 +72,9 @@ pub use speakers::{
     SpeakersRoom, SpeakersSaved, SpeakersSet,
 };
 pub use status::{
-    LinkChange, McpStatus, MqttProblem, MqttStatus, READINGS_SPAN_SECS, RecallOut, SeriesOut,
-    TokenInfo, TokenKind, WebStatus,
+    CertificateInfo, CertificateSource, Fingerprints, HTTPS_OPENING, HttpsStatus, LinkChange,
+    McpStatus, MqttProblem, MqttStatus, READINGS_SPAN_SECS, RecallOut, SeriesOut, TokenInfo,
+    TokenKind, WebStatus,
 };
 #[cfg(test)]
 pub(crate) use timeouts::COMMAND_WORST_CASE;
@@ -487,12 +490,19 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         profiles: Vec<ProfileChoice>,
     },
-    /// The reply to a `server_switch` request: where the two servers stand after it.
+    /// The reply to a `server_switch` request, and to an `https` one that changes something: where
+    /// the two servers stand after it.
     ServerSwitch {
         /// the web UI
         web: WebStatus,
         /// the MCP server
         mcp: McpStatus,
+    },
+    /// The reply to an `https` request for the authority's file.
+    HttpsAuthority {
+        /// the authority's certificate (PEM), whole as a file holds it; the authority's key is
+        /// nowhere
+        certificate: String,
     },
     /// The reply to a `preset_write` request: the preset's name as the file now spells it (the
     /// deleted preset's, for a delete).

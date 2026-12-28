@@ -62,6 +62,7 @@ use super::widgets::graph::{Histories, Link};
 use super::widgets::spinner;
 
 mod advice;
+mod certificate;
 pub(crate) mod computer_loudness;
 mod connect;
 mod controls;

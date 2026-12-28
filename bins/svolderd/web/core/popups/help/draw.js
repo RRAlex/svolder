@@ -14,6 +14,7 @@
 //   names    the theme's words for its zones, `{ '<zone>': 'The dial' }`
 //   version  the daemon's version, or `null` (a guest is not told)
 //   daemon   where the daemon that serves the page is reached (`box.lan:8737`)
+//   trust    the file a phone can be told to trust, or `null` (a page over plain http has none)
 //
 // A row carries its entry's id and zone (`data-key`, `data-zone`), so a check reads what Help
 // shows against the tables.
@@ -33,6 +34,13 @@ export const WORDS = {
   version: 'Version',
   versionGuest: 'Shown once you are signed in',
   daemon: 'Daemon',
+  trust: 'To end the browser’s warning',
+  // what to do with the file, about the command that prints what to compare
+  trustCompare: 'First compare the certificate this browser shows with what',
+  trustCommand: 'svolder web certificate',
+  trustThen: 'prints on the computer svolder runs on: one fingerprint must match exactly. Then '
+    + 'install this file on your phone as a CA certificate. It holds no key.',
+  trustFile: 'File',
   links: 'Links',
   newTab: 'Each link opens in a new tab.',
 };
@@ -120,13 +128,24 @@ export const everywhereHtml = (model) => note(WORDS.everywhere)
 const link = (href) => `<a${attr('href', href)} target="_blank" rel="noopener">`
   + `${esc(href.replace(/^https:\/\//, ''))}</a>`;
 
-/** The page About: the version, the daemon the page talks to, the links. */
-export function aboutHtml({ version = null, daemon = '' }) {
+/** The file a phone can be told to trust, `file` (relative to the page), after what to do first. */
+const trustHtml = (file) => heading(WORDS.trust)
+  + `<p class="fp-note">${esc(WORDS.trustCompare)} <code>${esc(WORDS.trustCommand)}</code> `
+  + `${esc(WORDS.trustThen)}</p>`
+  + rows([{
+    label: esc(WORDS.trustFile),
+    value: `<a${attr('href', file)}${attr('download', file)}>${esc(file)}</a>`,
+  }]);
+
+/** The page About: the version, the daemon the page talks to, the file to trust where there is
+ * one, the links. */
+export function aboutHtml({ version = null, daemon = '', trust = null }) {
   return heading(WORDS.about)
     + rows([
       { label: esc(WORDS.version), value: esc(version ?? WORDS.versionGuest) },
       { label: esc(WORDS.daemon), value: esc(daemon) },
     ])
+    + (trust ? trustHtml(trust) : '')
     + heading(WORDS.links)
     + rows(LINKS.map((one) => ({ label: esc(one.label), value: link(one.href) })))
     + note(WORDS.newTab);

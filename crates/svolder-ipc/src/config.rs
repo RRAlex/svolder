@@ -54,7 +54,7 @@ pub use hops::{Hop, HopKind, HopWhat};
 pub use net_config::{
     McpAuth, McpConfig, MqttConfig, REDACTED, WebAuth, WebConfig, WebGuest, normal_origin,
 };
-pub use parse::ListenDefaults;
+pub use parse::{ListenDefaults, is_pem_body};
 pub use resolve::{passphrase_from, profile_for_advert};
 pub use scenes::Scene;
 pub use template::DEFAULT_SPECTRUM;
@@ -331,8 +331,8 @@ impl Config {
     /// What a reader of this config should be told once, one line each and without any prefix:
     /// a `default_device` that names no configured device, a hop that links or follows a device
     /// no `[[device]]` block configures, a web guest setting that cannot
-    /// apply or that a wildcard listen leaves open to DNS rebinding, and a web UI and an MCP
-    /// server that would listen on one port.
+    /// apply or that a wildcard listen leaves open to DNS rebinding, and a web UI (its https
+    /// included) and an MCP server that would listen on one port.
     pub fn warnings(&self) -> Vec<String> {
         let mut said: Vec<String> = self
             .dangling_default()
@@ -376,14 +376,19 @@ impl Config {
                     .to_string(),
             );
         }
-        let (a, b) = (web.listen, self.mcp.listen);
-        let overlap = a.ip() == b.ip() || a.ip().is_unspecified() || b.ip().is_unspecified();
-        if web.enabled && self.mcp.enabled && a.port() == b.port() && overlap {
-            said.push(format!(
-                "[web] listen {a} and [mcp] listen {b} share port {}; the second to start \
-                 cannot listen",
-                a.port()
-            ));
+        let b = self.mcp.listen;
+        for (on, key, a) in [
+            (web.enabled, "listen", web.listen),
+            (web.enabled && web.https, "https_listen", web.https_listen),
+        ] {
+            let overlap = a.ip() == b.ip() || a.ip().is_unspecified() || b.ip().is_unspecified();
+            if on && self.mcp.enabled && a.port() == b.port() && overlap {
+                said.push(format!(
+                    "[web] {key} {a} and [mcp] listen {b} share port {}; the second to start \
+                     cannot listen",
+                    a.port()
+                ));
+            }
         }
         said
     }

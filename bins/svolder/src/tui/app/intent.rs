@@ -221,6 +221,12 @@ pub enum ConnChange {
     WebListen(std::net::SocketAddr),
     /// Whether visitors without a sign-in may read the web UI.
     WebGuest(bool),
+    /// https on at this address, or off.
+    WebHttps(Option<std::net::SocketAddr>),
+    /// The person's own certificate and key files, both or neither.
+    WebCertificate(Option<(String, String)>),
+    /// A new certificate of svolder's: the daemon's to make, and nothing the file holds.
+    WebRenew,
 }
 
 impl ConnChange {
@@ -260,6 +266,17 @@ impl ConnChange {
                     false => svolder_ipc::config::WebGuest::None,
                 }
             }
+            ConnChange::WebHttps(listen) => {
+                web.https = listen.is_some();
+                if let Some(listen) = listen {
+                    web.https_listen = *listen;
+                }
+            }
+            ConnChange::WebCertificate(files) => {
+                let (certificate, key) = files.clone().unzip();
+                web.https_certificate = certificate;
+                web.https_key = key;
+            }
             _ => {}
         }
     }
@@ -268,7 +285,12 @@ impl ConnChange {
     pub(crate) fn is_web(&self) -> bool {
         matches!(
             self,
-            ConnChange::WebEnabled(_) | ConnChange::WebListen(_) | ConnChange::WebGuest(_)
+            ConnChange::WebEnabled(_)
+                | ConnChange::WebListen(_)
+                | ConnChange::WebGuest(_)
+                | ConnChange::WebHttps(_)
+                | ConnChange::WebCertificate(_)
+                | ConnChange::WebRenew
         )
     }
 

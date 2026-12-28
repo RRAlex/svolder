@@ -244,7 +244,8 @@ $ svolder config template
 # a loopback one makes the server unreachable from outside the container. The
 # default of the web UI's and the MCP server's `enabled` comes from
 # SVOLDER_WEB_ENABLED and SVOLDER_MCP_ENABLED where they are set; an `enabled`
-# written here wins.)
+# written here wins. The web UI's `https` and `https_listen` come the same way from
+# SVOLDER_WEB_HTTPS and SVOLDER_WEB_HTTPS_LISTEN.)
 
 schema = 1
 
@@ -359,6 +360,18 @@ schema = 1
 
 # A file holding the token, in place of the generated one; SVOLDER_WEB_TOKEN outranks it.
 # token_file = ""
+
+# true serves the page over https too, on a port of its own; http goes on as before.
+# https = false
+
+# The address https listens on; "0.0.0.0:8739" reaches your phone (the container image's default, from SVOLDER_WEB_HTTPS_LISTEN).
+# https_listen = "127.0.0.1:8739"
+
+# Your own certificate with its chain (a PEM file); svolder makes one while empty.
+# https_certificate = ""
+
+# The key of your own certificate (a PEM file); name both files or neither.
+# https_key = ""
 
 # One block per device. `svolder setup` and `svolder add` write these for you.
 # [[device]]

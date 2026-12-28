@@ -55,7 +55,8 @@ mod about {
     pub(super) const PROFILES: &str = "Inspect device profiles";
     pub(super) const MQTT: &str = "Turn the MQTT client for Home Assistant on or off, and set its broker, username and password";
     pub(super) const MCP: &str = "Turn the MCP server on or off, or print its bearer token";
-    pub(super) const WEB: &str = "Open the web UI, turn it on or off, or print a code or its token";
+    pub(super) const WEB: &str =
+        "Open the web UI, turn it or its https on or off, or print a code or its token";
     pub(super) const CONFIG: &str = "Configuration paths, settings and the template";
 }
 
@@ -440,6 +441,9 @@ pub(crate) enum Command {
         /// Print the link as a QR code for a phone, in place of opening it here
         #[arg(long)]
         qr: bool,
+        /// With --qr, carry the plain http address while https reaches the network
+        #[arg(long, requires = "qr")]
+        http: bool,
         #[command(subcommand)]
         command: Option<WebCommand>,
     },
@@ -1114,12 +1118,42 @@ pub(crate) enum WebCommand {
         mode: GuestMode,
     },
     /// Print a six-digit code that signs in one browser within five minutes
-    Pair,
+    Pair {
+        /// Name the plain http address while https reaches the network
+        #[arg(long)]
+        http: bool,
+    },
+    /// Serve the page over https too, or stop: http goes on as before
+    Https {
+        #[command(subcommand)]
+        command: HttpsCommand,
+    },
+    /// Show the certificate https uses, make a new one, or save the file a phone can trust
+    Certificate {
+        /// Make a new certificate now; every browser asks once more
+        #[arg(long)]
+        renew: bool,
+        /// Write the certificate a phone can be told to trust to FILE
+        #[arg(long, value_name = "FILE")]
+        save: Option<std::path::PathBuf>,
+    },
     /// Print the token the web UI's sign-in page takes, and nothing else
     Token {
         /// Replace the generated token with a fresh one before printing it
         #[arg(long)]
         rotate: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HttpsCommand {
+    /// `[web] https = true`, reaching your network, which a running daemon acts on at once
+    On,
+    /// `[web] https = false`, which a running daemon acts on at once
+    Off {
+        /// Delete the certificate and key svolder made as well
+        #[arg(long)]
+        forget: bool,
     },
 }
 

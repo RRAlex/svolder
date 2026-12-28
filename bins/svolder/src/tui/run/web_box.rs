@@ -16,10 +16,10 @@ use svolder_ipc::{Request, Response};
 use super::Look;
 use super::Watching;
 use super::look::{Browser, Copier};
-use crate::commands::web::{LOGIN_FRAGMENT, lan_here, local_base, open_link, phone_base};
+use crate::commands::web::{LOGIN_FRAGMENT, lan_here, link_base, local_base, open_link};
 use crate::tui::boxes::connections::GuestView;
 use crate::tui::boxes::connections::{Modal, osc52};
-use crate::tui::boxes::web_box::{Code, Page};
+use crate::tui::boxes::web_box::{Code, MadeFor, Page, https};
 use crate::tui::clipboard::{self, Tried};
 
 /// What a copy for the box came out as, with what it copied: said when it arrives.
@@ -161,12 +161,18 @@ pub(super) fn asked_by_key(watching: &mut Watching, link: bool) {
     ask(watching, link);
 }
 
-/// The address the daemon listens on, or this file's while it has not said, with the file's.
-fn listens(conn: &crate::tui::boxes::connections::Connections) -> (SocketAddr, SocketAddr) {
-    match &conn.web_status {
-        Some(svolder_ipc::WebStatus::Listening { listen, .. }) => (conn.web.listen, *listen),
-        _ => (conn.web.listen, conn.web.listen),
-    }
+/// The address the daemon listens on, or this file's while it has not said, with the file's, and
+/// https's while the daemon serves it.
+fn listens(conn: &crate::tui::boxes::connections::Connections) -> MadeFor {
+    let listen: SocketAddr = match &conn.web_status {
+        Some(svolder_ipc::WebStatus::Listening { listen, .. }) => *listen,
+        _ => conn.web.listen,
+    };
+    let secure = match https::status(conn.web_status.as_ref()) {
+        Some(svolder_ipc::HttpsStatus::Listening { listen, .. }) => Some(*listen),
+        _ => None,
+    };
+    (conn.web.listen, listen, secure, conn.web.url.clone())
 }
 
 /// Where a phone opens the page, for the listen address now.
@@ -177,8 +183,8 @@ struct Reached {
     local: bool,
     /// Why a wildcard listen has no address a phone reaches, when that is why.
     unreachable: Option<String>,
-    /// The listen addresses it was made for: the file's and the daemon's.
-    made_for: (SocketAddr, SocketAddr),
+    /// The addresses it was made for.
+    made_for: MadeFor,
 }
 
 impl Reached {
@@ -187,7 +193,7 @@ impl Reached {
         Page {
             url: self.base.clone(),
             local: self.local,
-            made_for: self.made_for,
+            made_for: self.made_for.clone(),
         }
     }
 }
@@ -195,8 +201,21 @@ impl Reached {
 /// Where a phone opens the page, from the listen addresses `conn` holds.
 fn reached(conn: &crate::tui::boxes::connections::Connections) -> Reached {
     let made_for = listens(conn);
-    let (_, listen) = made_for;
-    let phone = phone_base(conn.web.url.as_deref(), listen, lan_here());
+    let listen = made_for.1;
+    let auth = match &conn.web_status {
+        Some(svolder_ipc::WebStatus::Listening { auth, .. }) => *auth,
+        _ => conn.web.auth,
+    };
+    // The box shows where https stands and the link's own address, so the note is not said.
+    let phone = link_base(
+        conn.web.url.as_deref(),
+        listen,
+        auth,
+        https::status(conn.web_status.as_ref()),
+        lan_here(),
+        false,
+    )
+    .map(|(base, _)| base);
     let local = phone.is_err();
     // A wildcard listen with no address a phone reaches (a container with no [web] url) is said,
     // not left looking like a link that works.
@@ -237,9 +256,17 @@ fn refresh_page(watching: &mut Watching) {
     }
 }
 
+/// Note this computer's network address, which the box judges the certificate's names against.
+fn note_lan(watching: &mut Watching) {
+    if matches!(watching.app.overlays.conn.modal, Some(Modal::Web(_))) {
+        watching.app.overlays.conn.lan = lan_here();
+    }
+}
+
 /// The daemon's status came in: the guest page is made for it, and a box opened before it came in
 /// that has no link asks for one now, once, as one opened after it does.
 pub(super) fn status_in(watching: &mut Watching) {
+    note_lan(watching);
     refresh_page(watching);
     let conn = &watching.app.overlays.conn;
     let listening = conn.daemon_up == Some(true)
@@ -327,7 +354,7 @@ pub(super) fn answered(watching: &mut Watching, (link, answer): Asked, now: Inst
         match link {
             true => {
                 web.link = Some(code);
-                web.link_for = Some(reach.made_for);
+                web.link_for = Some(reach.made_for.clone());
                 web.link_local = reach.local;
                 web.link_replaced = std::mem::take(&mut web.link_replacing);
                 web.link_unwatched = false;
@@ -381,13 +408,14 @@ pub(super) fn forget_codes(watching: &mut Watching) {
 /// Once a second while the box is open: a link that has ended, or that was made for another
 /// listen address than the one now, is replaced.
 pub(super) fn tick(watching: &mut Watching, now: Instant) {
+    note_lan(watching);
     refresh_page(watching);
     let listening = listens(&watching.app.overlays.conn);
     let stale = match &watching.app.overlays.conn.modal {
         Some(Modal::Web(web)) => web
             .link
             .as_ref()
-            .is_some_and(|link| link.until <= now || web.link_for != Some(listening)),
+            .is_some_and(|link| link.until <= now || web.link_for.as_ref() != Some(&listening)),
         _ => false,
     };
     if stale {

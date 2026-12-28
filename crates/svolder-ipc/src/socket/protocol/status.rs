@@ -223,6 +223,11 @@ pub enum WebStatus {
         writes: bool,
         /// what a visitor without a sign-in gets
         guest: crate::config::WebGuest,
+        /// where https stands beside it, while `[web] https` is on; absent while it is off, and
+        /// from a daemon too old to have it (one that has it lists
+        /// [`FEATURE_HTTPS`](super::FEATURE_HTTPS))
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        https: Option<HttpsStatus>,
     },
     /// On in the config but not serving: the address could not be bound, or the token could
     /// not be had.
@@ -241,7 +246,8 @@ impl WebStatus {
     /// The status as `svolder daemon status` and the daemon's log say it: `web: off`;
     /// `web: listening on ADDR (token, writes)`, with `no auth` for `auth = "none"`,
     /// `read-only` where writes are off and `, guest read` where guests may look;
-    /// `web: cannot listen on ADDR: WHY`; or `web: unknown`.
+    /// `web: cannot listen on ADDR: WHY`; or `web: unknown`. https has a line of its own
+    /// ([`HttpsStatus::line`]).
     pub fn line(&self) -> String {
         match self {
             WebStatus::Off => "web: off".to_string(),
@@ -250,6 +256,7 @@ impl WebStatus {
                 auth,
                 writes,
                 guest,
+                https: _,
             } => format!(
                 "web: listening on {listen} ({}, {}{})",
                 match auth {
@@ -271,4 +278,108 @@ impl WebStatus {
             WebStatus::Unknown => "web: unknown".to_string(),
         }
     }
+}
+
+/// The `error` of [`HttpsStatus::Failed`] before https's first try to open is over: nothing has
+/// failed yet, and the words a person reads say so.
+pub const HTTPS_OPENING: &str = "it is still opening";
+
+/// Where https stands beside the web UI's http address. It is part of [`WebStatus::Listening`]
+/// alone: https never serves without http. Nothing here is a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HttpsStatus {
+    /// Serving on `listen` with `certificate`.
+    Listening {
+        /// the address https is bound to, with the port the system chose when the config asked
+        /// for 0
+        listen: std::net::SocketAddr,
+        /// the certificate a browser is shown
+        certificate: CertificateInfo,
+    },
+    /// On in the config but not serving, while http goes on: the address could not be bound, or
+    /// there is no certificate to show (a file that cannot be used, a clock that is wrong).
+    Failed {
+        /// the address the config asks for
+        listen: std::net::SocketAddr,
+        /// why, in words that never carry a key
+        error: String,
+    },
+    /// A state this client does not know, from a daemon newer than it.
+    #[serde(other)]
+    Unknown,
+}
+
+impl HttpsStatus {
+    /// The status as `svolder daemon status` and the daemon's log say it, after the web UI's line:
+    /// `https: listening on ADDR (svolder's certificate, until DAY)`, with `your certificate` for
+    /// the person's own; `https: cannot serve on ADDR: WHY`; `https: still opening on ADDR` where
+    /// why is [`HTTPS_OPENING`]; or `https: unknown`.
+    pub fn line(&self) -> String {
+        match self {
+            HttpsStatus::Listening {
+                listen,
+                certificate,
+            } => format!(
+                "https: listening on {listen} ({}, until {})",
+                match certificate.source {
+                    CertificateSource::Svolder => "svolder's certificate",
+                    CertificateSource::Files => "your certificate",
+                    CertificateSource::Unknown => "a certificate",
+                },
+                certificate.last_day
+            ),
+            HttpsStatus::Failed { listen, error } if error == HTTPS_OPENING => {
+                format!("https: still opening on {listen}")
+            }
+            HttpsStatus::Failed { listen, error } => {
+                format!("https: cannot serve on {listen}: {error}")
+            }
+            HttpsStatus::Unknown => "https: unknown".to_string(),
+        }
+    }
+}
+
+/// The certificate the web UI shows over https, as far as a person compares or plans by it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateInfo {
+    /// who it comes from
+    pub source: CertificateSource,
+    /// the names and addresses it is for, as it lists them; an address of this computer that is
+    /// not among them is refused by a device that was told to trust the certificate
+    pub names: Vec<String>,
+    /// the last day it is good for, as `YYYY-MM-DD` in UTC
+    pub last_day: String,
+    /// what a browser's warning page shows of it, to compare
+    pub fingerprints: Fingerprints,
+    /// what a person should know of it now, one sentence each, in words that never carry a key:
+    /// that it ends soon or was made anew, that its key can be read by a group, that changed
+    /// files were not taken and why. Empty while there is nothing to say
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Who the web UI's certificate comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CertificateSource {
+    /// svolder made it, and makes the next one.
+    Svolder,
+    /// The files `[web] https_certificate` and `https_key` name; svolder only reads them.
+    Files,
+    /// A source a newer daemon names that this client does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The SHA-256 of the certificates a browser may be shown, each as browsers write it: 32 bytes in
+/// capital hex, a colon between them. One must match exactly what the browser shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fingerprints {
+    /// the certificate for every browser that does not know the other
+    pub normal: String,
+    /// the one with a quantum-proof signature, for browsers that know it; absent with the
+    /// person's own certificate, which is one
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantum_proof: Option<String>,
 }

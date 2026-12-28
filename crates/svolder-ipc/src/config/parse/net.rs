@@ -82,7 +82,8 @@ impl Default for RawMcp {
     }
 }
 
-/// The on-disk shape of the `[web]` table, before validation; `listen` and `guest` stay text.
+/// The on-disk shape of the `[web]` table, before validation; `listen`, `https_listen` and
+/// `guest` stay text.
 #[derive(serde::Deserialize)]
 #[serde(default)]
 pub(super) struct RawWeb {
@@ -97,6 +98,11 @@ pub(super) struct RawWeb {
     hosts: Vec<String>,
     origins: Vec<String>,
     token_file: Option<String>,
+    /// Absent leaves the choice to `SVOLDER_WEB_HTTPS`, and to off without it.
+    https: Option<bool>,
+    https_listen: String,
+    https_certificate: Option<String>,
+    https_key: Option<String>,
 }
 
 impl Default for RawWeb {
@@ -114,6 +120,10 @@ impl Default for RawWeb {
             hosts: d.hosts,
             origins: d.origins,
             token_file: d.token_file,
+            https: None,
+            https_listen: String::new(),
+            https_certificate: d.https_certificate,
+            https_key: d.https_key,
         }
     }
 }
@@ -144,6 +154,10 @@ pub struct ListenDefaults {
     pub mqtt_port: Option<String>,
     /// The broker's default `username` (`SVOLDER_MQTT_USERNAME`).
     pub mqtt_username: Option<String>,
+    /// Whether the page is served over https too (`SVOLDER_WEB_HTTPS`), as the variable spells it.
+    pub web_https: Option<String>,
+    /// The web UI's default https address (`SVOLDER_WEB_HTTPS_LISTEN`).
+    pub web_https_listen: Option<String>,
 }
 
 impl ListenDefaults {
@@ -160,21 +174,24 @@ impl ListenDefaults {
             mqtt_host: read("SVOLDER_MQTT_HOST"),
             mqtt_port: read("SVOLDER_MQTT_PORT"),
             mqtt_username: read("SVOLDER_MQTT_USERNAME"),
+            web_https: read("SVOLDER_WEB_HTTPS"),
+            web_https_listen: read("SVOLDER_WEB_HTTPS_LISTEN"),
         }
     }
 }
 
 /// The address a table listens on: its own `listen` key, else the environment's default, else
-/// `builtin`; and whether it came from the environment.
+/// `builtin`; and whether it came from the environment. `key` is the file's key as a refusal
+/// names it.
 fn listen_address(
     own: &str,
     env_default: Option<&str>,
     env_name: &str,
-    table: &str,
+    key: &str,
     builtin: std::net::SocketAddr,
 ) -> Result<(std::net::SocketAddr, bool), ConfigError> {
     let (text, label, from_env) = if is_named(own) {
-        (own, format!("{table}.listen"), false)
+        (own, key.to_string(), false)
     } else if let Some(text) = env_default {
         (text, env_name.to_string(), true)
     } else {
@@ -314,7 +331,7 @@ pub(super) fn mcp(raw: RawMcp, env: &ListenDefaults) -> Result<McpConfig, Config
         &raw.listen,
         env.mcp.as_deref(),
         "SVOLDER_MCP_LISTEN",
-        "mcp",
+        "mcp.listen",
         McpConfig::default().listen,
     )?;
     if raw.auth == McpAuth::None {
@@ -351,8 +368,124 @@ pub(super) fn mcp(raw: RawMcp, env: &ListenDefaults) -> Result<McpConfig, Config
     })
 }
 
+/// What the `[web]` table says of https: whether it is on, where it listens, and the person's own
+/// certificate and key.
+struct Https {
+    on: bool,
+    listen: std::net::SocketAddr,
+    certificate: Option<String>,
+    key: Option<String>,
+}
+
+/// Where the plain page of the `[web]` table listens, as https is judged beside it.
+struct Plain {
+    listen: std::net::SocketAddr,
+    /// Whether the address came from `SVOLDER_WEB_LISTEN`.
+    from_env: bool,
+    /// Whether the table is on.
+    enabled: bool,
+}
+
+/// How many characters of base64 in a row make a line a key's or a certificate's and no path: the
+/// width of a PEM line.
+const PEM_LINE: usize = 64;
+
+/// Whether `text` reads as the body of a PEM file on one line, a key's or a certificate's, and not
+/// as the path of one: a PEM line's worth of characters or more, each of them of base64. Hardly a
+/// path of that length has neither a dot nor a dash nor an underscore in it.
+pub fn is_pem_body(text: &str) -> bool {
+    text.len() >= PEM_LINE
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+/=".contains(&byte))
+}
+
+/// The file `[web] {key}` names, or `None` while it is blank. What the file holds, pasted in place
+/// of its path, is refused in words that repeat nothing of it: it may be a private key, and a path
+/// is shown wherever the file is spoken of.
+fn pem_file(key: &str, holds: &str, value: Option<&str>) -> Result<Option<String>, ConfigError> {
+    let Some(path) = value.filter(|path| is_named(path)) else {
+        return Ok(None);
+    };
+    if path.contains(['\n', '\r']) || path.contains("-----BEGIN") || is_pem_body(path.trim()) {
+        return Err(ConfigError::Parse(format!(
+            "web.{key} must be the path of a file, not the {holds} itself"
+        )));
+    }
+    Ok(Some(path.to_string()))
+}
+
+/// The https keys of the `[web]` table, whose http side is `plain`; `env` gives whether https is
+/// on and its address where the file has no key.
+///
+/// A certificate without its key, or a key without its certificate, is refused whether https is on
+/// or not. The two checks of the address are for https that is on, so an address kept from an
+/// earlier use never stops a page that http alone serves: http and https need a port each (port 0
+/// is one the system picks, so two of them never meet), and `auth = "none"` needs a loopback
+/// address here as it does for http. An address the environment gives, http's or https's, is
+/// judged only for a table that is on, and the refusal names the variable, as
+/// [`refuse_open_auth`] does.
+fn web_https(raw: &RawWeb, plain: Plain, env: &ListenDefaults) -> Result<Https, ConfigError> {
+    let on = enabled_switch(raw.https, env.web_https.as_deref(), "SVOLDER_WEB_HTTPS")?;
+    let (listen, from_env) = listen_address(
+        &raw.https_listen,
+        env.web_https_listen.as_deref(),
+        "SVOLDER_WEB_HTTPS_LISTEN",
+        "web.https_listen",
+        WebConfig::default().https_listen,
+    )?;
+    let certificate = pem_file(
+        "https_certificate",
+        "certificate",
+        raw.https_certificate.as_deref(),
+    )?;
+    let key = pem_file("https_key", "key", raw.https_key.as_deref())?;
+    let missing = match (&certificate, &key) {
+        (Some(_), None) => Some(("web.https_certificate", "web.https_key")),
+        (None, Some(_)) => Some(("web.https_key", "web.https_certificate")),
+        _ => None,
+    };
+    if let Some((named, missing)) = missing {
+        return Err(ConfigError::Parse(format!(
+            "{named} needs {missing} beside it: name both files, or neither for a certificate \
+             svolder makes"
+        )));
+    }
+    let judged = on && (plain.enabled || !(plain.from_env || from_env));
+    if judged && listen.port() == plain.listen.port() && listen.port() != 0 {
+        let whose = match plain.from_env {
+            true => "SVOLDER_WEB_LISTEN gives the plain page",
+            false => "of the plain page",
+        };
+        let own = match from_env {
+            true => "SVOLDER_WEB_HTTPS_LISTEN",
+            false => "web.https_listen",
+        };
+        return Err(ConfigError::Parse(format!(
+            "{own} {listen} is on the port {whose} ({}): http and https need a port each",
+            plain.listen
+        )));
+    }
+    let open = raw.auth == WebAuth::None && !listen.ip().is_loopback();
+    if on && open && (plain.enabled || !from_env) {
+        let which = match from_env {
+            true => "SVOLDER_WEB_HTTPS_LISTEN",
+            false => "https_listen",
+        };
+        return Err(ConfigError::Parse(format!(
+            "web.auth = \"none\" needs a loopback {which} address"
+        )));
+    }
+    Ok(Https {
+        on,
+        listen,
+        certificate,
+        key,
+    })
+}
+
 /// The `[web]` table: the listen address, its auth, the guest level, the volume cap, the
-/// public URL, hosts and origins.
+/// public URL, hosts and origins, and https.
 pub(super) fn web(raw: RawWeb, env: &ListenDefaults) -> Result<WebConfig, ConfigError> {
     let enabled = enabled_switch(
         raw.enabled,
@@ -364,7 +497,7 @@ pub(super) fn web(raw: RawWeb, env: &ListenDefaults) -> Result<WebConfig, Config
         &raw.listen,
         env.web.as_deref(),
         "SVOLDER_WEB_LISTEN",
-        "web",
+        "web.listen",
         WebConfig::default().listen,
     )?;
     if raw.auth == WebAuth::None {
@@ -403,6 +536,12 @@ pub(super) fn web(raw: RawWeb, env: &ListenDefaults) -> Result<WebConfig, Config
         .filter(|origin| is_named(origin))
         .map(|origin| web_origin(origin))
         .collect::<Result<Vec<_>, _>>()?;
+    let plain = Plain {
+        listen,
+        from_env,
+        enabled,
+    };
+    let https = web_https(&raw, plain, env)?;
     Ok(WebConfig {
         enabled,
         listen,
@@ -414,6 +553,10 @@ pub(super) fn web(raw: RawWeb, env: &ListenDefaults) -> Result<WebConfig, Config
         hosts,
         origins,
         token_file: raw.token_file.filter(|value| is_named(value)),
+        https: https.on,
+        https_listen: https.listen,
+        https_certificate: https.certificate,
+        https_key: https.key,
     })
 }
 

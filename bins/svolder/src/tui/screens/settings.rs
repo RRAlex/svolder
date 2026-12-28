@@ -52,6 +52,7 @@ use crate::tui::widgets;
 use crate::tui::widgets::surfaces::{self, boxed, draw_fitted, modal_block, put_cursor};
 
 mod adapter_box;
+mod certificate_box;
 mod token_box;
 mod web_box;
 mod words;

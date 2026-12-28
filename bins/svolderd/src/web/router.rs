@@ -34,9 +34,17 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 /// What a route comes to: its answer, or the refusal that is sent in its place.
 pub(crate) type Answered = Result<Response, Response>;
 
-/// The web UI's router over `web`.
+/// The path of the file a phone can be told to trust.
+const TRUST_PATH: &str = "/svolder.crt";
+
+/// The web UI's router over `web`: one set of routes for every door, and the file to trust on the
+/// encrypted one.
 pub(crate) fn router(web: Web) -> Router {
-    Router::new()
+    let routes = match web.door().tls {
+        true => Router::new().route(TRUST_PATH, get(to_trust)),
+        false => Router::new(),
+    };
+    routes
         .route("/", get(page))
         .route("/assets/{*file}", get(asset))
         .route("/manifest.webmanifest", get(manifest))
@@ -78,6 +86,25 @@ async fn manifest() -> Response {
         .into_response()
 }
 
+/// The file a phone can be told to trust, for whoever asks: it holds a certificate and no key.
+/// 404 with the reason while the person's own certificate is shown.
+async fn to_trust(State(web): State<Web>) -> Answered {
+    let file = web
+        .to_trust()
+        .map_err(|why| error(StatusCode::NOT_FOUND, why))?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"svolder.crt\"",
+            ),
+        ],
+        file,
+    )
+        .into_response())
+}
+
 /// Refuse a request that may not go on (see [`admitted`]), then set the headers every answer, a
 /// refusal included, carries: no sniffing, no referrer, no framing, the same-origin policies,
 /// `no-store` unless the answer chose its own caching, and the CSP on HTML.
@@ -116,7 +143,7 @@ async fn admitted(web: &Web, request: Request) -> Result<Request, Response> {
         .headers()
         .get(header::HOST)
         .and_then(|value| value.to_str().ok());
-    if !host_allowed(&web.hosts, host) {
+    if !host_allowed(web.hosts(), host) {
         return Err(bare(StatusCode::FORBIDDEN));
     }
     if request.method() != Method::POST {
@@ -277,6 +304,7 @@ async fn page(
     let mut response = render(pages::SignIn {
         host: host_of(&headers),
         ended,
+        to_trust: web.to_trust().is_ok(),
     });
     if ended {
         response
@@ -337,6 +365,7 @@ async fn page_over(
         scheme,
         guest: viewer == Viewer::Guest,
         writes: api::access(web, viewer).writes,
+        to_trust: web.to_trust().is_ok(),
         page: api::embed(&model),
         themes: themes::list_json(),
     }

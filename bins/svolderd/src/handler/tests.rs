@@ -946,7 +946,11 @@ async fn a_web_token_that_was_replaced_signs_every_browser_out_at_once() {
         panic!("not listening: {status:?}");
     };
     assert_eq!(tail.as_deref(), Some("def"));
-    let old_cookie = mint(OLD, now_secs());
+    let door = crate::http::Door {
+        bound: addr,
+        tls: false,
+    };
+    let old_cookie = mint(door, OLD, now_secs());
     assert!(
         web_page(addr, &old_cookie)
             .await
@@ -963,6 +967,7 @@ async fn a_web_token_that_was_replaced_signs_every_browser_out_at_once() {
             auth: section.auth,
             writes: section.writes,
             guest: section.guest,
+            https: None,
         },
         "the port is kept"
     );
@@ -972,7 +977,7 @@ async fn a_web_token_that_was_replaced_signs_every_browser_out_at_once() {
             .await
             .contains("id=\"svolder-page\"")
     );
-    let new_cookie = mint(NEW, now_secs());
+    let new_cookie = mint(door, NEW, now_secs());
     assert!(
         web_page(addr, &new_cookie)
             .await
@@ -1076,7 +1081,9 @@ pub(super) fn daemon_on(tag: &str, text: &str) -> (PathBuf, PathBuf, Arc<Daemon>
     std::fs::create_dir(dir.join("profiles")).unwrap();
     let path = dir.join("config.toml");
     std::fs::write(&path, text).unwrap();
-    let daemon = daemon_over(path.clone(), dir.join("profiles")).shared();
+    let daemon = daemon_over(path.clone(), dir.join("profiles"))
+        .with_state_dir(dir.join("state"))
+        .shared();
     (dir, path, daemon)
 }
 

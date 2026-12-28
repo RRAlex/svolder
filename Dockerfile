@@ -45,9 +45,13 @@ COPY LICENSE target/dist/THIRD-PARTY-LICENSES /usr/share/licenses/svolder/
 # SVOLDER_WEB_ENABLED=1 or SVOLDER_MCP_ENABLED=1 in the container's environment, by `svolder web on`
 # or `svolder mcp on`, or in config.toml). A `listen` or an `enabled` in config.toml still wins.
 # XDG_CACHE_HOME is in the /config volume: AutoEq's cached index survives a recreate (the entrypoint
-# sets HOME=/tmp, so the default cache home would be lost with the container).
-ENV XDG_CONFIG_HOME=/config XDG_CACHE_HOME=/config/cache SVOLDER_SOCKET=/run/svolder/svolder.sock \
-    SVOLDER_WEB_LISTEN=0.0.0.0:8738 SVOLDER_MCP_LISTEN=0.0.0.0:8737
+# sets HOME=/tmp, so the default cache home would be lost with the container). XDG_STATE_HOME is
+# there too, for the same reason: the certificates https makes, the tokens svolder generates and
+# the rest of its state live in ./config/state.
+ENV XDG_CONFIG_HOME=/config XDG_CACHE_HOME=/config/cache XDG_STATE_HOME=/config/state \
+    SVOLDER_SOCKET=/run/svolder/svolder.sock \
+    SVOLDER_WEB_LISTEN=0.0.0.0:8738 SVOLDER_MCP_LISTEN=0.0.0.0:8737 \
+    SVOLDER_WEB_HTTPS_LISTEN=0.0.0.0:8739
 VOLUME ["/config", "/run/svolder"]
 ENTRYPOINT ["docker-entrypoint"]
 CMD []

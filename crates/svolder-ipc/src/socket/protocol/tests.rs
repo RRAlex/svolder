@@ -10,6 +10,7 @@ mod device_config;
 mod families;
 mod handshake;
 mod host_cover;
+mod https;
 mod scenes;
 mod server_switch;
 mod speakers;
@@ -261,6 +262,7 @@ fn the_web_field_is_additive() {
                 auth: crate::config::WebAuth::Token,
                 writes: true,
                 guest: crate::config::WebGuest::Read,
+                https: None,
             },
             "{\"state\":\"listening\",\"listen\":\"127.0.0.1:8738\",\"auth\":\"token\",\
              \"writes\":true,\"guest\":\"read\"}",
@@ -1085,6 +1087,7 @@ fn the_web_status_line_says_where_and_how() {
         auth,
         writes,
         guest,
+        https: None,
     };
     assert_eq!(WebStatus::Off.line(), "web: off");
     assert_eq!(
@@ -1108,6 +1111,183 @@ fn the_web_status_line_says_where_and_how() {
         "web: cannot listen on 127.0.0.1:8738: Address in use"
     );
     assert_eq!(WebStatus::Unknown.line(), "web: unknown");
+}
+
+/// An https certificate as svolder makes one, for the tests of the status.
+fn certificate() -> CertificateInfo {
+    CertificateInfo {
+        source: CertificateSource::Svolder,
+        names: vec!["den".into(), "den.local".into(), "192.168.1.5".into()],
+        last_day: "2028-12-25".into(),
+        fingerprints: Fingerprints {
+            normal: "AB:01".into(),
+            quantum_proof: Some("CD:02".into()),
+        },
+        notes: Vec::new(),
+    }
+}
+
+/// The web UI listening with `https` beside it.
+fn listening_with(https: Option<HttpsStatus>) -> WebStatus {
+    WebStatus::Listening {
+        listen: "127.0.0.1:8738".parse().unwrap(),
+        auth: crate::config::WebAuth::Token,
+        writes: true,
+        guest: crate::config::WebGuest::None,
+        https,
+    }
+}
+
+/// Each https state crosses the wire inside the web UI's own and reads back the same; while https
+/// is off the reply is the one a daemon without https sends, byte for byte.
+#[test]
+fn the_https_status_round_trips_inside_the_web_status() {
+    let web = r#""state":"listening","listen":"127.0.0.1:8738","auth":"token","writes":true,"guest":"none""#;
+    let listen: std::net::SocketAddr = "0.0.0.0:8739".parse().unwrap();
+    let own = CertificateInfo {
+        source: CertificateSource::Files,
+        fingerprints: Fingerprints {
+            normal: "AB:01".into(),
+            quantum_proof: None,
+        },
+        notes: vec!["it ends in 9 days".into()],
+        ..certificate()
+    };
+    for (https, wire) in [
+        (None, String::new()),
+        (
+            Some(HttpsStatus::Listening {
+                listen,
+                certificate: certificate(),
+            }),
+            r#","https":{"state":"listening","listen":"0.0.0.0:8739","certificate":{"source":"svolder","names":["den","den.local","192.168.1.5"],"last_day":"2028-12-25","fingerprints":{"normal":"AB:01","quantum_proof":"CD:02"}}}"#.to_string(),
+        ),
+        (
+            Some(HttpsStatus::Listening {
+                listen,
+                certificate: own,
+            }),
+            r#","https":{"state":"listening","listen":"0.0.0.0:8739","certificate":{"source":"files","names":["den","den.local","192.168.1.5"],"last_day":"2028-12-25","fingerprints":{"normal":"AB:01"},"notes":["it ends in 9 days"]}}"#.to_string(),
+        ),
+        (
+            Some(HttpsStatus::Failed {
+                listen,
+                error: "Address in use".into(),
+            }),
+            r#","https":{"state":"failed","listen":"0.0.0.0:8739","error":"Address in use"}"#.to_string(),
+        ),
+    ] {
+        let status = listening_with(https);
+        let line = format!("{{{web}{wire}}}");
+        assert_eq!(serde_json::to_string(&status).unwrap(), line);
+        assert_eq!(serde_json::from_str::<WebStatus>(&line).unwrap(), status);
+    }
+}
+
+/// A client built before https reads a reply that carries it as the web UI listening, and this
+/// client reads an older daemon's as https off. A state or a source a newer daemon names leaves the
+/// rest of the reply readable.
+#[test]
+fn the_https_status_is_one_an_older_client_ignores_and_an_older_daemon_leaves_out() {
+    /// The web UI's status as a client built before https declares it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(tag = "state", rename_all = "snake_case")]
+    enum OlderWebStatus {
+        Listening {
+            listen: std::net::SocketAddr,
+            auth: crate::config::WebAuth,
+            writes: bool,
+            guest: crate::config::WebGuest,
+        },
+        #[serde(other)]
+        Unknown,
+    }
+    let newer = serde_json::to_string(&listening_with(Some(HttpsStatus::Listening {
+        listen: "0.0.0.0:8739".parse().unwrap(),
+        certificate: certificate(),
+    })))
+    .unwrap();
+    assert!(newer.contains("\"https\""), "{newer}");
+    assert_eq!(
+        serde_json::from_str::<OlderWebStatus>(&newer).expect("an older client reads it"),
+        OlderWebStatus::Listening {
+            listen: "127.0.0.1:8738".parse().unwrap(),
+            auth: crate::config::WebAuth::Token,
+            writes: true,
+            guest: crate::config::WebGuest::None,
+        }
+    );
+
+    let older = r#"{"state":"listening","listen":"127.0.0.1:8738","auth":"token","writes":true,"guest":"none"}"#;
+    assert_eq!(
+        serde_json::from_str::<WebStatus>(older).expect("an older daemon's status"),
+        listening_with(None)
+    );
+
+    let state = older.replace(
+        "\"none\"}",
+        r#""none","https":{"state":"waiting","for":"the clock"}}"#,
+    );
+    assert_eq!(
+        serde_json::from_str::<WebStatus>(&state).expect("a newer state"),
+        listening_with(Some(HttpsStatus::Unknown))
+    );
+    let source = newer.replace("\"svolder\"", "\"acme\"");
+    let WebStatus::Listening {
+        https: Some(HttpsStatus::Listening { certificate, .. }),
+        ..
+    } = serde_json::from_str(&source).expect("a newer source")
+    else {
+        panic!("not listening: {source}");
+    };
+    assert_eq!(certificate.source, CertificateSource::Unknown);
+}
+
+/// The https line in `daemon status` and the daemon's log, in each state; the web UI's own line
+/// says the same with https and without.
+#[test]
+fn the_https_status_line_says_where_and_until_when() {
+    let listen = "0.0.0.0:8739".parse().unwrap();
+    let with = |source| HttpsStatus::Listening {
+        listen,
+        certificate: CertificateInfo {
+            source,
+            ..certificate()
+        },
+    };
+    assert_eq!(
+        with(CertificateSource::Svolder).line(),
+        "https: listening on 0.0.0.0:8739 (svolder's certificate, until 2028-12-25)"
+    );
+    assert_eq!(
+        with(CertificateSource::Files).line(),
+        "https: listening on 0.0.0.0:8739 (your certificate, until 2028-12-25)"
+    );
+    assert_eq!(
+        with(CertificateSource::Unknown).line(),
+        "https: listening on 0.0.0.0:8739 (a certificate, until 2028-12-25)"
+    );
+    assert_eq!(
+        HttpsStatus::Failed {
+            listen,
+            error: "Address in use".into()
+        }
+        .line(),
+        "https: cannot serve on 0.0.0.0:8739: Address in use"
+    );
+    assert_eq!(
+        HttpsStatus::Failed {
+            listen,
+            error: crate::HTTPS_OPENING.into()
+        }
+        .line(),
+        "https: still opening on 0.0.0.0:8739"
+    );
+    assert_eq!(HttpsStatus::Unknown.line(), "https: unknown");
+    assert_eq!(
+        listening_with(Some(with(CertificateSource::Svolder))).line(),
+        listening_with(None).line()
+    );
 }
 
 /// A `version` reply carries the web UI's status and its token's description when it has them,

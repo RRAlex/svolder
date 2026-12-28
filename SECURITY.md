@@ -31,10 +31,28 @@ that show it.
 
 ## Known limit, not a reportable flaw
 
-The web page, and anything typed in it (a device's passphrase, a sign-in), travels over plain HTTP
-on the local network, as the software is today. Anyone who can watch that network can read it. To
-protect it, serve the page behind HTTPS yourself, for example through a reverse proxy. Reports
-that only say the web UI is not encrypted are therefore closed as known.
+By default the web page, and anything typed in it (a device's passphrase, a sign-in), travels over
+plain HTTP on the local network, and anyone who can watch that network can read it. To protect it,
+turn https on (`svolder web https on`, see [the web UI guide](docs/usage/web-ui.md#over-https)) or
+serve the page behind HTTPS yourself, for example through a reverse proxy. Reports that only say the
+plain page is not encrypted are therefore closed as known. The MCP server has no TLS either.
+
+## What https protects, and what it does not
+
+- svolder's own certificate is vouched for by nobody, so a browser warns. Accepting the warning
+  without comparing the fingerprint with `svolder web certificate` keeps out somebody who listens,
+  not somebody who sits in the middle.
+- A device told to trust svolder's file is protected only if the file reached it by a way you trust,
+  such as the file `svolder web certificate --save FILE` writes, carried by hand. The `svolder.crt`
+  link in the page is only as good as the warning you passed to reach it.
+- That file is the certificate of an authority whose key is wiped once it has signed svolder's two
+  certificates. It can vouch only for this computer's names and addresses, the hosts of `[web] url`
+  and `hosts`, and every name below those names.
+- A copy of the certificate's key (a backup, a synced home) lets its holder pose as this svolder on
+  your network. `svolder web certificate --renew` and `svolder web token --rotate` end that.
+- The plain page stays as it is beside https: a sign-in typed on it can be read, and the same token
+  opens both. Keep the plain page on this computer and rotate the token once.
+- None of this helps against a program that runs as you: it can read the token.
 
 ## Out of scope
 

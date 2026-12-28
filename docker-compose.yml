@@ -10,17 +10,17 @@ services:
     # again, then `docker compose up -d`.
     image: svolder:local
     restart: unless-stopped
-    # The container shares the host's network, so the web UI (8738) and the MCP server (8737) are
-    # reached at the host's own address, and the QR code and pair link carry the host's LAN address
-    # as a native install's do. In the container both listen on every interface by default and
-    # nothing answers until one is turned on: SVOLDER_WEB_ENABLED or SVOLDER_MCP_ENABLED below,
-    # `docker exec svolder svolder web on` (or `... mcp on`), the TUI's Settings, or [web] enabled =
-    # true (or [mcp] enabled = true) in ./config/svolder/config.toml. Both need the token (`docker
-    # exec svolder svolder web token`, or `... mcp token`). They bind on the host directly, so a
-    # svolderd running natively on this machine must not have web or MCP enabled on the same ports:
-    # the second listener alone fails with "cannot listen", and the daemon keeps its devices.
-    # Without host networking, publish the ports and set [web] url to the address your phone
-    # reaches.
+    # The container shares the host's network, so the web UI (8738, and 8739 over https once that is
+    # on) and the MCP server (8737) are reached at the host's own address, and the QR code and pair
+    # link carry the host's LAN address as a native install's do. In the container both listen on
+    # every interface by default and nothing answers until one is turned on: SVOLDER_WEB_ENABLED or
+    # SVOLDER_MCP_ENABLED below, `docker exec svolder svolder web on` (or `... mcp on`), the TUI's
+    # Settings, or [web] enabled = true (or [mcp] enabled = true) in ./config/svolder/config.toml.
+    # Both need the token (`docker exec svolder svolder web token`, or `... mcp token`). They bind
+    # on the host directly, so a svolderd running natively on this machine must not have web or MCP
+    # enabled on the same ports: the second listener alone fails with "cannot listen", and the
+    # daemon keeps its devices. Without host networking, publish the ports and set [web] url to the
+    # address your phone reaches.
     network_mode: host
     # Longer than the daemon's own shutdown (up to 30 s for a stop that finds a connect in
     # flight, then a final settle): Docker's default 10 s would kill the daemon mid-connect
@@ -48,6 +48,8 @@ services:
       PGID: ${HOST_GID:-1000}
       # Turns the web page on (port 8738); an `enabled` under [web] in config.toml wins.
       # SVOLDER_WEB_ENABLED: "1"
+      # Serves the web page over https too (port 8739); an `https` under [web] in config.toml wins.
+      # SVOLDER_WEB_HTTPS: "1"
       # Turns the MCP server on (port 8737); an `enabled` under [mcp] in config.toml wins.
       # SVOLDER_MCP_ENABLED: "1"
       # The address your phone reaches, for the QR code and pair link: only needed without host

@@ -5,6 +5,8 @@
 # Self-test of package.sh's source tarball step and of check-source.sh: the step's own lines, run
 # on a throwaway tree with a stand-in cargo, keep the tree's cargo settings beside the vendoring
 # ones, and a failed `cargo vendor`, a failed tar or a missing indicator folder ends the script.
+# And of the Makefile's `static`: the container that builds the binaries is told the commit's time,
+# which svolderd keeps the day of, so that a commit gives the same one on any day.
 set -uo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
@@ -72,4 +74,10 @@ mkdir -p "$tmp/noext/bins" "$tmp/noext/systemd"
 touch "$tmp/noext/bins/svolder" "$tmp/noext/bins/svolderd" "$tmp/noext/bins/svolder-sim" \
     "$tmp/noext/systemd/svolderd.service" "$tmp/noext/systemd/svolderd.socket"
 (cd "$tmp/noext" && sh "$tmp/tree.sh") >/dev/null 2>&1 && bad "a missing indicator folder ends the packaging" || ok "a missing indicator folder ends the packaging"
+
+for arch in x86_64 aarch64; do
+    told=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -C "$here/.." static ARCH="$arch" SOURCE_DATE_EPOCH=1234567890 2>&1 \
+        | grep 'cargo auditable build' | grep -c -e ' -e SOURCE_DATE_EPOCH=1234567890 ')
+    [ "$told" = 1 ] && ok "the $arch build is told the commit's time" || bad "the $arch build is told the commit's time"
+done
 exit "$failed"

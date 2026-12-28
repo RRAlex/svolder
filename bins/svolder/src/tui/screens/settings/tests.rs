@@ -215,6 +215,7 @@ fn find_at(app: &App, width: u16, height: u16, needle: &str) -> (u16, u16) {
 
 mod adapters;
 mod connect;
+mod https;
 mod look;
 mod mqtt;
 mod rows;

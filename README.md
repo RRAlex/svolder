@@ -177,6 +177,11 @@ it is found.
     svolder web                   # the web UI, signed in; `web --qr` for a phone
     svolder daemon install        # keep every device connected for the whole login
 
+The web page is served over plain HTTP, on this computer alone until you put it on your network.
+`svolder web https on` adds a second, encrypted way in with a certificate svolder makes (your
+browser warns once, since nobody vouches for it) or with your own;
+[Over HTTPS](docs/usage/web-ui.md#over-https) has the details.
+
 No device at hand: `svolder tui --demo` runs the TUI on a fake device and a throwaway daemon, and
 touches nothing of yours. `make demo` adds `--host --web`: the same fake device with your computer's
 real audio (volume, player, EQ) and the web UI on a free port, for trying the themes with your own

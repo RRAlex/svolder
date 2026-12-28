@@ -11,6 +11,7 @@
 //! - `config_write`: the writes to the configuration file, and the snapshot a request reads.
 //! - `device_config`: the configured devices as requests.
 //! - `events`: the devices' events of one subscription.
+//! - `https`: the web UI's https as a request.
 //! - `jobs`: the mechanism the families of long work stand on.
 //! - `mqtt_set`: the change of one `[mqtt]` key as a request.
 //! - `preset_write`: the user's preset library as a request.
@@ -102,6 +103,8 @@ pub struct Daemon {
     reload_wait: Duration,
     /// The directory a reload re-reads user profiles from.
     profiles_dir: PathBuf,
+    /// svolder's own state directory, where the web UI's https keeps its certificates.
+    state_dir: PathBuf,
     /// Held for the whole of a reload. Two of them — a hangup and a request, or two requests
     /// — would otherwise read the same device set and each write a different one over it:
     /// both would start an actor for a device the other started too, and the set written last
@@ -267,6 +270,7 @@ impl Daemon {
             reload_wait: config_write::RELOAD_WAIT,
             config_path,
             profiles_dir,
+            state_dir: svolder_ipc::config::state_home().join("svolder"),
             reloading: tokio::sync::Mutex::new(()),
             stop: tokio::sync::Notify::new(),
             bridge: std::sync::Mutex::new(BridgeSlot::default()),
@@ -292,6 +296,13 @@ impl Daemon {
     /// [`Daemon::host_to`] on.
     pub fn with_host_mode(mut self, mode: HostMode) -> Self {
         self.host_mode = mode;
+        self
+    }
+
+    /// The daemon with its state directory at `dir`: those of one test process share the usual one.
+    #[cfg(test)]
+    pub fn with_state_dir(mut self, dir: PathBuf) -> Self {
+        self.state_dir = dir;
         self
     }
 
@@ -921,6 +932,7 @@ impl Daemon {
             Request::DeviceConfig { op } => self.device_config_from(origin, op).await,
             Request::ServerSwitch { server, enabled } => self.server_switch(server, enabled).await,
             Request::GuestSwitch { read } => self.guest_switch(read).await,
+            Request::Https { op } => self.https(origin, op).await,
             Request::MqttSet { op } => self.mqtt_set(op).await,
             Request::PresetWrite { op } => self.preset_write(op).await,
             Request::HostCover { hash, offset } => self.host_cover(&hash, offset),
@@ -1175,6 +1187,7 @@ mod computer;
 mod config_write;
 mod device_config;
 mod events;
+mod https;
 mod jobs;
 mod mqtt_set;
 mod preset_write;

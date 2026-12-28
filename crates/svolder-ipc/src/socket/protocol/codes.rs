@@ -77,6 +77,11 @@ pub const FEATURE_SERVER_SWITCH: &str = "server_switch";
 /// end turns the web UI's guest read view on and off through it.
 pub const FEATURE_GUEST_SWITCH: &str = "guest_switch";
 
+/// The feature a daemon lists when it takes the `https` requests ([`HttpsOp`](super::HttpsOp)) and
+/// says where https stands ([`WebStatus::Listening`](super::WebStatus::Listening)'s `https`): a
+/// front end offers https only while it lists this.
+pub const FEATURE_HTTPS: &str = "https";
+
 /// The feature a daemon lists when it takes the `mqtt_set` request: while it runs, a front end
 /// changes one `[mqtt]` key through it, the password included.
 pub const FEATURE_MQTT_SET: &str = "mqtt_set";
@@ -134,6 +139,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_DEVICE_CRUD,
     FEATURE_SERVER_SWITCH,
     FEATURE_GUEST_SWITCH,
+    FEATURE_HTTPS,
     FEATURE_MQTT_SET,
     FEATURE_WALK,
     FEATURE_AUTOEQ,

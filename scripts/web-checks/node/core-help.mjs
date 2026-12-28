@@ -5,7 +5,8 @@
 // groups of Here (the widget that has the focus first, two zones on one element as one group,
 // an `own` entry of another widget, then the whole page with the frame's keys), the line that
 // says the focus is nowhere, Everywhere, and About (the version, the words a guest reads in its
-// place, the daemon, links that open in a new tab and are the ones the repository ships).
+// place, the daemon, the file to trust over https, links that open in a new tab and are the ones the
+// repository ships).
 // Then that Help cannot drift, on the five themes' real tables, for a writer and a guest and
 // with the focus in each zone in turn: every row Help draws is an entry of the theme's table or
 // of the frame's list as `listed` gives them (the tables `keys.py` proves bound in a browser),
@@ -186,6 +187,18 @@ await ok('about_has_the_version_the_daemon_and_links_that_open_in_a_new_tab', ()
   // a link's words say where it leads
   for (const [href, words] of links) assert.equal(`https://${words}`, href);
   const hostile = aboutHtml({ version: HOSTILE, daemon: HOSTILE });
+  assert.ok(!hostile.includes('<img') && hostile.includes(SAFE));
+});
+
+await ok('about_gives_the_file_to_trust_after_what_to_compare_and_only_where_there_is_one', () => {
+  const about = { version: '0.33.0', daemon: 'box.lan:9000' };
+  const plain = aboutHtml(about);
+  for (const words of [WORDS.trust, 'svolder.crt']) assert.ok(!plain.includes(words), words);
+  const html = aboutHtml({ ...about, trust: 'svolder.crt' });
+  const file = html.indexOf('<a href="svolder.crt" download="svolder.crt">svolder.crt</a>');
+  const compare = html.indexOf('First compare the certificate this browser shows');
+  assert.ok(compare > 0 && compare < file, html);
+  const hostile = aboutHtml({ ...about, trust: HOSTILE });
   assert.ok(!hostile.includes('<img') && hostile.includes(SAFE));
 });
 
@@ -413,6 +426,19 @@ await ok('a_guest_opens_it_and_has_the_keys_a_guest_has', async () => {
   await r.settle();
   assert.ok(r.$('popup-help').textContent.includes(WORDS.versionGuest));
   r.window.close();
+});
+
+await ok('about_reads_from_the_page_whether_its_door_has_a_file_to_trust', async () => {
+  const link = '#popup-help .fp-page a[download]';
+  const plain = rig({ model: GUEST });
+  await plain.open('about');
+  assert.equal(plain.document.querySelector(link), null);
+  plain.window.close();
+  const secure = rig({ model: GUEST });
+  secure.document.body.dataset.toTrust = 'svolder.crt';
+  await secure.open('about');
+  assert.equal(secure.document.querySelector(link).getAttribute('href'), 'svolder.crt');
+  secure.window.close();
 });
 
 await ok('it_takes_no_stream_want_and_adds_no_key_listener', async () => {

@@ -185,11 +185,14 @@ class Daemon:
     fake player with a cover, and a route on a Schiit sink named for the device). `drop()` takes
     the first device off the air on the check's own cue. `blank` configures no device at all (the
     fake first device is still on the air, unconfigured), the first success of a fresh install.
+    `reading=False` does not wait for a device's reading: the model route answers nobody who has
+    not signed in, so a section without `auth = "none"` or a guest view would wait in vain.
     Every daemon runs with its own HOME, no adapter (`hci-none`), no systemctl and no AutoEq
     server (`SVOLDER_AUTOEQ_URL` on the discard port), whatever the check's `env` adds."""
 
     def __init__(self, profile='gungnir2-v2', env=None, name='Gungnir 2', web='auth = "none"',
-                 more=(), host='off', fleet=(), blank=False):
+                 more=(), host='off', fleet=(), blank=False,
+                 reading=True):
         self.dir = scratch('daemon-')
         self.port = free_port()
         home = self.dir
@@ -255,7 +258,7 @@ class Daemon:
                 tail = seen.read()[-400:]
             self.stop()
             raise RuntimeError(f'daemon did not answer; its log ended: {tail}')
-        if blank:
+        if blank or not reading:
             return
         # wait for a reading in the device's model: a volume step, or a meter with a fraction
         dev = urllib.request.quote(name)

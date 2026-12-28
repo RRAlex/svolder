@@ -27,6 +27,11 @@
           # The suites spawn the binaries with private homes and a fake transport; `make check`
           # runs them, and the sandbox has no session for the ones that ask the system bus.
           doCheck = false;
+          # svolderd makes no certificate while the clock reads earlier than the build's day, so it
+          # is told the commit's, which the store's file times do not say.
+          preBuild = ''
+            export SOURCE_DATE_EPOCH=${toString (self.lastModified or 315532800)}
+          '';
           postInstall = ''
             mkdir -p $out/lib/systemd/user $out/share/doc/svolder
             for unit in svolderd.service svolderd.socket; do

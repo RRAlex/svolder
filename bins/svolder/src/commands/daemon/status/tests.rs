@@ -706,6 +706,7 @@ async fn status_with_activity(tag: &str, activity: Option<svolder_ipc::Activity>
                 auth: svolder_ipc::config::WebAuth::Token,
                 writes: true,
                 guest: svolder_ipc::config::WebGuest::None,
+                https: None,
             }),
             activity,
             ..VersionInfo::default()
@@ -755,4 +756,87 @@ async fn status_prints_the_clients_of_each_server_and_none_for_a_daemon_that_say
         !none.iter().any(|line| line.contains("clients")),
         "{none:?}"
     );
+}
+
+/// While https is on, its line follows the web UI's, in each state; while it is off, and for a
+/// web UI that is off, there is none.
+#[tokio::test]
+async fn status_prints_the_https_line_after_the_web_line_in_each_state() {
+    use svolder_ipc::{CertificateInfo, CertificateSource, Fingerprints, HttpsStatus};
+
+    let listen = "0.0.0.0:8739".parse().unwrap();
+    let serving = |source| HttpsStatus::Listening {
+        listen,
+        certificate: CertificateInfo {
+            source,
+            names: Vec::new(),
+            last_day: "2028-12-27".to_string(),
+            fingerprints: Fingerprints {
+                normal: "AA".to_string(),
+                quantum_proof: None,
+            },
+            notes: Vec::new(),
+        },
+    };
+    let states = [
+        (
+            serving(CertificateSource::Svolder),
+            "https: listening on 0.0.0.0:8739 (svolder's certificate, until 2028-12-27)",
+        ),
+        (
+            serving(CertificateSource::Files),
+            "https: listening on 0.0.0.0:8739 (your certificate, until 2028-12-27)",
+        ),
+        (
+            HttpsStatus::Failed {
+                listen,
+                error: "Address already in use".to_string(),
+            },
+            "https: cannot serve on 0.0.0.0:8739: Address already in use",
+        ),
+        (HttpsStatus::Unknown, "https: unknown"),
+    ];
+    let web = |https| WebStatus::Listening {
+        listen: "127.0.0.1:8738".parse().unwrap(),
+        auth: svolder_ipc::config::WebAuth::Token,
+        writes: true,
+        guest: svolder_ipc::config::WebGuest::None,
+        https,
+    };
+    for (https, line) in states {
+        let lines = status_with_web("daemon-status-https", web(Some(https))).await;
+        let at = lines
+            .iter()
+            .position(|said| said.starts_with("web: "))
+            .expect("the web line");
+        assert_eq!(lines[at + 1], line, "{lines:?}");
+    }
+    for quiet in [web(None), WebStatus::Off] {
+        let lines = status_with_web("daemon-status-no-https", quiet).await;
+        assert!(
+            lines.iter().all(|line| !line.starts_with("https")),
+            "{lines:?}"
+        );
+    }
+}
+
+/// `status` lines of a daemon whose web UI stands as `web`.
+async fn status_with_web(tag: &str, web: WebStatus) -> Vec<String> {
+    let tools = Tools::new(&no_units());
+    let dir = short_dir(tag);
+    let socket = dir.0.join("svolder.sock");
+    let served = serve_answers(&socket, move |_| {
+        let web = web.clone();
+        async move {
+            Response::Version(VersionInfo {
+                version: VERSION.to_string(),
+                web: Some(web),
+                ..VersionInfo::default()
+            })
+        }
+    })
+    .await;
+    let lines = status_lines(&tools.ctl(), &socket, &dir.0.join("svolderd.log"), &[]).await;
+    served.stop().await;
+    lines
 }

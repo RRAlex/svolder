@@ -55,7 +55,8 @@ with no fix, and PipeWire is checked:
 | Config file | (no file yet) offers to create one from the template |
 | Devices | (devices configured) one row per device: connected where a daemon holds it — no scan is run for one, since a device a central holds stops advertising — else seen in a scan and how loud, or not seen in the windows this verb listened |
 | MCP server | (`[mcp]` on, or a daemon reporting one) the address the daemon listens on and how requests prove themselves (`listening on 127.0.0.1:8737 (token, read-only)`); fails when the daemon could not bind the address or read the token, when a token file group or others can read, or when a named `token_file` is missing; reads no token and creates none |
-| Web UI | (`[web]` on, or a daemon reporting one) the address the daemon listens on and how a browser proves itself (`listening on 127.0.0.1:8738 (token, writes)`); fails when the daemon could not bind the address or read the token, when `auth = "none"` is on an address that is not loopback, and when a token file group or others can read, or a named `token_file` is missing; warns when the section is on and the daemon says its web UI is off; notes a listen address off loopback, which serves plain HTTP on the network; reads no token and creates none |
+| Web UI | (`[web]` on, or a daemon reporting one) the address the daemon listens on and how a browser proves itself (`listening on 127.0.0.1:8738 (token, writes)`); fails when the daemon could not bind the address or read the token, when `auth = "none"` is on an address that is not loopback, and when a token file group or others can read, or a named `token_file` is missing; warns when the section is on and the daemon says its web UI is off; notes a listen address off loopback, which serves plain HTTP on the network, in one line about that once https is served on the network too; reads no token and creates none |
+| Web UI https | (`[web] https` on, or a daemon reporting it) the https address and whose certificate it shows, until when; fails when the daemon says it cannot serve https; warns with the daemon's notes on the certificate, and when the config has https on and the daemon has not read it; notes a network address of this computer that svolder's own certificate does not name; reads no certificate and no key |
 | PipeWire config | (a daemon answering with a route) the PipeWire config check's summary: `✓` when it lets the sound through untouched, a note otherwise, pointing to `svolder host check` for the lines |
 | PipeWire | (`computer_only` set and no device configured) whether this computer's sound can be used: `✗` naming the tools that are missing (`wpctl`, `pw-cli`, `pw-dump`, `pw-record`) and the packages they come in, or saying that PipeWire does not answer in this session; `!` while `SVOLDER_HOST=off` or `enabled = false` under `[host]` holds host audio off |
 | Container | (inside one) the D-Bus socket bind-mounted, an adapter visible, no systemd expected |
@@ -2402,7 +2403,7 @@ svolder: recording every frame for 2 s; press the device's buttons now (Ctrl-C e
 capture.txt
 $ head -4 capture.txt
 svolder capture
-svolder 0.49.0
+svolder 0.50.0
 taken 2026-10-23 07:33:02 UTC, frame window 2 s
 unit ids, passphrase bytes, the home directory and Bluetooth addresses are scrubbed (--keep-ids keeps them)
 $ grep -A5 '== adverts' capture.txt

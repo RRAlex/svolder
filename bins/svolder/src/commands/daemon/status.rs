@@ -14,7 +14,7 @@ use svolder_ipc::checks::UnitFacts;
 use svolder_ipc::checks::processes::{RunningDaemon, running_daemons};
 use svolder_ipc::socket::daemon_version::{self, VersionReply};
 use svolder_ipc::{
-    Activity, Client, DeviceInfo, McpStatus, MqttStatus, Request, Response, WebStatus,
+    Activity, Client, DeviceInfo, HttpsStatus, McpStatus, MqttStatus, Request, Response, WebStatus,
 };
 
 use crate::backend::{ASK_WAIT, Globals};
@@ -87,6 +87,7 @@ async fn status_lines(
                 lines.extend(told.mcp.as_ref().map(McpStatus::line));
                 lines.extend(clients_line("mcp", told.activity.and_then(|a| a.mcp)));
                 lines.extend(told.web.as_ref().map(WebStatus::line));
+                lines.extend(told.web.as_ref().and_then(https_line));
                 lines.extend(clients_line("web", told.activity.and_then(|a| a.web)));
                 match tokio::time::timeout(ASK_WAIT, devices(&mut client)).await {
                     Ok(device_lines) => lines.extend(device_lines),
@@ -193,6 +194,14 @@ pub(super) async fn version(client: &mut Client) -> Said {
 /// that is off, get no line.
 fn clients_line(name: &str, counts: Option<svolder_ipc::ServerActivity>) -> Option<String> {
     counts.map(|counts| format!("{name} clients: {}", counts.line()))
+}
+
+/// The https line that follows the web UI's, while https is on.
+fn https_line(web: &WebStatus) -> Option<String> {
+    match web {
+        WebStatus::Listening { https, .. } => https.as_ref().map(HttpsStatus::line),
+        _ => None,
+    }
 }
 
 /// The bridge's line: `mqtt: off`; `mqtt: connecting to HOST:PORT`, with the wait before the

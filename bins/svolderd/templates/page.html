@@ -34,7 +34,7 @@
 <script type="module" src="assets/{{ theme.module }}"></script>
 <script type="module" src="assets/core/boot.js"></script>
 </head>
-<body{% if guest %} class="guest"{% else if writes %} class="writes"{% endif %}>
+<body{% if guest %} class="guest"{% else if writes %} class="writes"{% endif %}{% if to_trust %} data-to-trust="svolder.crt"{% endif %}>
 <div id="theme"></div>
 <template id="svolder-wordmark">{{ crate::web::pages::WORDMARK|safe }}</template>
 <script type="application/json" id="svolder-page">{{ page|safe }}</script>

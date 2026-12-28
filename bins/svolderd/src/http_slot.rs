@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::activity::Activity;
-use crate::http::{blocking, prepare};
+use crate::http::{STEP_LATE, blocking, prepare};
 use crate::locks::{locked, read, written};
 use crate::log;
 
@@ -109,7 +109,7 @@ pub async fn ready(
     listen: SocketAddr,
     at: Option<TokenAt>,
 ) -> Result<(Option<Token>, TcpListener), String> {
-    let (token, listener) = prepare(listen, at.is_none(), move || {
+    let (token, listener) = prepare(STEP_LATE, listen, at.is_none(), move || {
         at.map(|at| at.read()).transpose()
     })
     .await?;
@@ -178,7 +178,7 @@ impl Refresher {
     /// A refresher that reads the token at `at` and hands it to the server with `take`.
     pub fn new(at: TokenAt, take: impl FnOnce(&Token) + Send + 'static) -> Refresher {
         Refresher(Box::pin(async move {
-            take(&blocking(move || at.read()).await?);
+            take(&blocking(STEP_LATE, move || at.read()).await?);
             Ok(())
         }))
     }

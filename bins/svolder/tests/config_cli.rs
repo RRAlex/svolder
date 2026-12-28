@@ -347,6 +347,22 @@ fn config_show_prints_the_web_table_when_it_is_set() {
             "url = https://s.lan/",
         ]
     );
+    std::fs::write(
+        dir.join("config.toml"),
+        "schema = 1\n[web]\nhttps = true\nhttps_listen = \"0.0.0.0:8739\"\n\
+         https_certificate = \"/etc/c.pem\"\nhttps_key = \"/etc/k.pem\"\n",
+    )
+    .unwrap();
+    let (code, out, err) = svolder(&["config", "show"], home.path());
+    assert_eq!(code, Some(0), "{err}");
+    for line in [
+        "https = true",
+        "https_listen = 0.0.0.0:8739",
+        "https_certificate = /etc/c.pem",
+        "https_key = /etc/k.pem",
+    ] {
+        assert!(out.lines().any(|said| said == line), "{line}: {out}");
+    }
 }
 
 /// A file that configures one unit twice (written before the rule) is read with the later block

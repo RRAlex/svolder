@@ -19,6 +19,8 @@ pub(crate) struct SignIn {
     pub(crate) host: String,
     /// Whether the browser's sign-in ended after three years.
     pub(crate) ended: bool,
+    /// Whether this door has a file a phone can be told to trust.
+    pub(crate) to_trust: bool,
 }
 
 /// The page's frame: the root a theme draws into and the data it draws from, the first snapshot of
@@ -34,6 +36,8 @@ pub(crate) struct Page {
     pub(crate) guest: bool,
     /// Whether the viewer may change a device.
     pub(crate) writes: bool,
+    /// Whether this door has a file a phone can be told to trust, which Help then has a link to.
+    pub(crate) to_trust: bool,
     /// The page's model as JSON that cannot close its `<script>`: the first snapshot.
     pub(crate) page: String,
     /// The themes the page ships, as JSON that cannot close its `<script>`.

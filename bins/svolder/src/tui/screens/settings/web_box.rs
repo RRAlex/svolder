@@ -4,6 +4,8 @@
 //! The Web UI box of the Settings modal: its lines, QR codes and mouse targets.
 
 use super::*;
+use crate::commands::web::https::PLAIN_BESIDE;
+use web_state::https as secure;
 
 /// Columns the Web UI box takes, borders and all.
 const WEB_WIDTH: u16 = 64;
@@ -25,6 +27,9 @@ pub(super) fn draw_web_box(
     theme: &Theme,
     live_hits: &mut HitMap,
 ) -> Rect {
+    if let Some(shown) = &web.certificate {
+        return certificate_box::draw_certificate_box(frame, area, app, shown, theme);
+    }
     let (width, lines, link_lines) = web_box_lines(app, web, area, theme);
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
     let box_area = boxed(area, width, height);
@@ -48,10 +53,17 @@ fn web_box_lines(
     let stacked_width = WEB_WIDTH.min(area.width);
     // Side by side where the terminal is wide enough, else stacked: the lines, and whether the
     // codes (or none) fit.
-    let draw = |with_activity: bool| {
+    let draw = |with_activity: bool, tight: u8| {
         if let Some(width) = side_width {
-            let (lines, link_lines, fits) =
-                web_box_at(app, web, area, theme, width, &qrs, (true, with_activity));
+            let (lines, link_lines, fits) = web_box_at(
+                app,
+                web,
+                area,
+                theme,
+                width,
+                &qrs,
+                (true, with_activity, tight),
+            );
             if fits {
                 return (width, lines, link_lines, true);
             }
@@ -63,21 +75,41 @@ fn web_box_lines(
             theme,
             stacked_width,
             &qrs,
-            (false, with_activity),
+            (false, with_activity, tight),
         );
         (stacked_width, lines, link_lines, fits)
     };
     // The Activity row goes first when it would push the QR codes off: the codes matter more.
-    let (width, lines, link_lines, fits) = draw(true);
-    if fits || activity_row(app).is_none() {
-        return (width, lines, link_lines);
+    let (mut width, mut lines, mut link_lines, mut fits) = draw(true, 0);
+    if !fits && activity_row(app).is_some() {
+        (width, lines, link_lines, fits) = draw(false, 0);
     }
-    let (width, lines, link_lines, _) = draw(false);
+    // The https rows make the box taller, at its fullest more than an 80×24 terminal holds: the
+    // link's hint goes, then the pairing code's, the used link's and the blank line over the QR
+    // codes (their quiet zone parts them from the rows), until the codes and the box fit. Where the codes fit at no step, the first box that fits is drawn, the last one
+    // without the words about the QR code and the plain page, so the keys stay on screen.
+    let https = app.overlays.conn.https_rows(app.session.daemon);
+    let holds = |lines: &[Line]| lines.len() + 2 <= usize::from(area.height);
+    if https && !(fits && holds(&lines)) {
+        let mut held = holds(&lines);
+        for tight in 1..=3 {
+            let next = draw(false, tight);
+            let whole = next.3 && tight < 3 && holds(&next.1);
+            if whole || !held {
+                held = holds(&next.1);
+                (width, lines, link_lines, _) = next;
+            }
+            if whole {
+                break;
+            }
+        }
+    }
     (width, lines, link_lines)
 }
 
-/// The Web UI box's lines at `width`, with the QR codes `qrs` side by side or stacked (`layout.0`)
-/// and the Activity row kept or not (`layout.1`), and whether the codes (or none) fit.
+/// The Web UI box's lines at `width`, with the QR codes `qrs` side by side or stacked (`layout.0`),
+/// the Activity row kept or not (`layout.1`) and how much is left out to fit (`layout.2`), and
+/// whether the codes (or none) fit.
 fn web_box_at(
     app: &App,
     web: &WebBox,
@@ -85,9 +117,9 @@ fn web_box_at(
     theme: &Theme,
     width: u16,
     qrs: &[Qr],
-    layout: (bool, bool),
+    layout: (bool, bool, u8),
 ) -> (Vec<Line<'static>>, Vec<(usize, u16)>, bool) {
-    let (side, with_activity) = layout;
+    let (side, with_activity, tight) = layout;
     let across = usize::from(width.saturating_sub(2));
     let room = across.saturating_sub(WEB_LABEL + 1);
     let values = web_values(app, web, with_activity);
@@ -142,14 +174,17 @@ fn web_box_at(
                     Span::styled(part, style.add_modifier(underline)),
                 ]));
             }
-            lines.extend(dim_wrapped(WEB_LINK_HINT, across, theme));
-            if web.link_replaced {
+            if tight < 1 {
+                lines.extend(dim_wrapped(WEB_LINK_HINT, across, theme));
+            }
+            if web.link_replaced && tight < 2 {
                 lines.extend(dim_wrapped(WEB_LINK_REPLACED, across, theme));
             }
         }
-        if row == WebRow::Pairing && web.pair.is_some() {
+        if row == WebRow::Pairing && web.pair.is_some() && tight < 2 {
             lines.extend(pairing_hint_lines(theme));
         }
+        lines.extend(under_row(app, row, across, theme));
     }
     if web.rotating {
         lines.extend(rotate_prompt_lines(theme));
@@ -158,10 +193,17 @@ fn web_box_at(
         height: usize::from(area.height),
         across,
         above: lines.len(),
+        gap: tight < 2,
     };
+    let https = app.overlays.conn.https_rows(app.session.daemon);
     let (qr, fits) = web_qr_lines(app, web, qrs, side, &room, theme);
-    lines.extend(qr);
-    lines.extend(web_key_lines(theme));
+    if tight < 3 {
+        lines.extend(qr);
+    }
+    if tight < 3 {
+        lines.extend(plain_line(app, across, theme));
+    }
+    lines.extend(web_key_lines(https, theme));
     (lines, link_lines, fits)
 }
 
@@ -200,6 +242,16 @@ fn web_values(app: &App, web: &WebBox, with_activity: bool) -> Vec<(WebRow, Stri
             },
         ),
         (WebRow::Reach, web_state::reach(conn.web.listen).word()),
+    ]);
+    if conn.https_rows(app.session.daemon) {
+        let served = conn.web_status.as_ref();
+        rows.push((WebRow::Https, secure::https_word(&conn.web)));
+        rows.push((
+            WebRow::Certificate,
+            secure::row_words(&conn.web, served, conn.daemon_up).0,
+        ));
+    }
+    rows.extend([
         (
             WebRow::Guest,
             match conn.web.guest {
@@ -212,6 +264,50 @@ fn web_values(app: &App, web: &WebBox, with_activity: bool) -> Vec<(WebRow, Stri
         (WebRow::Token, token),
     ]);
     rows
+}
+
+/// What stands under a row beside its value: https's address under State, and under Certificate
+/// the address of this computer that the certificate does not name.
+fn under_row(app: &App, row: WebRow, across: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let conn = &app.overlays.conn;
+    let served = conn.web_status.as_ref();
+    let (text, role) = match row {
+        _ if !conn.https_rows(app.session.daemon) => return Vec::new(),
+        WebRow::State => (secure::state_line(served), Role::Text),
+        WebRow::Certificate => (secure::not_named(served, conn.lan), Role::Warn),
+        _ => return Vec::new(),
+    };
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    widgets::text::wrap(&text, across.saturating_sub(WEB_LABEL + 1))
+        .into_iter()
+        .map(|part| {
+            Line::from(vec![
+                Span::raw(" ".repeat(WEB_LABEL + 1)),
+                Span::styled(part, theme.style(role)),
+            ])
+        })
+        .collect()
+}
+
+/// The line said while the daemon serves http and https, both on the network.
+fn plain_line(app: &App, across: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let conn = &app.overlays.conn;
+    let both = match (&conn.web_status, secure::status(conn.web_status.as_ref())) {
+        (
+            Some(svolder_ipc::WebStatus::Listening { listen, .. }),
+            Some(svolder_ipc::HttpsStatus::Listening {
+                listen: secure_listen,
+                ..
+            }),
+        ) => !listen.ip().is_loopback() && !secure_listen.ip().is_loopback(),
+        _ => false,
+    };
+    match both && conn.daemon_up == Some(true) && conn.https_rows(app.session.daemon) {
+        true => dim_wrapped(PLAIN_BESIDE, across, theme),
+        false => Vec::new(),
+    }
 }
 
 /// The Activity row: the daemon's short words for the web UI's counts; none for a daemon that
@@ -262,15 +358,20 @@ fn rotate_prompt_lines(theme: &Theme) -> Vec<Line<'static>> {
     ]
 }
 
-/// The blank line and the two key lines that close the Web UI box.
-fn web_key_lines(theme: &Theme) -> Vec<Line<'static>> {
+/// The blank line and the two key lines that close the Web UI box. With the https rows (`https`)
+/// Enter opens a box too.
+fn web_key_lines(https: bool, theme: &Theme) -> Vec<Line<'static>> {
+    let enter = match https {
+        true => "opens",
+        false => "link/code",
+    };
     vec![
         Line::default(),
         widgets::surfaces::modal_keys(
             &[
                 ("↑↓", "rows"),
                 ("←→", "change"),
-                ("Enter", "link/code"),
+                ("Enter", enter),
                 ("l", "link"),
                 ("c", "copy"),
             ],
@@ -343,16 +444,29 @@ fn web_qrs(app: &App, web: &WebBox) -> Vec<Qr> {
 }
 
 /// The words that stand in for the QR codes when a phone cannot reach the page, while a code
-/// would be drawn: a loopback listen with no `[web] url`, or no base a phone reaches.
+/// would be drawn: a loopback listen with no `[web] url`, or no base a phone reaches. While https
+/// is on and does not serve, that is the reason said, and not the plain page's reach.
 fn reach_words(app: &App, web: &WebBox) -> Option<&'static str> {
     let conn = &app.overlays.conn;
     let link_on_show = web.link.as_ref().is_some_and(|link| link.until > app.now);
     if !link_on_show && conn.guest_view() != GuestView::Open {
         return None;
     }
-    if web_state::reach(conn.web.listen) == web_state::Reach::ThisComputer && conn.web.url.is_none()
+    // A link over https reaches a phone though the plain page stays on this computer.
+    let secure_reaches = matches!(
+        secure::status(conn.web_status.as_ref()),
+        Some(svolder_ipc::HttpsStatus::Listening { listen, .. }) if !listen.ip().is_loopback()
+    );
+    if web_state::reach(conn.web.listen) == web_state::Reach::ThisComputer
+        && conn.web.url.is_none()
+        && !secure_reaches
     {
-        return Some("a phone cannot reach this computer's loopback: choose your network");
+        return Some(match secure::status(conn.web_status.as_ref()) {
+            Some(svolder_ipc::HttpsStatus::Failed { .. }) => {
+                "no phone reaches this link while https does not serve: State says why"
+            }
+            _ => "a phone cannot reach this computer's loopback: choose your network",
+        });
     }
     if web.link_local || web.page.as_ref().is_some_and(|page| page.local) {
         return Some(
@@ -412,6 +526,8 @@ struct QrRoom {
     across: usize,
     /// The lines above the codes.
     above: usize,
+    /// whether a blank line parts the codes from the rows above
+    gap: bool,
 }
 
 /// What the Web UI box shows under its rows: the QR codes `qrs`, black on white with a caption
@@ -431,6 +547,7 @@ fn web_qr_lines(
         height,
         across,
         above,
+        gap,
     } = *room;
     let link_on_show = web.link.as_ref().is_some_and(|link| link.until > app.now);
     let guest = app.overlays.conn.guest_view();
@@ -464,7 +581,10 @@ fn web_qr_lines(
             qr.column(),
         )
     };
-    let mut lines = vec![Line::default()];
+    let mut lines = match gap {
+        true => vec![Line::default()],
+        false => Vec::new(),
+    };
     match side {
         true => {
             let tallest = qrs.iter().map(|qr| qr.code.len()).max().unwrap_or(0);

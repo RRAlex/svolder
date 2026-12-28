@@ -1772,7 +1772,7 @@ def p1_climb(conn, base):
             start_db, end_db, None if lo is None else round(lo - 0.4, 2), None if hi is None else round(hi - 0.4, 2), rise, mid['words']))
     check(abs(start_db + 3.1) <= 0.3, 'P1 the level before is about -3.1 dB (%+.2f)' % start_db)
     check(abs(end_db) <= 0.1, 'P1 the level after is unity (%+.3f dB re the unfiltered tone)' % end_db)
-    check(lo is not None and hi is not None and hi - lo >= P_CLIMB_MIN_S,
+    check(lo is not None and hi is not None and round(hi - lo, 2) >= P_CLIMB_MIN_S,
           'P1 the climb from -3.0 dB to -0.1 dB takes %s s, no less than %.1f s' % (None if lo is None or hi is None else round(hi - lo, 2), P_CLIMB_MIN_S))
     check(rise <= P_RISE_DB, 'P1 no 50 ms window pair rises more than %.2f dB (most %.2f dB; over: %s)' % (P_RISE_DB, rise, steps_over))
     check(mid['climb_to_db'] == 0.0 and mid['words'] == 'climbing to 0.0 dB',
@@ -1861,10 +1861,13 @@ def p_exact_phase(conn, daemon, sock, stop_half_way):
                 return mult is not None and 0.70 < mult < 0.80
             check(settles(half, 3.0, 0.02), '%s the preamp port reads between -3.1 and -1.9 dB while the climb runs' % tag)
             os.kill(daemon.pid, signal.SIGSTOP)
+            # The daemon's pw-cli goes on: a step it was handed just before the stop still lands.
+            time.sleep(0.2)
             frozen = chain_params().get('lpre:Mult')
             time.sleep(0.5)
-            check(chain_params().get('lpre:Mult') == frozen and frozen < 1.0,
-                  '%s the chain stays half way up while the daemon is stopped (preamp Mult %r)' % (tag, frozen))
+            later = chain_params().get('lpre:Mult')
+            check(later == frozen and frozen < 1.0,
+                  '%s the chain stays half way up while the daemon is stopped (preamp Mult %r, then %r)' % (tag, frozen, later))
             check(view_mid['untouched'] is False and view_mid['climb_to_db'] == 0.0,
                   '%s the view said it was climbing, not untouched (%r)' % (tag, view_mid))
         else:

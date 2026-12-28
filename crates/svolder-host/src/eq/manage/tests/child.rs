@@ -9,8 +9,9 @@ use super::*;
 use crate::eq::control::{EqControl, Keep};
 use crate::fake::FakeParams;
 
-/// The pid the fake `pipewire` logged, and the command line it runs as.
-fn logged_pid(f: &Fixture) -> (u32, Argv) {
+/// The pid the fake `pipewire` logged, once it has, and the command line it runs as.
+async fn logged_pid(f: &Fixture) -> (u32, Argv) {
+    f.starts(1).await;
     let line = f
         .log("pipewire.log")
         .into_iter()
@@ -46,7 +47,7 @@ async fn a_container_uses_the_child_manager() {
     );
     assert_eq!(f.systemctl_writes(), Vec::<String>::new());
     assert_eq!(host.status().await.running, Some(true));
-    let (pid, argv) = logged_pid(&f);
+    let (pid, argv) = logged_pid(&f).await;
     assert!(argv.runs(pid), "the chain does not run as a child");
     host.remove().await.expect("removes");
     assert!(until(|| !argv.runs(pid)).await, "the child did not stop");
@@ -59,7 +60,7 @@ async fn the_child_ends_with_the_host() {
     let f = Fixture::new();
     let host = container_host(&f);
     host.apply(request("HD 650")).await.expect("applies");
-    let (pid, argv) = logged_pid(&f);
+    let (pid, argv) = logged_pid(&f).await;
     assert!(argv.runs(pid), "the chain does not run");
     drop(host);
     assert!(
@@ -113,12 +114,13 @@ async fn a_held_host_keeps_its_child_across_calls_and_dropping_it_ends_the_child
     let f = Fixture::new();
     let host = container_host(&f);
     host.apply(request("A")).await.expect("applies");
-    let (first, argv) = logged_pid(&f);
+    let (first, argv) = logged_pid(&f).await;
     assert_eq!(host.status().await.running, Some(true));
     assert!(argv.runs(first), "the child ended between two calls");
     // A second apply replaces the child; the host still holds one.
     host.apply(request("B")).await.expect("applies again");
     assert!(until(|| !argv.runs(first)).await, "the old child stayed");
+    f.starts(2).await;
     let second: u32 = f
         .log("pipewire.log")
         .last()

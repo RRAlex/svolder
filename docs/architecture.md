@@ -82,7 +82,7 @@ Each says how a part works now and the principles behind it.
   three key rules, roles and palettes, the intro, the squirrel and the animation layer; [the Visualizer
   tab](design/tui-visualizer.md).
 - [The web UI](design/web-ui.md): the request's way in, sign-in and tokens, view models, the stream,
-  the components, writes, meters and the strip.
+  the components, writes, meters and the strip; [over https](design/web-https.md).
 - [The web page's visualizer](design/web-visualizer.md): the looks, cost, the sink label, timing.
 - [Dragging the curve's points](design/web-curve-dragging.md): the Response graph under a mouse and
   a finger: grab reach, the axis hold, Q by wheel, right drag and pinch, the swap hold.
@@ -147,10 +147,10 @@ ends (a TUI, a phone, Home Assistant) want to share it. The daemon owns it; ever
 
 Dependencies run strictly downwards in this list; nothing depends on a binary. Each crate's `lib.rs`
 has a table of its groups. `svolder-ipc` has `socket/`, `config/` and `checks/`, with `clock`,
-`error`, `passphrase_note` and `token` at the root as several use them. `svolder-profiles` has the
-tone control's maths in `tone/` (`preset`, `response`, `fit`, `apo`), the conversions (`convert`,
-`units`, `db_tables`, `codec`, `meter`), `history`, the device rules (`roles`, `safety`) and the
-profiles themselves (`model`, `registry`, `builtin`, `schema`).
+`error`, `lan`, `passphrase_note` and `token` at the root as several use them. `svolder-profiles`
+has the tone control's maths in `tone/` (`preset`, `response`, `fit`, `apo`), the conversions
+(`convert`, `units`, `db_tables`, `codec`, `meter`), `history`, the device rules (`roles`, `safety`)
+and the profiles themselves (`model`, `registry`, `builtin`, `schema`).
 
 | Crate | Owns | Depends on |
 | --- | --- | --- |

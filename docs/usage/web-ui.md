@@ -48,7 +48,8 @@ web: listening on 127.0.0.1:8738 (token, writes)
 `auth = "none"`, and `, guest read` ends the parentheses where `guest = "read"`. The line reads
 `web: off` while nothing turns the page on, and `web: cannot listen on ADDR: WHY` for an address
 that could not be bound or a token that could not be had; the daemon keeps its socket and its
-devices either way. `svolder doctor` has a "Web UI" row for the same state. The TUI reaches it all
+devices either way. With https on (see "Over HTTPS"), its own line follows: `https: listening on
+ADDR (svolder's certificate, until DAY)`, or `https: cannot serve on ADDR: WHY`. `svolder doctor` has a "Web UI" row for the same state. The TUI reaches it all
 from Settings, Connect, Web UI (see ["Connect"](tui.md#connect) under "Settings box"): `Enter` opens
 a box that turns the page on and off, moves it between this computer and your network, and makes the
 link, the pairing code and the new token below.
@@ -124,16 +125,19 @@ host, else, on a wildcard listen, the first up network interface's IPv4 address,
 and the interfaces Docker and libvirt make (`docker…`, `br-…`, `veth…`, `virbr…`). On a loopback
 listen with no `url` the command refuses: `a phone cannot reach 127.0.0.1; choose your network in
 the TUI's Web box, or set [web] listen`. Where no address is found it says
-`no network address of this computer was found: set [web] url`.
+`no address a phone could reach was found …: set [web] url …`. While https is on and does not serve,
+the refusal starts with the reason instead (`https: cannot serve on 0.0.0.0:8739: …`), and `svolder
+web pair`, which names this computer's address then, says it too.
 
 A phone can also type: `svolder web pair`'s six digits go in the sign-in page's pairing field.
 Anyone on the network can use up a pairing code's five tries by sending wrong ones, so when codes
 keep ending, use the link or `svolder web --qr`, which nobody else's tries can use up.
 
-The listener speaks plain HTTP. On a listen address off loopback the cookie, the token typed on the
-sign-in page and a pairing code cross the network in the clear, so anyone who can watch the network
-can copy a sign-in. On a network you do not trust, keep the page on loopback, or put HTTPS in front
-of it (see "Behind a proxy"). `svolder doctor` notes a listen address off loopback.
+The page is served over plain HTTP unless you turn https on. On a listen address off loopback the
+cookie, the token typed on the sign-in page and a pairing code cross the network in the clear, so
+anyone who can watch the network can copy a sign-in. On a network you do not trust, turn https on
+(see "Over HTTPS"), keep the plain page on loopback, or put a reverse proxy in front of it (see
+"Behind a proxy"). `svolder doctor` notes a listen address off loopback.
 
 ### Guest read
 
@@ -208,10 +212,91 @@ rule Home Assistant's slider does (see
   Assistant (see "Home Assistant's mute, power and gain are not guarded" in `docs/known-issues.md`),
   but asked for while a lower level waits they go out behind it.
 
+### Over HTTPS
+
+https is a second way in to the same page, on a port of its own (8739), off until you turn it on.
+The plain page goes on as before, and neither redirects to the other.
+
+```
+svolder web https on
+```
+
+writes `https = true` under `[web]`, puts https on your network (`https_listen = "0.0.0.0:8739"`)
+unless the file names an address, and prints where it listens and the fingerprints of its
+certificate. An address the file names stays, `127.0.0.1:8739` too, which the terminal app writes
+for `this computer`. With `auth = "none"` https stays on this computer. The page is the same page
+with the same guest rules and the same writes; a browser signs in once for each of the two
+addresses, and a sign-in made on one opens nothing on the other. `svolder web --qr` and `web pair`
+carry the https address once https reaches the network (`--http` gives the plain one). `[web] url`,
+when it is set, wins over both, and a line on standard error says so when it is an `http://` one.
+
+**The certificate.** By default svolder makes its own, which nobody vouches for, so every browser
+warns once:
+
+| Browser | The warning | The way past | How long it is remembered |
+| --- | --- | --- | --- |
+| Firefox | `Be careful. Something doesn't look right.` | Advanced, then `Proceed to … (Risky)` | for good |
+| Chrome, Chromium | `Your connection is not private` | Advanced, then `Proceed to … (unsafe)` | a week |
+
+A warning you pass without looking protects against somebody who only listens, not against somebody
+who puts themselves between you and this computer. Compare the fingerprint the browser shows with
+`svolder web certificate` (or the terminal app's Certificate row): Firefox shows it under `View the
+site's certificate`, Chrome under `View certificate` after Advanced. Compare all of it, not only
+its ends. There are two, `normal` and `quantum-proof` (the second for browsers that know ML-DSA);
+the one your browser shows must match exactly.
+
+**To end the warning on a device**, tell it to trust svolder's certificate. `svolder web certificate
+--save svolder.crt` writes the file, which holds no key; take it to the phone in a way you trust,
+such as a cable, and install it there as a CA certificate. The https sign-in page and Help, About
+offer the same file as `svolder.crt`, for after you have compared the fingerprint. Installing the
+page as an app (a window of its own) needs this or a certificate of your own: Chrome does not offer
+it after a warning that was passed by hand. svolder's certificate names this computer's name,
+`NAME.local`, `localhost`, its addresses and the hosts of `[web] url` and `hosts`, and anyone who
+reaches the port can read those names. The authority in the file can vouch only for this computer's names and addresses, the hosts of
+`[web] url` and `hosts`, and every name below those names.
+
+A certificate of svolder's lasts two years and is replaced 30 days before its end, after which every
+browser warns once more and a device that trusts svolder needs the new file. A changed address is a
+new site to a browser, so it asks again and wants a new sign-in; the certificate is not made anew for
+it. `svolder doctor` and the terminal app say when the address is not among its names, which matters
+only to devices told to trust it; `svolder web certificate --renew` makes one that names it.
+
+**Your own certificate** takes its place when both keys name a file:
+
+```toml
+[web]
+https = true
+https_certificate = "/etc/ssl/home/fullchain.pem"   # the certificate with its chain
+https_key         = "/etc/ssl/home/key.pem"
+```
+
+One without the other is refused. A key that others can read is refused; one that its group can read
+is taken with a note. svolder only reads the two files, looks at them once an hour and at every
+reload, and takes a changed pair for new connections, while open ones go on. A pair that cannot be
+read or does not match leaves the one before serving, and `svolder doctor` says why; one that is
+taken is a line in the daemon's log, with its last day. A browser that trusts whoever signed your
+certificate warns about nothing. Two ways to one for a name at home are Let's Encrypt with a domain
+of your own, and `tailscale cert` (90 days, renewed by you, and the name becomes public).
+
+**What it does not do.** TLS 1.3 only, HTTP/1.1 only, and no `Strict-Transport-Security` header:
+that would bind every port of the address, the plain page with them. The MCP server has no TLS. A
+plain `http://` request to the https port gets one line with the https link.
+
+**Turning it off**: `svolder web https off`, or the terminal app's HTTPS row. The plain page goes
+on. The certificate stays for the next time, so no browser has to be asked again; `off --forget`
+deletes it, and never a file of your own. If the plain page is on your network too, a sign-in typed
+on it can still be read, and the token opens both: keep the plain page on this computer and run
+`svolder web token --rotate` once. Keep the certificate's key from leaking (a backup, a synced
+home): a copy lets its holder pose as this svolder on your network, and `svolder web certificate
+--renew` and `svolder web token --rotate` end that.
+
+If https cannot start (its port is taken, a file cannot be read, the clock reads earlier than the
+day svolder was built), the plain page keeps serving and `svolder daemon status` says why.
+
 ### Behind a proxy
 
-TLS, and a host name of your own, are a reverse proxy's job: put Caddy, nginx or Traefik in front of
-the listener and forward to it. Every address the page uses is relative, so the page can sit under a
+A reverse proxy is another way to HTTPS, with a host name of your own: put Caddy, nginx or Traefik in
+front of the plain listener and forward to it. Every address the page uses is relative, so the page can sit under a
 sub-path as long as the path ends in `/` (`https://svolder.home.lan/amp/`), and the proxy strips the
 prefix. Three things must hold:
 
@@ -225,9 +310,11 @@ prefix. Three things must hold:
   upstream's address needs it.
 
 Set `[web] url = "https://svolder.home.lan/amp/"` too, so the links `svolder web --qr` and the TUI
-make carry the proxy's address, and the cookie goes out `Secure`. HTTPS is also what lets "Add to
-Home Screen" open the page in a window of its own: browsers install a standalone app only from a
-secure origin, so over plain HTTP the icon opens a browser tab.
+make carry the proxy's address, and the cookie goes out `Secure`. With svolder's own https on as
+well, the url no longer does that: the proxy has to send `X-Forwarded-Proto: https`, which the
+daemon's log and `svolder doctor` say. HTTPS is also what lets "Add to Home Screen" open the page in
+a window of its own: browsers install a standalone app only from a secure origin with a certificate
+they trust, so over plain HTTP the icon opens a browser tab.
 
 ### The page
 
@@ -702,7 +789,7 @@ knows, kept current as devices come and go. It stays open while you look around 
     filled in and has a *Show code* switch). On a device that is playing, the page asks first,
     since a wrong code makes the device refuse the link and the sound stops. A passphrase typed
     here, or in *+ Add a device*, travels over HTTP on the local network, like everything else on
-    the page, unless the page is served over HTTPS (behind a proxy that does it).
+    the page, unless the page is served over HTTPS (svolder's own, or behind a proxy).
   - **Make default**: makes the device the one the daemon uses when none is named. The device
     that is the default says so.
   - **Remove…**: asks once, naming the device (and saying so when it is playing), with *Keep*
@@ -1446,6 +1533,10 @@ guest         = "none"                  # "read" lets anyone who reaches the pag
 hosts         = []                      # extra Host names clients may use, e.g. a proxy's
 origins       = []                      # extra Origins a proxy presents
 # token_file  = "/run/secrets/web"      # optional; read the token from this file
+https         = false                   # true serves the page over https too
+https_listen  = "127.0.0.1:8739"        # "0.0.0.0:8739" reaches your phone
+# https_certificate = ""                # your own, a PEM file with its chain; empty: svolder makes one
+# https_key         = ""                # its key, PEM; both or neither
 ```
 
 These are config errors, each naming its key:
@@ -1457,6 +1548,10 @@ one); `web.hosts entry "X" must be a host name or address, with an optional port
 "svolder.home.lan" or "svolder.home.lan:8738")`;
 `web.origins: "null" would admit any sandboxed page`; and `web.origins: "X" must be a scheme and a
 host, with a port where it is not the scheme's own, such as "https://svolder.home.lan"`.
+For https: one of `https_certificate` and `https_key` without the other; while `https = true`, the
+same port as `listen` (`http and https need a port each`) and `auth = "none"` with an
+`https_listen` off loopback. `SVOLDER_WEB_HTTPS` and `SVOLDER_WEB_HTTPS_LISTEN` give `https` and
+`https_listen` where the file has none.
 
 An origin is `http` or `https`, the host and, where it is not the scheme's own (80, 443), the port;
 unlike `[mcp] origins`, a port is not required. Two warnings, printed by `svolder` on standard error
@@ -1485,7 +1580,9 @@ box send the reload, so a section a hand edit changed meanwhile takes effect the
 - A `Host` header the server answers to, else `403` with an empty body. The list is the address it
   is bound to (with its port; on a loopback address also `localhost`, `127.0.0.1` and `[::1]`; every
   `Host` where `listen` is `0.0.0.0` or `::` and `hosts` is empty) plus `hosts`, where an entry
-  without a port matches any port and one with a port that port only. Port 80 or 443, in `hosts` or
+  without a port matches any port and one with a port that port only (on the https listener, an
+  entry with http's port also matches https's port: `pi.lan:8738` also reaches
+  `https://pi.lan:8739`). Port 80 or 443, in `hosts` or
   in `listen`, counts as no port, since browsers leave those two out. With `hosts` set, a wildcard
   listen answers to those names and the loopback names only.
 - For a POST, one `Origin` header, an `http` or `https` origin whose host and port are the request's
@@ -1516,14 +1613,18 @@ share cookies between ports of one host: `v1.<login seconds>.<mac>`, an HMAC-SHA
 time keyed by the token. It is set `HttpOnly; SameSite=Strict; Max-Age=34560000` (400 days, renewed
 by every page load with the same login time), with `Secure` where `[web] url` starts `https://` or a
 proxy sent `X-Forwarded-Proto: https`, and with no `Path` or `Domain`, so a browser scopes it to the
-directory the page is mounted at. A cookie whose login is more than three years old is refused, and
-the sign-in page says so. Nothing is stored on the server: a rotated token invalidates every cookie,
-and a restart invalidates none.
+directory the page is mounted at. With `https = true` the `url` alone no longer makes it `Secure`,
+since a browser drops such a cookie on plain HTTP. Over svolder's own https the cookie is
+`__Host-svolder_web_<port>`, named for the https port, signed over a text of its own, and `Secure`
+for every path; a POST there needs an `https` `Origin`, and `X-Forwarded-Proto` is not read. A
+cookie whose login is more than three years old is refused, and the sign-in page says so. Nothing is
+stored on the server: a rotated token invalidates every cookie, and a restart invalidates none.
 
 **The endpoints** are private; they change with the page, and a script has no business with them.
 Their status codes, for anyone reading a log or a proxy's trace: `GET /` is the page, or the sign-in
 page for a browser that is not signed in (unless `guest = "read"`); `assets/FILE` and
-`manifest.webmanifest` need no sign-in, and an unknown file or path is `404` with an empty body;
+`manifest.webmanifest` need no sign-in, nor does `svolder.crt`, which only the https listener
+answers and only for svolder's own certificate; an unknown file or path is `404` with an empty body;
 `GET api/v1/session` answers `{"signed_in":…,"guest":…,"writes":…}`.
 
 `POST login` takes `{"token":"…"}` or `{"link":"…"}` (`400` for neither or both, `401` for a wrong
@@ -1858,22 +1959,25 @@ svolder: no daemon answers on /run/user/1000/svolder.sock: the daemon serves the
 ```
 
 ```
-Open the web UI, turn it on or off, or print a code or its token
+Open the web UI, turn it or its https on or off, or print a code or its token
 
 Usage: svolder web [OPTIONS]
        svolder web <COMMAND>
 
 Commands:
-  on     Turn the web UI on: `[web] enabled = true`, which a running daemon acts on at once
-  off    Turn the web UI off: `[web] enabled = false`, which a running daemon acts on at once
-  guest  Let visitors without a sign-in read the web UI's device screens, or not: `[web] guest`
-  pair   Print a six-digit code that signs in one browser within five minutes
-  token  Print the token the web UI's sign-in page takes, and nothing else
-  help   Print this message or the help of the given subcommand(s)
+  on           Turn the web UI on: `[web] enabled = true`, which a running daemon acts on at once
+  off          Turn the web UI off: `[web] enabled = false`, which a running daemon acts on at once
+  guest        Let visitors without a sign-in read the web UI's device screens, or not: `[web] guest`
+  pair         Print a six-digit code that signs in one browser within five minutes
+  https        Serve the page over https too, or stop: http goes on as before
+  certificate  Show the certificate https uses, make a new one, or save the file a phone can trust
+  token        Print the token the web UI's sign-in page takes, and nothing else
+  help         Print this message or the help of the given subcommand(s)
 
 Options:
   -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
       --qr                     Print the link as a QR code for a phone, in place of opening it here
+      --http                   With --qr, carry the plain http address while https reaches the network
       --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
       --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
       --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
@@ -2028,6 +2132,96 @@ Usage: svolder web pair [OPTIONS]
 
 Options:
   -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --http                   Name the plain http address while https reaches the network
+      --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
+      --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
+      --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
+      --no-start               Use only a daemon that already answers on the socket: start no socket unit, no daemon and no direct BlueZ session, and exit 3 when none answers. Overrides `--transport` [env: SVOLDER_NO_START=]
+  -v, --verbose                Print the backend choice — a daemon, or a direct transport — to stderr
+  -h, --help                   Print help
+```
+
+### web https on, web https off
+
+Turns https on or off (see "Over HTTPS"). With a daemon running, the daemon writes `[web] https`
+(and, for `on`, `https_listen` where nothing names one) and acts on it at once. `on` prints where
+https listens, whose certificate it shows and its fingerprints; it exits 1 when https is written and
+cannot serve, or is still opening, with the reason. With the web UI off it writes the key and says
+https opens with `svolder web on`; no certificate is made before that. With no daemon both write the
+file and say so, `on` with the address https will open on. `off --forget` deletes svolder's own
+certificate and key once https is closed, and leaves files of your own alone; it needs a running
+daemon, and exits 1 without one.
+
+```
+Serve the page over https too, or stop: http goes on as before
+
+Usage: svolder web https [OPTIONS] <COMMAND>
+
+Commands:
+  on    `[web] https = true`, reaching your network, which a running daemon acts on at once
+  off   `[web] https = false`, which a running daemon acts on at once
+  help  Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
+      --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
+      --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
+      --no-start               Use only a daemon that already answers on the socket: start no socket unit, no daemon and no direct BlueZ session, and exit 3 when none answers. Overrides `--transport` [env: SVOLDER_NO_START=]
+  -v, --verbose                Print the backend choice — a daemon, or a direct transport — to stderr
+  -h, --help                   Print help
+```
+
+```
+`[web] https = true`, reaching your network, which a running daemon acts on at once
+
+Usage: svolder web https on [OPTIONS]
+
+Options:
+  -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
+      --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
+      --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
+      --no-start               Use only a daemon that already answers on the socket: start no socket unit, no daemon and no direct BlueZ session, and exit 3 when none answers. Overrides `--transport` [env: SVOLDER_NO_START=]
+  -v, --verbose                Print the backend choice — a daemon, or a direct transport — to stderr
+  -h, --help                   Print help
+```
+
+```
+`[web] https = false`, which a running daemon acts on at once
+
+Usage: svolder web https off [OPTIONS]
+
+Options:
+  -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --forget                 Delete the certificate and key svolder made as well
+      --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
+      --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
+      --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]
+      --no-start               Use only a daemon that already answers on the socket: start no socket unit, no daemon and no direct BlueZ session, and exit 3 when none answers. Overrides `--transport` [env: SVOLDER_NO_START=]
+  -v, --verbose                Print the backend choice — a daemon, or a direct transport — to stderr
+  -h, --help                   Print help
+```
+
+### web certificate
+
+Prints where the certificate comes from, its last day, its names and its fingerprints, with the
+daemon's notes on it (ending soon, made anew, a changed file not taken) on standard error. It needs
+the daemon. `--renew` makes a new one of svolder's own at once, shown from the next connection on;
+open pages go on. It is refused while https is off or failed, and with your own certificate.
+`--save FILE` writes the certificate of svolder's authority, which a device can be told to trust; a
+file that is there is written over only when you say yes at the terminal. With your own certificate
+there is no such file.
+
+```
+Show the certificate https uses, make a new one, or save the file a phone can trust
+
+Usage: svolder web certificate [OPTIONS]
+
+Options:
+  -d, --device <DEVICE>        Device selector: a unit-id prefix or a product name. Optional with one device
+      --renew                  Make a new certificate now; every browser asks once more
+      --save <FILE>            Write the certificate a phone can be told to trust to FILE
       --transport <TRANSPORT>  Where a device verb runs: `auto` (the daemon when it is running, else a direct BlueZ session), `daemon` (the daemon, failing when none can be reached), `ble` (direct BlueZ), or `fake` (in-process) [env: SVOLDER_TRANSPORT=] [default: auto]
       --adapter <ADAPTER>      Bluetooth adapter for a direct BlueZ session, by name (hci0) or by address. Defaults to the configured `adapter`, else the first one [env: SVOLDER_ADAPTER=]
       --socket <SOCKET>        Daemon socket to use. Defaults to the runtime directory's `svolder.sock` [env: SVOLDER_SOCKET=]

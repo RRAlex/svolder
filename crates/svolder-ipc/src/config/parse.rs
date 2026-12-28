@@ -22,7 +22,7 @@ pub(super) mod shape;
 mod tui_table;
 
 use blocks::{hops, presets};
-pub use net::ListenDefaults;
+pub use net::{ListenDefaults, is_pem_body};
 use net::{RawMcp, RawMqtt, RawWeb, mcp, mqtt, web};
 pub(super) use tui_table::{DEFAULT_PALETTE, PALETTES};
 use tui_table::{RawTui, tui};
@@ -119,7 +119,7 @@ fn auto() -> String {
 
 /// Whether an optional key names anything: a key left empty overrides nothing, so the config
 /// template can show every optional key at the value it has while absent.
-fn is_named(value: &str) -> bool {
+pub(super) fn is_named(value: &str) -> bool {
     !value.trim().is_empty()
 }
 

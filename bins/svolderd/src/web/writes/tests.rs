@@ -4,14 +4,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use hyper::Method;
 use svolder_ipc::config::WebConfig;
 use svolder_ipc::{Request, Response};
 
 use crate::fleet::{DaemonFleet, Fleet};
 use crate::web::test_support::relay::Relay;
 use crate::web::test_support::{
-    Code, FakeDaemon, call, fake_daemon, fake_daemon_and_device, guest_page, open, post,
-    read_only_page, relinked, web,
+    Code, FakeDaemon, HTTPS, asks, call, fake_daemon, fake_daemon_and_device, guest_page, open,
+    post, read_only_page, relinked, web,
 };
 use crate::writer::{Mode, Origin};
 use svolder_ipc::CODE_LINK;
@@ -53,26 +54,32 @@ async fn set_volume(dac: &FakeDaemon, raw: i64) {
     assert!(matches!(answer, Response::Value(_)), "{answer:?}");
 }
 
-/// The knob dragged to the top climbs instead of jumping: three quarters at once, then a tenth of
-/// the range a second, through the writer, answered as soon as the climb is on.
+/// The knob dragged to the top climbs instead of jumping, on the http page and on the https one:
+/// three quarters at once, then a tenth of the range a second, through the writer, answered as soon
+/// as the climb is on.
 #[tokio::test(start_paused = true)]
 async fn the_web_knob_at_the_top_climbs_instead_of_jumping() {
     let dac = fake_daemon("gungnir2-v2", "dac").await;
-    set_volume(&dac, 63).await;
     let web = web(open(), Arc::clone(&dac.fleet));
-    let reply = call(&web, post("/api/v1/devices/dac/volume", r#"{"raw":127}"#)).await;
-    assert_eq!(reply.status, Code::OK, "{}", reply.body);
-    let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
-    assert_eq!(said["climbing"]["target"], 127, "{said}");
-    assert!(
-        volume(&dac).await <= 95,
-        "the first write went past three quarters"
-    );
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let after_one = volume(&dac).await;
-    assert!(after_one <= 95 + 14, "{after_one}");
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(volume(&dac).await, 127);
+    for web in [web.through(HTTPS, None), web] {
+        let door = web.door();
+        set_volume(&dac, 63).await;
+        let path = "/api/v1/devices/dac/volume";
+        let asked = asks(door, Method::POST, path, r#"{"raw":127}"#, &[]);
+        let reply = call(&web, asked).await;
+        assert_eq!(reply.status, Code::OK, "{door:?}: {}", reply.body);
+        let said: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(said["climbing"]["target"], 127, "{door:?}: {said}");
+        assert!(
+            volume(&dac).await <= 95,
+            "{door:?}: the first write went past three quarters"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let after_one = volume(&dac).await;
+        assert!(after_one <= 95 + 14, "{door:?}: {after_one}");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(volume(&dac).await, 127, "{door:?}");
+    }
     dac.stop().await;
 }
 

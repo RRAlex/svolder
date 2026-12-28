@@ -98,11 +98,7 @@ async fn a_chain_that_does_not_come_up_with_the_node_is_applied_without_it() {
     assert!(state.on, "the EQ is applied");
     assert!(!state.tube_loaded && !state.tube_on);
     assert!(!conf(&f).contains("tube"), "the config has no node");
-    assert_eq!(
-        f.log("pipewire.log").len(),
-        2,
-        "started with it, then without"
-    );
+    assert_eq!(f.starts(2).await, 2, "started with it, then without");
     let note = Chain::take_tube_note(&host).unwrap();
     assert!(note.contains("without it"), "{note}");
     assert_eq!(Chain::take_tube_note(&host), None, "said once");
@@ -120,7 +116,7 @@ async fn a_plugins_directory_that_cannot_be_written_leaves_the_node_out() {
     std::fs::set_permissions(plugins(&f), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(state.on && !state.tube_loaded);
     assert!(!conf(&f).contains("tube"));
-    assert_eq!(f.log("pipewire.log").len(), 1, "no second start was needed");
+    assert_eq!(f.starts(1).await, 1, "no second start was needed");
     let note = Chain::take_tube_note(&host).unwrap();
     assert!(note.contains("plugin could not be written"), "{note}");
 }
@@ -294,7 +290,7 @@ async fn a_chain_whose_graph_never_shows_the_node_is_applied_without_it_under_ev
         let state = host.apply(with_tube("Silent")).await.unwrap();
         assert!(state.on && !state.tube_loaded, "{manager:?} {state:?}");
         assert!(!conf(&f).contains("tube"), "{manager:?}");
-        assert_eq!(f.log("pipewire.log").len(), 2, "{manager:?}");
+        assert_eq!(f.starts(2).await, 2, "{manager:?}");
         let note = Chain::take_tube_note(&host).unwrap();
         assert!(note.contains("without it"), "{note}");
         assert!(

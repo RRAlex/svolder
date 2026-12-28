@@ -2407,7 +2407,7 @@ version, and three entries (four while the daemon keeps scenes, below):
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.49.0 │
+│                          v0.50.0 │
 │                                  │
 │             Settings             │
 │               Help               │
@@ -2427,7 +2427,7 @@ nothing in the menu there.
 │                                  │
 │  █▀▀▀ █  █ █▀▀█ █ ▄▄▄█ ████ █▀▀  │
 │  ▄▄▄█  ██  █▄▄█ █ █▄▄█ █▄▄▄ █    │
-│                          v0.49.0 │
+│                          v0.50.0 │
 │                                  │
 │             Settings             │
 │             Scenes z             │
@@ -2823,11 +2823,12 @@ it is never announced as a hand edit; no key of the TUI reloads the daemon.
 
 #### The Web UI box
 
-`Enter` on the Connect category's Web UI row opens a box of seven rows (eight while the daemon says
-how many clients use the web UI) over the Settings box, titled `Web UI`, with its keys on the last
+`Enter` on the Connect category's Web UI row opens a box of nine rows (ten while the daemon says
+how many clients use the web UI; two fewer with a daemon too old to serve https) over the Settings box, titled `Web UI`, with its keys on the last
 two lines. `↑↓` move the cursor among the rows that take a key
 (State and Activity only report); `Esc` or `q` closes the box and forgets its codes (`q` here closes
-the box, it does not ask to quit).
+the box, it does not ask to quit). The rows that show the file read it again with each answer of the
+daemon, every few seconds, so a `svolder web https off` in another terminal reaches the open box.
 
 - **State** is the daemon's own answer, as `daemon status` words it: `listening on ADDR`, `off`,
   `failed: WHY`, `unknown to this daemon`, or `no daemon`.
@@ -2842,6 +2843,26 @@ the box, it does not ask to quit).
 - **Reach** reads `this computer` (a loopback listen address), `your network` (a wildcard one) or
   `custom (ADDR)`; either arrow moves it between the first two and keeps the port, writing
   `[web] listen`, and a custom address moves to this computer.
+- **HTTPS** reads `off`, `this computer`, `your network` or `custom (ADDR)`, as the file has it,
+  with `· opens with the web UI` while the web UI is off. `←` and `→` step between off, this computer
+  and your network and stop at either end; the port is kept, and a custom address goes to this
+  computer or off. It writes `[web] https` and the address through the daemon, or the file when none
+  runs. Under State a second line says where https listens or why it does not, and while both pages
+  are on your network the box says `the plain page is on your network too; Reach keeps it on this
+  computer`. The link and QR code carry the https address once it reaches the network.
+- **Certificate** reads the last day of the certificate https shows (`yours, …` for your own),
+  `Enter: warning` when the daemon has something to say of it, or why there is none; `Enter` opens
+  its box. Under the row, `ADDR is not in the certificate` names an address of this computer that
+  svolder's own does not list. The row and the HTTPS row are left out for a daemon that does not
+  serve https.
+
+  The certificate's box shows where it comes from, its last day, its names, both fingerprints (to
+  compare with a browser's warning), the daemon's notes, and two rows for your own certificate and
+  key files. `↑↓` move between them and `Enter` types one; a name is a whole path, from `/`, since
+  the daemon's folder is not the TUI's. One name alone is held in the box until the other is typed,
+  then both are saved in one change; an emptied row clears both, and svolder makes its own again.
+  A key or certificate pasted there is let by, never shown or saved. `n` asks `[y/N]` before making
+  a new certificate of svolder's own. `Esc` or `q` goes back.
 - **Guest view** reads `off` or `read-only` (`[web] guest`); `Enter` or either arrow turns it, and
   so does `g` from any row, with the daemon's `guest_switch` (the file is written and the web
   server applied it, as `svolder web guest on` does; a session with no daemon writes the file, and
@@ -2899,9 +2920,10 @@ the box, it does not ask to quit).
   anyone on your network`: the box grows past 64 columns to hold both side by side when the terminal
   is wide enough, else the two stack, else the words above. The guest code shows with no sign-in
   link too, and the sign-in code only while a link is on show. On a loopback listen with
-  no `[web] url` it says `a phone cannot reach this computer's loopback: choose your network`, and
-  where no address a phone reaches was found, `a phone cannot open this link: no address a phone can
-  reach was found, so set [web] url`; those words come once for both codes.
+  no `[web] url` it says `a phone cannot reach this computer's loopback: choose your network` (or,
+  while https is on and does not serve, `no phone reaches this link while https does not serve:
+  State says why`), and where no address a phone reaches was found, `a phone cannot open this link:
+  no address a phone can reach was found, so set [web] url`; those words come once for both codes.
 
   A link signs one browser in, and a phone's camera preview of the QR code can use it up before the
   phone's browser opens it. While a link shows, the box asks the daemon about once a second (off the
@@ -2927,8 +2949,8 @@ the box, it does not ask to quit).
   them), and `l` or `p` makes new ones; a refused replace leaves them.
 
 `l` and `p` need a running daemon, which serves the page and makes the codes; without one the rows
-read `the daemon serves the web UI` and the keys say to start it. The three writes (Web UI, Reach, Guest view) need the daemon to
-read this session's configuration file, as every Connect row does. The box is 64 columns wide, or
+read `the daemon serves the web UI` and the keys say to start it. The writes (Web UI, Reach, HTTPS,
+the certificate's files, Guest view) need the daemon to read this session's configuration file, as every Connect row does. The box is 64 columns wide, or
 the terminal's width where that is less, and wider when two QR codes sit side by side.
 
 ### Setup wizard

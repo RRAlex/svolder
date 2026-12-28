@@ -23,8 +23,8 @@ accept loop the MCP server shares (`bins/svolderd/src/http.rs`: a bound on conne
 on the request head, a cap on its size). A port that cannot be bound or a token that cannot be had
 fails the web UI, never the daemon: `WebStatus` (`crates/svolder-ipc/src/socket/protocol/status.rs`) says
 `Off`, `Listening` or `Failed`, `svolder daemon status` and `doctor` print it, and a reload tries
-again. The daemon has no TLS; a reverse proxy terminates it, which is why every URL the page uses
-is relative (a proxy can mount it under a path that ends in `/`).
+again. With `[web] https` on, a second listener serves it over TLS ([web-https.md](web-https.md)).
+Every URL the page uses is relative: a reverse proxy can mount it under a path that ends in `/`.
 
 ## A request's way in
 
@@ -57,7 +57,7 @@ The routes are the page (`/`, `?device=NAME`), the sign-in (`/login`, `/pair`, `
   never logged, printed or put in a status; `token_matches` compares in constant time.
 - **The cookie** (`auth.rs`). `svolder_web_<port>=v1.<login seconds>.<mac>`, the MAC an
   HMAC-SHA256 keyed by the token over the login time, `HttpOnly; SameSite=Strict`, no `Path`, no
-  `Domain`, `Secure` when `[web] url` is `https` or a proxy says so. Nothing is stored: a rotated
+  `Domain`, `Secure` when a proxy says so, or `[web] url` is `https` and https is off. Nothing is stored: a rotated
   token changes the key and signs every browser out, a daemon restart signs nobody out. A signed-in
   page load renews the cookie with the same login time and a fresh `COOKIE_MAX_AGE`; a login older
   than `LOGIN_LIFE` (three years) has ended and the sign-in page says so. The port is in the name

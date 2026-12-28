@@ -4,6 +4,7 @@
 //! What the web UI's tests share: a [`Web`] over a fleet of the test's own, nominally bound to
 //! `127.0.0.1:8738`, and one request through its router without a socket.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,18 @@ pub(crate) mod stub;
 
 /// The address every test's server says it is bound to.
 pub(crate) const BOUND: &str = "127.0.0.1:8738";
+
+/// The door of [`BOUND`], which speaks plain http.
+pub(crate) const HTTP: Door = Door {
+    bound: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8738),
+    tls: false,
+};
+
+/// The door over https beside it.
+pub(crate) const HTTPS: Door = Door {
+    bound: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8739),
+    tls: true,
+};
 
 /// A server's state over `fleet` as `config` describes it, bound (nominally) to [`BOUND`],
 /// with the embedded assets and no token unless `config` asks for one, when it holds `token`.
@@ -95,13 +108,22 @@ impl Reply {
     }
 }
 
-/// `request` through `web`'s router, read to the end.
-pub(crate) async fn call(web: &Web, request: Request<Body>) -> Reply {
+/// What `web`'s router answers `request`. No answer of either door may keep a browser away from the
+/// plain one, whatever the test is about.
+async fn answered(web: &Web, request: Request<Body>) -> (hyper::http::response::Parts, Body) {
     let response = router::router(web.clone())
         .oneshot(request)
         .await
         .expect("the router never fails");
     let (parts, body) = response.into_parts();
+    let bound = parts.headers.get("strict-transport-security");
+    assert_eq!(bound, None, "an answer with HSTS");
+    (parts, body)
+}
+
+/// `request` through `web`'s router, read to the end.
+pub(crate) async fn call(web: &Web, request: Request<Body>) -> Reply {
+    let (parts, body) = answered(web, request).await;
     let bytes = body.collect().await.expect("a body").to_bytes();
     Reply {
         status: parts.status,
@@ -111,12 +133,150 @@ pub(crate) async fn call(web: &Web, request: Request<Body>) -> Reply {
     }
 }
 
+/// [`call`], but of a stream of events the first two, since it has no end.
+pub(crate) async fn call_or_first_events(web: &Web, request: Request<Body>) -> Reply {
+    let (parts, body) = answered(web, request).await;
+    let stream = parts
+        .headers
+        .get("content-type")
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    let raw = match stream {
+        true => {
+            let events = events_until(body, |events| events.len() >= 2).await;
+            format!("{events:?}").into_bytes()
+        }
+        false => body.collect().await.expect("a body").to_bytes().to_vec(),
+    };
+    Reply {
+        status: parts.status,
+        headers: parts.headers,
+        body: String::from_utf8_lossy(&raw).into_owned(),
+        raw,
+    }
+}
+
+/// A folder of one test's own, gone when the test is done.
+pub(crate) struct Folder(std::path::PathBuf);
+
+impl Folder {
+    /// The folder called `name`, empty.
+    pub(crate) fn new(name: &str) -> Folder {
+        let name = format!("svolderd-door-{name}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("a folder");
+        Folder(path)
+    }
+
+    /// The names of the files in it, in their order.
+    pub(crate) fn files(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(&self.0).expect("the folder");
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.expect("a file").file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Put `text` in the file `name` that only its owner can read: its path.
+    pub(crate) fn secret(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).expect("written");
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(&path, mode).expect("chmod");
+        path.display().to_string()
+    }
+}
+
+impl std::ops::Deref for Folder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The certificates https on `config` shows, and every file of svolder's own they left, by name.
+/// The folder called `name` they were kept in is gone.
+pub(crate) fn certificates(
+    config: &WebConfig,
+    name: &str,
+) -> (Arc<Certificates>, Vec<(String, String)>) {
+    let dir = Folder::new(name);
+    let now = std::time::SystemTime::now();
+    let shown = Certificates::open(config, &dir, now, &CancellationToken::new());
+    let read = |name: String| {
+        let text = std::fs::read_to_string(dir.join(&name)).expect("a text");
+        (name, text)
+    };
+    let kept = dir.files().into_iter().map(read).collect();
+    (Arc::new(shown.expect("a certificate")), kept)
+}
+
+/// `config` with a certificate and a key of the person's own in `files`.
+pub(crate) fn own_files(config: WebConfig, files: &Folder) -> WebConfig {
+    let made = files.file_name().expect("a name").to_string_lossy();
+    let (_, kept) = certificates(&WebConfig::default(), &format!("{made}-made"));
+    let put = |name: &str| {
+        let (name, text) = kept.iter().find(|(kept, _)| kept == name).expect(name);
+        Some(files.secret(name, text))
+    };
+    WebConfig {
+        https_certificate: put("web-certificate.pem"),
+        https_key: put("web-key.pem"),
+        ..config
+    }
+}
+
 /// A GET of `path` with the server's own `Host`.
 pub(crate) fn get(path: &str) -> Request<Body> {
     Request::get(path)
         .header("host", BOUND)
         .body(Body::empty())
         .unwrap()
+}
+
+/// `door`'s own address, as a browser on it names the server.
+pub(crate) fn address(door: Door) -> String {
+    door.bound.to_string()
+}
+
+/// `door`'s own origin.
+pub(crate) fn origin(door: Door) -> String {
+    let scheme = if door.tls { "https" } else { "http" };
+    format!("{scheme}://{}", address(door))
+}
+
+/// A request a page on `door` makes, with `headers` in place of or beside its own.
+pub(crate) fn asks(
+    door: Door,
+    method: hyper::Method,
+    path: &str,
+    body: &str,
+    headers: &[(&str, &str)],
+) -> Request<Body> {
+    let mut request = Request::builder()
+        .method(&method)
+        .uri(path)
+        .header("host", address(door))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let own = request.headers_mut();
+    if method == hyper::Method::POST {
+        own.insert("origin", origin(door).parse().unwrap());
+        own.insert("content-type", "application/json".parse().unwrap());
+    }
+    for (name, value) in headers {
+        let name: hyper::header::HeaderName = name.parse().unwrap();
+        own.insert(name, value.parse().unwrap());
+    }
+    request
 }
 
 /// The JSON the page carries in its data block `id` (`svolder-page` is the model of the page,
@@ -143,8 +303,8 @@ pub(crate) fn json(body: &str) -> serde_json::Value {
 
 /// `request` from a browser signed in to a page that asks for [`TOKEN`].
 pub(crate) fn signed_in(mut request: Request<Body>) -> Request<Body> {
-    let value = auth::mint(TOKEN, auth::now_secs());
-    let cookie = format!("{}={value}", auth::cookie_name(8738));
+    let value = auth::mint(HTTP, TOKEN, auth::now_secs());
+    let cookie = format!("{}={value}", auth::cookie_name(HTTP));
     request
         .headers_mut()
         .insert("cookie", cookie.parse().unwrap());
@@ -382,7 +542,8 @@ async fn daemon_on(
         dir.join("s.sock"),
         svolder_ipc::Config::load_from(&config).unwrap_or_default(),
     )
-    .with_host_mode(mode);
+    .with_host_mode(mode)
+    .with_state_dir(dir.join("state"));
     if let Some(client) = autoeq {
         daemon = daemon.with_autoeq(client);
     }

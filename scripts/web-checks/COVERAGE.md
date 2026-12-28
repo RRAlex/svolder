@@ -2726,6 +2726,21 @@ dash and the sheet come with the later tasks.
   read-only page's call go out (`a_guests_tap_posts_nothing`, `a_guests_sheet_is_inert_in_a_browser`, `a_guest_tap_on_the_mountains_says_why`: a request brings the sign-in, so those
   checks read the page going away as a request that went out), a switch that writes and a first touch that grabs. Twenty-two mutants, 17 minutes 40 seconds in all.
 
+## https beside http
+
+The certificates, the two doors, the sign-ins' separation and the guest's view are held by
+svolderd's own Rust tests; `https_door.py` is the pass through a real browser, in both engines.
+
+| Rule | Proved by |
+| --- | --- |
+| The browser warns before the page, and can be passed | `https_warns_before_anything` |
+| The sign-in page over https offers `svolder.crt`, the plain one does not | `https_sign_in_offers_the_file` |
+| The token signs in over https and the page stays signed in | `https_signs_in` |
+| The page over https follows a change made elsewhere | `https_follows_a_change` |
+| A sign-in on one door opens nothing on the other | `http_wants_its_own_sign_in` |
+| Signing out over https leaves the plain page signed in and live | `https_signs_out_and_http_stays` |
+| A browser that trusts the file `web certificate --save` writes is not warned | `the_saved_file_ends_the_warning` |
+
 ## The sweeps
 
 - Contrast. `contrast.py` (both engines, every theme and scheme the page lists, every state of `sweep_states.py`; in the full gate only): text on its

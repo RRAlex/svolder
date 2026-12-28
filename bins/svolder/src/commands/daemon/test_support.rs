@@ -217,6 +217,7 @@ pub(super) async fn fake_daemon(request: Request) -> Response {
                 auth: svolder_ipc::config::WebAuth::Token,
                 writes: true,
                 guest: svolder_ipc::config::WebGuest::None,
+                https: None,
             }),
             ..VersionInfo::default()
         }),

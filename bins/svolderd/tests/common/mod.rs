@@ -330,6 +330,8 @@ fn daemon_command(dir: &Path, stderr: Option<Stdio>) -> Command {
         .env_remove("SVOLDER_WEB_LISTEN")
         .env_remove("SVOLDER_MCP_LISTEN")
         .env_remove("SVOLDER_WEB_URL")
+        .env_remove("SVOLDER_WEB_HTTPS")
+        .env_remove("SVOLDER_WEB_HTTPS_LISTEN")
         .env_remove("SVOLDER_FAKE_PROFILE")
         .env_remove("SVOLDER_FAKE_UNIT")
         .env_remove("SVOLDER_FAKE_FIRMWARE")

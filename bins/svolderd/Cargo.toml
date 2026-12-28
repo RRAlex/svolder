@@ -40,6 +40,14 @@ axum.workspace = true
 askama.workspace = true
 tower.workspace = true
 ring.workspace = true
+# The keys and certificates the web UI's https shows; the downloads' TLS runs on the same build.
+rustls.workspace = true
+tokio-rustls.workspace = true
+# Making and reading the web UI's certificate.
+rcgen.workspace = true
+x509-parser.workspace = true
+pem.workspace = true
+zeroize.workspace = true
 serde.workspace = true
 percent-encoding.workspace = true
 tokio-stream.workspace = true

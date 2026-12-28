@@ -250,6 +250,10 @@ pub struct Connections {
     pub mqtt_status: Option<MqttStatus>,
     /// Where the daemon says its web UI stands.
     pub web_status: Option<WebStatus>,
+    /// Whether the daemon that answered last can serve https.
+    pub https_known: bool,
+    /// This computer's address on the network, as a phone reaches it, while one is known.
+    pub lan: Option<std::net::Ipv4Addr>,
     /// What the daemon says of its servers' clients, when it says.
     pub activity: Option<svolder_ipc::Activity>,
     /// Where the daemon says its token comes from and its tail, when it says.
@@ -388,6 +392,7 @@ impl Connections {
         self.daemon_token.clone_from(&info.mcp_token);
         self.activity = info.activity;
         self.web_status.clone_from(&info.web);
+        self.https_known = info.supports(svolder_ipc::FEATURE_HTTPS);
         self.web_daemon_token.clone_from(&info.web_token);
         self.daemon_up = Some(true);
         self.elsewhere = info
@@ -398,6 +403,17 @@ impl Connections {
         // A token on show is this session's own: it goes once the daemon uses another.
         if matches!(self.token_state(), TokenState::Differs { .. }) {
             self.hide_token();
+        }
+    }
+
+    /// Whether the Web UI box shows its https rows: not for a daemon too old to serve it, and
+    /// not while a daemon session waits for its first answer. With no daemon they show what the
+    /// file has.
+    pub fn https_rows(&self, daemon_session: bool) -> bool {
+        match self.daemon_up {
+            Some(true) => self.https_known,
+            Some(false) => true,
+            None => !daemon_session,
         }
     }
 

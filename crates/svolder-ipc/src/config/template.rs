@@ -36,7 +36,8 @@ impl Config {
              # a loopback one makes the server unreachable from outside the container. The\n\
              # default of the web UI's and the MCP server's `enabled` comes from\n\
              # SVOLDER_WEB_ENABLED and SVOLDER_MCP_ENABLED where they are set; an `enabled`\n\
-             # written here wins.)\n\
+             # written here wins. The web UI's `https` and `https_listen` come the same way from\n\
+             # SVOLDER_WEB_HTTPS and SVOLDER_WEB_HTTPS_LISTEN.)\n\
              \n\
              schema = 1\n",
         );
@@ -245,6 +246,30 @@ impl Config {
             &mut out,
             "A file holding the token, in place of the generated one; SVOLDER_WEB_TOKEN outranks it.",
             "token_file",
+            UNSET,
+        );
+        commented(
+            &mut out,
+            "true serves the page over https too, on a port of its own; http goes on as before.",
+            "https",
+            config.web.https,
+        );
+        commented(
+            &mut out,
+            "The address https listens on; \"0.0.0.0:8739\" reaches your phone (the container image's default, from SVOLDER_WEB_HTTPS_LISTEN).",
+            "https_listen",
+            config.web.https_listen.to_string().as_str(),
+        );
+        commented(
+            &mut out,
+            "Your own certificate with its chain (a PEM file); svolder makes one while empty.",
+            "https_certificate",
+            UNSET,
+        );
+        commented(
+            &mut out,
+            "The key of your own certificate (a PEM file); name both files or neither.",
+            "https_key",
             UNSET,
         );
         out.push_str(

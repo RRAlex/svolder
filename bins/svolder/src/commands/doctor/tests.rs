@@ -743,6 +743,7 @@ fn the_web_row_grades_the_server_and_its_token_file() {
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::None,
+        https: None,
     };
 
     assert!(web_row(&WebConfig::default(), false, &file, None).is_none());
@@ -1325,4 +1326,254 @@ fn the_signal_leaves_a_warning_rows_own_fix_alone() {
         "BF3",
     );
     assert_eq!(both.fix, warns.fix);
+}
+
+/// The certificate a daemon reports, naming `names`, with `notes`.
+fn https_certificate(
+    source: svolder_ipc::CertificateSource,
+    notes: &[&str],
+) -> svolder_ipc::CertificateInfo {
+    svolder_ipc::CertificateInfo {
+        source,
+        names: vec!["myhost.local".to_string(), "192.0.2.9".to_string()],
+        last_day: "2028-12-27".to_string(),
+        fingerprints: svolder_ipc::Fingerprints {
+            normal: "AA".to_string(),
+            quantum_proof: None,
+        },
+        notes: notes.iter().map(|note| (*note).to_string()).collect(),
+    }
+}
+
+fn web_serving(https: Option<svolder_ipc::HttpsStatus>) -> WebStatus {
+    WebStatus::Listening {
+        listen: "0.0.0.0:8738".parse().unwrap(),
+        auth: WebAuth::Token,
+        writes: true,
+        guest: svolder_ipc::config::WebGuest::None,
+        https,
+    }
+}
+
+/// The https row for each state: serving, failed, not read by the daemon, not asked, waiting for
+/// the web UI; and none while https is off and the daemon reports none.
+#[test]
+fn the_https_row_says_each_state() {
+    use svolder_ipc::{CertificateSource, HttpsStatus};
+
+    let lan = Some("192.0.2.9".parse().unwrap());
+    let on = WebConfig {
+        enabled: true,
+        https: true,
+        https_listen: "0.0.0.0:8739".parse().unwrap(),
+        ..WebConfig::default()
+    };
+    let listen = on.https_listen;
+    let row = |web: &WebConfig, reported: Option<&WebStatus>| https_row(web, reported, lan);
+    let serving = web_serving(Some(HttpsStatus::Listening {
+        listen,
+        certificate: https_certificate(CertificateSource::Svolder, &[]),
+    }));
+
+    let up = row(&on, Some(&serving)).expect("a row");
+    assert_eq!((up.check, up.state), ("Web UI https", State::Pass));
+    assert_eq!(
+        up.reason,
+        "listening on 0.0.0.0:8739 (svolder's certificate, until 2028-12-27)"
+    );
+
+    let failed = web_serving(Some(HttpsStatus::Failed {
+        listen,
+        error: "Address already in use".to_string(),
+    }));
+    let down = row(&on, Some(&failed)).expect("a row");
+    assert_eq!(down.state, State::Fail);
+    assert!(down.reason.contains("Address already in use"), "{down:?}");
+
+    let unread = row(&on, Some(&web_serving(None))).expect("a row");
+    assert_eq!(unread.state, State::Warn);
+    assert!(unread.reason.contains("daemon restart"), "{unread:?}");
+
+    let unasked = row(&on, None).expect("a row");
+    assert_eq!(unasked.state, State::Note);
+    assert!(unasked.reason.contains("not asked"), "{unasked:?}");
+
+    let off_there = row(&on, Some(&WebStatus::Off)).expect("a row");
+    assert_eq!(off_there.state, State::Warn);
+    assert!(off_there.reason.contains("daemon restart"), "{off_there:?}");
+
+    let web_off = WebConfig {
+        enabled: false,
+        ..on.clone()
+    };
+    let waits = row(&web_off, Some(&WebStatus::Off)).expect("a row");
+    assert!(waits.reason.contains("svolder web on"), "{waits:?}");
+
+    let off = WebConfig {
+        https: false,
+        ..on.clone()
+    };
+    assert!(row(&off, None).is_none());
+    assert!(row(&off, Some(&web_serving(None))).is_none());
+    assert!(row(&off, Some(&WebStatus::Off)).is_none());
+}
+
+/// A certificate that ends soon is warned about in the daemon's words; an address of this
+/// computer that svolder's certificate does not name is noted, and the person's own names are
+/// theirs.
+#[test]
+fn the_https_row_warns_of_an_end_and_names_a_missing_address() {
+    use svolder_ipc::{CertificateSource, HttpsStatus};
+
+    let on = WebConfig {
+        enabled: true,
+        https: true,
+        ..WebConfig::default()
+    };
+    let row = |listen: &str, source, notes: &[&str], lan: &str| {
+        let reported = web_serving(Some(HttpsStatus::Listening {
+            listen: listen.parse().unwrap(),
+            certificate: https_certificate(source, notes),
+        }));
+        https_row(&on, Some(&reported), Some(lan.parse().unwrap())).expect("a row")
+    };
+    let soon = "the certificate ends soon: each browser will ask once more";
+    for source in [CertificateSource::Svolder, CertificateSource::Files] {
+        let ends = row("0.0.0.0:8739", source, &[soon], "192.0.2.9");
+        assert_eq!(ends.state, State::Warn);
+        assert!(ends.reason.contains(soon), "{ends:?}");
+    }
+    for (listen, lan, named) in [
+        ("0.0.0.0:8739", "192.0.2.23", Some("192.0.2.23")),
+        ("192.0.2.40:8739", "192.0.2.9", Some("192.0.2.40")),
+        ("0.0.0.0:8739", "192.0.2.9", None),
+        ("127.0.0.1:8739", "192.0.2.23", None),
+    ] {
+        let got = row(listen, CertificateSource::Svolder, &[], lan);
+        match named {
+            Some(ip) => {
+                assert_eq!(got.state, State::Note, "{listen}");
+                let words = format!("{ip} is not in the certificate");
+                assert!(got.reason.contains(&words), "{got:?}");
+            }
+            None => assert_eq!(got.state, State::Pass, "{got:?}"),
+        }
+    }
+    let own = row("0.0.0.0:8739", CertificateSource::Files, &[], "192.0.2.23");
+    assert_eq!(own.state, State::Pass, "{own:?}");
+}
+
+/// A `[web] url` that is https elsewhere than https's own port may be a proxy's: the row says what
+/// it has to send, without the address.
+#[test]
+fn the_https_row_says_what_a_proxy_has_to_send() {
+    use svolder_ipc::{CertificateSource, HttpsStatus};
+
+    let reported = web_serving(Some(HttpsStatus::Listening {
+        listen: "127.0.0.1:8739".parse().unwrap(),
+        certificate: https_certificate(CertificateSource::Svolder, &[]),
+    }));
+    for (url, told) in [
+        (Some("https://me:secret@svolder.example/"), true),
+        (Some("https://pi.lan:8739/"), false),
+        (Some("http://pi.lan/"), false),
+        (None, false),
+    ] {
+        let web = WebConfig {
+            enabled: true,
+            https: true,
+            url: url.map(str::to_string),
+            ..WebConfig::default()
+        };
+        let got = https_row(&web, Some(&reported), None).expect("a row");
+        assert_eq!(
+            got.reason.contains("`X-Forwarded-Proto: https`"),
+            told,
+            "{url:?}: {got:?}"
+        );
+        assert_eq!(got.state == State::Note, told, "{url:?}: {got:?}");
+        assert!(!got.reason.contains("secret"), "{got:?}");
+    }
+}
+
+/// With no daemon asked, the web UI's row goes by the file: its words about plain HTTP while
+/// https is not on the network, and the one line once it is.
+#[test]
+fn the_web_row_says_the_plain_page_in_one_line_beside_https() {
+    let file = std::path::PathBuf::from("/nonexistent/token");
+    let listen = "0.0.0.0:8738".parse().unwrap();
+    let network = WebConfig {
+        enabled: true,
+        listen,
+        ..WebConfig::default()
+    };
+    let said = |web: &WebConfig| web_row(web, true, &file, None).expect("a row").reason;
+    assert_eq!(said(&network), PLAIN_HTTP);
+    // svolder's own way is named before the proxy
+    let ours = PLAIN_HTTP.find("`svolder web https on`").expect("named");
+    assert!(
+        ours < PLAIN_HTTP.find("proxy").expect("named"),
+        "{PLAIN_HTTP}"
+    );
+    let local = WebConfig {
+        https: true,
+        ..network.clone()
+    };
+    assert_eq!(said(&local), PLAIN_HTTP);
+    let beside = WebConfig {
+        https_listen: "0.0.0.0:8739".parse().unwrap(),
+        ..local
+    };
+    assert_eq!(
+        said(&beside),
+        "the plain page is on your network too; Reach keeps it on this computer"
+    );
+}
+
+/// The doctor prints the https row for a file that has https on.
+#[tokio::test]
+async fn the_doctor_has_an_https_row_for_a_file_with_https_on() {
+    let dir = crate::test_support::short_dir("doctor-https");
+    let config = dir.as_ref().join("config.toml");
+    std::fs::write(&config, "[web]\nenabled = true\nhttps = true\n").expect("written");
+    let socket = dir.as_ref().join("sv.sock");
+    let g = globals("fake", Some(socket.to_str().expect("a utf-8 path")));
+    let rows = outcomes_over(&g, false, false, &config).await;
+    assert!(rows.iter().any(|row| row.check == WEB_HTTPS), "{rows:?}");
+}
+
+/// The short line about plain http stands only while https is served on the network: not for
+/// an https that failed or is on this computer only, whatever the file says.
+#[test]
+fn the_web_row_keeps_its_warning_while_https_is_not_served_on_the_network() {
+    use svolder_ipc::{CertificateSource, HttpsStatus};
+
+    let on = WebConfig {
+        enabled: true,
+        https: true,
+        listen: "0.0.0.0:8738".parse().unwrap(),
+        https_listen: "0.0.0.0:8739".parse().unwrap(),
+        ..WebConfig::default()
+    };
+    let served = |listen: &str| {
+        Some(HttpsStatus::Listening {
+            listen: listen.parse().unwrap(),
+            certificate: https_certificate(CertificateSource::Svolder, &[]),
+        })
+    };
+    let failed = Some(HttpsStatus::Failed {
+        listen: on.https_listen,
+        error: "Address already in use".to_string(),
+    });
+    let reason = |https| {
+        let reported = web_serving(https);
+        let row = web_row(&on, true, Path::new("/nowhere"), Some(&reported));
+        row.expect("a row").reason
+    };
+    assert_eq!(reason(served("0.0.0.0:8739")), PLAIN_BESIDE);
+    for https in [failed, served("127.0.0.1:8739"), None] {
+        assert_eq!(reason(https), PLAIN_HTTP);
+    }
+    let unasked = web_row(&on, true, Path::new("/nowhere"), None);
+    assert_eq!(unasked.expect("a row").reason, PLAIN_BESIDE);
 }

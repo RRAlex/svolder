@@ -227,6 +227,9 @@ pub struct Host {
     plugins: PathBuf,
     /// The graph's dump, which says whether a chain that holds the tube node came up with it.
     dump: Option<PwDump>,
+    /// How long a new process is watched for an early exit: [`START_WATCH`], longer in a test whose
+    /// `pipewire` is to die, since a machine under load may take longer to run it at all.
+    start_watch: Duration,
     /// What the last apply said about the tube stage when it left it out of the chain.
     tube_note: Mutex<Option<String>>,
     /// The last [`Host::keep_conf`] asked for the tube node and wrote the config without it.
@@ -269,6 +272,7 @@ impl Host {
             pid_file: paths.pid_file.map(|file| absolute(&file)),
             plugins: absolute(&paths.plugins_dir),
             dump: PwDump::from_env(),
+            start_watch: START_WATCH,
             tube_note: Mutex::new(None),
             kept_without_tube: std::sync::atomic::AtomicBool::new(false),
             apply_ended_chain: std::sync::atomic::AtomicBool::new(false),
@@ -770,7 +774,7 @@ impl Host {
             tokio::time::sleep(POLL).await;
         }
         if manager == Manager::Systemd {
-            tokio::time::sleep(START_WATCH).await;
+            tokio::time::sleep(self.start_watch).await;
             if let Some(why) = self.chain_gone(manager, unit).await {
                 return Err(fail(&why));
             }
@@ -858,7 +862,7 @@ impl Host {
             held.signal(libc::SIGTERM);
             return Err(cannot_write(&pid_file, e));
         }
-        tokio::time::sleep(START_WATCH).await;
+        tokio::time::sleep(self.start_watch).await;
         match argv.runs(held.pid()) {
             true => Ok(()),
             false => Err(refusal(
@@ -895,7 +899,7 @@ impl Host {
                 "Check that PipeWire is installed",
             )
         })?;
-        tokio::time::sleep(START_WATCH).await;
+        tokio::time::sleep(self.start_watch).await;
         if let Ok(Some(_)) | Err(_) = child.try_wait() {
             return Err(refusal(
                 "pipewire exited right after it started",

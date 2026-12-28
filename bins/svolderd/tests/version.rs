@@ -20,6 +20,8 @@ fn run(arg: &str) -> (String, i32) {
         .env_remove("SVOLDER_WEB_ENABLED")
         .env_remove("SVOLDER_MCP_ENABLED")
         .env_remove("SVOLDER_WEB_LISTEN")
+        .env_remove("SVOLDER_WEB_HTTPS")
+        .env_remove("SVOLDER_WEB_HTTPS_LISTEN")
         .env_remove("SVOLDER_MCP_LISTEN")
         .env("SVOLDER_SYSTEMCTL", home.join("no-systemctl"))
         .env("XDG_CONFIG_HOME", &home)

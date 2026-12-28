@@ -36,7 +36,8 @@ NEXTEST_ON := $(if $(CI),,$(if $(filter 1,$(NEXTEST)),$(shell $(CARGO) nextest -
   >/dev/null 2>&1 && echo yes)))
 # The web and MCP settings of the caller's environment, which a test run must not see.
 UNSET_SERVERS = -u SVOLDER_MCP_TOKEN -u SVOLDER_WEB_TOKEN -u SVOLDER_WEB_ENABLED \
-  -u SVOLDER_MCP_ENABLED -u SVOLDER_WEB_LISTEN -u SVOLDER_MCP_LISTEN -u SVOLDER_WEB_URL
+  -u SVOLDER_MCP_ENABLED -u SVOLDER_WEB_LISTEN -u SVOLDER_MCP_LISTEN -u SVOLDER_WEB_URL \
+  -u SVOLDER_WEB_HTTPS -u SVOLDER_WEB_HTTPS_LISTEN
 TEST_RUN = $(if $(NEXTEST_ON),$(CARGO) nextest run,$(CARGO) test)
 NEXTEST_MISSING = $(if $(and $(filter 1,$(NEXTEST)),$(if $(NEXTEST_ON),,x)),echo 'make test: \
   NEXTEST=1 but cargo-nextest is not available (or CI is set); running cargo test';)
@@ -321,9 +322,10 @@ release-tree:
 # Its own target directory keeps the musl build apart from the host's and each architecture's apart.
 # CARGO_PROFILE_RELEASE_TRIM_PATHS keeps the container's source, registry and build folders out of
 # the binaries. It is set here and not in Cargo.toml, which Cargo 1.93, the minimum, would reject.
+# svolderd carries the day it was built, so the build is given the commit's: one commit, one binary.
 #: ARCH=x86_64|aarch64   the architecture (default x86_64); aarch64 goes into target/dist/aarch64
 static: build-image ## Static svolder, svolderd, svolder-sim into target/dist
-	$(IN_BUILD) $(STATIC_ENV) -e CARGO_PROFILE_RELEASE_TRIM_PATHS=object $(BUILD_IMAGE) cargo auditable build --release --locked --target $(STATIC_TARGET) --target-dir $(STATIC_DIR) \
+	$(IN_BUILD) $(STATIC_ENV) -e CARGO_PROFILE_RELEASE_TRIM_PATHS=object -e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) $(BUILD_IMAGE) cargo auditable build --release --locked --target $(STATIC_TARGET) --target-dir $(STATIC_DIR) \
 	  -p svolder -p svolderd -p svolder-sim -p svolder-tube-so # each arch's plugin .so is built, for tube-plugin-check
 	mkdir -p $(STATIC_OUT)
 	install -m755 $(addprefix $(STATIC_DIR)/$(STATIC_TARGET)/release/,svolder svolderd svolder-sim) $(STATIC_OUT)/

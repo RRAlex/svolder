@@ -383,6 +383,23 @@ const ENV_VARS: &[EnvVar] = &[
                written. Unset by default, which is off; an empty value counts as unset.",
     },
     EnvVar {
+        name: "SVOLDER_WEB_HTTPS",
+        read_by: "svolder, svolderd",
+        dev_only: false,
+        what: "Whether the web UI is served over https too when `config.toml` has no `[web] https` \
+               key (an `https` in the file wins), read as `SVOLDER_WEB_ENABLED` is. Unset by \
+               default, which is off; an empty value counts as unset.",
+    },
+    EnvVar {
+        name: "SVOLDER_WEB_HTTPS_LISTEN",
+        read_by: "svolder, svolderd",
+        dev_only: false,
+        what: "The address https listens on when `config.toml` has no `https_listen` key (an \
+               `https_listen` in the file wins), such as `0.0.0.0:8739`. The container image sets \
+               it so https, once turned on, is reached on the host's network. Unset by default, \
+               which is loopback; an empty value counts as unset.",
+    },
+    EnvVar {
         name: "SVOLDER_WEB_URL",
         read_by: "svolder, svolderd",
         dev_only: false,

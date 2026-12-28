@@ -15,12 +15,15 @@ use super::super::test_support::*;
 use super::super::*;
 use svolder_ipc::CODE_USAGE;
 
+mod https;
+
 fn network() -> WebStatus {
     WebStatus::Listening {
         listen: "0.0.0.0:8738".parse().unwrap(),
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::None,
+        https: None,
     }
 }
 
@@ -635,6 +638,7 @@ async fn the_guest_page_follows_the_listen_address() {
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::Read,
+        https: None,
     });
     web_box::tick(&mut watching, Instant::now());
     let page = |watching: &Watching| match &watching.app.overlays.conn.modal {
@@ -651,6 +655,7 @@ async fn the_guest_page_follows_the_listen_address() {
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::Read,
+        https: None,
     });
     web_box::tick(&mut watching, Instant::now());
     assert_eq!(page(&watching).unwrap().url, "http://10.1.2.3:9000/");
@@ -827,7 +832,7 @@ async fn a_link_is_replaced_when_the_listen_address_changes() {
         panic!("closed")
     };
     assert_eq!(
-        web.link_for.map(|(file, _)| file),
+        web.link_for.as_ref().map(|made| made.0),
         Some("127.0.0.1:8738".parse().unwrap())
     );
     watching.app.overlays.conn.web.listen = "0.0.0.0:8738".parse().unwrap();
@@ -837,7 +842,7 @@ async fn a_link_is_replaced_when_the_listen_address_changes() {
         panic!("closed")
     };
     assert_eq!(
-        web.link_for.map(|(file, _)| file),
+        web.link_for.as_ref().map(|made| made.0),
         Some("0.0.0.0:8738".parse().unwrap())
     );
     // With nothing changed, a tick asks for nothing.
@@ -904,6 +909,8 @@ fn web_box_with_codes() -> WebBox {
         link_for: Some((
             "0.0.0.0:8738".parse().unwrap(),
             "0.0.0.0:8738".parse().unwrap(),
+            None,
+            None,
         )),
         link_local: true,
         ..WebBox::default()

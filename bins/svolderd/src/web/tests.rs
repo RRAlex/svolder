@@ -27,6 +27,7 @@ async fn a_server_listens_and_stopping_closes_the_port() {
         Arc::new(Unavailable),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let WebStatus::Listening {
@@ -34,6 +35,7 @@ async fn a_server_listens_and_stopping_closes_the_port() {
         auth,
         writes,
         guest,
+        https: None,
     } = server.status()
     else {
         panic!("not listening: {:?}", server.status());
@@ -52,6 +54,7 @@ async fn an_address_in_use_leaves_a_failed_server() {
         Arc::new(Unavailable),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let WebStatus::Listening { listen, .. } = first.status() else {
@@ -66,6 +69,7 @@ async fn an_address_in_use_leaves_a_failed_server() {
         Arc::new(Unavailable),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     assert!(!second.serving());
@@ -101,6 +105,7 @@ async fn a_token_that_cannot_be_had_fails_the_server_without_naming_it() {
         Arc::new(Unavailable),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let status = server.status();
@@ -132,6 +137,7 @@ async fn a_token_server_says_where_its_token_comes_from() {
         Arc::new(Unavailable),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let info = server.token_info().expect("a token's description");
@@ -366,6 +372,7 @@ async fn counting_server(
         Arc::new(Unavailable),
         Default::default(),
         activity.clone(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let WebStatus::Listening { listen, .. } = server.status() else {
@@ -386,16 +393,20 @@ async fn only_a_signed_in_request_is_counted() {
     std::fs::create_dir_all(&dir).unwrap();
     for guest in [WebGuest::None, WebGuest::Read] {
         let (server, addr, activity) = counting_server(&dir, guest).await;
-        let name = auth::cookie_name(addr.port());
+        let door = Door {
+            bound: addr,
+            tls: false,
+        };
+        let name = auth::cookie_name(door);
         let wrong = format!(
             "{name}={}",
-            auth::mint("fake-another-token", auth::now_secs())
+            auth::mint(door, "fake-another-token", auth::now_secs())
         );
         get_session(addr, None).await;
         get_session(addr, Some(&wrong)).await;
         let ended = format!(
             "{name}={}",
-            auth::mint(FAKE_TOKEN, auth::now_secs() - auth::LOGIN_LIFE - 1)
+            auth::mint(door, FAKE_TOKEN, auth::now_secs() - auth::LOGIN_LIFE - 1)
         );
         get_session(addr, Some(&ended)).await;
         let none = activity.snapshot();
@@ -404,7 +415,7 @@ async fn only_a_signed_in_request_is_counted() {
             (0, 0, 0),
             "guest {guest:?}"
         );
-        let right = format!("{name}={}", auth::mint(FAKE_TOKEN, auth::now_secs()));
+        let right = format!("{name}={}", auth::mint(door, FAKE_TOKEN, auth::now_secs()));
         get_session(addr, Some(&right)).await;
         let signed = activity.snapshot();
         assert_eq!((signed.hour, signed.day), (1, 1), "guest {guest:?}");
@@ -422,6 +433,7 @@ async fn a_web_server_with_no_sign_in_counts_every_connection() {
         Arc::new(Unavailable),
         Default::default(),
         activity.clone(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let WebStatus::Listening { listen, .. } = server.status() else {

@@ -180,6 +180,19 @@ fn web_lines(web: &WebConfig) -> Vec<String> {
     if let Some(file) = &web.token_file {
         lines.push(format!("token_file = {file}"));
     }
+    // The https keys are optional ones here: nothing of them is printed while they say nothing.
+    if web.https {
+        lines.push("https = true".to_string());
+    }
+    if web.https || web.https_listen != WebConfig::default().https_listen {
+        lines.push(format!("https_listen = {}", web.https_listen));
+    }
+    if let Some(file) = &web.https_certificate {
+        lines.push(format!("https_certificate = {file}"));
+    }
+    if let Some(file) = &web.https_key {
+        lines.push(format!("https_key = {file}"));
+    }
     lines
 }
 

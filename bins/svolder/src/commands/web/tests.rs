@@ -19,6 +19,7 @@ fn listening(listen: &str) -> WebStatus {
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::None,
+        https: None,
     }
 }
 
@@ -99,25 +100,6 @@ fn a_url_becomes_a_base_from_its_parts_and_never_carries_user_info() {
         assert!(why.contains("[web] url"), "{refused}: {why}");
         assert!(!why.contains("secret"), "{refused}: {why}");
     }
-}
-
-/// The LAN address is the first up, non-loopback IPv4 address of an interface that is not a
-/// container's or a virtual bridge's.
-#[test]
-fn the_lan_address_skips_loopback_down_and_bridge_interfaces() {
-    let ip = |d| Ipv4Addr::new(10, 0, 0, d);
-    let interfaces = [
-        ("lo".to_string(), Ipv4Addr::LOCALHOST, true, true),
-        ("docker0".to_string(), ip(1), true, false),
-        ("br-5f2a".to_string(), ip(2), true, false),
-        ("veth12".to_string(), ip(3), true, false),
-        ("virbr0".to_string(), ip(4), true, false),
-        ("wlan0".to_string(), ip(5), false, false),
-        ("eth0".to_string(), ip(6), true, false),
-        ("eth1".to_string(), ip(7), true, false),
-    ];
-    assert_eq!(first_lan(&interfaces), Some(ip(6)));
-    assert_eq!(first_lan(&interfaces[..6]), None);
 }
 
 /// A web UI that is off, failed or unknown to an older daemon is refused in words that name
@@ -268,24 +250,6 @@ async fn the_codes_come_from_the_daemons_web_ui() {
 
 fn nic(name: &str, ip: [u8; 4]) -> (String, Ipv4Addr, bool, bool) {
     (name.to_string(), Ipv4Addr::from(ip), true, false)
-}
-
-/// The picker never takes a container or virtual bridge: this host runs Docker, whose bridges
-/// come before its LAN in the list.
-#[test]
-fn the_lan_picker_skips_every_bridge_and_virtual_interface() {
-    let all = vec![
-        nic("docker0", [172, 17, 0, 1]),
-        nic("br-1213b93b2ef6", [172, 18, 0, 1]),
-        nic("veth1a2b", [169, 254, 1, 1]),
-        nic("podman0", [10, 88, 0, 1]),
-        nic("cni-podman1", [10, 89, 0, 1]),
-        nic("cni0", [10, 244, 0, 1]),
-        nic("virbr0", [192, 168, 122, 1]),
-        nic("br0", [10, 0, 66, 52]),
-    ];
-    assert_eq!(first_lan(&all), Some(Ipv4Addr::new(10, 0, 66, 52)));
-    assert_eq!(first_lan(&all[..7]), None);
 }
 
 /// A container on a bridge network has only its own address, which no phone reaches; one with

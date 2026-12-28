@@ -16,6 +16,10 @@
 # a rootless Docker or Podman, whose container root is the host user already (its uid map is not
 # the identity map), where there is nothing to chown and no one to drop to.
 #
+# The image keeps svolder's state under /config (XDG_STATE_HOME). Where the user the program runs
+# as cannot write there (./config of another user, or mounted read-only), the variable is unset, so
+# the state stays in the container's own home and the web page still has a token to serve with.
+#
 # ENTRY_TEST_UID_MAP, ENTRY_TEST_DIRS and ENTRY_TEST_CLI replace the inputs for tests.
 set -eu
 
@@ -30,10 +34,29 @@ else
     chown_dirs=1
 fi
 
-[ "$(id -u)" = 0 ] || exec "$prog" "$@"
+# Unsets XDG_STATE_HOME where it cannot be written. The arguments run a command as the user the
+# program runs as. Nothing is made: the nearest folder that exists is asked.
+check_state_home() {
+    [ -n "${XDG_STATE_HOME:-}" ] || return 0
+    # shellcheck disable=SC2016
+    "$@" sh -c 'd=$1; while [ ! -e "$d" ]; do d=$(dirname "$d"); done; [ -d "$d" ] && [ -w "$d" ] && [ -x "$d" ]' \
+        sh "$XDG_STATE_HOME/svolder" && return 0
+    if [ "$chown_dirs" = 1 ]; then
+        echo "svolder: $XDG_STATE_HOME cannot be written, so svolder's state (tokens, certificates) stays in the container and is lost when it is recreated" >&2
+    fi
+    unset XDG_STATE_HOME
+}
+
+# Runs the program as the user the container was started with.
+run_as_is() {
+    check_state_home env
+    exec "$prog" "$@"
+}
+
+[ "$(id -u)" = 0 ] || run_as_is "$@"
 
 map=$(head -n 1 "$uid_map" | tr -s ' \t' '  ' | sed 's/^ //; s/ $//')
-[ "$map" = "0 0 4294967295" ] || exec "$prog" "$@"
+[ "$map" = "0 0 4294967295" ] || run_as_is "$@"
 
 puid=${PUID:-1000}
 pgid=${PGID:-1000}
@@ -60,4 +83,5 @@ else
 fi
 # root's home is not writable by the user it drops to.
 export HOME=/tmp
+check_state_home setpriv --reuid="$puid" --regid="$pgid" "$set_groups"
 exec setpriv --reuid="$puid" --regid="$pgid" "$set_groups" "$prog" "$@"

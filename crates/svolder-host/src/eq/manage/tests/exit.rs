@@ -19,8 +19,9 @@ async fn still_waits(waiting: &mut tokio::task::JoinHandle<()>) -> bool {
         .is_err()
 }
 
-/// The pid the fake `pipewire` logged last.
-fn last_logged_pid(f: &Fixture) -> u32 {
+/// The pid the fake `pipewire` logged at start number `starts`, once it has.
+async fn logged_pid(f: &Fixture, starts: usize) -> u32 {
+    f.starts(starts).await;
     let line = f.log("pipewire.log").pop().expect("it started");
     line.split(' ').next().unwrap().parse().unwrap()
 }
@@ -50,7 +51,7 @@ async fn a_child_chain_that_is_killed_is_seen_and_an_apply_or_remove_is_not_an_e
     // A replacement stops the chain it waits on: not an exit; the next chain is waited on.
     host.apply(request("Second")).await.unwrap();
     assert!(still_waits(&mut waiting).await);
-    signal(last_logged_pid(&f), libc::SIGKILL);
+    signal(logged_pid(&f, 2).await, libc::SIGKILL);
     assert!(ends(&mut waiting).await, "the killed chain was not seen");
     // A remove is not an exit either.
     let again = std::sync::Arc::new(f.host(Manager::Child));
@@ -70,7 +71,7 @@ async fn a_chain_that_died_before_the_wait_began_is_an_exit_at_once() {
     let f = Fixture::new();
     let host = f.host(Manager::Child);
     host.apply(request("First")).await.unwrap();
-    signal(last_logged_pid(&f), libc::SIGKILL);
+    signal(logged_pid(&f, 1).await, libc::SIGKILL);
     let mut waiting = tokio::spawn(async move { host.exited().await });
     assert!(ends(&mut waiting).await, "the dead chain was not seen");
 }

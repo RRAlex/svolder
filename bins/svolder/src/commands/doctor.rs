@@ -15,19 +15,22 @@
 //! and offered once at the end, on a terminal, or applied without asking under `--yes`.
 
 use std::io::IsTerminal;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
 
 use svolder_ipc::checks::{self, DAEMON_INSTALL, Fix, Outcome, Probes, SETUP, State};
 use svolder_ipc::config::{McpAuth, McpConfig, MqttConfig, WebAuth, WebConfig};
 use svolder_ipc::socket::daemon_version;
-use svolder_ipc::{Config, McpStatus, MqttStatus, ScanEntry, WebStatus, socket, token};
+use svolder_ipc::{
+    Config, HttpsStatus, McpStatus, MqttStatus, ScanEntry, WebStatus, socket, token,
+};
 
 use crate::backend::launch;
 use crate::backend::{Backend, Globals, OwnedGlobals};
 use crate::commands::daemon::install::Installed;
 use crate::commands::daemon::status::mqtt_line;
+use crate::commands::web::https::{PLAIN_BESIDE, address_not_named};
 use crate::recovery::{Failure, Kind, next_step};
 use crate::scanning::{self, Grade, WINDOWS};
 
@@ -51,6 +54,8 @@ const MQTT_BRIDGE: &str = "MQTT client";
 
 /// Whether the web UI can serve and does, as the row is named.
 const WEB_UI: &str = "Web UI";
+/// The row of the web UI's https.
+const WEB_HTTPS: &str = "Web UI https";
 
 /// Whether the PipeWire config lets the sound through untouched, as the row is named.
 const PIPEWIRE_CONFIG: &str = "PipeWire config";
@@ -218,6 +223,11 @@ async fn outcomes_over(g: &Globals<'_>, dev: bool, connect: bool, path: &Path) -
         &token::generated_path(token::Store::WEB),
         reported_web.as_ref(),
     ));
+    outcomes.extend(https_row(
+        &config.web,
+        reported_web.as_ref(),
+        crate::commands::web::lan_here(),
+    ));
     outcomes
 }
 
@@ -266,7 +276,8 @@ fn config_row(route: Option<&svolder_host::RouteFacts>) -> Option<Outcome> {
 /// off loopback with no auth, and on a token file group or others can read (skipped when this
 /// shell has the token in its environment); it warns on a section that is on while the daemon
 /// answers that its web UI is off; it notes a listen address off loopback, which serves plain
-/// HTTP on the network; and it passes with the status line otherwise.
+/// HTTP on the network (in the one line [`PLAIN_BESIDE`] once https is served on the network too); and it
+/// passes with the status line otherwise.
 fn web_row(
     web: &WebConfig,
     env_token: bool,
@@ -275,6 +286,19 @@ fn web_row(
 ) -> Option<Outcome> {
     let unread = web.enabled && matches!(reported, Some(WebStatus::Off));
     let network = !web.listen.ip().is_loopback();
+    // What a daemon says of https decides; the file's word only where none was asked.
+    let https_on_network = match reported {
+        Some(WebStatus::Listening { https, .. }) => matches!(
+            https,
+            Some(HttpsStatus::Listening { listen, .. }) if !listen.ip().is_loopback()
+        ),
+        None => web.https && !web.https_listen.ip().is_loopback(),
+        _ => false,
+    };
+    let beside = match https_on_network {
+        true => PLAIN_BESIDE,
+        false => PLAIN_HTTP,
+    };
     let server = ServerRow {
         check: WEB_UI,
         enabled: web.enabled,
@@ -293,13 +317,99 @@ fn web_row(
     };
     server.outcome([
         unread.then_some((State::Warn, UNREAD)),
-        network.then_some((State::Note, PLAIN_HTTP)),
+        network.then_some((State::Note, beside)),
     ])
 }
 
 /// What a web UI off loopback is told.
 const PLAIN_HTTP: &str = "served over plain HTTP on your network: anyone who can watch it can \
-     copy a sign-in; a TLS proxy in front closes that";
+     copy a sign-in; `svolder web https on` closes that, or a TLS proxy in front";
+
+/// The row for the web UI's https, when `[web]` turns it on or the daemon reports where it
+/// stands.
+///
+/// It reads no certificate and no key: what it says of them is the daemon's. It fails on an https
+/// the daemon says it cannot serve; it warns with the daemon's notes (a certificate that ends
+/// soon, one made anew, a key a group can read) and on a section that is on while the daemon
+/// serves the page without it; it notes an address of this computer (`lan` on a wildcard listen)
+/// that svolder's certificate does not name, and what a proxy at `[web] url` has to send
+/// ([`WebConfig::https_behind_a_proxy`]); and it passes with the status line otherwise.
+fn https_row(
+    web: &WebConfig,
+    reported: Option<&WebStatus>,
+    lan: Option<Ipv4Addr>,
+) -> Option<Outcome> {
+    let row = |state, reason| {
+        Some(Outcome {
+            check: WEB_HTTPS,
+            state,
+            reason,
+            fix: None,
+        })
+    };
+    let https = match reported {
+        Some(WebStatus::Listening { https, .. }) => https.as_ref(),
+        _ => None,
+    };
+    let Some(https) = https else {
+        if !web.https {
+            return None;
+        }
+        return match reported {
+            Some(WebStatus::Listening { .. }) => row(State::Warn, UNREAD.to_string()),
+            _ if !web.enabled => row(
+                State::Note,
+                "on in the config; it opens with the web UI: svolder web on".to_string(),
+            ),
+            Some(WebStatus::Off) => row(State::Warn, UNREAD.to_string()),
+            Some(WebStatus::Failed { .. }) => row(
+                State::Note,
+                "on in the config; it waits for the web UI".to_string(),
+            ),
+            _ => row(
+                State::Note,
+                format!(
+                    "on in the config, on {}; the daemon is not asked",
+                    web.https_listen
+                ),
+            ),
+        };
+    };
+    let line = https.line();
+    let line = line.strip_prefix("https: ").unwrap_or(&line).to_string();
+    match https {
+        HttpsStatus::Failed { .. } => row(State::Fail, line),
+        HttpsStatus::Unknown => row(State::Note, line),
+        HttpsStatus::Listening {
+            listen,
+            certificate,
+        } => {
+            let mut said = certificate.notes.clone();
+            let state = match said.is_empty() {
+                true => State::Note,
+                false => State::Warn,
+            };
+            if let Some(ip) = address_not_named(*listen, certificate, lan) {
+                said.push(format!(
+                    "{ip} is not in the certificate, which matters only to devices told to \
+                     trust it; `svolder web certificate --renew` makes a new one"
+                ));
+            }
+            if web.https_behind_a_proxy() {
+                said.push(PROXY_SENDS.to_string());
+            }
+            match said.is_empty() {
+                true => row(State::Pass, line),
+                false => row(state, format!("{line}; {}", said.join("; "))),
+            }
+        }
+    }
+}
+
+/// What the https row says while a proxy may serve the page at `[web] url`. The address is not
+/// repeated, since a person may have written a password into it.
+const PROXY_SENDS: &str = "a proxy that serves the address in `[web] url` has to send \
+     `X-Forwarded-Proto: https`";
 
 /// What a section that is on is told while the daemon answers that its server is off.
 const UNREAD: &str =

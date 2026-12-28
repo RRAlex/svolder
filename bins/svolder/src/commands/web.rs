@@ -14,47 +14,54 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::process::{ExitCode, Stdio};
 
+use svolder_ipc::config::WebAuth;
 use svolder_ipc::socket::daemon_version::{RESTART_COMMAND, VERSION_WAIT, version_within};
 use svolder_ipc::token::Store;
-use svolder_ipc::{Client, Config, Request, Response, Server, WebStatus, normal_origin, socket};
+use svolder_ipc::{
+    Client, Config, HTTPS_OPENING, HttpsStatus, Request, Response, Server, WebStatus, lan,
+    normal_origin, socket,
+};
 
 use crate::backend::{Failure, Globals};
 use crate::cli::{GuestMode, WebCommand};
 use crate::commands::{server_switch, token};
 use crate::qr;
 
-/// Interface names whose addresses a phone does not reach this computer on: containers' and
-/// virtual machines' bridges and their ends (Docker's `docker0` and `br-*`, `veth*`, Podman's
-/// `podman*`, CNI's `cni*`, libvirt's `virbr*`).
-const NOT_LAN: [&str; 6] = ["docker", "br-", "veth", "virbr", "podman", "cni"];
+pub(crate) mod https;
 
 /// Carry out `web` or one of its sub-commands.
 pub(crate) async fn run(
     g: &Globals<'_>,
     qr: bool,
+    plain: bool,
     command: Option<WebCommand>,
 ) -> Result<ExitCode, Failure> {
     match command {
-        None => open(g, qr).await,
+        None => open(g, qr, plain).await,
         Some(WebCommand::On) => server_switch::run(g, Server::Web, true).await,
         Some(WebCommand::Off) => server_switch::run(g, Server::Web, false).await,
         Some(WebCommand::Guest { mode }) => {
             server_switch::run_guest(g, matches!(mode, GuestMode::On)).await
         }
-        Some(WebCommand::Pair) => pair(g).await,
+        Some(WebCommand::Pair { http }) => pair(g, http).await,
+        Some(WebCommand::Https { command }) => https::run(g, command).await,
+        Some(WebCommand::Certificate { renew, save }) => {
+            https::certificate(g, renew, save.as_deref()).await
+        }
         Some(WebCommand::Token { rotate }) => token::token(g, Store::WEB, rotate).await,
     }
 }
 
-/// Open the web UI in this machine's browser, or with `qr` print the link for a phone.
-async fn open(g: &Globals<'_>, qr_code: bool) -> Result<ExitCode, Failure> {
+/// Open the web UI in this machine's browser, or with `qr` print the link for a phone: over
+/// https once https reaches the network, unless `plain` asks for http.
+async fn open(g: &Globals<'_>, qr_code: bool, plain: bool) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string())?;
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
-    let listen = served(&socket).await?;
-    let base = match qr_code {
-        true => phone_base(config.web.url.as_deref(), listen, lan_here())?,
-        false => local_base(listen),
-    };
+    let url = config.web.url.as_deref();
+    let (base, note) = open_base(&socket, url, lan_here(), qr_code, plain).await?;
+    if let Some(note) = note {
+        eprintln!("svolder: {note}");
+    }
     let (code, secs) = code(&socket, true).await?;
     let link = login_link(&base, &code);
     if qr_code {
@@ -86,17 +93,53 @@ fn qr_lines(link: &str, terminal: bool) -> Result<Vec<String>, String> {
     })
 }
 
-/// Print a pairing code on stdout, and on stderr how long it lasts and where to type it.
-async fn pair(g: &Globals<'_>) -> Result<ExitCode, Failure> {
+/// Print a pairing code on stdout, and on stderr how long it lasts and where to type it
+/// ([`pair_base`]).
+async fn pair(g: &Globals<'_>, plain: bool) -> Result<ExitCode, Failure> {
     let config = Config::load().map_err(|e| e.to_string())?;
     let socket = socket::path::resolve(g.socket, config.socket.as_deref());
-    let listen = served(&socket).await?;
+    let url = config.web.url.as_deref();
+    let (base, note) = pair_base(&socket, url, lan_here(), plain).await?;
     let (code, secs) = code(&socket, false).await?;
-    let base = phone_base(config.web.url.as_deref(), listen, lan_here())
-        .unwrap_or_else(|_| local_base(listen));
+    if let Some(note) = note {
+        eprintln!("svolder: {note}");
+    }
     println!("{code}");
     eprintln!("svolder: {}", pairing_note(&minutes(secs), &base));
     Ok(ExitCode::SUCCESS)
+}
+
+/// The address `web` opens in this computer's browser, or with `qr` the one its code carries for
+/// a phone ([`link_base`]), from where the daemon on `socket` serves; with what to say of it.
+pub(crate) async fn open_base(
+    socket: &Path,
+    url: Option<&str>,
+    lan: Option<Ipv4Addr>,
+    qr: bool,
+    plain: bool,
+) -> Result<(String, Option<String>), String> {
+    let (listen, auth, https) = served_both(socket).await?;
+    match qr {
+        true => link_base(url, listen, auth, https.as_ref(), lan, plain),
+        false => Ok((local_base(listen), None)),
+    }
+}
+
+/// The address `web pair` says to type its code at: [`link_base`]'s, or this computer's own when
+/// a phone reaches none; with what to say of it.
+pub(crate) async fn pair_base(
+    socket: &Path,
+    url: Option<&str>,
+    lan: Option<Ipv4Addr>,
+    plain: bool,
+) -> Result<(String, Option<String>), String> {
+    let (listen, auth, https) = served_both(socket).await?;
+    let unserved = match (url, plain) {
+        (None, false) => https.as_ref().and_then(unserved),
+        _ => None,
+    };
+    Ok(link_base(url, listen, auth, https.as_ref(), lan, plain)
+        .unwrap_or_else(|_| (local_base(listen), unserved)))
 }
 
 /// Where a link's fragment names the code that signs a browser in.
@@ -121,14 +164,24 @@ fn pairing_note(lasts: &str, base: &str) -> String {
 
 /// Where the web UI of the daemon on `socket` listens, or why there is nothing to reach.
 pub(crate) async fn served(socket: &Path) -> Result<SocketAddr, String> {
-    match version_within(socket, VERSION_WAIT).await {
-        Some(info) => listening_at(info.web.as_ref()),
-        None => Err(format!(
+    Ok(served_both(socket).await?.0)
+}
+
+/// [`served`], with how it signs in and where https stands beside it while https is on.
+async fn served_both(socket: &Path) -> Result<(SocketAddr, WebAuth, Option<HttpsStatus>), String> {
+    let Some(info) = version_within(socket, VERSION_WAIT).await else {
+        return Err(format!(
             "no daemon answers on {}: the daemon serves the web UI; {RESTART_COMMAND} starts \
              one, and `svolder web on` turns the web UI on",
             socket.display()
-        )),
-    }
+        ));
+    };
+    let listen = listening_at(info.web.as_ref())?;
+    let (auth, https) = match info.web {
+        Some(WebStatus::Listening { auth, https, .. }) => (auth, https),
+        _ => (WebAuth::Token, None),
+    };
+    Ok((listen, auth, https))
 }
 
 /// The address a web UI that `web` describes listens on, or why there is none, naming the fix.
@@ -178,16 +231,77 @@ pub(crate) fn local_base(listen: SocketAddr) -> String {
     format!("http://{}/", SocketAddr::new(ip, listen.port()))
 }
 
-/// The address a phone opens: `[web] url`, else the listen address, else on a wildcard listen
-/// `lan`. A loopback listen with no url is refused: a phone cannot reach it.
+/// The address a phone opens the plain page at: `[web] url`, else the listen address, else on a
+/// wildcard listen `lan`. A loopback listen with no url is refused: a phone cannot reach it.
 pub(crate) fn phone_base(
     url: Option<&str>,
     listen: SocketAddr,
     lan: Option<Ipv4Addr>,
 ) -> Result<String, String> {
-    if let Some(url) = url {
-        return url_base(url);
+    match url {
+        Some(url) => url_base(url),
+        None => address_base("http", listen, lan),
     }
+}
+
+/// The address a link for a phone carries, and what to say about it: `[web] url` when set, else
+/// https's once https is served on an address off loopback, else http's ([`phone_base`]).
+/// `plain` asks for http's. An https that is on and not served is said beside the plain address,
+/// and so is a plain url that wins over an https the network reaches. Where a phone reaches
+/// neither, the refusal starts with what https is short of, since that is what the person turned
+/// on for a phone, and never sends them to put the plain page on the network.
+pub(crate) fn link_base(
+    url: Option<&str>,
+    listen: SocketAddr,
+    auth: WebAuth,
+    https: Option<&HttpsStatus>,
+    lan: Option<Ipv4Addr>,
+    plain: bool,
+) -> Result<(String, Option<String>), String> {
+    let base = phone_base(url, listen, lan);
+    let here = listen.ip().is_loopback();
+    let reaches = |secure: &SocketAddr| !secure.ip().is_loopback();
+    match (url, https) {
+        _ if plain => Ok((base?, None)),
+        (Some(_), Some(HttpsStatus::Listening { listen: secure, .. })) if reaches(secure) => {
+            let base = base?;
+            let note = base.starts_with("http://").then(|| {
+                format!("this is the plain page, as [web] url says, though https is on {secure}")
+            });
+            Ok((base, note))
+        }
+        (None, Some(HttpsStatus::Listening { listen: secure, .. })) if reaches(secure) => {
+            Ok((address_base("https", *secure, lan)?, None))
+        }
+        (None, Some(HttpsStatus::Listening { listen: secure, .. })) if here => Err(format!(
+            "a phone cannot reach {}, and {}",
+            listen.ip(),
+            https::stays_here(auth, *secure)
+        )),
+        (None, Some(failed @ HttpsStatus::Failed { error, .. })) => match base {
+            Ok(base) => Ok((base, unserved(failed))),
+            Err(_) if here => Err(format!(
+                "{}; the plain page is on this computer only, so a phone reaches neither: {}",
+                failed.line(),
+                match error == HTTPS_OPENING {
+                    true => "try again in a moment",
+                    false => "see `svolder doctor`",
+                }
+            )),
+            Err(why) => Err(format!("{}; {why}", failed.line())),
+        },
+        _ => Ok((base?, None)),
+    }
+}
+
+/// What is said beside the plain page's address while `https` is on and does not serve.
+fn unserved(https: &HttpsStatus) -> Option<String> {
+    matches!(https, HttpsStatus::Failed { .. })
+        .then(|| format!("{}; this is the plain address", https.line()))
+}
+
+/// `listen` as a phone opens it under `scheme`.
+fn address_base(scheme: &str, listen: SocketAddr, lan: Option<Ipv4Addr>) -> Result<String, String> {
     let ip = listen.ip();
     if ip.is_loopback() {
         return Err(format!(
@@ -196,19 +310,21 @@ pub(crate) fn phone_base(
         ));
     }
     if !ip.is_unspecified() {
-        return Ok(format!("http://{listen}/"));
+        return Ok(format!("{scheme}://{listen}/"));
     }
     lan.map(|lan| {
         format!(
-            "http://{}/",
+            "{scheme}://{}/",
             SocketAddr::new(IpAddr::V4(lan), listen.port())
         )
     })
     .ok_or_else(|| {
-        "no address a phone could reach was found (a container on a bridge network has only its \
-         own): set [web] url, or SVOLDER_WEB_URL in the container's environment, to the address \
-         your phone reaches (e.g. http://<host-ip>:8738)"
-            .to_string()
+        format!(
+            "no address a phone could reach was found (a container on a bridge network has only \
+             its own): set [web] url, or SVOLDER_WEB_URL in the container's environment, to the \
+             address your phone reaches (e.g. {scheme}://<host-ip>:{})",
+            listen.port()
+        )
     })
 }
 
@@ -236,12 +352,12 @@ fn url_base(url: &str) -> Result<String, String> {
     })
 }
 
-/// The address a phone could open on this computer: [`first_lan`] of its interfaces, unless this
+/// The address a phone could open on this computer: the first of its network addresses, unless this
 /// is a container on a bridge network, whose own address no phone reaches (see [`lan_in`]).
 pub(crate) fn lan_here() -> Option<Ipv4Addr> {
     lan_in(
         svolder_ipc::checks::live::in_container(),
-        &interfaces(),
+        &lan::interfaces(),
         std::fs::read_to_string("/proc/net/route")
             .ok()
             .and_then(|table| default_gateway(&table)),
@@ -262,7 +378,7 @@ pub(crate) fn lan_in(
     interfaces: &[(String, Ipv4Addr, bool, bool)],
     gateway: Option<Ipv4Addr>,
 ) -> Option<Ipv4Addr> {
-    let lan = first_lan(interfaces)?;
+    let lan = lan::addresses(interfaces).next()?;
     let private_bridge = |ip: Ipv4Addr| {
         let [a, b, ..] = ip.octets();
         (a == 172 && (16..32).contains(&b)) || (a == 10 && b == 88)
@@ -287,55 +403,6 @@ pub(crate) fn default_gateway(table: &str) -> Option<Ipv4Addr> {
         let raw = u32::from_str_radix(gateway, 16).ok()?;
         Some(Ipv4Addr::from(raw.swap_bytes()))
     })
-}
-
-/// The first up, non-loopback IPv4 address among `interfaces` (name, address, up, loopback) of
-/// an interface not named for a container or a virtual bridge.
-pub(crate) fn first_lan(interfaces: &[(String, Ipv4Addr, bool, bool)]) -> Option<Ipv4Addr> {
-    interfaces
-        .iter()
-        .find(|(name, ip, up, loopback)| {
-            *up && !*loopback
-                && !ip.is_loopback()
-                && !NOT_LAN.iter().any(|prefix| name.starts_with(prefix))
-        })
-        .map(|(_, ip, ..)| *ip)
-}
-
-/// This computer's interfaces that have an IPv4 address, as `getifaddrs` lists them.
-pub(crate) fn interfaces() -> Vec<(String, Ipv4Addr, bool, bool)> {
-    let mut out = Vec::new();
-    let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: `getifaddrs` fills `list` with a list it allocated, read here and handed back to
-    // `freeifaddrs` once; each entry's name is a NUL-terminated string, and its address, when not
-    // null, is a `sockaddr` of the family it names, here `sockaddr_in`.
-    unsafe {
-        if libc::getifaddrs(&mut list) != 0 {
-            return out;
-        }
-        let mut at = list;
-        while !at.is_null() {
-            let entry = &*at;
-            if !entry.ifa_addr.is_null() && i32::from((*entry.ifa_addr).sa_family) == libc::AF_INET
-            {
-                let address = &*entry.ifa_addr.cast::<libc::sockaddr_in>();
-                let ip = Ipv4Addr::from(u32::from_be(address.sin_addr.s_addr));
-                let name = std::ffi::CStr::from_ptr(entry.ifa_name)
-                    .to_string_lossy()
-                    .into_owned();
-                let flags = entry.ifa_flags;
-                out.push((
-                    name,
-                    ip,
-                    flags & libc::IFF_UP as u32 != 0,
-                    flags & libc::IFF_LOOPBACK as u32 != 0,
-                ));
-            }
-            at = entry.ifa_next;
-        }
-        libc::freeifaddrs(list);
-    }
-    out
 }
 
 /// How long an opener has to fail before it is taken to have opened the browser.

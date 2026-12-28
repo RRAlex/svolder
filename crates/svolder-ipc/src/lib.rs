@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The svolder inter-process layer, in three groups: the socket both front ends speak through,
-//! the configuration file, and the doctor's host checks. Four shared modules sit at the root
-//! because several groups use them: `clock`, `error`, `passphrase_note` and `token`.
+//! the configuration file, and the doctor's host checks. Five shared modules sit at the root
+//! because several groups use them: `clock`, `error`, `lan`, `passphrase_note` and `token`.
 //!
 //! | Module | What it holds |
 //! | --- | --- |
@@ -14,6 +14,7 @@
 //! | [`panel`] | The one model the GNOME top-bar indicator draws |
 //! | [`clock`] | Local wall-clock time |
 //! | `error` | The crate's error types |
+//! | [`lan`] | This computer's addresses on its networks |
 //! | `passphrase_note` | The note for a passphrase that does not match its advertisement |
 //! | [`token`] | The bearer tokens the daemon's HTTP servers ask for |
 //!
@@ -25,6 +26,7 @@ pub mod clock;
 pub mod config;
 pub(crate) mod error;
 pub mod host;
+pub mod lan;
 pub mod panel;
 pub(crate) mod passphrase_note;
 pub mod socket;
@@ -52,21 +54,22 @@ pub use socket::protocol::{
     AutoEqMeasurement, AutoEqOp, AutoEqPreview, AutoEqSaved, AutoEqSearch, AutoEqTarget,
     AutoEqVariant, BRIDGE_STOP_BOUND, CODE_COMPUTER_UNAVAILABLE, CODE_LINK, CODE_NOT_FOUND,
     CODE_TIMEOUT, CODE_UNKNOWN_REQUEST, CODE_USAGE, COMMAND_DEADLINE, COVER_CHUNK_BYTES,
-    ConfiguredDevice, Connect, ConnectFailure, CoverReader, DAY_SECS, DEFAULT_REQUEST_TIMEOUT,
-    DeviceConfigOp, DeviceInfo, Event, FEATURE_ADAPTER_HINT, FEATURE_ADAPTER_SWITCH,
-    FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD, FEATURE_GUEST_SWITCH, FEATURE_HOST_COVER,
-    FEATURE_HOST_WAVE, FEATURE_MQTT_SET, FEATURE_PRESET_WRITE, FEATURE_SCENES,
-    FEATURE_SERVER_SWITCH, FEATURE_SET_FROM, FEATURE_SPEAKERS, FEATURE_UNKNOWN_REQUEST_CODE,
-    FEATURE_WALK, FEATURES, HostEqOp, JOB_RESULT_MAX_BYTES, JOB_STOP_BOUND, JobEvent, JobId,
-    JobState, LinkChange, MAX_SCAN_WINDOW, McpStatus, MqttOp, MqttProblem, MqttStatus,
-    NO_DEVICES_CONFIGURED, NOT_CONNECTED, NOT_FOUND_YET, OnWay, PartOutcome, PartRow, PartStatus,
-    PassphraseKind, PresetOp, ProfileChoice, READINGS_SPAN_SECS, RELOAD_TIMEOUT,
-    RUNTIME_STOP_BOUND, Reason, RecallOut, Reply, Request, RequestLine, Response, SERIES_SIGNAL,
-    SPEAKERS_OFF_PREFIX, ScanEntry, SceneOp, SceneRow, ScenesView, SeriesOut, Server,
-    ServerActivity, SpeakersAngles, SpeakersCatalogue, SpeakersOp, SpeakersProgress, SpeakersRoom,
-    SpeakersSaved, SpeakersSet, TokenInfo, TokenKind, TubeChange, ValueObject, VersionInfo,
-    WALK_IDLE_BOUND, WEB_OFF, WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk, no_bluetooth,
-    not_found_yet, raw_json, to_line,
+    CertificateInfo, CertificateSource, ConfiguredDevice, Connect, ConnectFailure, CoverReader,
+    DAY_SECS, DEFAULT_REQUEST_TIMEOUT, DeviceConfigOp, DeviceInfo, Event, FEATURE_ADAPTER_HINT,
+    FEATURE_ADAPTER_SWITCH, FEATURE_AUTOEQ, FEATURE_DEVICE_CRUD, FEATURE_GUEST_SWITCH,
+    FEATURE_HOST_COVER, FEATURE_HOST_WAVE, FEATURE_HTTPS, FEATURE_MQTT_SET, FEATURE_PRESET_WRITE,
+    FEATURE_SCENES, FEATURE_SERVER_SWITCH, FEATURE_SET_FROM, FEATURE_SPEAKERS,
+    FEATURE_UNKNOWN_REQUEST_CODE, FEATURE_WALK, FEATURES, Fingerprints, HTTPS_OPENING, HostEqOp,
+    HttpsOp, HttpsStatus, JOB_RESULT_MAX_BYTES, JOB_STOP_BOUND, JobEvent, JobId, JobState,
+    LinkChange, MAX_SCAN_WINDOW, McpStatus, MqttOp, MqttProblem, MqttStatus, NO_DEVICES_CONFIGURED,
+    NOT_CONNECTED, NOT_FOUND_YET, OnWay, PartOutcome, PartRow, PartStatus, PassphraseKind,
+    PresetOp, ProfileChoice, READINGS_SPAN_SECS, RELOAD_TIMEOUT, RUNTIME_STOP_BOUND, Reason,
+    RecallOut, Reply, Request, RequestLine, Response, SERIES_SIGNAL, SPEAKERS_OFF_PREFIX,
+    ScanEntry, SceneOp, SceneRow, ScenesView, SeriesOut, Server, ServerActivity, SpeakersAngles,
+    SpeakersCatalogue, SpeakersOp, SpeakersProgress, SpeakersRoom, SpeakersSaved, SpeakersSet,
+    TokenInfo, TokenKind, TubeChange, ValueObject, VersionInfo, WALK_IDLE_BOUND, WEB_OFF,
+    WRITE_SETTLE_BOUND, WalkOp, WebStatus, cover_chunk, no_bluetooth, not_found_yet, raw_json,
+    to_line,
 };
 pub use socket::server::{Bound, Handler, bind, listen_fds, serve, serve_bound, serve_on};
 pub use socket::signal::{

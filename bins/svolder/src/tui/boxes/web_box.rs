@@ -10,6 +10,8 @@ use std::time::Instant;
 
 use svolder_ipc::WebStatus;
 
+pub mod https;
+
 /// The box's rows, in the order it draws them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WebRow {
@@ -22,6 +24,10 @@ pub enum WebRow {
     WebUi,
     /// How far it listens: this computer, the network, or an address of the file's own.
     Reach,
+    /// Whether https is served beside http, and how far; only with a daemon that has it.
+    Https,
+    /// The certificate https shows; Enter opens its box.
+    Certificate,
     /// Whether anyone on the network may open a read-only view with no sign-in.
     Guest,
     /// A link that signs one browser in.
@@ -33,7 +39,28 @@ pub enum WebRow {
 }
 
 impl WebRow {
-    /// The rows the cursor stops on, in order: State and Activity only report.
+    /// The rows the cursor stops on, in order, `https` saying whether the two https rows are
+    /// among them: State and Activity only report.
+    pub fn stops(https: bool) -> &'static [WebRow] {
+        match https {
+            true => &Self::WITH_HTTPS,
+            false => &Self::STOPS,
+        }
+    }
+
+    /// [`WebRow::stops`] with the https rows.
+    const WITH_HTTPS: [WebRow; 8] = [
+        WebRow::WebUi,
+        WebRow::Reach,
+        WebRow::Https,
+        WebRow::Certificate,
+        WebRow::Guest,
+        WebRow::Link,
+        WebRow::Pairing,
+        WebRow::Token,
+    ];
+
+    /// [`WebRow::stops`] without them.
     pub const STOPS: [WebRow; 6] = [
         WebRow::WebUi,
         WebRow::Reach,
@@ -50,6 +77,8 @@ impl WebRow {
             WebRow::Activity => "Activity",
             WebRow::WebUi => "Web UI",
             WebRow::Reach => "Reach",
+            WebRow::Https => "HTTPS",
+            WebRow::Certificate => "Certificate",
             WebRow::Guest => "Guest view",
             WebRow::Link => "Link",
             WebRow::Pairing => "Pairing code",
@@ -96,7 +125,7 @@ pub struct WebBox {
     /// The pairing code on show.
     pub pair: Option<Code>,
     /// The listen addresses the link on show was made for: the file's and the daemon's.
-    pub link_for: Option<(SocketAddr, SocketAddr)>,
+    pub link_for: Option<MadeFor>,
     /// Whether the link's base is this computer's because none a phone reaches was found.
     pub link_local: bool,
     /// Whether the link on show replaced one that a browser used.
@@ -108,6 +137,8 @@ pub struct WebBox {
     pub link_unwatched: bool,
     /// Whether the question before the token is replaced is up.
     pub rotating: bool,
+    /// The certificate's box, while it is open over this one.
+    pub certificate: Option<Box<https::CertificateBox>>,
     /// The plain page link, which the guest QR draws.
     pub page: Option<Box<Page>>,
     /// Whether the box asked for a link of its own accord once the daemon's status came in.
@@ -121,9 +152,13 @@ pub struct Page {
     pub url: String,
     /// Whether the base is this computer's because none a phone reaches was found.
     pub local: bool,
-    /// The listen addresses it was made for: the file's and the daemon's.
-    pub made_for: (SocketAddr, SocketAddr),
+    /// The listen addresses it was made for.
+    pub made_for: MadeFor,
 }
+
+/// What a link was made for: http's address in the file and at the daemon, https's at the daemon
+/// while it serves, and the file's `[web] url`.
+pub type MadeFor = (SocketAddr, SocketAddr, Option<SocketAddr>, Option<String>);
 
 /// How far a listen address reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use super::*;
 
 /// An answer sent in parts.
-type Streamed =
+pub(super) type Streamed =
     StreamBody<Pin<Box<dyn futures::Stream<Item = Result<Frame<Bytes>, Infallible>> + Send>>>;
 
 /// A loop on a free loopback port answering every request with `ok`.
@@ -24,6 +24,7 @@ fn serve_ok() -> (SocketAddr, CancellationToken) {
         Arc::new(|_| Box::pin(async { Response::new(Full::new(Bytes::from_static(b"ok"))) }));
     tokio::spawn(accept_loop(
         listener,
+        None,
         serve,
         stop.clone(),
         "test",
@@ -94,6 +95,7 @@ async fn a_long_answer_is_not_an_idle_connection() {
     });
     tokio::spawn(accept_loop(
         listener,
+        None,
         serve,
         stop.clone(),
         "test",
@@ -113,6 +115,104 @@ async fn a_long_answer_is_not_an_idle_connection() {
         .unwrap();
     let text = String::from_utf8_lossy(&raw);
     assert!(text.contains("tick0;") && text.contains("tick6;"), "{text}");
+    stop.cancel();
+}
+
+/// A loop on a free loopback port, showing `shown`, that answers every request with the [`Door`] it
+/// came in through and counts the requests that reach it.
+pub(super) fn serve_doors(
+    shown: Option<Shown>,
+) -> (
+    SocketAddr,
+    CancellationToken,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let listener = bind("127.0.0.1:0".parse().unwrap()).expect("a free port");
+    let addr = listener.local_addr().unwrap();
+    let stop = CancellationToken::new();
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&reached);
+    let serve: Serve<Full<Bytes>> = Arc::new(move |request| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let door = request.extensions().get::<Door>().copied();
+        Box::pin(async move { Response::new(Full::new(Bytes::from(format!("{door:?}")))) })
+    });
+    tokio::spawn(accept_loop(
+        listener,
+        shown,
+        serve,
+        stop.clone(),
+        "test",
+        Activity::default(),
+    ));
+    (addr, stop, reached)
+}
+
+/// What a plain request to `addr`, which claims to have come over https, gets back.
+pub(super) async fn plain(addr: SocketAddr) -> String {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    // A listener that closes with the request unread resets the connection, which is an answer too.
+    tokio::time::timeout(HEADER_TIMEOUT * 2, stream.read_to_end(&mut raw))
+        .await
+        .expect("the server closed the connection")
+        .ok();
+    String::from_utf8_lossy(&raw).into_owned()
+}
+
+/// Each request of a plain listener carries its door: the address the listener is bound to, and not
+/// encrypted, whatever the request itself says.
+#[tokio::test]
+async fn a_request_carries_the_door_it_came_in_through() {
+    let (addr, stop, reached) = serve_doors(None);
+    let answer = plain(addr).await;
+    let door = Door {
+        bound: addr,
+        tls: false,
+    };
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.ends_with(&format!("{:?}", Some(door))), "{answer}");
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 1);
+    stop.cancel();
+}
+
+/// A listener that shows a certificate never has a request answered that did not come through the
+/// handshake: a plain one does not reach the server behind it.
+#[tokio::test]
+async fn a_plain_request_never_reaches_the_server_of_a_tls_listener() {
+    let pair = crate::web::certificate::tests::pair();
+    let (_showing, shown) = tokio::sync::watch::channel(pair);
+    let (addr, stop, reached) = serve_doors(Some(shown));
+    let answer = plain(addr).await;
+    assert!(!answer.contains("Door"), "{answer}");
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0);
+    stop.cancel();
+}
+
+/// A listener reads the pair shown for each connection it accepts: once another is shown, the next
+/// connection takes that one, and nothing in the loop holds the earlier pair any more.
+#[tokio::test]
+async fn the_connection_after_a_swap_takes_the_pair_shown_then() {
+    let first = crate::web::certificate::tests::pair();
+    let earlier = Arc::downgrade(&first);
+    let (showing, shown) = tokio::sync::watch::channel(first);
+    let (addr, stop, _) = serve_doors(Some(shown));
+    plain(addr).await;
+    assert!(earlier.upgrade().is_some(), "the pair shown stays");
+    showing.send_replace(crate::web::certificate::tests::pair());
+    plain(addr).await;
+    // The first connection's task may end a moment after its client sees the close.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while earlier.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("nothing holds the earlier pair");
     stop.cancel();
 }
 
@@ -179,7 +279,7 @@ async fn a_server_with_no_auth_is_refused_off_loopback_before_its_token_is_read(
     let read = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = read.clone();
     let wildcard: SocketAddr = "0.0.0.0:0".parse().unwrap();
-    let err = prepare(wildcard, true, move || {
+    let err = prepare(STEP_LATE, wildcard, true, move || {
         seen.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(Some(()))
     })
@@ -192,9 +292,12 @@ async fn a_server_with_no_auth_is_refused_off_loopback_before_its_token_is_read(
     );
 }
 
-/// A loop on a free loopback port whose answer counts the connection, as a server with no token
-/// does, or does not, as `pass` says.
-fn serve_counting(pass: bool) -> (SocketAddr, CancellationToken, Activity) {
+/// A loop on a free loopback port, showing `shown`, whose answer counts the connection, as a server
+/// with no token does, or does not, as `pass` says.
+pub(super) fn serve_counting(
+    shown: Option<Shown>,
+    pass: bool,
+) -> (SocketAddr, CancellationToken, Activity) {
     let listener = bind("127.0.0.1:0".parse().unwrap()).expect("a free port");
     let addr = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
@@ -211,6 +314,7 @@ fn serve_counting(pass: bool) -> (SocketAddr, CancellationToken, Activity) {
     });
     tokio::spawn(accept_loop(
         listener,
+        shown,
         serve,
         stop.clone(),
         "test",
@@ -219,49 +323,60 @@ fn serve_counting(pass: bool) -> (SocketAddr, CancellationToken, Activity) {
     (addr, stop, activity)
 }
 
-/// One request on a connection kept open, its answer read.
+/// A plain connection kept open after a request that passed.
 async fn held(addr: SocketAddr) -> TcpStream {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
+    passed(TcpStream::connect(addr).await.unwrap(), addr).await
+}
+
+/// `stream`, a connection to `addr`, after a request on it that passed, its answer read.
+pub(super) async fn passed<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    addr: SocketAddr,
+) -> S {
     ask(&mut stream, addr, true).await;
     stream
 }
 
 /// One request on `stream`, carrying `x-pass` when `pass`, answered 200.
-async fn ask(stream: &mut TcpStream, addr: SocketAddr, pass: bool) {
+async fn ask<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, addr: SocketAddr, pass: bool) {
     let mark = if pass { "x-pass: 1\r\n" } else { "" };
     stream
         .write_all(format!("GET / HTTP/1.1\r\nHost: {addr}\r\n{mark}\r\n").as_bytes())
         .await
         .unwrap();
+    stream.flush().await.unwrap();
     let mut head = vec![0u8; 512];
     let read = stream.read(&mut head).await.unwrap();
     assert!(String::from_utf8_lossy(&head[..read]).starts_with("HTTP/1.1 200"));
 }
 
-/// Two held connections read open 2, and 0 once they close; the one client is seen.
-#[tokio::test]
-async fn held_connections_are_open_until_they_close() {
-    let (addr, stop, activity) = serve_counting(true);
-    let first = held(addr).await;
-    let second = held(addr).await;
+/// `held`, two connections of one client that passed, read open 2 in `activity`, and 0 once they
+/// close; the one client is seen.
+pub(super) async fn open_until_they_close<S>(held: [S; 2], activity: &Activity) {
     tokio::time::timeout(Duration::from_secs(10), activity.until(|now| now.open == 2))
         .await
         .expect("both connections count");
     let now = activity.snapshot();
     assert_eq!((now.hour, now.day), (1, 1));
-    drop(first);
-    drop(second);
+    drop(held);
     tokio::time::timeout(Duration::from_secs(10), activity.until(|now| now.open == 0))
         .await
         .expect("the closed connections stop counting");
     assert_eq!(activity.snapshot().day, 1);
+}
+
+/// Connections held open count for as long as they are.
+#[tokio::test]
+async fn held_connections_are_open_until_they_close() {
+    let (addr, stop, activity) = serve_counting(None, true);
+    open_until_they_close([held(addr).await, held(addr).await], &activity).await;
     stop.cancel();
 }
 
 /// A server that stops reads 0 open: its connections are aborted and their guards drop.
 #[tokio::test]
 async fn a_stopped_server_has_nothing_open() {
-    let (addr, stop, activity) = serve_counting(true);
+    let (addr, stop, activity) = serve_counting(None, true);
     let _held = held(addr).await;
     tokio::time::timeout(Duration::from_secs(10), activity.until(|now| now.open == 1))
         .await
@@ -276,7 +391,7 @@ async fn a_stopped_server_has_nothing_open() {
 /// connection once, from the passing one.
 #[tokio::test]
 async fn a_keep_alive_connection_counts_from_the_request_that_passes() {
-    let (addr, stop, activity) = serve_counting(true);
+    let (addr, stop, activity) = serve_counting(None, true);
     let mut stream = TcpStream::connect(addr).await.unwrap();
     ask(&mut stream, addr, false).await;
     let before = activity.snapshot();
@@ -291,7 +406,7 @@ async fn a_keep_alive_connection_counts_from_the_request_that_passes() {
 /// A request the server never passes leaves the connection uncounted.
 #[tokio::test]
 async fn a_connection_the_server_does_not_pass_is_not_counted() {
-    let (addr, stop, activity) = serve_counting(false);
+    let (addr, stop, activity) = serve_counting(None, false);
     let _held = held(addr).await;
     let now = activity.snapshot();
     assert_eq!((now.open, now.hour, now.day), (0, 0, 0));
@@ -316,7 +431,11 @@ where
 {
     let (mut client, server) = tokio::io::duplex(4096);
     let counted = Activity::default().accepted(IpAddr::from([127, 0, 0, 1]));
-    let served = tokio::spawn(connection(server, counted, serve));
+    let door = Door {
+        bound: ([127, 0, 0, 1], 0).into(),
+        tls: false,
+    };
+    let served = tokio::spawn(connection(server, door, counted, serve));
     client
         .write_all(b"GET / HTTP/1.1\r\nHost: svolder\r\nConnection: close\r\n\r\n")
         .await

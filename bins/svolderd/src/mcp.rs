@@ -201,6 +201,7 @@ impl McpServer {
         });
         let task = tokio::spawn(http::accept_loop(
             listener,
+            None,
             serve,
             stop.clone(),
             "mcp",

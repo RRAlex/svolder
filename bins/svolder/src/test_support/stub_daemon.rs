@@ -28,6 +28,9 @@ pub(crate) const STUB_VERSION: &str = "9.9.9";
 pub(crate) const STUB_LINK_CODE: &str = "c3R1Yi1saW5rLWNvZGUtMDE";
 /// The link code the stub's web UI mints once the first one is spent.
 pub(crate) const STUB_FRESH_LINK_CODE: &str = "ZnJlc2gtbGluay1jb2RlLTAyMw";
+/// The file the stub daemon gives as its authority's certificate.
+pub(crate) const STUB_AUTHORITY: &str =
+    "-----BEGIN CERTIFICATE-----\nc3R1Yg==\n-----END CERTIFICATE-----\n";
 /// The pairing code the stub's web UI mints.
 pub(crate) const STUB_PAIR_CODE: &str = "482913";
 /// The unit id the stub daemon gives the device it answers for.
@@ -176,6 +179,9 @@ pub(crate) struct StubDaemon {
     switches: Mutex<Vec<(svolder_ipc::Server, bool)>>,
     /// The state of each `guest_switch` request, in the order they arrived.
     guest_switches: Mutex<Vec<bool>>,
+    /// The op of each `https` request, in the order they arrived; each but the authority's file is
+    /// answered with the servers as `version` says them.
+    https_ops: Mutex<Vec<svolder_ipc::HttpsOp>>,
     /// What a `server_switch` or `guest_switch` request is answered with instead, when a case
     /// sets it.
     switch_refusal: Mutex<Option<Response>>,
@@ -603,6 +609,7 @@ impl Handler for StubDaemon {
                                     auth: svolder_ipc::config::WebAuth::Token,
                                     writes: true,
                                     guest: svolder_ipc::config::WebGuest::None,
+                                    https: None,
                                 },
                                 false => svolder_ipc::WebStatus::Off,
                             });
@@ -645,6 +652,22 @@ impl Handler for StubDaemon {
                     status: says.mqtt.clone().unwrap_or(svolder_ipc::MqttStatus::Off),
                     tightened: *self.mqtt_tightens.lock().expect("the flag")
                         && matches!(op, svolder_ipc::MqttOp::Password { value: Some(_) }),
+                }
+            }
+            Request::Https { op } => {
+                self.https_ops.lock().expect("the record").push(op.clone());
+                if let Some(refusal) = self.switch_refusal.lock().expect("the refusal").clone() {
+                    return refusal;
+                }
+                if op == svolder_ipc::HttpsOp::Authority {
+                    return Response::HttpsAuthority {
+                        certificate: STUB_AUTHORITY.to_string(),
+                    };
+                }
+                let says = self.says.lock().expect("the status");
+                Response::ServerSwitch {
+                    web: says.web.clone().unwrap_or(svolder_ipc::WebStatus::Off),
+                    mcp: says.mcp.clone().unwrap_or(svolder_ipc::McpStatus::Off),
                 }
             }
             Request::GuestSwitch { read } => {
@@ -1315,6 +1338,11 @@ impl StubServer {
         self.handler.says.lock().expect("the status").mqtt = Some(status);
     }
 
+    /// Every `https` request's op, in order.
+    pub(crate) fn https_ops(&self) -> Vec<svolder_ipc::HttpsOp> {
+        self.handler.https_ops.lock().expect("the record").clone()
+    }
+
     /// Every `guest_switch` request, in order: whether guests were asked to read.
     pub(crate) fn guest_switches(&self) -> Vec<bool> {
         self.handler
@@ -1673,6 +1701,7 @@ pub(crate) async fn stub_daemon_at(socket: PathBuf) -> StubServer {
         host_eq_asks_always: Mutex::new(false),
         switches: Mutex::default(),
         guest_switches: Mutex::default(),
+        https_ops: Mutex::default(),
         switch_refusal: Mutex::new(None),
         mqtt_ops: Mutex::default(),
         mqtt_tightens: Mutex::new(false),

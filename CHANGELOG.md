@@ -8,6 +8,28 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Each version below becomes the top of its release notes. 0.25.4 is the first version with
 downloads; the versions before it were source only.
 
+## 0.50.0
+
+The web page can be served over HTTPS as well, so a sign-in need not cross your network in the
+clear.
+
+- **Turn it on with `svolder web https on`**, or in the terminal app's Web UI box. It is off until
+  you do, and the plain page goes on as before, on its own port. HTTPS is on port 8739.
+- **svolder makes a certificate** on your computer, or uses your own. With svolder's, each browser
+  warns once; compare the fingerprint it shows with `svolder web certificate`. A phone can be told
+  to trust it with the file of `svolder web certificate --save`. Installing it on a real phone has
+  not been tried yet.
+- **It renews itself.** svolder's certificate lasts two years and is replaced a month before its
+  end. `svolder doctor` and the terminal app warn when yours is about to end.
+- **Signing in is separate** for the plain and the encrypted page, and `svolder web --qr` carries
+  the HTTPS address once HTTPS reaches your network.
+- **In Docker** svolder's state, the certificates and the tokens it generates among it, is now
+  kept in `./config/state`, so a recreated container keeps them. A token svolder generated in the
+  container before is replaced once, so browsers sign in again. Where svolder cannot write
+  `./config`, it keeps them inside the container, as before.
+- **Fixed:** another service on the same address whose cookie holds a letter such as `é` no longer
+  makes the web page forget that you are signed in.
+
 ## 0.49.0
 
 Home Assistant gets volume buttons, a Kara's volume ends where you asked, and svolder's own code is

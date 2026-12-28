@@ -8,10 +8,12 @@ use svolder_ipc::config::{WebAuth, WebConfig};
 use super::page_for;
 use crate::fleet::Unavailable;
 use crate::web::test_support::{
-    Code, call, closed_page, data_block, get, guest_page, open, page_model, read_only_page, web,
+    Code, HTTP, call, closed_page, data_block, get, guest_page, open, page_model, read_only_page,
+    web,
 };
 use crate::web::{Viewer, Web};
 
+mod doors;
 mod refusals;
 
 /// The CSP every HTML answer carries, word for word.
@@ -715,7 +717,7 @@ async fn a_token_pasted_with_whitespace_still_signs_in() {
 async fn a_page_load_renews_the_cookie_and_an_ended_one_says_so() {
     let web = web_with(token_config(), Arc::new(Unavailable), Some(TOKEN));
     let login = now_secs() - 86_400;
-    let page = call(&web, with_cookie(get("/"), &mint(TOKEN, login))).await;
+    let page = call(&web, with_cookie(get("/"), &mint(HTTP, TOKEN, login))).await;
     assert!(page.body.contains("data-theme=\"ember\""), "{}", page.body);
     let renewed = page.header("set-cookie").expect("a renewal");
     assert!(
@@ -724,7 +726,7 @@ async fn a_page_load_renews_the_cookie_and_an_ended_one_says_so() {
     );
 
     let old = now_secs() - LOGIN_LIFE - 10;
-    let ended = call(&web, with_cookie(get("/"), &mint(TOKEN, old))).await;
+    let ended = call(&web, with_cookie(get("/"), &mint(HTTP, TOKEN, old))).await;
     assert!(
         ended
             .body
@@ -742,7 +744,7 @@ async fn a_page_load_renews_the_cookie_and_an_ended_one_says_so() {
         Arc::new(Unavailable),
         Some("a-new-token-0123456789abcdefghijkl"),
     );
-    let out = call(&rotated, with_cookie(get("/"), &mint(TOKEN, login))).await;
+    let out = call(&rotated, with_cookie(get("/"), &mint(HTTP, TOKEN, login))).await;
     assert!(out.body.contains("Sign in"), "{}", out.body);
     assert!(!out.body.contains("id=\"screen\""), "{}", out.body);
 }
@@ -778,7 +780,7 @@ async fn signing_out_clears_the_cookie() {
     let web = web_with(token_config(), Arc::new(Unavailable), Some(TOKEN));
     let out = call(
         &web,
-        with_cookie(post("/logout", "{}"), &mint(TOKEN, now_secs())),
+        with_cookie(post("/logout", "{}"), &mint(HTTP, TOKEN, now_secs())),
     )
     .await;
     assert_eq!(out.status, Code::OK);
@@ -904,7 +906,7 @@ async fn the_sign_in_page_loads_its_script_and_the_page_offers_sign_out() {
         script.header("content-type"),
         Some("text/javascript; charset=utf-8")
     );
-    let signed = call(&web, with_cookie(get("/"), &mint(TOKEN, now_secs()))).await;
+    let signed = call(&web, with_cookie(get("/"), &mint(HTTP, TOKEN, now_secs()))).await;
     assert_eq!(page_model(&signed.body)["viewer"]["sign_out"], true);
     let open = call(&self::web(open(), Arc::new(Unavailable)), get("/")).await;
     assert_eq!(page_model(&open.body)["viewer"]["sign_out"], false);
@@ -918,7 +920,7 @@ async fn a_cookie_under_another_ports_name_does_not_sign_in() {
     let mut request = get("/");
     request.headers_mut().insert(
         "cookie",
-        format!("svolder_web_8739={}", mint(TOKEN, now_secs()))
+        format!("svolder_web_8739={}", mint(HTTP, TOKEN, now_secs()))
             .parse()
             .unwrap(),
     );

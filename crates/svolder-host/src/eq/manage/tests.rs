@@ -190,9 +190,16 @@ impl Fixture {
         std::os::unix::fs::symlink(master, self.dir.join(name)).unwrap();
     }
 
-    /// The host these tests run on, with `manager` forced.
+    /// The host these tests run on, with `manager` forced. One whose `pipewire` is to die at its
+    /// start waits longer for that, however late a busy machine runs it.
     fn host(&self, manager: Manager) -> Host {
+        let dies = ["pipewire-dies", "pipewire-dies-with-tube"];
+        let start_watch = match dies.iter().any(|name| self.dir.join(name).exists()) {
+            true => Duration::from_secs(2),
+            false => START_WATCH,
+        };
         Host {
+            start_watch,
             off: false,
             container: false,
             wpctl: self.dir.join("wpctl").into(),
@@ -224,6 +231,13 @@ impl Fixture {
             .lines()
             .map(str::to_string)
             .collect()
+    }
+
+    /// How often the fake `pipewire` was started, once it has logged `wanted` starts: a busy machine
+    /// may run it only after the host has seen its process.
+    async fn starts(&self, wanted: usize) -> usize {
+        until(|| self.log("pipewire.log").len() >= wanted).await;
+        self.log("pipewire.log").len()
     }
 
     /// What `systemctl` was asked to do, leaving out the reads.

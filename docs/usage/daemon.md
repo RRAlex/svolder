@@ -173,7 +173,9 @@ service, does; neither `svolder daemon install` nor the packages install it. It 
   computer EQ's `host-eq.conf`, its user unit and autostart entry) and the runtime directory (the
   socket, its lock, the computer EQ's pid file).
 - `StateDirectory=svolder` (mode 0700): systemd creates `$XDG_STATE_HOME/svolder` (tokens,
-  `host-eq.toml`) before the daemon starts and leaves it writable.
+  `host-eq.toml`, and once https has been on its `web-authority.pem`, `web-certificate.pem`,
+  `web-key.pem`, `web-certificate-quantum.pem` and `web-key-quantum.pem`, each mode 0600) before the
+  daemon starts and leaves it writable.
 - `CacheDirectory=svolder` (mode 0700): the same for `$XDG_CACHE_HOME/svolder`, where the daemon
   keeps AutoEq's cached index; without it the read-only file system would stop the
   daemon caching the index it fetches.
@@ -529,6 +531,8 @@ listen  = "127.0.0.1:8737"              # loopback by default; a private LAN add
 [web]                                   # optional; see "Web UI" and "web" in web-ui.md
 enabled = true                          # off, and no listener at all, unless this is set
 listen  = "127.0.0.1:8738"              # loopback by default; "0.0.0.0:8738" reaches a phone, over plain HTTP
+# https = false                         # true serves the page over https too, on https_listen
+# https_listen = "127.0.0.1:8739"
 
 [[device]]
 name       = "bifrost"
@@ -881,14 +885,14 @@ the default address: the server listens on every interface of the host, and the 
 default) is the check. Nothing answers until the server is turned on (see "The first run" above:
 `svolder mcp on`, `svolder web on`, the two variables, or `enabled = true` under `[mcp]` or `[web]`
 in `./config/svolder/config.toml`). A `listen` in that file still wins. The ports are the host's: a
-`svolderd` running natively on the same machine must not have web or MCP enabled on 8737 or 8738 at
-once; the listener that finds the port taken reports `cannot listen on ADDR: WHY` in `svolder daemon
+`svolderd` running natively on the same machine must not have web or MCP enabled on 8737, 8738 or
+8739 at once (8739 is https's, once that is on); the listener that finds the port taken reports `cannot listen on ADDR: WHY` in `svolder daemon
 status` and the daemon keeps its socket and its devices. To keep the server on the host's loopback
 only, write `listen = "127.0.0.1:8737"` in the file.
 
 Without host networking (a `ports:` list in place of `network_mode: host`, on a host such as Docker
 Desktop, or rootless Docker, where the host network is a private one of its own and does not reach
-the LAN), publish `8737:8737` and `8738:8738`; the container's
+the LAN), publish `8737:8737` and `8738:8738`, and `8739:8739` once https is on; the container's
 address is then its own bridge one, so set `[web] url` to the address your phone reaches (see
 below). Under rootless Docker, use `ports:` and `[web] url` instead of host networking:
 `network_mode: host` there is RootlessKit's own network (the container sees 10.0.2.100 behind
@@ -901,11 +905,11 @@ computer's name) too: the Home Assistant device and ids come from the host name,
 otherwise the container's id and changes each time it is created (see "The computer's EQ" in
 [Home Assistant and MQTT](mqtt.md)).
 
-A generated token would live in the container's own writable layer and change on every recreate
-(`make docker`, then `docker compose up -d`), breaking every client, so keep the token under the
-mounted `./config` instead. These two commands, run on the host in the directory that holds
-`docker-compose.yml`, make the token file (mode 0600, which the daemon requires, owned by you, which
-is the uid the container runs as):
+The token the server generates is kept in the mounted `./config/state`, so it survives a recreate
+(`make docker`, then `docker compose up -d`). To choose the file yourself, so the host can write it
+before the container ever runs, run these two commands on the host in the directory that holds
+`docker-compose.yml`; they make the token file (mode 0600, which the daemon requires, owned by you,
+which is the uid the container runs as):
 
 ```
 mkdir -p config
@@ -949,11 +953,14 @@ the sign-in, `docker exec svolder svolder web token`. The page is
 then reached from this computer and your network, and `svolder web --qr` and `web pair` carry the
 host's LAN address, as a native install's do; `listen = "127.0.0.1:8738"` keeps it on the host's loopback.
 
-A generated token would live in the container's own writable layer and change on every recreate,
-signing every browser out, so keep it under the mounted `./config`, where the host can read it too:
-make the file with the MCP token's two commands, `config/web-token` in place of `config/mcp-token`,
-and name it in `config/svolder/config.toml`. `url`, the address links and QR codes carry, is needed
-only without host networking, where the container cannot know the address a phone reaches it by:
+The image keeps svolder's state in the mounted `./config/state` (`XDG_STATE_HOME`): the token it
+generates, the certificates https makes and the rest, so a recreated container signs no browser out
+and shows the certificate it showed before. A `./config` that the daemon's user cannot write (owned
+by another user, or mounted read-only) keeps none of that: the state stays in the container, as the
+daemon says at its start, and is lost when it is recreated. A token file of your own still works: make it with the
+MCP token's two commands, `config/web-token` in place of `config/mcp-token`, and name it in
+`config/svolder/config.toml`. `url`, the address links and QR codes carry, is needed only without
+host networking, where the container cannot know the address a phone reaches it by:
 
 ```toml
 [web]
@@ -964,8 +971,9 @@ url = "http://192.0.2.10:8738/"
 
 `docker compose up -d --force-recreate` starts the container with the section. A wildcard `listen`
 names no host, so with no `hosts` every `Host` header is let through and the sign-in is the check;
-the page speaks plain HTTP, so on a network you do not trust put HTTPS in front of it (see
-["Behind a proxy"](web-ui.md#behind-a-proxy) under "Web UI"). The token is
+the page speaks plain HTTP until https is turned on (`docker exec svolder svolder web https on`, or
+`SVOLDER_WEB_HTTPS: "1"`; the image's `SVOLDER_WEB_HTTPS_LISTEN` puts it on your network, on port
+8739, see ["Over HTTPS"](web-ui.md#over-https)). The token is
 `docker exec svolder svolder web token`, or the file on the host. `svolder web` asks the daemon
 through its socket, so it works from the host too,
 `SVOLDER_SOCKET=./run/svolder.sock svolder web --qr`, though it takes `[web] url` from the
@@ -981,7 +989,7 @@ future front end other than `svolder` itself, not only for the CLI. A client sen
 `subscribe` request opened, tagged `"event"`). Requests: `devices`, `state`, `get`, `set`,
 `set_from`, `raw`, `eq_show`, `eq_set` (`band` is 1-based, as the user typed it), `eq_mode`,
 `passphrase`, `identify`, `history`, `readings`, `recalled`, `web_pair`, `web_link`,
-`web_link_open`, `scan` (`window_ms` is held to 30 seconds by the daemon, which answers for the
+`web_link_open`, `https` (ops `on`, `off`, `renew`, `authority`, from the socket alone), `scan` (`window_ms` is held to 30 seconds by the daemon, which answers for the
 window it listened for without saying so), `subscribe`, `reload`, `version`, `stop`, `host`,
 `host_press`, `scene`.
 
@@ -1056,7 +1064,10 @@ same token; never the token itself.
 The reply carries `"web":{...}` for the web UI the same way, `{"state":"off"}`,
 `{"state":"listening","listen":"127.0.0.1:8738","auth":"token","writes":true,"guest":"none"}`
 (`auth` is `token` or `none`, `guest` is `none` or `read`) or
-`{"state":"failed","listen":"...","error":"..."}`, and `"web_token":{...}` with the same shape as
+`{"state":"failed","listen":"...","error":"..."}`; a listening one carries `"https":{...}` while
+https is on, `{"state":"listening","listen":"0.0.0.0:8739","certificate":{...}}` (source, names,
+last day, fingerprints and notes, never a key) or `{"state":"failed","listen":"...","error":"..."}`.
+`"web_token":{...}` with the same shape as
 `mcp_token` while the web UI has a token, both of which `daemon status` and the TUI's Web UI box
 read. The reply carries `"activity":{"mcp":{...},"web":{...}}` for each of the two servers that
 serves, each `{"open":2,"hour":3,"day":5,"counted_secs":86400}` (plus `"capped":true` while the
@@ -1290,12 +1301,15 @@ read-only)` — `writes` where the write tools are offered, `no auth` in place o
 one (no line) and a state this `svolder` does not know (`mcp: unknown`). The web UI's line follows
 it: `web: off`, `web: listening on ADDR (token, writes)` — `read-only` in place of `writes`, `no
 auth` in place of `token`, and `, guest read` after them where visitors may look — or `web: cannot
-listen on ADDR: WHY`, with the same two rules (`web: unknown`). A device the daemon is waiting to
+listen on ADDR: WHY`, with the same two rules (`web: unknown`). While https is on and the web UI
+serves, https's line follows the web UI's: `https: listening on ADDR (svolder's certificate, until
+DAY)`, with `your certificate` for one of your own; `https: still opening on ADDR`; `https: cannot
+serve on ADDR: WHY`; or `https: unknown`, for a state this `svolder` does not know. A device the daemon is waiting to
 try again for carries the wait, as whole seconds.
 
 While a server serves, and the daemon counts, a line follows its own: `mcp clients: 2 connections
 open; 3 clients in the past hour, 5 in the past day` after the MCP server's line and `web clients:
-...` after the web UI's. A window the daemon has not lived through yet is said as what it saw:
+...` after the web UI's, or after https's where there is one. A window the daemon has not lived through yet is said as what it saw:
 `mcp clients: 0 connections open; 5 clients since the daemon started 40 min ago` (an hour or more
 in, `3 clients in the past hour, 5 since the daemon started 6 h ago`, and a day or more in, `in the
 past day`); a full table says `at least 5`. A server that is off or failed, and a daemon that does
@@ -1364,7 +1378,7 @@ $ svolder daemon status
 svolderd.socket: installed, enabled, active
 svolderd.socket listens on /run/user/1000/svolder.sock
 svolderd.service: installed, enabled, active
-daemon: 0.49.0 on /run/user/1000/svolder.sock
+daemon: 0.50.0 on /run/user/1000/svolder.sock
 mqtt: connected to 192.168.1.10:1883 (read-only)
 mcp: listening on 127.0.0.1:8737 (token, read-only)
 mcp clients: 0 connections open; 2 clients in the past hour, 3 in the past day

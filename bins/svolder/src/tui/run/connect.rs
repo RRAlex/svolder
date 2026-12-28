@@ -13,13 +13,15 @@
 //! again after the connection to it closed, the device opened on it when it does, and the
 //! version a daemon reports when it is first met.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use svolder_ipc::token::{self, Store, Token, TokenError};
 use svolder_ipc::{
-    Config, DEFAULT_REQUEST_TIMEOUT, FEATURE_GUEST_SWITCH, FEATURE_MQTT_SET, FEATURE_SERVER_SWITCH,
-    McpStatus, MqttOp, MqttStatus, Request, Response, Server, WebGuest, WebStatus,
+    Config, DEFAULT_REQUEST_TIMEOUT, FEATURE_GUEST_SWITCH, FEATURE_HTTPS, FEATURE_MQTT_SET,
+    FEATURE_SERVER_SWITCH, HttpsOp, HttpsStatus, McpStatus, MqttOp, MqttStatus, Request, Response,
+    Server, WebGuest, WebStatus,
 };
 
 use super::arrival::show_found;
@@ -29,7 +31,7 @@ use super::{
     RECONNECTED, Shown, Switched, Watching, recv, switch_via,
 };
 use crate::tui::app::{ConnChange, Holding};
-use crate::tui::boxes::connections::{REVEAL_FOR, TokenState};
+use crate::tui::boxes::connections::{Modal, REVEAL_FOR, TokenState};
 use crate::tui::waiting::gives_up;
 use crossterm::event::Event;
 
@@ -150,9 +152,21 @@ fn take_web_token(watching: &mut Watching, site: &TokenSite) {
     watching.app.overlays.conn.take_web_token(read);
 }
 
-/// Take a daemon's answer in. A daemon's token that is not what this session saw may be one it
-/// just made or rotated in the file this session reads, so the token is read again before the
-/// two are judged to differ.
+/// Read `[web]` from the file again while the Web UI box is open. Its rows show what the file has
+/// beside what the daemon says, and `svolder web https off` in another terminal changes both. A
+/// file that cannot be read leaves the rows as they are.
+fn reread_web(watching: &mut Watching, own_config: &Path) {
+    let conn = &mut watching.app.overlays.conn;
+    if matches!(conn.modal, Some(Modal::Web(_)))
+        && let Ok(config) = Config::load_from(own_config)
+    {
+        conn.web = config.web;
+    }
+}
+
+/// Take a daemon's answer in, with `[web]` as the file has it now under an open Web UI box. A
+/// daemon's token that is not what this session saw may be one it just made or rotated in the file
+/// this session reads, so the token is read again before the two are judged to differ.
 pub(super) fn answered(
     watching: &mut Watching,
     info: Option<DaemonInfo>,
@@ -160,6 +174,9 @@ pub(super) fn answered(
     site: &TokenSite,
 ) {
     let heard = info.is_some();
+    if heard {
+        reread_web(watching, own_config);
+    }
     daemon_answered(watching, info, own_config);
     if heard && !matches!(watching.app.overlays.conn.token_state(), TokenState::Own) {
         reread(watching, site);
@@ -197,7 +214,14 @@ pub(super) async fn changed<O: Open>(
             )
             .await;
         match sent.unwrap_or(Ok(None)) {
-            Ok(Some(line)) => {
+            Ok(Some(SwitchDone { line, served })) => {
+                // The rows that draw the file are read again below, so what is drawn beside
+                // them is the switch's own answer; an ask already on its way may be from before
+                // it, so it is not waited for.
+                if let Some(web) = served {
+                    watching.app.overlays.conn.web_status = Some(web);
+                    watching.daemon_version = None;
+                }
                 super::devices::ask_again(watching);
                 reread(watching, site);
                 // The rows show what the file holds, which the daemon has just written.
@@ -208,9 +232,19 @@ pub(super) async fn changed<O: Open>(
                 if let ConnChange::WebGuest(read) = change {
                     guest_switched(watching, *read);
                 }
+                if matches!(change, ConnChange::WebRenew) && line.is_none() {
+                    watching.app.notify(RENEWED);
+                }
                 if let Some(line) = line {
                     watching.app.warn(line);
                 }
+                return;
+            }
+            // No daemon keeps a certificate to renew, and the file holds nothing of it.
+            Ok(None) if matches!(change, ConnChange::WebRenew) => {
+                watching
+                    .app
+                    .warn("no daemon answers: svolderd makes the certificates");
                 return;
             }
             Ok(None) => {}
@@ -227,7 +261,13 @@ pub(super) async fn changed<O: Open>(
         "saving…",
         move || match (own.is_mcp(), own.is_web()) {
             (true, _) => Config::update_mcp(&path, |mcp| own.apply_mcp(mcp)).map(|()| false),
-            (_, true) => Config::update_web(&path, |web| own.apply_web(web)).map(|()| false),
+            (_, true) => match own {
+                // As the daemon writes it: an address chosen here is named in the file.
+                ConnChange::WebHttps(Some(listen)) => {
+                    Config::https_on(&path, Some(listen), false).map(|_| false)
+                }
+                _ => Config::update_web(&path, |web| own.apply_web(web)).map(|()| false),
+            },
             (false, false) => Config::update_mqtt_noting(&path, |mqtt| own.apply_mqtt(mqtt)),
         },
         watching,
@@ -249,7 +289,12 @@ pub(super) async fn changed<O: Open>(
         let socket = super::devices::daemon_socket(opener, watching);
         crate::backend::reload_if_reads(socket, &opener.path).await;
     }
-    if written && matches!(change, ConnChange::WebGuest(_)) {
+    if written
+        && matches!(
+            change,
+            ConnChange::WebGuest(_) | ConnChange::WebHttps(_) | ConnChange::WebCertificate(_)
+        )
+    {
         // A daemon may have started since the socket was tried and read the file before this
         // write; the guest view must reach it, as `guest off` is a revocation.
         let socket = super::devices::daemon_socket(opener, watching);
@@ -302,6 +347,10 @@ enum Switch {
     Server(Server, bool),
     /// The web UI's guest read view on or off.
     Guest(bool),
+    /// https on at an address, or off.
+    Https(Option<SocketAddr>),
+    /// A new certificate.
+    Renew,
 }
 
 impl Switch {
@@ -314,6 +363,11 @@ impl Switch {
                 server.table(),
                 if enabled { "on" } else { "off" }
             ),
+            Switch::Https(listen) => format!(
+                "turning https {}…",
+                if listen.is_some() { "on" } else { "off" }
+            ),
+            Switch::Renew => "making a new certificate…".to_string(),
             Switch::Guest(read) => {
                 format!(
                     "turning the guest view {}…",
@@ -330,6 +384,8 @@ fn switch_of(change: &ConnChange) -> Option<Switch> {
         ConnChange::WebEnabled(on) => Some(Switch::Server(Server::Web, *on)),
         ConnChange::McpEnabled(on) => Some(Switch::Server(Server::Mcp, *on)),
         ConnChange::WebGuest(read) => Some(Switch::Guest(*read)),
+        ConnChange::WebHttps(listen) => Some(Switch::Https(*listen)),
+        ConnChange::WebRenew => Some(Switch::Renew),
         ConnChange::MqttEnabled(on) => Some(Switch::Mqtt(MqttOp::Enabled { enabled: *on })),
         ConnChange::MqttCommands(on) => Some(Switch::Mqtt(MqttOp::Commands { commands: *on })),
         ConnChange::MqttHost(host) => Some(Switch::Mqtt(MqttOp::Host {
@@ -346,12 +402,25 @@ fn switch_of(change: &ConnChange) -> Option<Switch> {
     }
 }
 
+/// What a daemon that was sent a switch came to.
+struct SwitchDone {
+    /// The daemon's own line when the server does not stand as asked.
+    line: Option<String>,
+    /// Where the web UI stands, as the answer to an https switch carries it.
+    served: Option<WebStatus>,
+}
+
+impl From<Option<String>> for SwitchDone {
+    fn from(line: Option<String>) -> SwitchDone {
+        SwitchDone { line, served: None }
+    }
+}
+
 /// Send the switch to the daemon on `socket` when one runs: `Ok(None)` with none (the caller
-/// writes the file), `Ok(Some(None))` once the server stands as asked, `Ok(Some(Some(line)))`
-/// with the daemon's own line when it does not, and the words of a refusal otherwise: a daemon
-/// that cannot switch is told to restart, and nothing is written behind it. A guest view stands
+/// writes the file), the [`SwitchDone`] once it has answered, and the words of a refusal otherwise:
+/// a daemon that cannot switch is told to restart, and nothing is written behind it. A guest view stands
 /// as asked when the web UI listens with that mode, or is off (the key is written all the same).
-async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<Option<String>>, String> {
+async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<SwitchDone>, String> {
     let (feature, what, request) = match switch.clone() {
         Switch::Mqtt(op) => (
             FEATURE_MQTT_SET,
@@ -367,6 +436,24 @@ async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<Option<S
             FEATURE_GUEST_SWITCH,
             "switch the guest view",
             Request::GuestSwitch { read },
+        ),
+        Switch::Https(listen) => (
+            FEATURE_HTTPS,
+            HTTPS_WHAT,
+            Request::Https {
+                op: match listen {
+                    Some(listen) => HttpsOp::On {
+                        listen: Some(listen),
+                        network: false,
+                    },
+                    None => HttpsOp::Off { forget: false },
+                },
+            },
+        ),
+        Switch::Renew => (
+            FEATURE_HTTPS,
+            HTTPS_WHAT,
+            Request::Https { op: HttpsOp::Renew },
         ),
     };
     match crate::reach::daemon_runs(socket, feature, what).await {
@@ -392,7 +479,8 @@ async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<Option<S
             if tightened {
                 said.push("the config file was readable by others: now 0600".to_string());
             }
-            Ok(Some((!said.is_empty()).then(|| said.join("; "))))
+            let line = (!said.is_empty()).then(|| said.join("; "));
+            Ok(Some(line.into()))
         }
         Ok(Response::ServerSwitch { web, mcp }) => {
             let (stands, line) = match switch {
@@ -416,8 +504,15 @@ async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<Option<S
                     };
                     (stands, web.line())
                 }
+                Switch::Https(listen) => {
+                    return Ok(Some(SwitchDone {
+                        line: https_left(&web, listen.is_some()),
+                        served: Some(web),
+                    }));
+                }
+                Switch::Renew => return Ok(Some(renewal_left(&web).into())),
             };
-            Ok(Some((!stands).then_some(line)))
+            Ok(Some((!stands).then_some(line).into()))
         }
         Ok(Response::Error { message, .. }) => Err(message),
         Ok(other) => Err(format!("the daemon sent an unexpected reply: {other:?}")),
@@ -428,6 +523,50 @@ async fn switch_through(socket: &Path, switch: Switch) -> Result<Option<Option<S
         Err(e) => Err(e.to_string()),
     }
 }
+
+/// What a daemon too old for `https` cannot do.
+const HTTPS_WHAT: &str = "serve the page over https";
+
+/// What is left to say once the daemon has written https `on` or off and answered with `web`:
+/// nothing when it stands as asked.
+fn https_left(web: &WebStatus, on: bool) -> Option<String> {
+    let https = match web {
+        WebStatus::Listening { https, .. } => https,
+        WebStatus::Off if on => {
+            return Some("https is written; it opens once the Web UI row is on".to_string());
+        }
+        WebStatus::Off => return None,
+        other if on => return Some(format!("https is written; {}", other.line())),
+        _ => return None,
+    };
+    match (https, on) {
+        (Some(HttpsStatus::Listening { .. }), true) | (None, false) => None,
+        (Some(failed @ HttpsStatus::Failed { .. }), true) => Some(failed.line()),
+        _ => Some(
+            "https is written and the daemon has not acted on it: svolder daemon status"
+                .to_string(),
+        ),
+    }
+}
+
+/// What is left to say of a renewal the daemon answered with `web`.
+fn renewal_left(web: &WebStatus) -> Option<String> {
+    match web {
+        WebStatus::Listening {
+            https: Some(HttpsStatus::Listening { .. }),
+            ..
+        } => None,
+        WebStatus::Listening {
+            https: Some(failed),
+            ..
+        } => Some(failed.line()),
+        other => Some(other.line()),
+    }
+}
+
+/// What a renewal that went through says.
+const RENEWED: &str = "new certificate: each browser asks once more, and a phone that trusts \
+     svolder needs the new file";
 
 /// Put the token in the token box for [`REVEAL_FOR`]; where it cannot be read the box closes.
 pub(super) fn reveal(watching: &mut Watching, site: &TokenSite) {

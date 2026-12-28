@@ -227,7 +227,8 @@ impl App {
     }
 
     /// A key in the Web UI box: ↑↓ move between its rows; Enter or ←→ on Web UI turns it on or
-    /// off, ←→ on Reach moves the listen address, Enter or ←→ on Guest view (and `g` on any row)
+    /// off, ←→ on Reach moves the listen address, ←→ on HTTPS turns https off, on for this
+    /// computer or for the network, Enter on Certificate opens its box, Enter or ←→ on Guest view (and `g` on any row)
     /// turns the guest view; `l` a fresh link, `c` copies it, `p` a pairing
     /// code (Enter on the Link and Pairing code rows are `l` and `p`), `r` asks before the token
     /// is replaced; Esc or `q` closes the box and forgets its codes.
@@ -239,13 +240,16 @@ impl App {
         if web.rotating {
             return self.web_rotating_key(code);
         }
+        if web.certificate.is_some() {
+            return self.certificate_key(code);
+        }
         // Enter on a code's row asks for that code, as the row's own key does.
         let code = match (code, web.row) {
             (KeyCode::Enter, WebRow::Link) => KeyCode::Char('l'),
             (KeyCode::Enter, WebRow::Pairing) => KeyCode::Char('p'),
             (code, _) => code,
         };
-        let stops = WebRow::STOPS;
+        let stops = WebRow::stops(self.overlays.conn.https_rows(self.session.daemon));
         let at = stops.iter().position(|r| *r == web.row).unwrap_or(0);
         let conn = &self.overlays.conn;
         let daemon = conn.daemon_up == Some(true);
@@ -261,6 +265,18 @@ impl App {
             }
             (KeyCode::Left | KeyCode::Right, WebRow::Reach) => {
                 ConnChange::WebListen(web_box::stepped_listen(conn.web.listen))
+            }
+            (KeyCode::Left | KeyCode::Right, WebRow::Https) => {
+                match web_box::https::stepped_https(&conn.web, code == KeyCode::Right) {
+                    Some(listen) => ConnChange::WebHttps(listen),
+                    None => return Vec::new(),
+                }
+            }
+            (KeyCode::Enter, WebRow::Certificate) => {
+                if let Some(Modal::Web(web)) = self.overlays.conn.modal.as_mut() {
+                    web.certificate = Some(Default::default());
+                }
+                return Vec::new();
             }
             (KeyCode::Enter | KeyCode::Left | KeyCode::Right, WebRow::Guest)
             | (KeyCode::Char('g'), _) => {

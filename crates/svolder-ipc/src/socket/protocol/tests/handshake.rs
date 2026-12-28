@@ -50,7 +50,7 @@ fn an_older_front_end_reads_the_new_version_and_error_answers() {
     .unwrap();
     assert!(
         version.contains(
-            r#""features":["reasons","unknown_request_code","device_crud","server_switch","guest_switch","mqtt_set","walk","autoeq","host_cover","preset_write","speakers","scenes","adapter_switch","adapter_hint","host_wave","set_from"]"#
+            r#""features":["reasons","unknown_request_code","device_crud","server_switch","guest_switch","https","mqtt_set","walk","autoeq","host_cover","preset_write","speakers","scenes","adapter_switch","adapter_hint","host_wave","set_from"]"#
         ),
         "{version}"
     );
@@ -194,6 +194,7 @@ fn the_daemon_lists_its_features_from_one_place() {
             FEATURE_DEVICE_CRUD,
             FEATURE_SERVER_SWITCH,
             FEATURE_GUEST_SWITCH,
+            FEATURE_HTTPS,
             FEATURE_MQTT_SET,
             FEATURE_WALK,
             FEATURE_AUTOEQ,

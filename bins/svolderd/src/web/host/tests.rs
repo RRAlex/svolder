@@ -374,6 +374,7 @@ async fn unavailable_frames_page(
         Arc::clone(&dac.fleet),
         Default::default(),
         Default::default(),
+        std::path::Path::new("/nonexistent"),
     )
     .await;
     let WebStatus::Listening { listen, .. } = server.status() else {

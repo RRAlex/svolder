@@ -76,6 +76,7 @@ fn the_state_row_says_where_the_web_ui_stands() {
         auth: WebAuth::Token,
         writes: true,
         guest: WebGuest::None,
+        https: None,
     };
     assert_eq!(
         state_word(Some(&listening), Some(true), false),

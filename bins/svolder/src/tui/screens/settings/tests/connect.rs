@@ -892,6 +892,7 @@ fn the_connect_rows_say_the_clients_the_daemon_counts() {
         auth: svolder_ipc::config::WebAuth::Token,
         writes: true,
         guest: svolder_ipc::config::WebGuest::None,
+        https: None,
     });
     let said = activity_said();
     app.overlays.conn.activity = Some(said);

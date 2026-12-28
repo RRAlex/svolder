@@ -228,6 +228,7 @@ async fn an_answer_that_leaves_the_server_as_it_was_fails_the_verb() {
             auth: svolder_ipc::config::WebAuth::Token,
             writes: true,
             guest: svolder_ipc::config::WebGuest::None,
+            https: None,
         }),
         None,
     );
@@ -305,6 +306,7 @@ async fn the_guest_verb_with_a_daemon_is_one_request_and_writes_nothing() {
             auth: svolder_ipc::config::WebAuth::Token,
             writes: true,
             guest: WebGuest::None,
+            https: None,
         }),
         None,
     );
@@ -408,6 +410,7 @@ async fn the_guest_verb_judges_where_the_web_ui_stands() {
             auth: svolder_ipc::config::WebAuth::Token,
             writes: true,
             guest: WebGuest::None,
+            https: None,
         }),
         None,
     );
@@ -468,6 +471,7 @@ async fn guest_on_without_sign_in_says_it_changes_nothing() {
             auth: svolder_ipc::config::WebAuth::None,
             writes: true,
             guest: WebGuest::None,
+            https: None,
         }),
         None,
     );

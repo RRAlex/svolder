@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::*;
+use crate::web::test_support::{HTTP, HTTPS, web_with};
 
 const TOKEN: &str = "web-unit-test-token-0123456789abcdefghijk";
 const NOW: u64 = 1_800_000_000;
@@ -9,7 +10,7 @@ const NOW: u64 = 1_800_000_000;
 /// A cookie minted with the token checks out, with its login time; the MAC is base64url.
 #[test]
 fn a_minted_cookie_checks_out_with_its_login_time() {
-    let value = mint(TOKEN, NOW - 60);
+    let value = mint(HTTP, TOKEN, NOW - 60);
     assert!(value.starts_with(&format!("v1.{}.", NOW - 60)), "{value}");
     let mac = value.rsplit('.').next().unwrap();
     assert_eq!(mac.len(), 43, "{value}");
@@ -17,17 +18,34 @@ fn a_minted_cookie_checks_out_with_its_login_time() {
         mac.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     );
-    assert_eq!(check(TOKEN, &value, NOW), Check::Valid(NOW - 60));
-    assert_eq!(cookie_name(8738), "svolder_web_8738");
+    assert_eq!(check(HTTP, TOKEN, &value, NOW), Check::Valid(NOW - 60));
+    assert_eq!(cookie_name(HTTP), "svolder_web_8738");
+}
+
+/// A login minted for one door is none on the other, though one token signs both.
+#[test]
+fn a_cookie_minted_for_one_door_is_none_on_the_other() {
+    assert_eq!(cookie_name(HTTPS), "__Host-svolder_web_8739");
+    for (door, other) in [(HTTP, HTTPS), (HTTPS, HTTP)] {
+        let value = mint(door, TOKEN, NOW);
+        assert_eq!(check(door, TOKEN, &value, NOW), Check::Valid(NOW));
+        assert_eq!(check(other, TOKEN, &value, NOW), Check::Invalid, "{door:?}");
+    }
 }
 
 /// A login older than three years has ended; one a second younger has not.
 #[test]
 fn a_login_older_than_three_years_has_ended() {
     let old = NOW - LOGIN_LIFE - 1;
-    assert_eq!(check(TOKEN, &mint(TOKEN, old), NOW), Check::Ended);
+    assert_eq!(
+        check(HTTP, TOKEN, &mint(HTTP, TOKEN, old), NOW),
+        Check::Ended
+    );
     let young = NOW - LOGIN_LIFE;
-    assert_eq!(check(TOKEN, &mint(TOKEN, young), NOW), Check::Valid(young));
+    assert_eq!(
+        check(HTTP, TOKEN, &mint(HTTP, TOKEN, young), NOW),
+        Check::Valid(young)
+    );
 }
 
 /// A clock stepped back after the sign-in leaves a login time ahead of it: still signed in,
@@ -35,9 +53,12 @@ fn a_login_older_than_three_years_has_ended() {
 #[test]
 fn a_login_time_ahead_of_the_clock_still_signs_in() {
     let ahead = NOW + 3_600;
-    assert_eq!(check(TOKEN, &mint(TOKEN, ahead), NOW), Check::Valid(ahead));
     assert_eq!(
-        check(TOKEN, &mint(TOKEN, u64::MAX), 0),
+        check(HTTP, TOKEN, &mint(HTTP, TOKEN, ahead), NOW),
+        Check::Valid(ahead)
+    );
+    assert_eq!(
+        check(HTTP, TOKEN, &mint(HTTP, TOKEN, u64::MAX), 0),
         Check::Valid(u64::MAX)
     );
 }
@@ -46,9 +67,9 @@ fn a_login_time_ahead_of_the_clock_still_signs_in() {
 /// malformed value are refused.
 #[test]
 fn a_cookie_minted_by_another_daemon_is_refused() {
-    let theirs = mint("another-daemons-token-0123456789abcdef", NOW);
-    assert_eq!(check(TOKEN, &theirs, NOW), Check::Invalid);
-    let good = mint(TOKEN, NOW);
+    let theirs = mint(HTTP, "another-daemons-token-0123456789abcdef", NOW);
+    assert_eq!(check(HTTP, TOKEN, &theirs, NOW), Check::Invalid);
+    let good = mint(HTTP, TOKEN, NOW);
     let (head, mac) = good.rsplit_once('.').unwrap();
     for bad in [
         String::new(),
@@ -60,7 +81,7 @@ fn a_cookie_minted_by_another_daemon_is_refused() {
         format!("{head}.{mac}x"),
         format!("{good}.extra"),
     ] {
-        assert_eq!(check(TOKEN, &bad, NOW), Check::Invalid, "{bad}");
+        assert_eq!(check(HTTP, TOKEN, &bad, NOW), Check::Invalid, "{bad}");
     }
 }
 
@@ -68,7 +89,6 @@ fn a_cookie_minted_by_another_daemon_is_refused() {
 /// replaced after the check cannot give the browser a cookie under the new one.
 #[test]
 fn a_renewal_is_minted_from_the_token_the_cookie_was_checked_with() {
-    use crate::web::test_support::web_with;
     let web = web_with(
         svolder_ipc::config::WebConfig::default(),
         std::sync::Arc::new(crate::fleet::Unavailable),
@@ -77,7 +97,7 @@ fn a_renewal_is_minted_from_the_token_the_cookie_was_checked_with() {
     let mut headers = HeaderMap::new();
     headers.insert(
         header::COOKIE,
-        format!("svolder_web_8738={}", mint(TOKEN, NOW))
+        format!("svolder_web_8738={}", mint(HTTP, TOKEN, NOW))
             .parse()
             .unwrap(),
     );
@@ -94,9 +114,9 @@ fn a_renewal_is_minted_from_the_token_the_cookie_was_checked_with() {
         .strip_prefix("svolder_web_8738=")
         .and_then(|rest| rest.split(';').next())
         .unwrap();
-    assert_eq!(check(TOKEN, minted, NOW), Check::Valid(NOW));
+    assert_eq!(check(HTTP, TOKEN, minted, NOW), Check::Valid(NOW));
     assert_eq!(
-        check("a-new-token-0123456789abcdefghijkl", minted, NOW),
+        check(HTTP, "a-new-token-0123456789abcdefghijkl", minted, NOW),
         Check::Invalid
     );
 }
@@ -105,7 +125,6 @@ fn a_renewal_is_minted_from_the_token_the_cookie_was_checked_with() {
 /// the request crossed.
 #[test]
 fn a_chain_of_proxies_is_read_by_its_first_value() {
-    use crate::web::test_support::web_with;
     let web = web_with(
         svolder_ipc::config::WebConfig::default(),
         std::sync::Arc::new(crate::fleet::Unavailable),

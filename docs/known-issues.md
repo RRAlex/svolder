@@ -332,13 +332,11 @@ that branch rather than listed here.
   `"confirm": true`, which the daemon then honours without being able to check that the user was
   asked. Leave `[mcp] writes` off, or set `max_volume_db`, for such a client
   (`bins/svolderd/src/mcp/tools.rs`).
-- [limit] **In a container the web and MCP token lives in the writable layer, and the container is
-  judged by its marker files.** The token a fresh container generates is kept under
-  `/tmp/.local/state/svolder`, so it changes at every recreate (keep it under `/config`, as
-  `docs/usage/daemon.md` shows); and `daemon logs` and `daemon status` take a daemon for
-  containerised by `/.dockerenv`, `/run/.containerenv` or pid 1's cgroup, so one that logs to a file
-  inside a container is still read as a file. Under host networking the container's name cannot be
-  read from inside, so the sentences say `<container>` (`crates/svolder-ipc/src/checks/live.rs`).
+- [limit] **In a container the daemon is judged by its marker files.** `daemon logs` and `daemon
+  status` take a daemon for containerised by `/.dockerenv`, `/run/.containerenv` or pid 1's cgroup,
+  so one that logs to a file inside a container is still read as a file. Under host networking the
+  container's name cannot be read from inside, so the sentences say `<container>`
+  (`crates/svolder-ipc/src/checks/live.rs`).
 - [limit] **A device that is away between attempts has no steady signal series.** The series has one
   point per advertisement a connect attempt or a scan heard, so a connected device has none after
   its connect and one that is away has none at all until a scan or a walk hears it; a periodic
@@ -852,7 +850,7 @@ that branch rather than listed here.
   keys, the Web UI and MCP on/off keys and the guest view go through the daemon, but the Connect
   keys for the listen addresses and the other MCP and web settings, the `[tui]` and `[autoeq]`
   rows and a device's own edits write `config.toml` in the TUI's own process and then ask the
-  daemon to reload (`bins/svolder/src/tui/run/connect.rs:227`,
+  daemon to reload (`bins/svolder/src/tui/run/connect.rs:256`,
   `bins/svolder/src/tui/run/look.rs:271`, `bins/svolder/src/tui/run/devices.rs:206`).
 - [bug] **On an amp in the tall tier the Controls rows can re-space when the level graphs
   change.** The graphs sit above or below the Host group by whether the meters stream, so when the
@@ -1056,12 +1054,19 @@ that branch rather than listed here.
 - [bug] **Night drive's wide path line can run under the volume.** At 1280 px wide a long path line
   (a crossfeed chain makes it long) runs under the big `100 %` of the volume; the top line's CSS and
   words are as 0.36.x left them (`bins/svolderd/web/themes/nightdrive/style.css`).
-- [limit] **Plain HTTP sends the sign-in over the network.** On a listen address off loopback the
-  cookie, the token typed on the sign-in page and the pairing code cross the network in the
-  clear; svolderd speaks no TLS, which a reverse proxy adds (`bins/svolderd/src/web.rs`).
-- [limit] **A standalone window needs HTTPS.** Browsers install a web app only from a secure
-  origin, so over plain HTTP "Add to Home Screen" gives an icon that opens a browser tab
-  (`bins/svolderd/src/web/router.rs`).
+- [limit] **Plain HTTP sends the sign-in over the network.** The page is plain HTTP unless `[web]
+  https` is on, and the plain page goes on beside https. On a listen address off loopback the
+  cookie, the token typed on the sign-in page and the pairing code cross the network in the clear
+  on it (`bins/svolderd/src/web.rs`).
+- [limit] **svolder's own certificate warns in every browser.** Nobody vouches for it, so each
+  browser asks at the first visit and after each new certificate, Chrome again after a week, and a
+  new address is a new site. Ending the warning takes the file of `svolder web certificate --save`
+  installed on the device, which has been tried in desktop Chromium and Firefox, not on a phone,
+  or a certificate of your own (`bins/svolderd/src/web/certificate.rs`).
+- [limit] **A standalone window needs a certificate the browser trusts.** Browsers install a web app
+  only from a secure origin, and Chrome counts a warning passed by hand as not secure enough, so
+  over plain HTTP or svolder's own certificate "Add to Home Screen" gives an icon that opens a
+  browser tab (`bins/svolderd/src/web/router.rs`).
 - [limit] **A link's address on a wildcard listen is a guess.** Without `[web] url`, `svolder web
   --qr` and the TUI's Web box use the first up LAN IPv4 address, which may not be the one a phone
   reaches; and a phone signed in to an IP address loses its sign-in when that address changes,
@@ -1332,6 +1337,14 @@ that branch rather than listed here.
   after its line went out, whose late answer it then passes over. An id-0 `Error` reply, which the
   server sends for a request line it cannot read, is taken as the answer to the pending request
   (`crates/svolder-ipc/src/socket/client.rs`).
+- [trade-off] **Two daemons on one state directory share the certificate files.** They are not
+  kept apart, so a set written by both can be mixed; the next start finds it damaged and makes a new
+  one (`bins/svolderd/src/web/certificate/kept.rs`).
+- [trade-off] **A long path of nothing but letters, digits and slashes is taken for a key.** `[web]
+  https_certificate` and `https_key` refuse what a key pasted in place of its file's name looks like:
+  a line break, a `-----BEGIN` line, or 64 or more characters that are all base64's. A path that long
+  with no dot, dash or underscore is refused with it, and a piece of a key shorter than that is taken
+  as a file name and shown as one (`crates/svolder-ipc/src/config/parse/net.rs`).
 - [trade-off] **`accept_loop` retries a failed `accept` forever.** `accept_loop`'s 100 ms
   retry-and-continue after a failed `accept` has no cap, so a permanently broken listener retries
   forever instead of eventually reporting itself dead; the comment beside it explains why retrying

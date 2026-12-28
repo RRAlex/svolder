@@ -46,11 +46,15 @@ without it. To turn it off, delete the override file.
 
 The compose file gives the container the host's network, so the web page (8738) and the MCP server
 (8737) are reached at the host's own address, and a native `svolderd` on the same machine must not
-serve the same ports. They answer once turned on (`svolder web on`, `svolder mcp on`, the TUI's
+serve the same ports (8739 too, once https is on). They answer once turned on (`svolder web on`, `svolder mcp on`, the TUI's
 Settings, the compose file's switch, or `enabled = true` under `[web]` or `[mcp]` in
 `config/svolder/config.toml`), with no restart; sign in with `docker exec svolder svolder web
 token`. Only without host networking does the page need the address your phone reaches: `url` under
 `[web]`, or `SVOLDER_WEB_URL` in the compose file.
+
+The page is served over https too, on port 8739, after `docker exec svolder svolder web https on`
+(or `SVOLDER_WEB_HTTPS: "1"` in the compose file); its certificates are kept in `./config/state`
+with the tokens svolder generates.
 
 To update, `docker compose pull` and then `docker compose up -d`. The image is built for x86_64 and arm64. The attached `docker-compose.yml` and `docker-compose.host-audio.yml` are the two files here
 `SHA256SUMS` does not list.

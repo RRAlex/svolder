@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 #[cfg(doc)]
 use super::READINGS_SPAN_SECS;
 use super::{
-    AutoEqOp, DeviceConfigOp, HostEqOp, MqttOp, PresetOp, SceneOp, Server, SpeakersOp, WalkOp,
+    AutoEqOp, DeviceConfigOp, HostEqOp, HttpsOp, MqttOp, PresetOp, SceneOp, Server, SpeakersOp,
+    WalkOp,
 };
 
 /// The `cmd` of every [`Request`] kind, in the enum's order. The server tells a kind it does not
@@ -49,6 +50,7 @@ pub(crate) const REQUEST_CMDS: &[&str] = &[
     "device_config",
     "server_switch",
     "guest_switch",
+    "https",
     "mqtt_set",
     "preset_write",
     "host_cover",
@@ -319,6 +321,14 @@ pub enum Request {
     GuestSwitch {
         /// whether guests may read
         read: bool,
+    },
+    /// Serve the web UI over https too, stop that, make a new certificate, or hand out the file a
+    /// phone can trust. Taken from a client of the socket alone, never from the web UI, the MCP
+    /// server or the MQTT client. The daemon writes the keys in its configuration file and reloads
+    /// it
+    Https {
+        /// what to do
+        op: HttpsOp,
     },
     /// Change one key of the `[mqtt]` table: on or off, the host, the port, the username or the
     /// password; answered with where the bridge stands after it. The daemon writes the key in

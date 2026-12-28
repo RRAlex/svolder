@@ -179,6 +179,7 @@ fn opening_the_box_on_a_listening_web_ui_asks_for_a_link() {
         auth: svolder_ipc::config::WebAuth::Token,
         writes: true,
         guest: svolder_ipc::config::WebGuest::None,
+        https: None,
     });
     select(&mut app, Setting::WebUi);
     assert_eq!(press(&mut app, KeyCode::Enter), vec![Intent::WebLink]);
@@ -348,6 +349,7 @@ fn web_box_guest(guest: bool, link: bool) -> App {
         auth: svolder_ipc::config::WebAuth::Token,
         writes: true,
         guest: app.overlays.conn.web.guest,
+        https: None,
     });
     let now = app.now;
     if let Some(Modal::Web(web)) = app.overlays.conn.modal.as_mut() {
@@ -361,7 +363,7 @@ fn web_box_guest(guest: bool, link: bool) -> App {
         web.page = Some(Box::new(crate::tui::boxes::web_box::Page {
             url: "http://192.168.1.20:8738/".into(),
             local: false,
-            made_for: (listen, listen),
+            made_for: (listen, listen, None, None),
         }));
     }
     app
@@ -482,6 +484,7 @@ fn the_guest_qr_follows_the_daemons_status_and_not_the_file() {
             auth,
             writes: true,
             guest,
+            https: None,
         });
     };
     use svolder_ipc::config::{WebAuth, WebGuest};

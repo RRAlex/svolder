@@ -188,11 +188,39 @@ pub struct WebConfig {
     pub origins: Vec<String>,
     /// A file holding the token, in place of the generated one. `SVOLDER_WEB_TOKEN` outranks it.
     pub token_file: Option<String>,
+    /// Whether the page is served over https too, on [`WebConfig::https_listen`]; http goes on
+    /// beside it as it is.
+    pub https: bool,
+    /// The address https listens on, on another port than [`WebConfig::listen`].
+    pub https_listen: std::net::SocketAddr,
+    /// A file holding the person's own certificate and its chain (PEM). Named together with
+    /// [`WebConfig::https_key`] or not at all, so a writer sets or clears both in one edit: a file
+    /// with one of them alone is refused. `None` leaves the certificate to svolder.
+    pub https_certificate: Option<String>,
+    /// The file holding that certificate's private key (PEM): its path, never the key.
+    pub https_key: Option<String>,
+}
+
+impl WebConfig {
+    /// Whether a proxy may serve the page over https beside svolder's own https door: https is on,
+    /// and [`WebConfig::url`] is https at another port than https's. Such a proxy has to send
+    /// `X-Forwarded-Proto: https`, or the sign-in cookie it passes on goes over plain http too.
+    pub fn https_behind_a_proxy(&self) -> bool {
+        let Some(rest) = self.url.as_deref().and_then(|u| u.strip_prefix("https://")) else {
+            return false;
+        };
+        let host = rest.split('/').next().unwrap_or(rest);
+        let port = host
+            .rsplit_once(':')
+            .and_then(|(_, port)| port.parse().ok());
+        self.https && port.unwrap_or(443) != self.https_listen.port()
+    }
 }
 
 impl Default for WebConfig {
     /// Off, listening on loopback port 8738, signed in by token, with writes on, no cap, no
-    /// guest, no url, no extra hosts or origins, and no token file.
+    /// guest, no url, no extra hosts or origins, no token file, and https off, for loopback port
+    /// 8739 with a certificate of svolder's own.
     fn default() -> Self {
         WebConfig {
             enabled: false,
@@ -205,6 +233,10 @@ impl Default for WebConfig {
             hosts: Vec::new(),
             origins: Vec::new(),
             token_file: None,
+            https: false,
+            https_listen: std::net::SocketAddr::from(([127, 0, 0, 1], 8739)),
+            https_certificate: None,
+            https_key: None,
         }
     }
 }

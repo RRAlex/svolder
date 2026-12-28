@@ -7,7 +7,7 @@
 //! and how it drops.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
@@ -69,10 +69,21 @@ fn run_full(case: &Case) -> (String, String) {
         &format!("cat \"{}/owner.$(basename \"$3\")\"", dir.0.display()),
     );
     for tool in ["chown", "setpriv", "svolderd", "svolder-real"] {
+        // `setpriv ... sh -c ...` asks something as the user dropped to: the fake runs that part.
+        let asked = match tool {
+            "setpriv" => {
+                "case \"$*\" in *' sh -c '*) while [ \"$1\" != sh ]; do shift; done; \
+                          exec \"$@\" ;; esac\n"
+            }
+            _ => "",
+        };
         fake(
             &bin,
             tool,
-            &format!("echo \"{tool} $*\" >> \"{}\"", log.display()),
+            &format!(
+                "{asked}echo \"{tool} $*${{XDG_STATE_HOME:+ state=$XDG_STATE_HOME}}\" >> \"{}\"",
+                log.display()
+            ),
         );
     }
     fs::create_dir_all(dir.0.join("a")).expect("folder a");
@@ -204,4 +215,54 @@ fn a_folder_owned_by_another_uid_is_named_on_stderr() {
     );
     let (_, err) = run_full(&case("0", IDENTITY, ("0", "1000")));
     assert_eq!(err, "");
+}
+
+/// What a start logs and says with `XDG_STATE_HOME` in a folder of the given mode, as root or as
+/// the user itself, under the given name.
+fn with_state_home(mode: u32, uid: &str, name: &str) -> (String, String, String) {
+    let folder = common::TempDir::new("docker-entry-state");
+    let state = folder.join("state").display().to_string();
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(mode)).expect("chmod the folder");
+    let env = [("XDG_STATE_HOME", state.as_str())];
+    let mut c = case(uid, IDENTITY, ("1000", "1000"));
+    c.env = &env;
+    c.name = name;
+    let (log, err) = run_full(&c);
+    let made = folder.join("state").exists();
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o700)).expect("chmod back");
+    assert!(!made, "looking made the folder");
+    (log, err, state)
+}
+
+#[test]
+fn a_state_folder_the_daemon_can_write_is_kept() {
+    for uid in ["0", "1000"] {
+        let (log, err, state) = with_state_home(0o700, uid, "entrypoint");
+        assert!(log.ends_with(&format!(" state={state}\n")), "{log}");
+        assert_eq!(err, "");
+    }
+}
+
+/// A `./config` of another user, or mounted read-only: the state stays in the container, so what
+/// served before the image moved it still serves. The daemon's start says it, the CLI does not.
+#[test]
+fn a_state_folder_the_daemon_cannot_write_is_left_for_the_containers_own() {
+    for uid in ["0", "1000"] {
+        let (log, err, state) = with_state_home(0o500, uid, "entrypoint");
+        // root can write anywhere, so nothing is unwritable for it
+        if fs::metadata("/proc/self").is_ok_and(|m| m.uid() == 0) {
+            return;
+        }
+        assert!(log.contains("svolderd --flag x y\n"), "{log}");
+        assert_eq!(
+            err,
+            format!(
+                "svolder: {state} cannot be written, so svolder's state (tokens, certificates) \
+                 stays in the container and is lost when it is recreated\n"
+            )
+        );
+        let (log, err, _) = with_state_home(0o500, uid, "svolder");
+        assert!(log.ends_with("--flag x y\n"), "{log}");
+        assert_eq!(err, "");
+    }
 }

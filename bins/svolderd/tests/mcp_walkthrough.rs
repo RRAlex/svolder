@@ -50,6 +50,8 @@ fn cli_token(binary: &Path, home: &Path) -> String {
         .env_remove("SVOLDER_WEB_LISTEN")
         .env_remove("SVOLDER_MCP_LISTEN")
         .env_remove("SVOLDER_WEB_URL")
+        .env_remove("SVOLDER_WEB_HTTPS")
+        .env_remove("SVOLDER_WEB_HTTPS_LISTEN")
         .env_remove("SVOLDER_MCP_TOKEN")
         .output()
         .expect("the binary runs");

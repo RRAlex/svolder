@@ -18,6 +18,7 @@ use crate::log;
 use crate::mcp::McpServer;
 use crate::mqtt_bridge::Bridge;
 use crate::web::WebServer;
+use crate::web::https::Https;
 use crate::writer::{Mode, Origin};
 
 /// The MQTT client the daemon runs, the section the next one is started from while the one
@@ -114,7 +115,8 @@ impl Daemon {
 
     /// Bring both HTTP servers in line with their sections in one go: each slot releases what
     /// it no longer serves before either starts a server, so servers that swapped ports find
-    /// them free rather than one failing until the next reload.
+    /// them free rather than one failing until the next reload. The web UI's https comes last, once
+    /// both serve ([`Daemon::https_again`]).
     pub(super) async fn servers_to(&self, mcp: &McpConfig, web: &WebConfig) {
         let start_mcp = self.mcp.release(mcp, mcp.enabled).await;
         let start_web = self.web.release(web, web.enabled).await;
@@ -124,6 +126,7 @@ impl Daemon {
         if start_web {
             self.start_web(web).await;
         }
+        self.https_again().await;
     }
 
     /// Bring the MCP server in line with `mcp`: one already serving that section, whatever its
@@ -157,15 +160,32 @@ impl Daemon {
         if self.web.release(web, web.enabled).await {
             self.start_web(web).await;
         }
+        self.https_again().await;
     }
 
-    /// Start the web UI `web` describes in its slot.
+    /// https beside the web UI that serves now, where the file asks for it.
+    pub(super) fn https_now(&self) -> Option<Arc<Https>> {
+        self.web.with(|server| server.and_then(WebServer::https))
+    }
+
+    /// Have the https of the web UI that serves now open, try again to, or look at its certificate.
+    /// The web UI is in its slot by then, so a certificate or an address that takes its time holds up
+    /// neither its status nor its codes.
+    async fn https_again(&self) {
+        if let Some(https) = self.https_now() {
+            https.again().await;
+        }
+    }
+
+    /// Start the web UI `web` describes in its slot, its https on and not open yet
+    /// ([`Daemon::https_again`]).
     async fn start_web(&self, web: &WebConfig) {
         self.web
             .start(|| async {
                 let fleet = self.server_fleet(Origin::Web, Mode::Latest, "web", "web UI")?;
                 let codes = Arc::clone(&self.web_codes);
-                Some(WebServer::start(web, fleet, codes, self.web.activity()).await)
+                let activity = self.web.activity();
+                Some(WebServer::start(web, fleet, codes, activity, &self.state_dir).await)
             })
             .await;
     }
